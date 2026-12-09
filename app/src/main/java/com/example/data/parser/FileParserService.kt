@@ -1,0 +1,934 @@
+package com.example.data.parser
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.util.LruCache
+import androidx.documentfile.provider.DocumentFile
+import com.example.data.model.MangaChapter
+import com.example.data.model.MangaItem
+import com.example.data.model.ReadingDirection
+import com.example.data.model.ReadingStatus
+import com.example.data.model.StorageType
+import com.example.data.model.SupportedFormat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.w3c.dom.Element
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.UUID
+import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
+
+private val SUPPORTED_IMAGE_EXTS = setOf(
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".tif", ".tiff"
+)
+
+data class ParsedFilenameMeta(
+    val title: String,
+    val author: String,
+    val chapterNumber: Int?
+)
+
+data class EpubChapter(
+    val index: Int,
+    val title: String,
+    val filePath: String
+)
+
+data class EpubBookSession(
+    val mangaId: String,
+    val extractDir: File,
+    val chapters: List<EpubChapter>
+)
+
+class ReaderDocumentSession(
+    val manga: MangaItem,
+    private val context: Context,
+    private val zipFile: ZipFile? = null,
+    private val zipEntries: List<String> = emptyList(),
+    private val pdfRenderer: PdfRenderer? = null,
+    private val pdfFd: ParcelFileDescriptor? = null,
+    private val folderImageFiles: List<File> = emptyList(),
+    private val folderImageUris: List<Uri> = emptyList(),
+    private val tempCacheFile: File? = null
+) {
+    val totalPageCount: Int = when {
+        manga.id.startsWith("sample-") -> manga.pageCount.coerceAtLeast(1)
+        pdfRenderer != null -> pdfRenderer.pageCount.coerceAtLeast(1)
+        zipEntries.isNotEmpty() -> zipEntries.size
+        folderImageFiles.isNotEmpty() -> folderImageFiles.size
+        folderImageUris.isNotEmpty() -> folderImageUris.size
+        else -> manga.pageCount.coerceAtLeast(1)
+    }
+
+    private val pdfMutex = Mutex()
+    private val cacheLock = Any()
+
+    // Memory-bounded LRU cache (~20 pages max) so 500+ page volumes never OOM
+    private val pageCache = object : LruCache<Int, Bitmap>(24) {
+        override fun entryRemoved(evicted: Boolean, key: Int?, oldValue: Bitmap?, newValue: Bitmap?) {
+            // Do not forcefully recycle if Compose might still be drawing it on screen
+        }
+    }
+
+    fun getCachedPage(pageNumber: Int): Bitmap? = synchronized(cacheLock) { pageCache.get(pageNumber) }
+
+    suspend fun loadPage(pageNumber: Int): Bitmap? = withContext(Dispatchers.IO) {
+        val clamped = pageNumber.coerceIn(1, totalPageCount)
+        synchronized(cacheLock) {
+            pageCache.get(clamped)?.let { return@withContext it }
+        }
+
+        val decoded: Bitmap? = when {
+            manga.id.startsWith("sample-") -> {
+                SampleMangaGenerator.createSamplePageBitmap(
+                    pageNumber = clamped,
+                    totalPages = totalPageCount,
+                    title = manga.title,
+                    isWebtoon = manga.readingDirection == ReadingDirection.WEBTOON
+                )
+            }
+
+            pdfRenderer != null -> {
+                pdfMutex.withLock {
+                    runCatching {
+                        pdfRenderer.openPage(clamped - 1).use { page ->
+                            val targetW = (page.width * 1.6f).toInt().coerceIn(720, 1800)
+                            val targetH = ((targetW.toFloat() / page.width) * page.height).toInt().coerceAtLeast(1)
+                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            bmp
+                        }
+                    }.getOrNull()
+                }
+            }
+
+            zipFile != null && zipEntries.isNotEmpty() -> {
+                val entryName = zipEntries.getOrNull(clamped - 1) ?: return@withContext null
+                runCatching {
+                    val entry = zipFile.getEntry(entryName) ?: return@runCatching null
+                    zipFile.getInputStream(entry).use { stream ->
+                        decodeSampledBitmap(stream)
+                    }
+                }.getOrNull()
+            }
+
+            folderImageFiles.isNotEmpty() -> {
+                val file = folderImageFiles.getOrNull(clamped - 1) ?: return@withContext null
+                runCatching {
+                    file.inputStream().use { decodeSampledBitmap(it) }
+                }.getOrNull()
+            }
+
+            folderImageUris.isNotEmpty() -> {
+                val uri = folderImageUris.getOrNull(clamped - 1) ?: return@withContext null
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { decodeSampledBitmap(it) }
+                }.getOrNull()
+            }
+
+            manga.format == SupportedFormat.IMAGE -> {
+                val localFile = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() }
+                if (localFile != null) {
+                    runCatching { localFile.inputStream().use { decodeSampledBitmap(it) } }.getOrNull()
+                } else {
+                    manga.fileUri?.let { uriStr ->
+                        runCatching {
+                            context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { decodeSampledBitmap(it) }
+                        }.getOrNull()
+                    }
+                }
+            }
+
+            else -> null
+        }
+
+        if (decoded != null) {
+            synchronized(cacheLock) {
+                pageCache.put(clamped, decoded)
+            }
+        }
+        decoded
+    }
+
+    private fun decodeSampledBitmap(stream: InputStream): Bitmap? {
+        val bytes = stream.readBytes()
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var inSampleSize = 1
+        val maxDim = 2200
+        while (opts.outWidth / inSampleSize > maxDim || opts.outHeight / inSampleSize > maxDim) {
+            inSampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            this.inSampleSize = inSampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    }
+
+    fun close() {
+        synchronized(cacheLock) {
+            pageCache.evictAll()
+        }
+        runCatching { zipFile?.close() }
+        runCatching { pdfRenderer?.close() }
+        runCatching { pdfFd?.close() }
+        runCatching { tempCacheFile?.delete() }
+    }
+}
+
+object FileParserService {
+
+    private val naturalSegmentRegex = Regex("(\\d+)|(\\D+)")
+
+    fun naturalCompare(a: String, b: String): Int {
+        val chunksA = naturalSegmentRegex.findAll(a.lowercase()).map { it.value }.toList()
+        val chunksB = naturalSegmentRegex.findAll(b.lowercase()).map { it.value }.toList()
+        val len = minOf(chunksA.size, chunksB.size)
+        for (i in 0 until len) {
+            val sa = chunksA[i]
+            val sb = chunksB[i]
+            val numA = sa.toBigIntegerOrNull()
+            val numB = sb.toBigIntegerOrNull()
+            val cmp = if (numA != null && numB != null) {
+                numA.compareTo(numB)
+            } else {
+                sa.compareTo(sb)
+            }
+            if (cmp != 0) return cmp
+        }
+        return chunksA.size.compareTo(chunksB.size)
+    }
+
+    fun getFormatFromFilename(filename: String): SupportedFormat {
+        val lower = filename.lowercase()
+        return when {
+            lower.endsWith(".cbz") -> SupportedFormat.CBZ
+            lower.endsWith(".cbr") -> SupportedFormat.CBR
+            lower.endsWith(".zip") -> SupportedFormat.ZIP
+            lower.endsWith(".pdf") -> SupportedFormat.PDF
+            lower.endsWith(".epub") -> SupportedFormat.EPUB
+            lower.endsWith(".7z") || lower.endsWith(".cb7") -> SupportedFormat.SEVEN_Z
+            SUPPORTED_IMAGE_EXTS.any { lower.endsWith(it) } -> SupportedFormat.IMAGE
+            else -> SupportedFormat.OTHER
+        }
+    }
+
+    fun parseFilenameMetadata(filename: String): ParsedFilenameMeta {
+        val dotIdx = filename.lastIndexOf('.')
+        val nameWithoutExt = if (dotIdx > 0) filename.substring(0, dotIdx) else filename
+
+        var author = "Autor desconocido"
+        var title = nameWithoutExt
+
+        val bracketMatch = Regex("\\[(.*?)]").find(nameWithoutExt)
+        if (bracketMatch != null) {
+            author = bracketMatch.groupValues[1].trim().ifEmpty { "Autor desconocido" }
+            title = nameWithoutExt.replaceFirst(Regex("\\[.*?]"), "").trim()
+        }
+
+        title = title.replace(Regex("\\(.*?\\)"), " ")
+            .replace(Regex("[_\\-]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val chMatch = Regex("(?:c|ch|cap|capitulo|chapter|vol|v)[\\s._-]*(\\d+)", RegexOption.IGNORE_CASE)
+            .find(nameWithoutExt)
+        val chapterNum = chMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        return ParsedFilenameMeta(
+            title = title.ifEmpty { nameWithoutExt },
+            author = author,
+            chapterNumber = chapterNum
+        )
+    }
+
+    fun queryUriDisplayNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+        var name = "archivo_${System.currentTimeMillis()}"
+        var size = 0L
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+            }
+        }
+        return name to size
+    }
+
+    suspend fun importDocumentFromUri(
+        context: Context,
+        uri: Uri,
+        strategy: StorageType,
+        defaultDirection: ReadingDirection
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val (filename, queriedSize) = queryUriDisplayNameAndSize(context, uri)
+        val format = getFormatFromFilename(filename)
+
+        if (format == SupportedFormat.CBR) {
+            throw IllegalArgumentException(
+                "El formato CBR utiliza normalmente compresión RAR y esta versión de Kuro Library no puede extraerlo directamente. Para importarlo, conviértalo a CBZ o ZIP y vuelva a intentarlo."
+            )
+        }
+        if (format == SupportedFormat.SEVEN_Z || format == SupportedFormat.OTHER) {
+            throw IllegalArgumentException("El formato de archivo \"$filename\" no es compatible.")
+        }
+
+        val id = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
+        val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+
+        val targetFile: File
+        var internalFilePath: String? = null
+        var fileUriString: String? = uri.toString()
+
+        if (strategy == StorageType.INTERNAL) {
+            val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            targetFile = File(filesDir, "${id}_$safeName")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: throw IllegalStateException("Android seleccionó \"$filename\", pero Kuro Library no pudo leer su contenido.")
+            internalFilePath = targetFile.absolutePath
+            fileUriString = null
+        } else {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            // Copy temporarily to cache for initial parsing, then remove temp
+            targetFile = File(context.cacheDir, "parse_${id}_${filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(targetFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: throw IllegalStateException("No se pudo leer el archivo seleccionado \"$filename\".")
+        }
+
+        try {
+            val actualSize = if (targetFile.exists() && targetFile.length() > 0) targetFile.length() else queriedSize
+            if (actualSize <= 0L) {
+                throw IllegalArgumentException("El archivo \"$filename\" está vacío o no se pudo leer.")
+            }
+
+            val meta = parseFilenameMetadata(filename)
+            val coverOutFile = File(coversDir, "${id}_cover.jpg")
+
+            return@withContext when (format) {
+                SupportedFormat.CBZ, SupportedFormat.ZIP -> {
+                    val zip = try {
+                        ZipFile(targetFile)
+                    } catch (_: Exception) {
+                        throw IllegalArgumentException("El archivo \"$filename\" está dañado o no es un archivo comprimido válido.")
+                    }
+                    zip.use { zf ->
+                        val imageEntries = zf.entries().asSequence()
+                            .filter { !it.isDirectory }
+                            .map { it.name }
+                            .filter { path ->
+                                val base = path.substringAfterLast('/')
+                                !path.contains("__MACOSX") && !base.startsWith(".") &&
+                                    SUPPORTED_IMAGE_EXTS.any { path.lowercase().endsWith(it) }
+                            }
+                            .sortedWith(::naturalCompare)
+                            .toList()
+
+                        if (imageEntries.isEmpty()) {
+                            throw IllegalArgumentException(
+                                "No se encontraron imágenes compatibles (.jpg, .png, .webp, .avif) dentro de \"$filename\"."
+                            )
+                        }
+
+                        // Save first image as durable JPEG cover
+                        zf.getInputStream(zf.getEntry(imageEntries.first())).use { stream ->
+                            saveBitmapStreamAsJpeg(stream, coverOutFile)
+                        }
+
+                        MangaItem(
+                            id = id,
+                            title = meta.title,
+                            originalFilename = filename,
+                            author = meta.author,
+                            description = "Importado desde $filename. Contiene ${imageEntries.size} páginas.",
+                            format = format,
+                            coverPath = coverOutFile.absolutePath,
+                            pageCount = imageEntries.size,
+                            currentPage = 1,
+                            addedDate = System.currentTimeMillis(),
+                            status = ReadingStatus.READING,
+                            collections = listOf("manga"),
+                            tags = listOf(format.ext.uppercase(), "Archivo"),
+                            genre = "General",
+                            readingDirection = ReadingDirection.RTL,
+                            fileSize = actualSize,
+                            isFavorite = false,
+                            chapters = listOf(
+                                MangaChapter(
+                                    id = "${id}_ch1",
+                                    mangaId = id,
+                                    title = meta.title,
+                                    chapterNumber = meta.chapterNumber ?: 1,
+                                    pageCount = imageEntries.size,
+                                    currentPage = 1,
+                                    isRead = false
+                                )
+                            ),
+                            storageType = strategy,
+                            isAvailable = true,
+                            fileUri = fileUriString,
+                            internalFilePath = internalFilePath
+                        )
+                    }
+                }
+
+                SupportedFormat.PDF -> {
+                    val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    pfd.use { fd ->
+                        val renderer = try {
+                            PdfRenderer(fd)
+                        } catch (e: SecurityException) {
+                            throw IllegalArgumentException("El PDF \"$filename\" está protegido con contraseña y no se puede importar todavía.")
+                        } catch (e: Exception) {
+                            throw IllegalArgumentException("No se pudo abrir el PDF \"$filename\". Compruebe que no esté dañado.")
+                        }
+                        renderer.use { r ->
+                            if (r.pageCount == 0) {
+                                throw IllegalArgumentException("El archivo PDF \"$filename\" no contiene páginas.")
+                            }
+                            r.openPage(0).use { p0 ->
+                                val w = (p0.width * 1.2f).toInt().coerceIn(480, 1200)
+                                val h = ((w.toFloat() / p0.width) * p0.height).toInt().coerceAtLeast(1)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(Color.WHITE)
+                                p0.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                FileOutputStream(coverOutFile).use { out ->
+                                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                                }
+                                bmp.recycle()
+                            }
+
+                            MangaItem(
+                                id = id,
+                                title = meta.title,
+                                originalFilename = filename,
+                                author = meta.author,
+                                description = "Documento PDF importado: $filename. ${r.pageCount} páginas completas en alta definición.",
+                                format = SupportedFormat.PDF,
+                                coverPath = coverOutFile.absolutePath,
+                                pageCount = r.pageCount,
+                                currentPage = 1,
+                                addedDate = System.currentTimeMillis(),
+                                status = ReadingStatus.READING,
+                                collections = listOf("manga"),
+                                tags = listOf("PDF", "Documento"),
+                                genre = "General",
+                                readingDirection = defaultDirection,
+                                fileSize = actualSize,
+                                isFavorite = false,
+                                chapters = listOf(
+                                    MangaChapter(
+                                        id = "${id}_ch1",
+                                        mangaId = id,
+                                        title = meta.title,
+                                        chapterNumber = meta.chapterNumber ?: 1,
+                                        pageCount = r.pageCount,
+                                        currentPage = 1,
+                                        isRead = false
+                                    )
+                                ),
+                                storageType = strategy,
+                                isAvailable = true,
+                                fileUri = fileUriString,
+                                internalFilePath = internalFilePath
+                            )
+                        }
+                    }
+                }
+
+                SupportedFormat.EPUB -> {
+                    val epubMeta = parseEpubMetadata(targetFile, filename, coverOutFile)
+                    MangaItem(
+                        id = id,
+                        title = epubMeta.title,
+                        originalFilename = filename,
+                        author = epubMeta.author,
+                        description = epubMeta.description,
+                        format = SupportedFormat.EPUB,
+                        coverPath = if (coverOutFile.exists()) coverOutFile.absolutePath else "",
+                        pageCount = epubMeta.spineCount.coerceAtLeast(1),
+                        currentPage = 1,
+                        addedDate = System.currentTimeMillis(),
+                        status = ReadingStatus.READING,
+                        collections = listOf("manga"),
+                        tags = listOf("EPUB", "Libro electrónico"),
+                        genre = "Libro",
+                        readingDirection = ReadingDirection.LTR,
+                        fileSize = actualSize,
+                        isFavorite = false,
+                        chapters = listOf(
+                            MangaChapter(
+                                id = "${id}_ch1",
+                                mangaId = id,
+                                title = epubMeta.title,
+                                chapterNumber = 1,
+                                pageCount = epubMeta.spineCount.coerceAtLeast(1),
+                                currentPage = 1,
+                                isRead = false
+                            )
+                        ),
+                        storageType = strategy,
+                        isAvailable = true,
+                        fileUri = fileUriString,
+                        internalFilePath = internalFilePath
+                    )
+                }
+
+                SupportedFormat.IMAGE -> {
+                    targetFile.inputStream().use { saveBitmapStreamAsJpeg(it, coverOutFile) }
+                    MangaItem(
+                        id = id,
+                        title = meta.title,
+                        originalFilename = filename,
+                        author = meta.author,
+                        description = "Imagen importada desde $filename.",
+                        format = SupportedFormat.IMAGE,
+                        coverPath = coverOutFile.absolutePath,
+                        pageCount = 1,
+                        currentPage = 1,
+                        addedDate = System.currentTimeMillis(),
+                        status = ReadingStatus.READING,
+                        collections = listOf("manga"),
+                        tags = listOf("Imagen"),
+                        genre = "General",
+                        readingDirection = defaultDirection,
+                        fileSize = actualSize,
+                        isFavorite = false,
+                        chapters = listOf(
+                            MangaChapter(
+                                id = "${id}_ch1",
+                                mangaId = id,
+                                title = meta.title,
+                                chapterNumber = 1,
+                                pageCount = 1,
+                                currentPage = 1,
+                                isRead = false
+                            )
+                        ),
+                        storageType = strategy,
+                        isAvailable = true,
+                        fileUri = fileUriString,
+                        internalFilePath = internalFilePath
+                    )
+                }
+
+                else -> throw IllegalArgumentException("Formato no compatible.")
+            }
+        } finally {
+            if (strategy == StorageType.REFERENCE) {
+                runCatching { targetFile.delete() }
+            }
+        }
+    }
+
+    suspend fun importImageFolderFromTreeUri(
+        context: Context,
+        treeUri: Uri,
+        strategy: StorageType
+    ): MangaItem = withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                treeUri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        val docTree = DocumentFile.fromTreeUri(context, treeUri)
+            ?: throw IllegalArgumentException("No se pudo acceder a la carpeta seleccionada.")
+
+        val folderName = docTree.name ?: "Carpeta de Manga"
+        val imageDocs = docTree.listFiles()
+            .filter { file ->
+                file.isFile && file.name?.let { name ->
+                    SUPPORTED_IMAGE_EXTS.any { name.lowercase().endsWith(it) }
+                } == true
+            }
+            .sortedWith { a, b -> naturalCompare(a.name.orEmpty(), b.name.orEmpty()) }
+
+        if (imageDocs.isEmpty()) {
+            throw IllegalArgumentException("No se encontraron imágenes válidas en la carpeta \"$folderName\".")
+        }
+
+        val id = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+        val coverOutFile = File(coversDir, "${id}_cover.jpg")
+
+        var totalBytes = 0L
+        var internalFolderPath: String? = null
+
+        if (strategy == StorageType.INTERNAL) {
+            val destFolder = File(context.filesDir, "kuro_folders/$id").apply { mkdirs() }
+            imageDocs.forEachIndexed { idx, doc ->
+                val ext = doc.name?.substringAfterLast('.', "jpg") ?: "jpg"
+                val outFile = File(destFolder, String.format("%04d.%s", idx + 1, ext))
+                context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                }
+                totalBytes += outFile.length()
+            }
+            internalFolderPath = destFolder.absolutePath
+            destFolder.listFiles()?.minByOrNull { it.name }?.inputStream()?.use {
+                saveBitmapStreamAsJpeg(it, coverOutFile)
+            }
+        } else {
+            imageDocs.forEach { doc -> totalBytes += doc.length() }
+            context.contentResolver.openInputStream(imageDocs.first().uri)?.use {
+                saveBitmapStreamAsJpeg(it, coverOutFile)
+            }
+        }
+
+        val meta = parseFilenameMetadata(folderName)
+        MangaItem(
+            id = id,
+            title = meta.title,
+            originalFilename = folderName,
+            author = meta.author,
+            description = "Colección de ${imageDocs.size} imágenes secuenciales.",
+            format = SupportedFormat.FOLDER,
+            coverPath = coverOutFile.absolutePath,
+            pageCount = imageDocs.size,
+            currentPage = 1,
+            addedDate = System.currentTimeMillis(),
+            status = ReadingStatus.READING,
+            collections = listOf("manga"),
+            tags = listOf("Carpeta", "Imágenes"),
+            genre = "General",
+            readingDirection = ReadingDirection.RTL,
+            fileSize = totalBytes,
+            isFavorite = false,
+            chapters = listOf(
+                MangaChapter(
+                    id = "${id}_ch1",
+                    mangaId = id,
+                    title = meta.title,
+                    chapterNumber = 1,
+                    pageCount = imageDocs.size,
+                    currentPage = 1,
+                    isRead = false
+                )
+            ),
+            storageType = strategy,
+            isAvailable = true,
+            fileUri = if (strategy == StorageType.REFERENCE) treeUri.toString() else null,
+            internalFilePath = internalFolderPath
+        )
+    }
+
+    suspend fun openReaderSession(context: Context, manga: MangaItem): ReaderDocumentSession = withContext(Dispatchers.IO) {
+        if (manga.id.startsWith("sample-")) {
+            return@withContext ReaderDocumentSession(manga = manga, context = context)
+        }
+
+        if (manga.format == SupportedFormat.FOLDER) {
+            val internalDir = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
+            if (internalDir != null) {
+                val files = internalDir.listFiles()
+                    ?.filter { it.isFile }
+                    ?.sortedWith { a, b -> naturalCompare(a.name, b.name) }
+                    ?: emptyList()
+                if (files.isEmpty()) throw IllegalStateException("La carpeta interna no contiene imágenes.")
+                return@withContext ReaderDocumentSession(manga = manga, context = context, folderImageFiles = files)
+            }
+            val treeUri = manga.fileUri?.let { Uri.parse(it) }
+                ?: throw IllegalStateException("No se encontró la carpeta original.")
+            val docTree = DocumentFile.fromTreeUri(context, treeUri)
+                ?: throw IllegalStateException("La carpeta original ya no es accesible.")
+            val uris = docTree.listFiles()
+                .filter { f -> f.isFile && f.name?.let { n -> SUPPORTED_IMAGE_EXTS.any { n.lowercase().endsWith(it) } } == true }
+                .sortedWith { a, b -> naturalCompare(a.name.orEmpty(), b.name.orEmpty()) }
+                .map { it.uri }
+            if (uris.isEmpty()) throw IllegalStateException("La carpeta original no contiene imágenes.")
+            return@withContext ReaderDocumentSession(manga = manga, context = context, folderImageUris = uris)
+        }
+
+        // Resolve source File (either internal copy or cached copy from SAF URI for seekable Zip/PDF access)
+        var tempFile: File? = null
+        val sourceFile: File = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0 }
+            ?: run {
+                val uriStr = manga.fileUri
+                    ?: throw IllegalStateException("El archivo físico de \"${manga.title}\" no está disponible.")
+                val uri = Uri.parse(uriStr)
+                val cached = File(context.cacheDir, "read_${manga.id}.tmp")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(cached).use { output -> input.copyTo(output) }
+                } ?: throw IllegalStateException("El archivo \"${manga.originalFilename}\" no fue encontrado o fue movido.")
+                tempFile = cached
+                cached
+            }
+
+        return@withContext when (manga.format) {
+            SupportedFormat.CBZ, SupportedFormat.ZIP -> {
+                val zf = ZipFile(sourceFile)
+                val entries = zf.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .map { it.name }
+                    .filter { path ->
+                        val base = path.substringAfterLast('/')
+                        !path.contains("__MACOSX") && !base.startsWith(".") &&
+                            SUPPORTED_IMAGE_EXTS.any { path.lowercase().endsWith(it) }
+                    }
+                    .sortedWith(::naturalCompare)
+                    .toList()
+                if (entries.isEmpty()) {
+                    zf.close()
+                    throw IllegalStateException("No se encontraron páginas de imagen en \"${manga.originalFilename}\".")
+                }
+                ReaderDocumentSession(
+                    manga = manga,
+                    context = context,
+                    zipFile = zf,
+                    zipEntries = entries,
+                    tempCacheFile = tempFile
+                )
+            }
+
+            SupportedFormat.PDF -> {
+                val pfd = ParcelFileDescriptor.open(sourceFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                val renderer = PdfRenderer(pfd)
+                ReaderDocumentSession(
+                    manga = manga,
+                    context = context,
+                    pdfRenderer = renderer,
+                    pdfFd = pfd,
+                    tempCacheFile = tempFile
+                )
+            }
+
+            SupportedFormat.IMAGE -> {
+                ReaderDocumentSession(
+                    manga = manga,
+                    context = context,
+                    tempCacheFile = tempFile
+                )
+            }
+
+            else -> throw IllegalStateException("Formato no compatible en lector de imágenes.")
+        }
+    }
+
+    private data class ParsedEpubMeta(
+        val title: String,
+        val author: String,
+        val description: String,
+        val spineCount: Int
+    )
+
+    private fun parseEpubMetadata(epubFile: File, filename: String, coverOutFile: File): ParsedEpubMeta {
+        val fallback = parseFilenameMetadata(filename)
+        ZipFile(epubFile).use { zf ->
+            val containerEntry = zf.getEntry("META-INF/container.xml")
+                ?: throw IllegalArgumentException("\"$filename\" no contiene META-INF/container.xml; no parece ser un EPUB válido.")
+            val containerDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+                .newDocumentBuilder().parse(zf.getInputStream(containerEntry))
+            val rootfiles = containerDoc.getElementsByTagNameNS("*", "rootfile")
+            val opfPath = (rootfiles.item(0) as? Element)?.getAttribute("full-path")
+                ?: throw IllegalArgumentException("No se encontró el archivo OPF dentro de \"$filename\".")
+            val opfEntry = zf.getEntry(opfPath)
+                ?: throw IllegalArgumentException("No se encontró $opfPath dentro de \"$filename\".")
+
+            val opfDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+                .newDocumentBuilder().parse(zf.getInputStream(opfEntry))
+
+            fun firstText(localName: String): String? {
+                val list = opfDoc.getElementsByTagNameNS("*", localName)
+                return if (list.length > 0) list.item(0).textContent?.trim()?.takeIf { it.isNotEmpty() } else null
+            }
+
+            val spineNodes = opfDoc.getElementsByTagNameNS("*", "itemref")
+            if (spineNodes.length == 0) {
+                throw IllegalArgumentException("El EPUB \"$filename\" no contiene capítulos legibles.")
+            }
+
+            // Extract cover if present
+            val manifestNodes = opfDoc.getElementsByTagNameNS("*", "item")
+            val metaNodes = opfDoc.getElementsByTagNameNS("*", "meta")
+            var coverMetaId: String? = null
+            for (i in 0 until metaNodes.length) {
+                val el = metaNodes.item(i) as? Element ?: continue
+                if (el.getAttribute("name") == "cover") {
+                    coverMetaId = el.getAttribute("content")
+                    break
+                }
+            }
+            var coverHref: String? = null
+            for (i in 0 until manifestNodes.length) {
+                val item = manifestNodes.item(i) as? Element ?: continue
+                val id = item.getAttribute("id")
+                val props = item.getAttribute("properties")
+                val mediaType = item.getAttribute("media-type")
+                if ((coverMetaId != null && id == coverMetaId) ||
+                    (props.contains("cover-image", ignoreCase = true)) ||
+                    (id.contains("cover", ignoreCase = true) && mediaType.startsWith("image/"))
+                ) {
+                    coverHref = item.getAttribute("href")
+                    break
+                }
+            }
+            if (!coverHref.isNullOrBlank()) {
+                val opfDir = if (opfPath.contains('/')) opfPath.substringBeforeLast('/') + "/" else ""
+                val resolved = normalizeZipPath(opfDir + coverHref)
+                zf.getEntry(resolved)?.let { entry ->
+                    zf.getInputStream(entry).use { stream ->
+                        saveBitmapStreamAsJpeg(stream, coverOutFile)
+                    }
+                }
+            }
+
+            return ParsedEpubMeta(
+                title = firstText("title") ?: fallback.title,
+                author = firstText("creator") ?: fallback.author,
+                description = firstText("description") ?: "Libro EPUB importado desde $filename.",
+                spineCount = spineNodes.length
+            )
+        }
+    }
+
+    suspend fun openEpubSession(context: Context, manga: MangaItem): EpubBookSession = withContext(Dispatchers.IO) {
+        val extractDir = File(context.cacheDir, "epub_${manga.id}").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+
+        val sourceStream = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() }?.inputStream()
+            ?: manga.fileUri?.let { context.contentResolver.openInputStream(Uri.parse(it)) }
+            ?: throw IllegalStateException("No se encontró el archivo EPUB. Vuelve a importarlo o localiza el archivo original.")
+
+        sourceStream.use { raw ->
+            ZipInputStream(raw).use { zis ->
+                val canonicalRoot = extractDir.canonicalPath + File.separator
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val outFile = File(extractDir, entry.name)
+                    if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
+                        throw SecurityException("Entrada ZIP inválida: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+
+        val containerFile = File(extractDir, "META-INF/container.xml")
+        if (!containerFile.exists()) throw IllegalStateException("EPUB inválido: falta META-INF/container.xml")
+        val containerDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(containerFile)
+        val opfPath = (containerDoc.getElementsByTagNameNS("*", "rootfile").item(0) as? Element)
+            ?.getAttribute("full-path")
+            ?: throw IllegalStateException("No se encontró OPF.")
+        val opfFile = File(extractDir, opfPath)
+        val opfDir = opfFile.parentFile ?: extractDir
+        val opfDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+            .newDocumentBuilder().parse(opfFile)
+
+        val manifestMap = mutableMapOf<String, String>()
+        val manifestNodes = opfDoc.getElementsByTagNameNS("*", "item")
+        for (i in 0 until manifestNodes.length) {
+            val item = manifestNodes.item(i) as? Element ?: continue
+            val id = item.getAttribute("id")
+            val href = item.getAttribute("href")
+            if (id.isNotEmpty() && href.isNotEmpty()) {
+                manifestMap[id] = Uri.decode(href)
+            }
+        }
+
+        val chapters = mutableListOf<EpubChapter>()
+        val spineNodes = opfDoc.getElementsByTagNameNS("*", "itemref")
+        for (i in 0 until spineNodes.length) {
+            val ref = spineNodes.item(i) as? Element ?: continue
+            val idref = ref.getAttribute("idref")
+            val href = manifestMap[idref] ?: continue
+            val resolved = File(opfDir, href)
+            if (resolved.exists()) {
+                val chapterTitle = extractHtmlTitle(resolved) ?: "Capítulo ${chapters.size + 1}"
+                chapters.add(EpubChapter(index = chapters.size + 1, title = chapterTitle, filePath = resolved.absolutePath))
+            }
+        }
+
+        if (chapters.isEmpty()) {
+            throw IllegalStateException("El EPUB no contiene capítulos legibles.")
+        }
+
+        EpubBookSession(mangaId = manga.id, extractDir = extractDir, chapters = chapters)
+    }
+
+    private fun extractHtmlTitle(file: File): String? {
+        return runCatching {
+            val snippet = file.readText().take(4000)
+            val titleMatch = Regex("<title>(.*?)</title>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(snippet)?.groupValues?.getOrNull(1)?.trim()
+            if (!titleMatch.isNullOrBlank()) return titleMatch.replace(Regex("<[^>]+>"), "").trim()
+            val hMatch = Regex("<h[12][^>]*>(.*?)</h[12]>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(snippet)?.groupValues?.getOrNull(1)?.trim()
+            hMatch?.replace(Regex("<[^>]+>"), "")?.trim()?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun normalizeZipPath(raw: String): String {
+        val parts = mutableListOf<String>()
+        raw.split('/').forEach { segment ->
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(segment)
+            }
+        }
+        return parts.joinToString("/")
+    }
+
+    private fun saveBitmapStreamAsJpeg(stream: InputStream, dest: File) {
+        val bytes = stream.readBytes()
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        var sample = 1
+        while (opts.outWidth / sample > 900 || opts.outHeight / sample > 1200) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            ?: throw IllegalArgumentException("No se pudo decodificar la imagen de portada.")
+        FileOutputStream(dest).use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        }
+        bmp.recycle()
+    }
+
+    fun copyCoverImageUri(context: Context, id: String, uri: Uri): String {
+        val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+        val dest = File(coversDir, "${id}_custom_${System.currentTimeMillis()}.jpg")
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            saveBitmapStreamAsJpeg(stream, dest)
+        } ?: throw IllegalArgumentException("No se pudo leer la imagen seleccionada.")
+        return dest.absolutePath
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Kuro Library",
+  "description": "Biblioteca personal y lector offline de manga, cómics, manhwa, webtoons y libros digitales con interfaz Material 3 en español.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

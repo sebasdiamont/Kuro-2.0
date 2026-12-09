@@ -1,0 +1,220 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+import com.example.data.model.Bookmark
+import com.example.data.model.Collection
+import com.example.data.model.MangaChapter
+import com.example.data.model.MangaItem
+import com.example.data.model.ReadingDirection
+import com.example.data.model.ReadingStatus
+import com.example.data.model.Series
+import com.example.data.model.StorageType
+import com.example.data.model.SupportedFormat
+import kotlinx.serialization.json.Json
+
+private val entityJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+@Entity(tableName = "mangas")
+data class MangaEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val originalFilename: String,
+    val author: String,
+    val description: String,
+    val formatName: String,
+    val coverPath: String,
+    val pageCount: Int,
+    val currentPage: Int,
+    val scrollPosition: Int,
+    val lastReadDate: Long,
+    val addedDate: Long,
+    val statusName: String,
+    val collectionsJson: String,
+    val tagsJson: String,
+    val genre: String,
+    val readingDirectionName: String,
+    val fileSize: Long,
+    val isFavorite: Boolean,
+    val chaptersJson: String,
+    val rating: Float?,
+    val seriesId: String?,
+    val volumeNumber: Int?,
+    val volumeLabel: String?,
+    val orderIndex: Int?,
+    val storageTypeName: String,
+    val isAvailable: Boolean,
+    val fileUri: String?,
+    val internalFilePath: String?
+)
+
+@Entity(tableName = "series")
+data class SeriesEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val description: String,
+    val author: String,
+    val genre: String,
+    val coverPath: String?,
+    val tomeIdsJson: String,
+    val sortBy: String,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "collections")
+data class CollectionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String,
+    val color: String,
+    val iconName: String,
+    val isPinned: Boolean,
+    val createdAt: Long
+)
+
+@Entity(tableName = "bookmarks")
+data class BookmarkEntity(
+    @PrimaryKey val id: String,
+    val mangaId: String,
+    val chapterId: String?,
+    val pageNumber: Int,
+    val note: String?,
+    val createdAt: Long
+)
+
+fun MangaEntity.toDomain(): MangaItem {
+    val collections = runCatching { entityJson.decodeFromString<List<String>>(collectionsJson) }.getOrDefault(emptyList())
+    val tags = runCatching { entityJson.decodeFromString<List<String>>(tagsJson) }.getOrDefault(emptyList())
+    val chapters = runCatching { entityJson.decodeFromString<List<MangaChapter>>(chaptersJson) }.getOrDefault(emptyList())
+    return MangaItem(
+        id = id,
+        title = title,
+        originalFilename = originalFilename,
+        author = author,
+        description = description,
+        format = SupportedFormat.entries.firstOrNull { it.name == formatName } ?: SupportedFormat.CBZ,
+        coverPath = coverPath,
+        pageCount = pageCount,
+        currentPage = currentPage,
+        scrollPosition = scrollPosition,
+        lastReadDate = lastReadDate,
+        addedDate = addedDate,
+        status = ReadingStatus.entries.firstOrNull { it.name == statusName } ?: ReadingStatus.READING,
+        collections = collections,
+        tags = tags,
+        genre = genre,
+        readingDirection = ReadingDirection.entries.firstOrNull { it.name == readingDirectionName } ?: ReadingDirection.RTL,
+        fileSize = fileSize,
+        isFavorite = isFavorite,
+        chapters = chapters,
+        rating = rating,
+        seriesId = seriesId,
+        volumeNumber = volumeNumber,
+        volumeLabel = volumeLabel,
+        orderIndex = orderIndex,
+        storageType = StorageType.entries.firstOrNull { it.name == storageTypeName } ?: StorageType.REFERENCE,
+        isAvailable = isAvailable,
+        fileUri = fileUri,
+        internalFilePath = internalFilePath
+    )
+}
+
+fun MangaItem.toEntity(): MangaEntity = MangaEntity(
+    id = id,
+    title = title,
+    originalFilename = originalFilename,
+    author = author,
+    description = description,
+    formatName = format.name,
+    coverPath = coverPath,
+    pageCount = pageCount,
+    currentPage = currentPage,
+    scrollPosition = scrollPosition,
+    lastReadDate = lastReadDate,
+    addedDate = addedDate,
+    statusName = status.name,
+    collectionsJson = entityJson.encodeToString(collections),
+    tagsJson = entityJson.encodeToString(tags),
+    genre = genre,
+    readingDirectionName = readingDirection.name,
+    fileSize = fileSize,
+    isFavorite = isFavorite,
+    chaptersJson = entityJson.encodeToString(chapters),
+    rating = rating,
+    seriesId = seriesId,
+    volumeNumber = volumeNumber,
+    volumeLabel = volumeLabel,
+    orderIndex = orderIndex,
+    storageTypeName = storageType.name,
+    isAvailable = isAvailable,
+    fileUri = fileUri,
+    internalFilePath = internalFilePath
+)
+
+fun SeriesEntity.toDomain(): Series {
+    val tomeIds = runCatching { entityJson.decodeFromString<List<String>>(tomeIdsJson) }.getOrDefault(emptyList())
+    return Series(
+        id = id,
+        title = title,
+        description = description,
+        author = author,
+        genre = genre,
+        coverPath = coverPath,
+        tomeIds = tomeIds,
+        sortBy = sortBy,
+        createdAt = createdAt,
+        updatedAt = updatedAt
+    )
+}
+
+fun Series.toEntity(): SeriesEntity = SeriesEntity(
+    id = id,
+    title = title,
+    description = description,
+    author = author,
+    genre = genre,
+    coverPath = coverPath,
+    tomeIdsJson = entityJson.encodeToString(tomeIds),
+    sortBy = sortBy,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun CollectionEntity.toDomain(): Collection = Collection(
+    id = id,
+    name = name,
+    description = description,
+    color = color,
+    iconName = iconName,
+    isPinned = isPinned,
+    createdAt = createdAt
+)
+
+fun Collection.toEntity(): CollectionEntity = CollectionEntity(
+    id = id,
+    name = name,
+    description = description,
+    color = color,
+    iconName = iconName,
+    isPinned = isPinned,
+    createdAt = createdAt
+)
+
+fun BookmarkEntity.toDomain(): Bookmark = Bookmark(
+    id = id,
+    mangaId = mangaId,
+    chapterId = chapterId,
+    pageNumber = pageNumber,
+    note = note,
+    createdAt = createdAt
+)
+
+fun Bookmark.toEntity(): BookmarkEntity = BookmarkEntity(
+    id = id,
+    mangaId = mangaId,
+    chapterId = chapterId,
+    pageNumber = pageNumber,
+    note = note,
+    createdAt = createdAt
+)
