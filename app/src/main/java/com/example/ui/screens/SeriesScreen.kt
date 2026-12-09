@@ -65,6 +65,7 @@ import com.example.data.model.Series
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
 import java.util.UUID
 
 @Composable
@@ -85,6 +86,7 @@ fun SeriesScreen(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var showCreateEditDialog by remember { mutableStateOf<Series?>(null) }
     var isCreatingNew by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf<Series?>(null) }
@@ -272,6 +274,7 @@ fun SeriesScreen(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable { onOpenDetails(tome) }
@@ -366,8 +369,8 @@ fun SeriesScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Column {
-                    Text("Series y Tomos", style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
-                    Text("${seriesList.size} serie(s) organizadas", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                    Text(s.seriesTitle, style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
+                    Text("${seriesList.size}", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                 }
                 Button(
                     onClick = {
@@ -383,7 +386,7 @@ fun SeriesScreen(
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Nueva Serie")
+                    Text(s.newSeries)
                 }
             }
 
@@ -417,11 +420,12 @@ fun SeriesScreen(
                             val avgProgress = if (tomes.isEmpty()) 0 else tomes.sumOf { it.progressPercent } / tomes.size
                             Surface(
                                 color = kuro.bgCard,
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .animateItem()
+                                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .clickable { onSelectSeries(series.id) }
                                     .testTag("series_card_${series.id}")
                             ) {

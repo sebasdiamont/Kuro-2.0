@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +38,7 @@ import com.example.data.model.MangaItem
 import com.example.data.model.ViewMode
 import com.example.ui.components.MangaCard
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
 
 @Composable
 fun LibraryScreen(
@@ -51,6 +57,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
 
     if (mangas.isEmpty()) {
         Box(
@@ -62,20 +69,20 @@ fun LibraryScreen(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     imageVector = Icons.Default.SearchOff,
-                    contentDescription = "Sin resultados",
+                    contentDescription = s.noMatchesTitle,
                     tint = kuro.textMuted,
                     modifier = Modifier.size(52.dp)
                 )
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
-                    text = if (hasActiveQueryOrFilter) "Sin coincidencias en la biblioteca" else "No hay títulos en tu biblioteca",
+                    text = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = kuro.textPrimary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = if (hasActiveQueryOrFilter) "Prueba ajustando los filtros o la búsqueda." else "Importa archivos CBZ, ZIP, PDF, EPUB o carpetas de imágenes.",
+                    text = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
                     style = MaterialTheme.typography.bodyMedium,
                     color = kuro.textSecondary,
                     textAlign = TextAlign.Center
@@ -87,56 +94,65 @@ fun LibraryScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("library_empty_action")
                 ) {
-                    Text(if (hasActiveQueryOrFilter) "Restablecer filtros" else "Importar archivos")
+                    Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn)
                 }
             }
         }
         return
     }
 
-    if (viewMode == ViewMode.LIST) {
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = modifier.fillMaxSize()
-        ) {
-            items(mangas, key = { it.id }) { manga ->
-                MangaCard(
-                    manga = manga,
-                    viewMode = ViewMode.LIST,
-                    onOpen = onOpenDetails,
-                    onRead = onRead,
-                    onToggleFavorite = onToggleFavorite,
-                    onToggleRead = onToggleRead,
-                    onEdit = onEdit,
-                    onDelete = onDelete,
-                    onAddToCollection = onAddToCollection
-                )
-            }
-        }
-    } else {
-        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-            val minCardWidth = if (viewMode == ViewMode.GRID_COMPACT) 128.dp else 166.dp
-            val columns = (maxWidth / minCardWidth).toInt().coerceIn(2, 6)
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
+    AnimatedContent(
+        targetState = viewMode,
+        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+        label = "library_view_mode",
+        modifier = modifier.fillMaxSize()
+    ) { mode ->
+        if (mode == ViewMode.LIST) {
+            LazyColumn(
                 contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(mangas, key = { it.id }) { manga ->
                     MangaCard(
                         manga = manga,
-                        viewMode = viewMode,
+                        viewMode = ViewMode.LIST,
                         onOpen = onOpenDetails,
                         onRead = onRead,
                         onToggleFavorite = onToggleFavorite,
                         onToggleRead = onToggleRead,
                         onEdit = onEdit,
                         onDelete = onDelete,
-                        onAddToCollection = onAddToCollection
+                        onAddToCollection = onAddToCollection,
+                        modifier = Modifier.animateItem()
                     )
+                }
+            }
+        } else {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 128.dp else 166.dp
+                val columns = (maxWidth / minCardWidth).toInt().coerceIn(2, 6)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(mangas, key = { it.id }) { manga ->
+                        MangaCard(
+                            manga = manga,
+                            viewMode = mode,
+                            onOpen = onOpenDetails,
+                            onRead = onRead,
+                            onToggleFavorite = onToggleFavorite,
+                            onToggleRead = onToggleRead,
+                            onEdit = onEdit,
+                            onDelete = onDelete,
+                            onAddToCollection = onAddToCollection,
+                            modifier = Modifier.animateItem()
+                        )
+                    }
                 }
             }
         }

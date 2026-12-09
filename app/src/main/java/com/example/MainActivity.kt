@@ -9,6 +9,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +28,7 @@ import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -68,6 +74,7 @@ import com.example.ui.modals.DeleteMangaModal
 import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.MangaDetailsModal
+import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
 import com.example.ui.screens.BackupProgressAndResultDialogs
@@ -76,11 +83,15 @@ import com.example.ui.screens.DiagnosticsModal
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.RestorePreviewModal
 import com.example.ui.screens.SeriesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.WebBrowserScreen
 import com.example.ui.theme.KuroTheme
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedLabel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -100,6 +111,7 @@ class MainActivity : ComponentActivity() {
 private fun NavTab.icon(): ImageVector = when (this) {
     NavTab.HOME -> Icons.Default.Home
     NavTab.LIBRARY -> Icons.AutoMirrored.Filled.LibraryBooks
+    NavTab.WEB -> Icons.Default.Public
     NavTab.SERIES -> Icons.Default.CollectionsBookmark
     NavTab.COLLECTIONS -> Icons.Default.FolderSpecial
     NavTab.HISTORY -> Icons.Default.History
@@ -208,6 +220,7 @@ fun KuroLibraryApp(
     }
 
     val shouldInterceptBack = uiState.activeReaderManga != null ||
+        uiState.webCaptureDraft != null ||
         uiState.selectedDetailsMangaId != null ||
         uiState.isImportOpen ||
         uiState.editingMangaId != null ||
@@ -226,7 +239,29 @@ fun KuroLibraryApp(
 
     KuroTheme(settings = settings) {
         val kuro = LocalKuroColors.current
+        val kuroStrings = LocalKuroStrings.current
         val activeReader = uiState.activeReaderManga
+
+        if (uiState.isLoading) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(kuro.bgBase)
+            ) {
+                CircularProgressIndicator(color = kuro.accent)
+            }
+            return@KuroTheme
+        }
+
+        if (uiState.showOnboarding) {
+            OnboardingScreen(
+                currentLanguagePref = settings.language,
+                onSelectLanguage = { lang -> viewModel.updateSettings { it.copy(language = lang) } },
+                onFinish = viewModel::completeOnboarding
+            )
+            return@KuroTheme
+        }
 
         if (activeReader != null) {
             if (activeReader.format == SupportedFormat.EPUB) {
@@ -290,10 +325,11 @@ fun KuroLibraryApp(
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { viewModel.navigateToTab(tab) },
-                                icon = { Icon(tab.icon(), contentDescription = tab.label) },
+                                alwaysShowLabel = false,
+                                icon = { Icon(tab.icon(), contentDescription = tab.localizedLabel(kuroStrings)) },
                                 label = {
                                     Text(
-                                        text = tab.label,
+                                        text = tab.localizedLabel(kuroStrings),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -326,8 +362,8 @@ fun KuroLibraryApp(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { viewModel.navigateToTab(tab) },
-                                icon = { Icon(tab.icon(), contentDescription = tab.label) },
-                                label = { Text(tab.label, maxLines = 1) },
+                                icon = { Icon(tab.icon(), contentDescription = tab.localizedLabel(kuroStrings)) },
+                                label = { Text(tab.localizedLabel(kuroStrings), maxLines = 1) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = kuro.accent,
                                     selectedTextColor = kuro.accent,
@@ -347,131 +383,153 @@ fun KuroLibraryApp(
                         .fillMaxSize()
                         .background(kuro.bgBase)
                 ) {
-                    HeaderAndFilters(
-                        currentTab = uiState.currentTab,
-                        totalCount = mangas.size,
-                        searchQuery = uiState.searchQuery,
-                        onSearchChange = viewModel::setSearchQuery,
-                        showFilters = uiState.showFilters,
-                        onToggleFilters = viewModel::toggleFiltersVisible,
-                        formatFilter = uiState.formatFilter,
-                        onFormatFilterChange = viewModel::setFormatFilter,
-                        statusFilter = uiState.statusFilter,
-                        onStatusFilterChange = viewModel::setStatusFilter,
-                        storageFilter = uiState.storageFilter,
-                        onStorageFilterChange = viewModel::setStorageFilter,
-                        sortBy = settings.sortBy,
-                        onSortChange = viewModel::setSortOption,
-                        viewMode = settings.libraryViewMode,
-                        onViewModeChange = viewModel::setViewMode,
-                        onOpenImport = { viewModel.openImportModal() },
-                        onClearFilters = viewModel::clearFilters
-                    )
+                    if (uiState.currentTab != NavTab.WEB) {
+                        HeaderAndFilters(
+                            currentTab = uiState.currentTab,
+                            totalCount = mangas.size,
+                            searchQuery = uiState.searchQuery,
+                            onSearchChange = viewModel::setSearchQuery,
+                            showFilters = uiState.showFilters,
+                            onToggleFilters = viewModel::toggleFiltersVisible,
+                            formatFilter = uiState.formatFilter,
+                            onFormatFilterChange = viewModel::setFormatFilter,
+                            statusFilter = uiState.statusFilter,
+                            onStatusFilterChange = viewModel::setStatusFilter,
+                            storageFilter = uiState.storageFilter,
+                            onStorageFilterChange = viewModel::setStorageFilter,
+                            sortBy = settings.sortBy,
+                            onSortChange = viewModel::setSortOption,
+                            viewMode = settings.libraryViewMode,
+                            onViewModeChange = viewModel::setViewMode,
+                            onOpenImport = { viewModel.openImportModal() },
+                            onClearFilters = viewModel::clearFilters
+                        )
+                    }
 
                     if (uiState.isLoading) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                             CircularProgressIndicator(color = kuro.accent)
                         }
                     } else {
-                        when (uiState.currentTab) {
-                            NavTab.HOME -> HomeScreen(
-                                mangas = mangas,
-                                collections = collections,
-                                onOpenDetails = { viewModel.openDetails(it.id) },
-                                onRead = { viewModel.openMangaReader(it) },
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onToggleRead = viewModel::toggleReadStatus,
-                                onEdit = { viewModel.openEditModal(it.id) },
-                                onDelete = { viewModel.openDeleteModal(it.id) },
-                                onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
-                                onOpenImport = { viewModel.openImportModal() },
-                                onLoadSamplePack = viewModel::loadSamplePack,
-                                onNavigateTab = viewModel::navigateToTab,
-                                onOpenCollection = viewModel::selectCollection
-                            )
+                        AnimatedContent(
+                            targetState = uiState.currentTab,
+                            transitionSpec = {
+                                fadeIn(tween(200)) togetherWith fadeOut(tween(150))
+                            },
+                            label = "main_tab_transition",
+                            modifier = Modifier.weight(1f)
+                        ) { activeTab ->
+                            when (activeTab) {
+                                NavTab.HOME -> HomeScreen(
+                                    mangas = mangas,
+                                    collections = collections,
+                                    onOpenDetails = { viewModel.openDetails(it.id) },
+                                    onRead = { viewModel.openMangaReader(it) },
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onToggleRead = viewModel::toggleReadStatus,
+                                    onEdit = { viewModel.openEditModal(it.id) },
+                                    onDelete = { viewModel.openDeleteModal(it.id) },
+                                    onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
+                                    onOpenImport = { viewModel.openImportModal() },
+                                    onNavigateTab = viewModel::navigateToTab,
+                                    onOpenCollection = viewModel::selectCollection
+                                )
 
-                            NavTab.LIBRARY -> LibraryScreen(
-                                mangas = filteredMangas,
-                                viewMode = settings.libraryViewMode,
-                                hasActiveQueryOrFilter = uiState.searchQuery.isNotBlank() ||
-                                    uiState.formatFilter != "all" ||
-                                    uiState.statusFilter != "all" ||
-                                    uiState.storageFilter != "all",
-                                onClearFilters = viewModel::clearFilters,
-                                onOpenImport = { viewModel.openImportModal() },
-                                onOpenDetails = { viewModel.openDetails(it.id) },
-                                onRead = { viewModel.openMangaReader(it) },
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onToggleRead = viewModel::toggleReadStatus,
-                                onEdit = { viewModel.openEditModal(it.id) },
-                                onDelete = { viewModel.openDeleteModal(it.id) },
-                                onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
-                            )
+                                NavTab.LIBRARY -> LibraryScreen(
+                                    mangas = filteredMangas,
+                                    viewMode = settings.libraryViewMode,
+                                    hasActiveQueryOrFilter = uiState.searchQuery.isNotBlank() ||
+                                        uiState.formatFilter != "all" ||
+                                        uiState.statusFilter != "all" ||
+                                        uiState.storageFilter != "all",
+                                    onClearFilters = viewModel::clearFilters,
+                                    onOpenImport = { viewModel.openImportModal() },
+                                    onOpenDetails = { viewModel.openDetails(it.id) },
+                                    onRead = { viewModel.openMangaReader(it) },
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onToggleRead = viewModel::toggleReadStatus,
+                                    onEdit = { viewModel.openEditModal(it.id) },
+                                    onDelete = { viewModel.openDeleteModal(it.id) },
+                                    onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
+                                )
 
-                            NavTab.SERIES -> SeriesScreen(
-                                seriesList = seriesList,
-                                mangas = mangas,
-                                selectedSeriesId = uiState.selectedSeriesId,
-                                onSelectSeries = viewModel::selectSeries,
-                                onSaveSeries = viewModel::saveSeries,
-                                onDeleteSeries = viewModel::deleteSeries,
-                                onAddTomeToSeries = viewModel::addTomeToSeries,
-                                onRemoveTomeFromSeries = viewModel::removeTomeFromSeries,
-                                onReorderTomes = viewModel::reorderSeriesTomes,
-                                onUpdateTomeMeta = viewModel::updateTomeMetadata,
-                                onOpenImportForSeries = { sid -> viewModel.openImportModal(sid) },
-                                onOpenDetails = { viewModel.openDetails(it.id) },
-                                onRead = { viewModel.openMangaReader(it) }
-                            )
+                                NavTab.WEB -> WebBrowserScreen(
+                                    currentUrl = uiState.webCurrentUrl,
+                                    settings = settings,
+                                    adGuardBlockedCount = uiState.adGuardBlockedCount,
+                                    onOpenUrl = viewModel::openWebUrl,
+                                    onUpdateSettings = viewModel::updateSettings,
+                                    onToggleBookmark = viewModel::toggleWebBookmark,
+                                    onIncrementBlocked = viewModel::incrementAdGuardBlocked,
+                                    onResetBlocked = viewModel::resetAdGuardBlocked,
+                                    onImagesCaptured = viewModel::openWebCaptureDraft,
+                                    onShowMessage = viewModel::showSnackbar
+                                )
 
-                            NavTab.COLLECTIONS -> CollectionsScreen(
-                                collections = collections,
-                                mangas = mangas,
-                                selectedCollectionId = uiState.selectedCollectionId,
-                                onSelectCollection = viewModel::selectCollection,
-                                onSaveCollection = viewModel::saveCollection,
-                                onDeleteCollection = viewModel::deleteCollection,
-                                onOpenDetails = { viewModel.openDetails(it.id) },
-                                onRead = { viewModel.openMangaReader(it) },
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onToggleRead = viewModel::toggleReadStatus,
-                                onEdit = { viewModel.openEditModal(it.id) },
-                                onDelete = { viewModel.openDeleteModal(it.id) },
-                                onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
-                            )
+                                NavTab.SERIES -> SeriesScreen(
+                                    seriesList = seriesList,
+                                    mangas = mangas,
+                                    selectedSeriesId = uiState.selectedSeriesId,
+                                    onSelectSeries = viewModel::selectSeries,
+                                    onSaveSeries = viewModel::saveSeries,
+                                    onDeleteSeries = viewModel::deleteSeries,
+                                    onAddTomeToSeries = viewModel::addTomeToSeries,
+                                    onRemoveTomeFromSeries = viewModel::removeTomeFromSeries,
+                                    onReorderTomes = viewModel::reorderSeriesTomes,
+                                    onUpdateTomeMeta = viewModel::updateTomeMetadata,
+                                    onOpenImportForSeries = { sid -> viewModel.openImportModal(sid) },
+                                    onOpenDetails = { viewModel.openDetails(it.id) },
+                                    onRead = { viewModel.openMangaReader(it) }
+                                )
 
-                            NavTab.HISTORY -> HistoryScreen(
-                                mangas = mangas,
-                                onRead = { viewModel.openMangaReader(it) },
-                                onOpenDetails = { viewModel.openDetails(it.id) },
-                                onResetProgress = viewModel::saveManga
-                            )
+                                NavTab.COLLECTIONS -> CollectionsScreen(
+                                    collections = collections,
+                                    mangas = mangas,
+                                    selectedCollectionId = uiState.selectedCollectionId,
+                                    onSelectCollection = viewModel::selectCollection,
+                                    onSaveCollection = viewModel::saveCollection,
+                                    onDeleteCollection = viewModel::deleteCollection,
+                                    onOpenDetails = { viewModel.openDetails(it.id) },
+                                    onRead = { viewModel.openMangaReader(it) },
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onToggleRead = viewModel::toggleReadStatus,
+                                    onEdit = { viewModel.openEditModal(it.id) },
+                                    onDelete = { viewModel.openDeleteModal(it.id) },
+                                    onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
+                                )
 
-                            NavTab.SETTINGS -> SettingsScreen(
-                                settings = settings,
-                                mangas = mangas,
-                                storageStats = uiState.storageStats,
-                                isDiagnosing = uiState.isDiagnosing,
-                                onRefreshStorage = viewModel::refreshStorageStats,
-                                onRunDiagnostics = viewModel::runDiagnostics,
-                                onFreeInternalCopies = viewModel::freeInternalCopies,
-                                onExportBackup = { scope, custom ->
-                                    pendingJsonBackupSpec = scope to custom
-                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                    exportJsonLauncher.launch("kuro_backup_${scope.name.lowercase()}_$stamp.json")
-                                },
-                                onExportFullZip = {
-                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                    exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
-                                },
-                                onInspectRestore = {
-                                    inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
-                                },
-                                onUpdateSettings = viewModel::updateSettings,
-                                onLoadSamplePack = viewModel::loadSamplePack,
-                                onAdd500PageSample = viewModel::add500PageSample,
-                                onClearAllData = viewModel::clearAllData
-                            )
+                                NavTab.HISTORY -> HistoryScreen(
+                                    mangas = mangas,
+                                    onRead = { viewModel.openMangaReader(it) },
+                                    onOpenDetails = { viewModel.openDetails(it.id) },
+                                    onResetProgress = viewModel::saveManga
+                                )
+
+                                NavTab.SETTINGS -> SettingsScreen(
+                                    settings = settings,
+                                    mangas = mangas,
+                                    storageStats = uiState.storageStats,
+                                    isDiagnosing = uiState.isDiagnosing,
+                                    onRefreshStorage = viewModel::refreshStorageStats,
+                                    onRunDiagnostics = viewModel::runDiagnostics,
+                                    onFreeInternalCopies = viewModel::freeInternalCopies,
+                                    onExportBackup = { scope, custom ->
+                                        pendingJsonBackupSpec = scope to custom
+                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                        exportJsonLauncher.launch("kuro_backup_${scope.name.lowercase()}_$stamp.json")
+                                    },
+                                    onExportFullZip = {
+                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                        exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
+                                    },
+                                    onInspectRestore = {
+                                        inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
+                                    },
+                                    onUpdateSettings = viewModel::updateSettings,
+                                    onReplayOnboarding = viewModel::replayOnboarding,
+                                    onClearAllData = viewModel::clearAllData
+                                )
+                            }
                         }
                     }
                 }
@@ -479,6 +537,21 @@ fun KuroLibraryApp(
         }
 
         // Modals
+        val captureDraft = uiState.webCaptureDraft
+        if (captureDraft != null) {
+            WebCaptureReviewModal(
+                draft = captureDraft,
+                seriesList = seriesList,
+                defaultDirection = settings.defaultReadingDirection,
+                isCreating = uiState.isCreatingWebManga,
+                progress = uiState.webCreateProgress,
+                onCreate = { title, author, dir, sid, imgs, openAfter ->
+                    viewModel.createMangaFromWebCapture(title, author, dir, sid, imgs, openAfter)
+                },
+                onDismiss = viewModel::dismissWebCaptureDraft
+            )
+        }
+
         val detailsManga = mangas.firstOrNull { it.id == uiState.selectedDetailsMangaId }
         if (detailsManga != null) {
             val linkedSeries = seriesList.firstOrNull { it.id == detailsManga.seriesId }

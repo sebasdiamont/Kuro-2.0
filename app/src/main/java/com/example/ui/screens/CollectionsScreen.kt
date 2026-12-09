@@ -59,6 +59,7 @@ import com.example.ui.components.MangaCard
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.parseHexColor
 import java.util.UUID
 
@@ -85,6 +86,7 @@ fun CollectionsScreen(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var deleteConfirmCol by remember { mutableStateOf<Collection?>(null) }
 
@@ -171,7 +173,8 @@ fun CollectionsScreen(
                                 onToggleRead = onToggleRead,
                                 onEdit = onEdit,
                                 onDelete = onDelete,
-                                onAddToCollection = onAddToCollection
+                                onAddToCollection = onAddToCollection,
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }
@@ -188,8 +191,8 @@ fun CollectionsScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Column {
-                    Text("Colecciones", style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
-                    Text("${collections.size} colecciones y categorías", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                    Text(s.collectionsTitle, style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
+                    Text("${collections.size}", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                 }
                 Button(
                     onClick = { showCreateDialog = true },
@@ -199,7 +202,7 @@ fun CollectionsScreen(
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Nueva")
+                    Text(s.newCollection)
                 }
             }
 
@@ -220,6 +223,7 @@ fun CollectionsScreen(
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem()
                                 .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
                                 .clip(RoundedCornerShape(18.dp))
                                 .clickable { onSelectCollection(col.id) }
@@ -243,7 +247,7 @@ fun CollectionsScreen(
                                         }
                                         Column {
                                             Text(col.name, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${items.size} título(s)", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                                            Text("${items.size} ${if (items.size == 1) s.titleSingular else s.titlePlural}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                                         }
                                     }
                                     if (col.isPinned) {

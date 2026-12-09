@@ -55,6 +55,7 @@ import com.example.data.model.ReadingStatus
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,6 +70,7 @@ fun HistoryScreen(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var resetTarget by remember { mutableStateOf<MangaItem?>(null) }
 
     val historyItems = remember(mangas) {
@@ -88,18 +90,18 @@ fun HistoryScreen(
         modifier = modifier.fillMaxSize()
     ) {
         item {
-            Text("Estadísticas de lectura", style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
+            Text(s.historyTitle, style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 StatCard(
-                    title = "Leídos",
+                    title = s.statsRead,
                     value = "${historyItems.size}",
                     icon = Icons.AutoMirrored.Filled.MenuBook,
                     tint = kuro.accent,
                     modifier = Modifier.weight(1f)
                 )
                 StatCard(
-                    title = "Páginas",
+                    title = s.statsPages,
                     value = "$totalReadPages",
                     icon = Icons.Default.Layers,
                     tint = kuro.accentSecondary,
@@ -109,14 +111,14 @@ fun HistoryScreen(
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 StatCard(
-                    title = "Completados",
+                    title = s.statsCompleted,
                     value = "$completedCount",
                     icon = Icons.Default.CheckCircle,
                     tint = kuro.success,
                     modifier = Modifier.weight(1f)
                 )
                 StatCard(
-                    title = "Progreso medio",
+                    title = s.statsAvgProgress,
                     value = "$avgProgress%",
                     icon = Icons.Default.TrendingUp,
                     tint = kuro.warning,
@@ -124,7 +126,7 @@ fun HistoryScreen(
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
-            Text("Actividad reciente", style = MaterialTheme.typography.titleMedium, color = kuro.textPrimary)
+            Text(s.recentActivity, style = MaterialTheme.typography.titleMedium, color = kuro.textPrimary)
         }
 
         if (historyItems.isEmpty()) {
@@ -138,7 +140,7 @@ fun HistoryScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Default.History, null, tint = kuro.textMuted, modifier = Modifier.size(44.dp))
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text("Sin lecturas registradas todavía", style = MaterialTheme.typography.bodyMedium, color = kuro.textMuted)
+                        Text(s.noHistoryYet, style = MaterialTheme.typography.bodyMedium, color = kuro.textMuted)
                     }
                 }
             }
@@ -146,11 +148,12 @@ fun HistoryScreen(
             items(historyItems, key = { it.id }) { manga ->
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
+                        .animateItem()
+                        .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onOpenDetails(manga) }
                         .testTag("history_item_${manga.id}")
                 ) {

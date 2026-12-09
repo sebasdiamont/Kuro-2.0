@@ -1,6 +1,14 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +53,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +66,8 @@ import com.example.data.model.ViewMode
 import com.example.ui.NavTab
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedLabel
 
 @Composable
 fun HeaderAndFilters(
@@ -80,8 +92,14 @@ fun HeaderAndFilters(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var showSortMenu by remember { mutableStateOf(false) }
     val hasActiveFilter = formatFilter != "all" || statusFilter != "all" || storageFilter != "all"
+    val searchBorder by animateColorAsState(
+        targetValue = if (searchQuery.isNotEmpty()) kuro.accent else kuro.border,
+        animationSpec = tween(220),
+        label = "search_border"
+    )
 
     Surface(
         color = kuro.bgSurface,
@@ -90,273 +108,317 @@ fun HeaderAndFilters(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .border(width = 0.5.dp, color = kuro.border)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            kuro.accent.copy(alpha = 0.06f),
+                            Color.Transparent
+                        )
+                    )
+                )
         ) {
-            // Top Header Row
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(kuro.accent)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Text(
-                            text = "玄",
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = if (currentTab == NavTab.HOME) "Kuro Library" else currentTab.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = kuro.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$totalCount títulos offline",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = KuroMonoFont,
-                            color = kuro.textMuted
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    if (currentTab == NavTab.LIBRARY) {
-                        // Cycle or toggle ViewMode
-                        IconButton(
-                            onClick = {
-                                val next = when (viewMode) {
-                                    ViewMode.GRID_LARGE -> ViewMode.GRID_COMPACT
-                                    ViewMode.GRID_COMPACT -> ViewMode.LIST
-                                    ViewMode.LIST -> ViewMode.GRID_LARGE
-                                }
-                                onViewModeChange(next)
-                            },
-                            modifier = Modifier.testTag("view_mode_button")
+                        // Korean Hanja '讀' ("Lector") Emblem Badge
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(kuro.accent, kuro.accentSecondary)
+                                    )
+                                )
+                                .border(
+                                    1.dp,
+                                    Color.White.copy(alpha = 0.28f),
+                                    RoundedCornerShape(13.dp)
+                                )
                         ) {
-                            Icon(
-                                imageVector = when (viewMode) {
-                                    ViewMode.GRID_LARGE -> Icons.Default.GridView
-                                    ViewMode.GRID_COMPACT -> Icons.Default.ViewComfy
-                                    ViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
-                                },
-                                contentDescription = "Cambiar vista",
-                                tint = kuro.textSecondary
+                            Text(
+                                text = "讀",
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp
                             )
                         }
+                        Column {
+                            AnimatedContent(
+                                targetState = if (currentTab == NavTab.HOME) "Kuro Library" else currentTab.localizedLabel(s),
+                                transitionSpec = {
+                                    (fadeIn(tween(180)) togetherWith fadeOut(tween(140)))
+                                },
+                                label = "header_title"
+                            ) { title ->
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "${s.readerSubtitle} · $totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = KuroMonoFont,
+                                color = kuro.textMuted
+                            )
+                        }
+                    }
 
-                        Box {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (currentTab == NavTab.LIBRARY) {
                             IconButton(
-                                onClick = { showSortMenu = true },
-                                modifier = Modifier.testTag("sort_button")
+                                onClick = {
+                                    val next = when (viewMode) {
+                                        ViewMode.GRID_LARGE -> ViewMode.GRID_COMPACT
+                                        ViewMode.GRID_COMPACT -> ViewMode.LIST
+                                        ViewMode.LIST -> ViewMode.GRID_LARGE
+                                    }
+                                    onViewModeChange(next)
+                                },
+                                modifier = Modifier.testTag("view_mode_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Sort,
-                                    contentDescription = "Ordenar",
+                                    imageVector = when (viewMode) {
+                                        ViewMode.GRID_LARGE -> Icons.Default.GridView
+                                        ViewMode.GRID_COMPACT -> Icons.Default.ViewComfy
+                                        ViewMode.LIST -> Icons.AutoMirrored.Filled.ViewList
+                                    },
+                                    contentDescription = "Cambiar vista",
                                     tint = kuro.textSecondary
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false },
-                                containerColor = kuro.bgCard
-                            ) {
-                                SortOption.entries.filter { it != SortOption.MANUAL }.forEach { opt ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = opt.label,
-                                                color = if (opt == sortBy) kuro.accent else kuro.textPrimary,
-                                                fontWeight = if (opt == sortBy) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            onSortChange(opt)
-                                            showSortMenu = false
-                                        }
+
+                            Box {
+                                IconButton(
+                                    onClick = { showSortMenu = true },
+                                    modifier = Modifier.testTag("sort_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Sort,
+                                        contentDescription = "Ordenar",
+                                        tint = kuro.textSecondary
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                    containerColor = kuro.bgCard
+                                ) {
+                                    SortOption.entries.filter { it != SortOption.MANUAL }.forEach { opt ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = opt.localizedLabel(s),
+                                                    color = if (opt == sortBy) kuro.accent else kuro.textPrimary,
+                                                    fontWeight = if (opt == sortBy) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            },
+                                            onClick = {
+                                                onSortChange(opt)
+                                                showSortMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box {
+                                IconButton(
+                                    onClick = onToggleFilters,
+                                    modifier = Modifier.testTag("toggle_filters_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FilterList,
+                                        contentDescription = "Filtros",
+                                        tint = if (showFilters || hasActiveFilter) kuro.accent else kuro.textSecondary
+                                    )
+                                }
+                                if (hasActiveFilter) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(kuro.accent)
                                     )
                                 }
                             }
                         }
 
-                        Box {
-                            IconButton(
-                                onClick = onToggleFilters,
-                                modifier = Modifier.testTag("toggle_filters_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FilterList,
-                                    contentDescription = "Filtros",
-                                    tint = if (showFilters || hasActiveFilter) kuro.accent else kuro.textSecondary
-                                )
-                            }
-                            if (hasActiveFilter) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(8.dp)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(kuro.accent)
-                                )
-                            }
-                        }
-                    }
-
-                    FilledIconButton(
-                        onClick = onOpenImport,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = kuro.accent,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("header_import_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "Importar archivos"
-                        )
-                    }
-                }
-            }
-
-            // Search bar shown on Library & Home when desired (specifically Library always, or Home if searching)
-            if (currentTab == NavTab.LIBRARY) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(kuro.bgInput)
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Buscar",
-                        tint = kuro.textMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Buscar título, autor, género o etiqueta...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = kuro.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
-                            cursorBrush = SolidColor(kuro.accent),
+                        FilledIconButton(
+                            onClick = onOpenImport,
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = kuro.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("library_search_input")
-                        )
-                    }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onSearchChange("") },
-                            modifier = Modifier.size(32.dp)
+                                .size(42.dp)
+                                .testTag("header_import_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Limpiar búsqueda",
-                                tint = kuro.textMuted,
-                                modifier = Modifier.size(16.dp)
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Importar archivos"
                             )
                         }
                     }
                 }
 
-                AnimatedVisibility(visible = showFilters) {
-                    Column(modifier = Modifier.padding(top = 10.dp)) {
-                        FilterChipStrip(
-                            label = "Formato",
-                            options = listOf(
-                                "all" to "Todos",
-                                "cbz" to "CBZ",
-                                "zip" to "ZIP",
-                                "pdf" to "PDF",
-                                "epub" to "EPUB",
-                                "folder" to "Carpeta",
-                                "image" to "Imagen"
-                            ),
-                            selected = formatFilter,
-                            onSelect = onFormatFilterChange
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FilterChipStrip(
-                            label = "Estado",
-                            options = listOf(
-                                "all" to "Todos",
-                                "reading" to "Leyendo",
-                                "completed" to "Completado",
-                                "plan_to_read" to "Por leer",
-                                "favorites" to "Favoritos"
-                            ),
-                            selected = statusFilter,
-                            onSelect = onStatusFilterChange
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
+                AnimatedVisibility(
+                    visible = currentTab == NavTab.LIBRARY,
+                    enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+                ) {
+                    Column {
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(kuro.bgInput)
+                                .border(1.dp, searchBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp)
                         ) {
-                            FilterChipStrip(
-                                label = "Archivo",
-                                options = listOf(
-                                    "all" to "Todos",
-                                    "internal" to "Copia interna",
-                                    "reference" to "Original",
-                                    "unavailable" to "Sin acceso"
-                                ),
-                                selected = storageFilter,
-                                onSelect = onStorageFilterChange,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Buscar",
+                                tint = if (searchQuery.isNotEmpty()) kuro.accent else kuro.textMuted,
+                                modifier = Modifier.size(18.dp)
                             )
-                            if (hasActiveFilter) {
-                                Text(
-                                    text = "Limpiar",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = kuro.accent,
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = s.searchPlaceholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = kuro.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = onSearchChange,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
+                                    cursorBrush = SolidColor(kuro.accent),
                                     modifier = Modifier
-                                        .clickable(onClick = onClearFilters)
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                        .testTag("clear_filters_button")
+                                        .fillMaxWidth()
+                                        .testTag("library_search_input")
                                 )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onSearchChange("") },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Limpiar búsqueda",
+                                        tint = kuro.textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showFilters,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(200)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+                        ) {
+                            Column(modifier = Modifier.padding(top = 10.dp)) {
+                                FilterChipStrip(
+                                    label = s.formatLabel,
+                                    options = listOf(
+                                        "all" to s.allLabel,
+                                        "cbz" to "CBZ",
+                                        "zip" to "ZIP",
+                                        "pdf" to "PDF",
+                                        "epub" to "EPUB",
+                                        "folder" to if (s.isEnglish) "Folder" else "Carpeta",
+                                        "image" to if (s.isEnglish) "Image" else "Imagen"
+                                    ),
+                                    selected = formatFilter,
+                                    onSelect = onFormatFilterChange
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                FilterChipStrip(
+                                    label = s.statusLabel,
+                                    options = listOf(
+                                        "all" to s.allLabel,
+                                        "reading" to if (s.isEnglish) "Reading" else "Leyendo",
+                                        "completed" to s.completed,
+                                        "plan_to_read" to if (s.isEnglish) "Plan to read" else "Por leer",
+                                        "favorites" to if (s.isEnglish) "Favorites" else "Favoritos"
+                                    ),
+                                    selected = statusFilter,
+                                    onSelect = onStatusFilterChange
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    FilterChipStrip(
+                                        label = s.fileLabel,
+                                        options = listOf(
+                                            "all" to s.allLabel,
+                                            "internal" to s.internalCopyFull,
+                                            "reference" to s.originalRefShort,
+                                            "unavailable" to s.noAccessShort
+                                        ),
+                                        selected = storageFilter,
+                                        onSelect = onStorageFilterChange,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (hasActiveFilter) {
+                                        Text(
+                                            text = s.clearLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = kuro.accent,
+                                            modifier = Modifier
+                                                .clickable(onClick = onClearFilters)
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                .testTag("clear_filters_button")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(kuro.border)
+            )
         }
     }
 }

@@ -11,15 +11,19 @@ import com.example.data.model.BackupCustomOptions
 import com.example.data.model.BackupScope
 import com.example.data.model.Bookmark
 import com.example.data.model.Collection
+import com.example.data.model.ExtractedWebImage
 import com.example.data.model.ImportItemStatus
 import com.example.data.model.ImportQueueItem
 import com.example.data.model.MangaItem
+import com.example.data.model.ReadingDirection
 import com.example.data.model.ReaderSettings
 import com.example.data.model.Series
 import com.example.data.model.SortOption
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
+import com.example.data.model.WebBookmark
+import com.example.data.model.WebCaptureDraft
 import com.example.data.parser.FileParserService
 import com.example.data.repository.BackupInspection
 import com.example.data.repository.FileDiagnosticsReport
@@ -40,6 +44,7 @@ import java.util.UUID
 enum class NavTab(val label: String) {
     HOME("Inicio"),
     LIBRARY("Biblioteca"),
+    WEB("Web"),
     SERIES("Series"),
     COLLECTIONS("Colecciones"),
     HISTORY("Historial"),
@@ -49,11 +54,18 @@ enum class NavTab(val label: String) {
 data class KuroUiState(
     val currentTab: NavTab = NavTab.HOME,
     val isLoading: Boolean = true,
+    val showOnboarding: Boolean = false,
     val selectedSeriesId: String? = null,
     val selectedCollectionId: String? = null,
     // Reader
     val activeReaderManga: MangaItem? = null,
     val readerStartPage: Int = 1,
+    // Web Browser & Capture
+    val webCurrentUrl: String? = null,
+    val webCaptureDraft: WebCaptureDraft? = null,
+    val isCreatingWebManga: Boolean = false,
+    val webCreateProgress: Pair<Int, Int>? = null,
+    val adGuardBlockedCount: Int = 0,
     // Modals
     val selectedDetailsMangaId: String? = null,
     val isImportOpen: Boolean = false,
@@ -153,9 +165,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             repository.initializeIfFresh()
+            val onboardingDone = settingsStore.isOnboardingCompleted()
             refreshStorageStats()
-            _uiState.update { it.copy(isLoading = false) }
+            _uiState.update { it.copy(isLoading = false, showOnboarding = !onboardingDone) }
         }
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            settingsStore.setOnboardingCompleted(true)
+            _uiState.update { it.copy(showOnboarding = false) }
+        }
+    }
+
+    fun replayOnboarding() {
+        _uiState.update { it.copy(showOnboarding = true) }
     }
 
     fun navigateToTab(tab: NavTab) {
@@ -176,6 +200,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         if (st.activeReaderManga != null) {
             closeReader(st.activeReaderManga.currentPage)
+            return true
+        }
+        if (st.webCaptureDraft != null) {
+            _uiState.update { it.copy(webCaptureDraft = null) }
             return true
         }
         if (st.chapterManagerMangaId != null) {
@@ -593,22 +621,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadSamplePack() {
-        viewModelScope.launch {
-            repository.loadSamplePack()
-            refreshStorageStats()
-            showSnackbar("Pack de muestras cargado en tu biblioteca")
-        }
-    }
-
-    fun add500PageSample() {
-        viewModelScope.launch {
-            repository.add500PageSample()
-            refreshStorageStats()
-            showSnackbar("Tomo de prueba (500 páginas) añadido")
-        }
-    }
-
     fun clearAllData() {
         viewModelScope.launch {
             repository.clearAllData()
@@ -717,6 +729,90 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissRestoreSummary() = _uiState.update { it.copy(restoreSummary = null) }
+
+    // Web Browser & Image Capture
+    fun openWebUrl(url: String?) = _uiState.update { it.copy(webCurrentUrl = url) }
+
+    fun incrementAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = it.adGuardBlockedCount + 1) }
+
+    fun resetAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = 0) }
+
+    fun openWebCaptureDraft(draft: WebCaptureDraft) {
+        _uiState.update { it.copy(webCaptureDraft = draft) }
+    }
+
+    fun dismissWebCaptureDraft() {
+        if (!_uiState.value.isCreatingWebManga) {
+            _uiState.update { it.copy(webCaptureDraft = null) }
+        }
+    }
+
+    fun createMangaFromWebCapture(
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        images: List<ExtractedWebImage>,
+        openAfter: Boolean = false
+    ) {
+        val draft = _uiState.value.webCaptureDraft ?: return
+        if (_uiState.value.isCreatingWebManga) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to images.count { img -> img.selected }) }
+            runCatching {
+                repository.createMangaFromWebCapture(
+                    title = title,
+                    author = author,
+                    readingDirection = readingDirection,
+                    seriesId = seriesId,
+                    pageUrl = draft.pageUrl,
+                    userAgent = draft.userAgent,
+                    cookies = draft.cookies,
+                    images = images,
+                    onProgress = { done, total ->
+                        _uiState.update { st -> st.copy(webCreateProgress = done to total) }
+                    }
+                )
+            }.onSuccess { created ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        webCaptureDraft = null,
+                        snackbarMessage = "\"${created.title}\" guardado (${created.pageCount} págs.)",
+                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        snackbarMessage = err.message ?: "No se pudo crear el manga desde la web"
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleWebBookmark(title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                val exists = st.webBookmarks.any { it.url.equals(cleanUrl, ignoreCase = true) }
+                val updated = if (exists) {
+                    st.webBookmarks.filterNot { it.url.equals(cleanUrl, ignoreCase = true) }
+                } else {
+                    val label = title.trim().ifBlank { cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore("/") }
+                    listOf(WebBookmark(id = "bm_${System.currentTimeMillis()}", title = label, url = cleanUrl)) + st.webBookmarks
+                }
+                st.copy(webBookmarks = updated)
+            }
+        }
+    }
 
     fun showSnackbar(msg: String) = _uiState.update { it.copy(snackbarMessage = msg) }
     fun consumeSnackbar() = _uiState.update { it.copy(snackbarMessage = null) }

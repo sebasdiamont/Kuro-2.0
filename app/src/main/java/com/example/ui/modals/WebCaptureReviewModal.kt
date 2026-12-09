@@ -1,0 +1,668 @@
+package com.example.ui.modals
+
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.FilterAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.data.model.ExtractedWebImage
+import com.example.data.model.ReadingDirection
+import com.example.data.model.Series
+import com.example.data.model.WebCaptureDraft
+import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedLabel
+import java.net.URL
+
+@Composable
+fun WebCaptureReviewModal(
+    draft: WebCaptureDraft,
+    seriesList: List<Series>,
+    defaultDirection: ReadingDirection,
+    isCreating: Boolean,
+    progress: Pair<Int, Int>?,
+    onCreate: (title: String, author: String, direction: ReadingDirection, seriesId: String?, images: List<ExtractedWebImage>, openAfter: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+    val context = LocalContext.current
+
+    var title by remember(draft.pageUrl) {
+        mutableStateOf(
+            draft.pageTitle.trim().ifBlank { "Manga Web" }
+        )
+    }
+    var author by remember(draft.pageUrl) {
+        mutableStateOf(
+            runCatching { URL(draft.pageUrl).host.removePrefix("www.") }.getOrDefault("Web")
+        )
+    }
+    var direction by remember { mutableStateOf(defaultDirection) }
+    var selectedSeriesId by remember { mutableStateOf<String?>(null) }
+    var images by remember(draft) { mutableStateOf(draft.images) }
+    var zoomedImage by remember { mutableStateOf<ExtractedWebImage?>(null) }
+
+    val selectedCount = remember(images) { images.count { it.selected } }
+
+    Dialog(
+        onDismissRequest = { if (!isCreating) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = kuro.bgBase,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(kuro.bgSurface)
+                        .border(0.5.dp, kuro.border)
+                        .padding(horizontal = 8.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        IconButton(
+                            enabled = !isCreating,
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("capture_close_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
+                        }
+                        Column {
+                            Text(
+                                text = s.captureReviewTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = "$selectedCount / ${images.size} ${if (s.isEnglish) "selected" else "seleccionadas"}",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    // Metadata Editor Card
+                    item {
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = title,
+                                    onValueChange = { title = it },
+                                    label = { Text(s.captureTitleLabel) },
+                                    singleLine = true,
+                                    enabled = !isCreating,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("capture_title_input")
+                                )
+                                OutlinedTextField(
+                                    value = author,
+                                    onValueChange = { author = it },
+                                    label = { Text(s.captureAuthorLabel) },
+                                    singleLine = true,
+                                    enabled = !isCreating,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    ReadingDirection.entries.forEach { dir ->
+                                        val sel = direction == dir
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isCreating) { direction = dir }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = dir.localizedLabel(s),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (sel) kuro.accent else kuro.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (seriesList.isNotEmpty()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        Text(
+                                            text = "${s.tabSeries}:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isCreating) { selectedSeriesId = null }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = if (s.isEnglish) "Standalone" else "Individual",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary
+                                            )
+                                        }
+                                        seriesList.forEach { ser ->
+                                            val sel = selectedSeriesId == ser.id
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = !isCreating) { selectedSeriesId = ser.id }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = ser.title,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (sel) kuro.accent else kuro.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick Selection & Order Tools
+                    item {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            QuickToolChip(
+                                label = s.captureSelectAll,
+                                icon = Icons.Default.DoneAll,
+                                enabled = !isCreating,
+                                onClick = { images = images.map { it.copy(selected = true) } }
+                            )
+                            QuickToolChip(
+                                label = s.captureSelectNone,
+                                icon = Icons.Default.RemoveDone,
+                                enabled = !isCreating,
+                                onClick = { images = images.map { it.copy(selected = false) } }
+                            )
+                            QuickToolChip(
+                                label = s.captureLargeOnly,
+                                icon = Icons.Default.FilterAlt,
+                                enabled = !isCreating,
+                                onClick = {
+                                    images = images.map { img ->
+                                        val isLarge = img.isCanvasDataUri || img.width >= 300 || img.height >= 300 || (img.width == 0 && img.height == 0)
+                                        img.copy(selected = isLarge)
+                                    }
+                                }
+                            )
+                            QuickToolChip(
+                                label = s.captureReverseOrder,
+                                icon = Icons.Default.SwapVert,
+                                enabled = !isCreating,
+                                onClick = { images = images.reversed() },
+                                testTag = "capture_reverse_button"
+                            )
+                        }
+                    }
+
+                    // Extracted Images List
+                    itemsIndexed(images, key = { _, item -> item.id }) { idx, img ->
+                        Surface(
+                            color = if (img.selected) kuro.bgCard else kuro.bgSurface.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem()
+                                .border(
+                                    1.dp,
+                                    if (img.selected) kuro.accent.copy(alpha = 0.45f) else kuro.border,
+                                    RoundedCornerShape(16.dp)
+                                )
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !isCreating) {
+                                    images = images.mapIndexed { i, it ->
+                                        if (i == idx) it.copy(selected = !it.selected) else it
+                                    }
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(66.dp)
+                                        .height(92.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(kuro.bgElevated)
+                                        .clickable { zoomedImage = img }
+                                ) {
+                                    WebImageThumbnail(
+                                        image = img,
+                                        referer = draft.pageUrl,
+                                        userAgent = draft.userAgent,
+                                        cookies = draft.cookies,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "#${idx + 1}",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.Black.copy(alpha = 0.65f))
+                                            .padding(2.dp)
+                                    ) {
+                                        Icon(Icons.Default.ZoomIn, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val dimLabel = if (img.width > 0 && img.height > 0) {
+                                        "${img.width} × ${img.height} px"
+                                    } else if (img.isCanvasDataUri) {
+                                        "Canvas Render"
+                                    } else {
+                                        "Imagen Web"
+                                    }
+                                    Text(
+                                        text = dimLabel,
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (img.selected) kuro.accent else kuro.textMuted
+                                    )
+                                    if (img.alt.isNotBlank()) {
+                                        Text(
+                                            text = img.alt,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = if (img.isCanvasDataUri) "data:image/..." else img.url,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        enabled = !isCreating && idx > 0,
+                                        onClick = {
+                                            val mutable = images.toMutableList()
+                                            val tmp = mutable[idx - 1]
+                                            mutable[idx - 1] = mutable[idx]
+                                            mutable[idx] = tmp
+                                            images = mutable
+                                        },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("capture_img_up_$idx")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ArrowUpward,
+                                            contentDescription = "Subir",
+                                            tint = if (idx > 0) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.3f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        enabled = !isCreating && idx < images.lastIndex,
+                                        onClick = {
+                                            val mutable = images.toMutableList()
+                                            val tmp = mutable[idx + 1]
+                                            mutable[idx + 1] = mutable[idx]
+                                            mutable[idx] = tmp
+                                            images = mutable
+                                        },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("capture_img_down_$idx")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ArrowDownward,
+                                            contentDescription = "Bajar",
+                                            tint = if (idx < images.lastIndex) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.3f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Checkbox(
+                                    checked = img.selected,
+                                    enabled = !isCreating,
+                                    onCheckedChange = { checked ->
+                                        images = images.mapIndexed { i, it ->
+                                            if (i == idx) it.copy(selected = checked) else it
+                                        }
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = kuro.accent,
+                                        uncheckedColor = kuro.textMuted
+                                    ),
+                                    modifier = Modifier.testTag("capture_img_toggle_$idx")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Action Bar
+                Surface(
+                    color = kuro.bgSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.5.dp, kuro.border)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        if (isCreating && progress != null) {
+                            val fraction = if (progress.second > 0) progress.first.toFloat() / progress.second else 0f
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Downloading pages: ${progress.first} / ${progress.second}"
+                                } else {
+                                    "Descargando páginas: ${progress.first} / ${progress.second}"
+                                },
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                enabled = !isCreating && selectedCount > 0,
+                                onClick = {
+                                    onCreate(title, author, direction, selectedSeriesId, images, false)
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("capture_create_only_button")
+                            ) {
+                                Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("${s.captureCreateBtn} ($selectedCount)", color = kuro.textPrimary, maxLines = 1)
+                            }
+
+                            Button(
+                                enabled = !isCreating && selectedCount > 0,
+                                onClick = {
+                                    onCreate(title, author, direction, selectedSeriesId, images, true)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("capture_create_and_read_button")
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(s.captureCreateAndReadBtn, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Full-size image preview dialog
+    zoomedImage?.let { img ->
+        Dialog(onDismissRequest = { zoomedImage = null }) {
+            Surface(
+                color = kuro.bgCard,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (img.width > 0) "${img.width} × ${img.height}" else "Vista previa",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = kuro.accent
+                        )
+                        IconButton(onClick = { zoomedImage = null }) {
+                            Icon(Icons.Default.Close, "Cerrar", tint = kuro.textPrimary)
+                        }
+                    }
+                    WebImageThumbnail(
+                        image = img,
+                        referer = draft.pageUrl,
+                        userAgent = draft.userAgent,
+                        cookies = draft.cookies,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToolChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    val kuro = LocalKuroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(kuro.bgCard)
+            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it }
+    ) {
+        Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+    }
+}
+
+@Composable
+private fun WebImageThumbnail(
+    image: ExtractedWebImage,
+    referer: String,
+    userAgent: String,
+    cookies: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
+    val context = LocalContext.current
+    if (image.isCanvasDataUri && image.url.startsWith("data:image/", ignoreCase = true)) {
+        val bitmap = remember(image.url) {
+            runCatching {
+                val payload = image.url.substringAfter(',')
+                val bytes = Base64.decode(payload, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+        }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = image.alt.ifBlank { "Web page image" },
+                contentScale = contentScale,
+                modifier = modifier
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center, modifier = modifier) {
+                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Color.Gray)
+            }
+        }
+    } else {
+        val request = remember(image.url, referer, userAgent, cookies) {
+            ImageRequest.Builder(context)
+                .data(image.url)
+                .apply {
+                    if (referer.isNotBlank()) addHeader("Referer", referer)
+                    if (userAgent.isNotBlank()) addHeader("User-Agent", userAgent)
+                    if (cookies.isNotBlank()) addHeader("Cookie", cookies)
+                }
+                .crossfade(true)
+                .build()
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = image.alt.ifBlank { "Web page image" },
+            contentScale = contentScale,
+            modifier = modifier
+        )
+    }
+}

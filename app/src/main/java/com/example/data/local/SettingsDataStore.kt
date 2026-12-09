@@ -21,6 +21,21 @@ class SettingsDataStore(private val context: Context) {
     companion object {
         private val KEY_APP_SETTINGS = stringPreferencesKey("app_settings_json")
         private val KEY_SEEDED = booleanPreferencesKey("has_seeded_samples")
+        private val KEY_ONBOARDING_DONE = booleanPreferencesKey("has_completed_onboarding")
+    }
+
+    val onboardingCompletedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[KEY_ONBOARDING_DONE] == true
+    }
+
+    suspend fun isOnboardingCompleted(): Boolean {
+        return context.dataStore.data.first()[KEY_ONBOARDING_DONE] == true
+    }
+
+    suspend fun setOnboardingCompleted(completed: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_ONBOARDING_DONE] = completed
+        }
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->

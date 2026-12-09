@@ -19,6 +19,7 @@ import com.example.data.model.BackupScope
 import com.example.data.model.Bookmark
 import com.example.data.model.Collection
 import com.example.data.model.DEFAULT_COLLECTIONS_LIST
+import com.example.data.model.ExtractedWebImage
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ReadingProgressBackupItem
@@ -26,7 +27,7 @@ import com.example.data.model.ReadingStatus
 import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.parser.FileParserService
-import com.example.data.parser.SampleMangaGenerator
+import com.example.data.web.WebMangaCreator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -114,12 +115,14 @@ class KuroRepository(
         if (existingCols.isEmpty()) {
             db.collectionDao().upsertAll(DEFAULT_COLLECTIONS_LIST.map { it.toEntity() })
         }
-        val existingMangas = db.mangaDao().getAll()
-        if (existingMangas.isEmpty() && !settingsStore.hasSeeded()) {
-            val (sampleMangas, sampleSeries) = SampleMangaGenerator.generateSamplePack(context)
-            sampleSeries.forEach { db.seriesDao().upsert(it.toEntity()) }
-            db.mangaDao().upsertAll(sampleMangas.map { it.toEntity() })
-            settingsStore.markSeeded()
+        // Purge any legacy test/demo tomes or sample series if present
+        val existingMangas = db.mangaDao().getAll().map { it.toDomain() }
+        existingMangas.filter { it.id.startsWith("sample-") }.forEach { sample ->
+            deleteManga(sample.id, internalOnly = false)
+        }
+        val existingSeries = db.seriesDao().getAll().map { it.toDomain() }
+        existingSeries.filter { it.id == "series-kuro-no-ha" }.forEach { s ->
+            db.seriesDao().deleteById(s.id)
         }
     }
 
@@ -257,6 +260,36 @@ class KuroRepository(
         item
     }
 
+    suspend fun createMangaFromWebCapture(
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        pageUrl: String,
+        userAgent: String,
+        cookies: String,
+        images: List<ExtractedWebImage>,
+        onProgress: (Int, Int) -> Unit
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val created = WebMangaCreator.createMangaFromWebImages(
+            context = context,
+            title = title,
+            author = author,
+            readingDirection = readingDirection,
+            seriesId = seriesId,
+            pageUrl = pageUrl,
+            userAgent = userAgent,
+            cookies = cookies,
+            images = images,
+            onProgress = onProgress
+        )
+        db.mangaDao().upsert(created.toEntity())
+        if (seriesId != null) {
+            addTomeToSeries(seriesId, created.id)
+        }
+        created
+    }
+
     suspend fun convertReferenceToInternal(mangaId: String, uri: Uri): MangaItem = withContext(Dispatchers.IO) {
         val existing = db.mangaDao().getById(mangaId)?.toDomain()
             ?: throw IllegalArgumentException("No se encontró el título en la biblioteca.")
@@ -311,7 +344,6 @@ class KuroRepository(
     }
 
     private fun checkSingleAvailability(manga: MangaItem): Boolean {
-        if (manga.id.startsWith("sample-")) return true
         return if (manga.storageType == StorageType.INTERNAL) {
             val path = manga.internalFilePath ?: return false
             val f = File(path)
@@ -495,20 +527,6 @@ class KuroRepository(
 
     suspend fun deleteBookmark(id: String) = withContext(Dispatchers.IO) {
         db.bookmarkDao().deleteById(id)
-    }
-
-    // --- Demo Pack & 500-Page Sample ---
-    suspend fun loadSamplePack(): List<MangaItem> = withContext(Dispatchers.IO) {
-        val (mangas, series) = SampleMangaGenerator.generateSamplePack(context)
-        series.forEach { db.seriesDao().upsert(it.toEntity()) }
-        db.mangaDao().upsertAll(mangas.map { it.toEntity() })
-        mangas
-    }
-
-    suspend fun add500PageSample(): MangaItem = withContext(Dispatchers.IO) {
-        val sample = SampleMangaGenerator.create500PageSample(context)
-        db.mangaDao().upsert(sample.toEntity())
-        sample
     }
 
     suspend fun clearAllData() = withContext(Dispatchers.IO) {

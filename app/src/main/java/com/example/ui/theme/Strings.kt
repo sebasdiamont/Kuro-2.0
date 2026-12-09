@@ -1,0 +1,434 @@
+package com.example.ui.theme
+
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.example.data.model.AppThemeMode
+import com.example.data.model.ReadingDirection
+import com.example.data.model.ReadingStatus
+import com.example.data.model.ScaleMode
+import com.example.data.model.SortOption
+import com.example.data.model.SwipeSensitivity
+import com.example.ui.NavTab
+import java.util.Locale
+
+@Immutable
+data class KuroStrings(
+    val isEnglish: Boolean,
+    // Navigation tabs
+    val tabHome: String,
+    val tabLibrary: String,
+    val tabWeb: String,
+    val tabSeries: String,
+    val tabCollections: String,
+    val tabHistory: String,
+    val tabSettings: String,
+    // Header & Search
+    val readerSubtitle: String,
+    val titleSingular: String,
+    val titlePlural: String,
+    val searchPlaceholder: String,
+    val formatLabel: String,
+    val statusLabel: String,
+    val fileLabel: String,
+    val allLabel: String,
+    val clearLabel: String,
+    val internalCopyShort: String,
+    val internalCopyFull: String,
+    val originalRefShort: String,
+    val noAccessShort: String,
+    // Home & Library
+    val emptyHomeTitle: String,
+    val emptyHomeDesc: String,
+    val importLocalFiles: String,
+    val inReading: String,
+    val completed: String,
+    val libraryWord: String,
+    val continueReading: String,
+    val featuredReading: String,
+    val viewLibrary: String,
+    val readBtn: String,
+    val recentlyAdded: String,
+    val allCount: String,
+    val yourFavorites: String,
+    val quickCollections: String,
+    val viewAll: String,
+    val noMatchesTitle: String,
+    val emptyLibraryTitle: String,
+    val noMatchesDesc: String,
+    val emptyLibraryDesc: String,
+    val resetFilters: String,
+    val importFilesBtn: String,
+    // Series / Collections / History
+    val seriesTitle: String,
+    val newSeries: String,
+    val collectionsTitle: String,
+    val newCollection: String,
+    val historyTitle: String,
+    val recentActivity: String,
+    val noHistoryYet: String,
+    val statsRead: String,
+    val statsPages: String,
+    val statsCompleted: String,
+    val statsAvgProgress: String,
+    // Settings
+    val settingsTabStorage: String,
+    val settingsTabBackups: String,
+    val settingsTabReader: String,
+    val settingsTabAppearance: String,
+    val settingsTabMaintenance: String,
+    val languageSectionTitle: String,
+    val languageAuto: String,
+    val languageSpanish: String,
+    val languageEnglish: String,
+    val replayIntroBtn: String,
+    val aboutDesc: String,
+    val resetLibraryBtn: String,
+    // Onboarding
+    val skipBtn: String,
+    val continueBtn: String,
+    val startBtn: String,
+    val languageSelectHint: String,
+    val slide1Title: String,
+    val slide1Subtitle: String,
+    val slide1Body: String,
+    val slide2Title: String,
+    val slide2Subtitle: String,
+    val slide2Body: String,
+    val slide3Title: String,
+    val slide3Subtitle: String,
+    val slide3Body: String,
+    val slide4Title: String,
+    val slide4Subtitle: String,
+    val slide4Body: String,
+    val slide5Title: String,
+    val slide5Subtitle: String,
+    val slide5Body: String,
+    // Web Browser & AdGuard DNS & Capture
+    val webSearchPlaceholder: String,
+    val webStartTitle: String,
+    val webStartSubtitle: String,
+    val webBookmarksTitle: String,
+    val webCaptureHint: String,
+    val adGuardTitle: String,
+    val adGuardOn: String,
+    val adGuardOff: String,
+    val adGuardDesc: String,
+    val adGuardBlockPopups: String,
+    val adGuardBlockedSession: String,
+    val adGuardSiteBlockedTitle: String,
+    val adGuardSiteBlockedDesc: String,
+    val capturePageBtn: String,
+    val captureScanning: String,
+    val captureNoImages: String,
+    val captureReviewTitle: String,
+    val captureTitleLabel: String,
+    val captureAuthorLabel: String,
+    val captureSelectAll: String,
+    val captureSelectNone: String,
+    val captureLargeOnly: String,
+    val captureReverseOrder: String,
+    val captureCreateBtn: String,
+    val captureCreateAndReadBtn: String
+)
+
+val SpanishKuroStrings = KuroStrings(
+    isEnglish = false,
+    tabHome = "Inicio",
+    tabLibrary = "Biblioteca",
+    tabWeb = "Web",
+    tabSeries = "Series",
+    tabCollections = "Colecciones",
+    tabHistory = "Historial",
+    tabSettings = "Ajustes",
+    readerSubtitle = "讀 LECTOR",
+    titleSingular = "título",
+    titlePlural = "títulos",
+    searchPlaceholder = "Buscar título, autor, género o etiqueta...",
+    formatLabel = "Formato",
+    statusLabel = "Estado",
+    fileLabel = "Archivo",
+    allLabel = "Todos",
+    clearLabel = "Limpiar",
+    internalCopyShort = "Copia",
+    internalCopyFull = "Copia interna",
+    originalRefShort = "Original",
+    noAccessShort = "Sin acceso",
+    emptyHomeTitle = "Tu santuario de lectura está listo",
+    emptyHomeDesc = "Importa tus propios CBZ, ZIP, PDF, EPUB o carpetas de imágenes desde el teléfono. 100% offline y privado.",
+    importLocalFiles = "Importar archivos locales",
+    inReading = "En lectura",
+    completed = "Completados",
+    libraryWord = "Biblioteca",
+    continueReading = "Continuar leyendo",
+    featuredReading = "Lectura destacada",
+    viewLibrary = "Ver biblioteca",
+    readBtn = "Leer",
+    recentlyAdded = "Añadidos recientemente",
+    allCount = "Todos",
+    yourFavorites = "Tus favoritos",
+    quickCollections = "Colecciones rápidas",
+    viewAll = "Ver todas",
+    noMatchesTitle = "Sin coincidencias en la biblioteca",
+    emptyLibraryTitle = "No hay títulos en tu biblioteca",
+    noMatchesDesc = "Prueba ajustando los filtros o la búsqueda.",
+    emptyLibraryDesc = "Importa archivos CBZ, ZIP, PDF, EPUB o carpetas de imágenes.",
+    resetFilters = "Restablecer filtros",
+    importFilesBtn = "Importar archivos",
+    seriesTitle = "Series y Tomos",
+    newSeries = "Nueva Serie",
+    collectionsTitle = "Colecciones",
+    newCollection = "Nueva",
+    historyTitle = "Estadísticas de lectura",
+    recentActivity = "Actividad reciente",
+    noHistoryYet = "Sin lecturas registradas todavía",
+    statsRead = "Leídos",
+    statsPages = "Páginas",
+    statsCompleted = "Completados",
+    statsAvgProgress = "Progreso medio",
+    settingsTabStorage = "Almacenamiento",
+    settingsTabBackups = "Copias de Seguridad",
+    settingsTabReader = "Lector",
+    settingsTabAppearance = "Apariencia",
+    settingsTabMaintenance = "Mantenimiento",
+    languageSectionTitle = "Idioma de la aplicación",
+    languageAuto = "Automático (Sistema)",
+    languageSpanish = "Español",
+    languageEnglish = "English",
+    replayIntroBtn = "Ver introducción de bienvenida",
+    aboutDesc = "Compatible con archivos CBZ, ZIP, PDF, EPUB, imágenes individuales y carpetas locales sin depender de conexión ni servicios externos.",
+    resetLibraryBtn = "Restablecer biblioteca completa",
+    skipBtn = "Saltar",
+    continueBtn = "Continuar",
+    startBtn = "Empezar",
+    languageSelectHint = "Idioma detectado / elegir idioma",
+    slide1Title = "Bienvenido a Kuro Library",
+    slide1Subtitle = "讀 · TU BIBLIOTECA Y EXPLORADOR",
+    slide1Body = "Disfruta tu colección personal de manga, cómics, manhwa, documentos PDF y libros EPUB de forma local y privada, o explora la web con AdGuard DNS integrado.",
+    slide2Title = "Importación Local y Captura Web",
+    slide2Subtitle = "CBZ · PDF · EPUB · WEB + ADGUARD DNS",
+    slide2Body = "Importa archivos y carpetas con Copia Interna o Referencia Directa, o navega en la sección Web y toca el botón flotante para detectar, filtrar y reordenar imágenes en un manga.",
+    slide3Title = "Lectores Avanzados e Inmersivos",
+    slide3Subtitle = "CASCADA · MANGA RTL · CÓMIC · EPUB",
+    slide3Body = "Lee en modo Cascada (webtoon), Manga RTL, Cómic LTR o doble página con zoom táctil, brillo, inversión de color, miniaturas y marcadores. Los EPUB incluyen temas, tipografía y fuentes .ttf/.otf.",
+    slide4Title = "Organiza Series y Colecciones",
+    slide4Subtitle = "SERIES · COLECCIONES · HISTORIAL",
+    slide4Body = "Agrupa volúmenes en Series con orden manual o numérico, crea colecciones personalizadas por color, filtra al instante y consulta tus estadísticas de lectura.",
+    slide5Title = "Respaldos y Estética a tu Medida",
+    slide5Subtitle = "JSON · ZIP COMPLETO · TEMAS AMOLED",
+    slide5Body = "Exporta e importa copias de seguridad en JSON o ZIP (incluyendo archivos físicos) con vista previa, y personaliza temas AMOLED, Carbón, Claro o tu propia paleta de 8 colores.",
+    webSearchPlaceholder = "Buscar manga, cómics o escribir URL...",
+    webStartTitle = "Explorador Web de Lectura",
+    webStartSubtitle = "Busca sitios de manga, cómics, webtoons o novelas y captura capítulos completos a tu biblioteca.",
+    webBookmarksTitle = "Accesos rápidos y marcadores",
+    webCaptureHint = "Usa el botón flotante de captura en cualquier página para detectar todas las imágenes, elegir cuáles incluir y reordenarlas antes de crear tu tomo.",
+    adGuardTitle = "AdGuard DNS",
+    adGuardOn = "AdGuard ON",
+    adGuardOff = "DNS Off",
+    adGuardDesc = "Filtra anuncios maliciosos, rastreadores y dominios peligrosos mediante dns.adguard-dns.com.",
+    adGuardBlockPopups = "Bloquear pop-ups y redirecciones maliciosas",
+    adGuardBlockedSession = "Bloqueos en sesión",
+    adGuardSiteBlockedTitle = "Dominio bloqueado por AdGuard DNS",
+    adGuardSiteBlockedDesc = "Este dominio fue marcado como publicitario, malicioso o rastreador por AdGuard DNS.",
+    capturePageBtn = "Capturar página",
+    captureScanning = "Escaneando imágenes...",
+    captureNoImages = "No se detectaron imágenes en esta página.",
+    captureReviewTitle = "Crear Manga desde Web",
+    captureTitleLabel = "Título del tomo",
+    captureAuthorLabel = "Autor / Fuente",
+    captureSelectAll = "Todas",
+    captureSelectNone = "Ninguna",
+    captureLargeOnly = "Solo ≥300px",
+    captureReverseOrder = "Invertir orden",
+    captureCreateBtn = "Crear manga",
+    captureCreateAndReadBtn = "Crear y leer"
+)
+
+val EnglishKuroStrings = KuroStrings(
+    isEnglish = true,
+    tabHome = "Home",
+    tabLibrary = "Library",
+    tabWeb = "Web",
+    tabSeries = "Series",
+    tabCollections = "Collections",
+    tabHistory = "History",
+    tabSettings = "Settings",
+    readerSubtitle = "讀 READER",
+    titleSingular = "title",
+    titlePlural = "titles",
+    searchPlaceholder = "Search title, author, genre, or tag...",
+    formatLabel = "Format",
+    statusLabel = "Status",
+    fileLabel = "File",
+    allLabel = "All",
+    clearLabel = "Clear",
+    internalCopyShort = "Copy",
+    internalCopyFull = "Internal copy",
+    originalRefShort = "Original",
+    noAccessShort = "Unavailable",
+    emptyHomeTitle = "Your reading sanctuary is ready",
+    emptyHomeDesc = "Import your own CBZ, ZIP, PDF, EPUB files or image folders directly from your phone. 100% offline & private.",
+    importLocalFiles = "Import local files",
+    inReading = "Reading",
+    completed = "Completed",
+    libraryWord = "Library",
+    continueReading = "Continue reading",
+    featuredReading = "Featured read",
+    viewLibrary = "View library",
+    readBtn = "Read",
+    recentlyAdded = "Recently added",
+    allCount = "All",
+    yourFavorites = "Your favorites",
+    quickCollections = "Quick collections",
+    viewAll = "View all",
+    noMatchesTitle = "No matches in library",
+    emptyLibraryTitle = "No titles in your library",
+    noMatchesDesc = "Try adjusting your search query or filters.",
+    emptyLibraryDesc = "Import CBZ, ZIP, PDF, EPUB files or image folders.",
+    resetFilters = "Reset filters",
+    importFilesBtn = "Import files",
+    seriesTitle = "Series & Volumes",
+    newSeries = "New Series",
+    collectionsTitle = "Collections",
+    newCollection = "New",
+    historyTitle = "Reading statistics",
+    recentActivity = "Recent activity",
+    noHistoryYet = "No reading activity yet",
+    statsRead = "Read",
+    statsPages = "Pages",
+    statsCompleted = "Completed",
+    statsAvgProgress = "Avg. progress",
+    settingsTabStorage = "Storage",
+    settingsTabBackups = "Backups",
+    settingsTabReader = "Reader",
+    settingsTabAppearance = "Appearance",
+    settingsTabMaintenance = "Maintenance",
+    languageSectionTitle = "App language",
+    languageAuto = "Automatic (System)",
+    languageSpanish = "Español",
+    languageEnglish = "English",
+    replayIntroBtn = "Replay welcome introduction",
+    aboutDesc = "Supports CBZ, ZIP, PDF, EPUB, individual images, and local folders completely offline without external servers.",
+    resetLibraryBtn = "Reset full library",
+    skipBtn = "Skip",
+    continueBtn = "Continue",
+    startBtn = "Get started",
+    languageSelectHint = "Detected language / choose language",
+    slide1Title = "Welcome to Kuro Library",
+    slide1Subtitle = "讀 · YOUR LIBRARY & WEB READER",
+    slide1Body = "Enjoy your personal collection of manga, comics, manhwa, PDF documents, and EPUB books privately on-device, or browse the web with built-in AdGuard DNS protection.",
+    slide2Title = "Local Import & Web Page Capture",
+    slide2Subtitle = "CBZ · PDF · EPUB · WEB + ADGUARD DNS",
+    slide2Body = "Import files and folders via Internal Copy or Direct Reference, or browse in the Web tab and use the floating capture button to pick and reorder page images into a manga.",
+    slide3Title = "Immersive Adaptive Readers",
+    slide3Subtitle = "WEBTOON · MANGA RTL · COMIC · EPUB",
+    slide3Body = "Read in Webtoon cascade, Manga RTL, Comic LTR, or double spread with pinch zoom, brightness, color inversion, thumbnails, and bookmarks. EPUB includes themes and custom .ttf/.otf fonts.",
+    slide4Title = "Smart Series & Organization",
+    slide4Subtitle = "SERIES · COLLECTIONS · HISTORY",
+    slide4Body = "Group volumes into Series with manual or numbered sorting, build color-coded collections, filter instantly, and track reading progress in History.",
+    slide5Title = "Backups & Custom Themes",
+    slide5Subtitle = "JSON · FULL ZIP · AMOLED THEMES",
+    slide5Body = "Export and restore backups in JSON or full physical ZIP with preview (merge or overwrite), plus AMOLED, Charcoal, Light, System themes, and an 8-color palette editor.",
+    webSearchPlaceholder = "Search manga, comics, or enter URL...",
+    webStartTitle = "Web Reading Explorer",
+    webStartSubtitle = "Search manga, comics, webtoons, or any site and capture full pages directly into your local library.",
+    webBookmarksTitle = "Quick portals & bookmarks",
+    webCaptureHint = "Tap the floating capture button on any page to detect all images, choose which ones to keep, and reorder them before creating your manga.",
+    adGuardTitle = "AdGuard DNS",
+    adGuardOn = "AdGuard ON",
+    adGuardOff = "DNS Off",
+    adGuardDesc = "Filters malicious ads, trackers, and unsafe domains via dns.adguard-dns.com.",
+    adGuardBlockPopups = "Block pop-ups & malicious redirects",
+    adGuardBlockedSession = "Blocked this session",
+    adGuardSiteBlockedTitle = "Domain blocked by AdGuard DNS",
+    adGuardSiteBlockedDesc = "This domain was flagged as an ad, tracker, or malicious host by AdGuard DNS.",
+    capturePageBtn = "Capture page",
+    captureScanning = "Scanning images...",
+    captureNoImages = "No images detected on this page.",
+    captureReviewTitle = "Create Manga from Web",
+    captureTitleLabel = "Volume title",
+    captureAuthorLabel = "Author / Source",
+    captureSelectAll = "All",
+    captureSelectNone = "None",
+    captureLargeOnly = "Only ≥300px",
+    captureReverseOrder = "Reverse order",
+    captureCreateBtn = "Create manga",
+    captureCreateAndReadBtn = "Create & read"
+)
+
+val LocalKuroStrings = staticCompositionLocalOf { SpanishKuroStrings }
+
+fun resolveLanguageCode(languagePref: String): String {
+    return when (languagePref.lowercase()) {
+        "es" -> "es"
+        "en" -> "en"
+        else -> {
+            val sysLang = Locale.getDefault().language.lowercase()
+            if (sysLang == "es") "es" else "en"
+        }
+    }
+}
+
+fun resolveKuroStrings(languagePref: String): KuroStrings {
+    return if (resolveLanguageCode(languagePref) == "en") EnglishKuroStrings else SpanishKuroStrings
+}
+
+fun NavTab.localizedLabel(s: KuroStrings): String = when (this) {
+    NavTab.HOME -> s.tabHome
+    NavTab.LIBRARY -> s.tabLibrary
+    NavTab.WEB -> s.tabWeb
+    NavTab.SERIES -> s.tabSeries
+    NavTab.COLLECTIONS -> s.tabCollections
+    NavTab.HISTORY -> s.tabHistory
+    NavTab.SETTINGS -> s.tabSettings
+}
+
+fun ReadingDirection.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
+    ReadingDirection.WEBTOON -> "Webtoon"
+    ReadingDirection.RTL -> "Manga (RTL)"
+    ReadingDirection.LTR -> "Comic (LTR)"
+}
+
+fun ReadingStatus.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
+    ReadingStatus.READING -> "Currently reading"
+    ReadingStatus.COMPLETED -> "Completed"
+    ReadingStatus.PLAN_TO_READ -> "Plan to read"
+    ReadingStatus.ON_HOLD -> "On hold"
+    ReadingStatus.DROPPED -> "Dropped"
+}
+
+fun SortOption.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
+    SortOption.LAST_READ -> "Last read"
+    SortOption.TITLE -> "Title (A-Z)"
+    SortOption.DATE_ADDED -> "Date added"
+    SortOption.PROGRESS -> "Highest progress"
+    SortOption.AUTHOR -> "Author"
+    SortOption.MANUAL -> "Manual order"
+}
+
+fun ScaleMode.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
+    ScaleMode.FIT_WIDTH -> "Fit Width"
+    ScaleMode.FIT_HEIGHT -> "Fit Height"
+    ScaleMode.FIT_SCREEN -> "Fit Screen"
+    ScaleMode.ORIGINAL -> "Original"
+    ScaleMode.LARGE_SCREEN -> "Expanded Area"
+}
+
+fun AppThemeMode.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
+    AppThemeMode.AMOLED -> "AMOLED Black"
+    AppThemeMode.DARK -> "Charcoal Dark"
+    AppThemeMode.LIGHT -> "Light Mode"
+    AppThemeMode.SYSTEM -> "System"
+}
+
+fun AppThemeMode.localizedDesc(s: KuroStrings): String = if (!s.isEnglish) description else when (this) {
+    AppThemeMode.AMOLED -> "Pure black for OLED battery"
+    AppThemeMode.DARK -> "Relaxing dark slate"
+    AppThemeMode.LIGHT -> "Clean paper white"
+    AppThemeMode.SYSTEM -> "Follows device theme"
+}
+
+fun SwipeSensitivity.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
+    SwipeSensitivity.LOW -> "Low"
+    SwipeSensitivity.NORMAL -> "Normal"
+    SwipeSensitivity.HIGH -> "High"
+}

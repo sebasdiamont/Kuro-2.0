@@ -91,7 +91,12 @@ fun KuroTheme(
         }
     }
 
-    CompositionLocalProvider(LocalKuroColors provides kuroColors) {
+    val kuroStrings = resolveKuroStrings(settings.language)
+
+    CompositionLocalProvider(
+        LocalKuroColors provides kuroColors,
+        LocalKuroStrings provides kuroStrings
+    ) {
         MaterialTheme(
             colorScheme = m3Scheme,
             typography = KuroTypography,

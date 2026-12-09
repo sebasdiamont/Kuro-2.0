@@ -64,7 +64,6 @@ class ReaderDocumentSession(
     private val tempCacheFile: File? = null
 ) {
     val totalPageCount: Int = when {
-        manga.id.startsWith("sample-") -> manga.pageCount.coerceAtLeast(1)
         pdfRenderer != null -> pdfRenderer.pageCount.coerceAtLeast(1)
         zipEntries.isNotEmpty() -> zipEntries.size
         folderImageFiles.isNotEmpty() -> folderImageFiles.size
@@ -91,15 +90,6 @@ class ReaderDocumentSession(
         }
 
         val decoded: Bitmap? = when {
-            manga.id.startsWith("sample-") -> {
-                SampleMangaGenerator.createSamplePageBitmap(
-                    pageNumber = clamped,
-                    totalPages = totalPageCount,
-                    title = manga.title,
-                    isWebtoon = manga.readingDirection == ReadingDirection.WEBTOON
-                )
-            }
-
             pdfRenderer != null -> {
                 pdfMutex.withLock {
                     runCatching {
@@ -640,10 +630,6 @@ object FileParserService {
     }
 
     suspend fun openReaderSession(context: Context, manga: MangaItem): ReaderDocumentSession = withContext(Dispatchers.IO) {
-        if (manga.id.startsWith("sample-")) {
-            return@withContext ReaderDocumentSession(manga = manga, context = context)
-        }
-
         if (manga.format == SupportedFormat.FOLDER) {
             val internalDir = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
             if (internalDir != null) {
@@ -906,7 +892,7 @@ object FileParserService {
         return parts.joinToString("/")
     }
 
-    private fun saveBitmapStreamAsJpeg(stream: InputStream, dest: File) {
+    fun saveBitmapStreamAsJpeg(stream: InputStream, dest: File) {
         val bytes = stream.readBytes()
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)

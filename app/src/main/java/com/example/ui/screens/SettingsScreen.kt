@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,14 +27,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,6 +78,9 @@ import com.example.data.model.SwipeSensitivity
 import com.example.data.repository.StorageUsageStats
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.LocalKuroStrings
+import com.example.ui.theme.localizedDesc
+import com.example.ui.theme.localizedLabel
 import com.example.ui.theme.parseHexColor
 
 private val ACCENT_SWATCHES = listOf("#8B5CF6", "#EC4899", "#3B82F6", "#10B981", "#F59E0B", "#E11D48")
@@ -88,12 +98,12 @@ fun SettingsScreen(
     onExportFullZip: () -> Unit,
     onInspectRestore: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onLoadSamplePack: () -> Unit,
-    onAdd500PageSample: () -> Unit,
+    onReplayOnboarding: () -> Unit,
     onClearAllData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
     var activeSubTab by remember { mutableIntStateOf(0) }
     var showFreeModal by remember { mutableStateOf(false) }
     var showCustomBackupModal by remember { mutableStateOf(false) }
@@ -102,11 +112,11 @@ fun SettingsScreen(
     LaunchedEffect(Unit) { onRefreshStorage() }
 
     val subTabs = listOf(
-        "Almacenamiento",
-        "Copias de Seguridad",
-        "Lector",
-        "Apariencia",
-        "Mantenimiento"
+        s.settingsTabStorage,
+        s.settingsTabBackups,
+        s.settingsTabReader,
+        s.settingsTabAppearance,
+        s.settingsTabMaintenance
     )
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -141,12 +151,18 @@ fun SettingsScreen(
             }
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        AnimatedContent(
+            targetState = activeSubTab,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "settings_subtab_anim",
             modifier = Modifier.fillMaxSize()
-        ) {
-            when (activeSubTab) {
+        ) { currentSubTab ->
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                when (currentSubTab) {
                 0 -> { // Almacenamiento
                     item {
                         SettingsSectionCard(title = "Espacio del dispositivo y Kuro Library", icon = Icons.Default.Storage) {
@@ -325,7 +341,7 @@ fun SettingsScreen(
                                             .padding(vertical = 8.dp, horizontal = 6.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(dir.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                        Text(dir.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
                                     }
                                 }
                             }
@@ -346,7 +362,7 @@ fun SettingsScreen(
                                             }
                                             .padding(horizontal = 10.dp, vertical = 7.dp)
                                     ) {
-                                        Text(sc.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                        Text(sc.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
                                     }
                                 }
                             }
@@ -374,7 +390,7 @@ fun SettingsScreen(
                                             .padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(sw.label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                                        Text(sw.localizedLabel(s), style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
                                     }
                                 }
                             }
@@ -394,6 +410,23 @@ fun SettingsScreen(
                             }
                             SettingToggleRow("Ocultar barra automáticamente", settings.readerSettings.autoHideControls) { v ->
                                 onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(autoHideControls = v)) }
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsSectionCard(title = s.adGuardTitle, icon = Icons.Default.Shield) {
+                            Text(
+                                text = s.adGuardDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            SettingToggleRow(s.adGuardOn, settings.adGuardDnsEnabled) { enabled ->
+                                onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) }
+                            }
+                            SettingToggleRow(s.adGuardBlockPopups, settings.adGuardBlockPopups) { enabled ->
+                                onUpdateSettings { it.copy(adGuardBlockPopups = enabled) }
                             }
                         }
                     }
@@ -419,8 +452,8 @@ fun SettingsScreen(
                                             .padding(12.dp)
                                     ) {
                                         Column {
-                                            Text(mode.label, style = MaterialTheme.typography.titleSmall, color = if (sel) kuro.accent else kuro.textPrimary)
-                                            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                                            Text(mode.localizedLabel(s), style = MaterialTheme.typography.titleSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                            Text(mode.localizedDesc(s), style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                                         }
                                     }
                                 }
@@ -513,33 +546,108 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    item {
+                        SettingsSectionCard(title = s.languageSectionTitle, icon = Icons.Default.Language) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "system" to s.languageAuto,
+                                    "es" to s.languageSpanish,
+                                    "en" to s.languageEnglish
+                                ).forEach { (code, label) ->
+                                    val sel = settings.language.equals(code, ignoreCase = true)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                            .clickable { onUpdateSettings { it.copy(language = code) } }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                                            .testTag("settings_lang_$code")
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (sel) kuro.accent else kuro.textPrimary
+                                        )
+                                        if (sel) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(kuro.accent)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 4 -> { // Mantenimiento & Info
                     item {
-                        SettingsSectionCard(title = "Contenido de prueba y demostración", icon = Icons.Default.AutoAwesome) {
-                            OutlinedButton(
-                                onClick = onLoadSamplePack,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("settings_load_demo_button")
+                        SettingsSectionCard(title = "Kuro Library", icon = Icons.Default.MenuBook) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text("Cargar pack de demostración (Manga, Manhwa, Cómic)", color = kuro.textPrimary)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(kuro.accentSubtle)
+                                        .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                ) {
+                                    Text(
+                                        text = "讀",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.accent
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Kuro Library v2.5.0",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                    Text(
+                                        text = s.readerSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = s.aboutDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textMuted
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
                             OutlinedButton(
-                                onClick = onAdd500PageSample,
+                                onClick = onReplayOnboarding,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("settings_load_500p_button")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_replay_intro_button")
                             ) {
-                                Text("Añadir tomo de prueba (500 páginas)", color = kuro.textPrimary)
+                                Icon(Icons.Default.PlayArrow, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(s.replayIntroBtn, color = kuro.textPrimary)
                             }
                         }
                     }
 
                     item {
-                        SettingsSectionCard(title = "Zona de peligro y versión", icon = Icons.Default.Build) {
+                        SettingsSectionCard(title = s.settingsTabMaintenance, icon = Icons.Default.Build) {
                             Text(
-                                text = "Kuro Library v2.5.0 · Motor nativo Android 100% offline. Soporta CBZ, ZIP, PDF, EPUB, imágenes y carpetas.",
+                                text = "Elimina toda tu biblioteca local, copias internas, series, colecciones personalizadas y progreso guardado.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
@@ -552,12 +660,13 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Default.DeleteForever, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Restablecer biblioteca completa")
+                                Text(s.resetLibraryBtn)
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 

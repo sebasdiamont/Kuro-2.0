@@ -280,7 +280,7 @@ fun MangaDetailsModal(
                 )
             }
 
-            if (manga.storageType == StorageType.REFERENCE && !manga.id.startsWith("sample-")) {
+            if (manga.storageType == StorageType.REFERENCE) {
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = onConvertToInternal,

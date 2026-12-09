@@ -208,6 +208,40 @@ data class CustomThemeColors(
 )
 
 @Serializable
+data class WebBookmark(
+    val id: String,
+    val title: String,
+    val url: String
+)
+
+val DEFAULT_WEB_BOOKMARKS = listOf(
+    WebBookmark("bm_mangadex", "MangaDex", "https://mangadex.org"),
+    WebBookmark("bm_webtoon", "WEBTOON", "https://www.webtoons.com"),
+    WebBookmark("bm_mangaplus", "MANGA Plus", "https://mangaplus.shueisha.co.jp"),
+    WebBookmark("bm_archive", "Internet Archive Comics", "https://archive.org/details/comics"),
+    WebBookmark("bm_ddg", "DuckDuckGo", "https://duckduckgo.com"),
+    WebBookmark("bm_google", "Google", "https://www.google.com")
+)
+
+data class ExtractedWebImage(
+    val id: String,
+    val url: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val alt: String = "",
+    val isCanvasDataUri: Boolean = false,
+    val selected: Boolean = true
+)
+
+data class WebCaptureDraft(
+    val pageUrl: String,
+    val pageTitle: String,
+    val userAgent: String,
+    val cookies: String,
+    val images: List<ExtractedWebImage>
+)
+
+@Serializable
 data class AppSettings(
     val theme: AppThemeMode = AppThemeMode.AMOLED,
     val accentColor: String = "#8B5CF6",
@@ -218,12 +252,16 @@ data class AppSettings(
     val libraryViewMode: ViewMode = ViewMode.GRID_LARGE,
     val sortBy: SortOption = SortOption.LAST_READ,
     val sortOrder: String = "desc",
-    val language: String = "es",
+    val language: String = "system",
     val keepScreenAwake: Boolean = true,
     val swipeSensitivity: SwipeSensitivity = SwipeSensitivity.NORMAL,
     val readerSettings: ReaderSettings = ReaderSettings(),
     val customThemeColors: CustomThemeColors = CustomThemeColors(),
-    val useCustomColors: Boolean = false
+    val useCustomColors: Boolean = false,
+    val adGuardDnsEnabled: Boolean = true,
+    val adGuardBlockPopups: Boolean = true,
+    val webSearchEngine: String = "duckduckgo",
+    val webBookmarks: List<WebBookmark> = DEFAULT_WEB_BOOKMARKS
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

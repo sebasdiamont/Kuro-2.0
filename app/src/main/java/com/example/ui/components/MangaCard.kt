@@ -1,8 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,7 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -76,14 +83,16 @@ fun MangaCoverImage(
     } else {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = modifier.background(kuro.bgElevated)
+            modifier = modifier.background(
+                Brush.linearGradient(listOf(kuro.bgElevated, kuro.bgBase))
+            )
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                    contentDescription = "Sin portada",
-                    tint = kuro.textMuted,
-                    modifier = Modifier.size(28.dp)
+                Text(
+                    text = "讀",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.accent.copy(alpha = 0.55f)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -112,18 +121,33 @@ fun MangaCard(
     val kuro = LocalKuroColors.current
     var showMenu by remember { mutableStateOf(false) }
     val progress = manga.progressPercent
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress / 100f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "card_progress"
+    )
     val isFinished = manga.isFinished
     val isInternal = manga.storageType == StorageType.INTERNAL
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "card_press_scale"
+    )
 
     if (viewMode == ViewMode.LIST) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
+            tonalElevation = 1.dp,
             modifier = modifier
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                .clip(RoundedCornerShape(16.dp))
-                .clickable { onOpen(manga) }
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(interactionSource = interactionSource, indication = null) { onOpen(manga) }
                 .testTag("manga_card_${manga.id}")
         ) {
             Row(
@@ -132,10 +156,11 @@ fun MangaCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(56.dp)
-                        .height(80.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .width(58.dp)
+                        .height(82.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(kuro.bgBase)
+                        .border(0.5.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                 ) {
                     MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
                     if (progress > 0) {
@@ -144,12 +169,12 @@ fun MangaCard(
                                 .align(Alignment.BottomStart)
                                 .fillMaxWidth()
                                 .height(4.dp)
-                                .background(Color.Black.copy(alpha = 0.6f))
+                                .background(Color.Black.copy(alpha = 0.65f))
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .fillMaxWidth(progress / 100f)
+                                    .fillMaxWidth(animatedProgress)
                                     .background(if (isFinished) kuro.success else kuro.accent)
                             )
                         }
@@ -163,6 +188,7 @@ fun MangaCard(
                         Text(
                             text = manga.title,
                             style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = kuro.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -195,13 +221,20 @@ fun MangaCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = manga.format.ext.uppercase(),
-                            fontFamily = KuroMonoFont,
-                            fontSize = 10.sp,
-                            color = kuro.textMuted
-                        )
-                        Text("·", color = kuro.textMuted, fontSize = 11.sp)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(kuro.accentSubtle)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = manga.format.ext.uppercase(),
+                                fontFamily = KuroMonoFont,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.accent
+                            )
+                        }
                         Text(
                             text = "Pág. ${manga.currentPage}/${manga.pageCount}",
                             fontFamily = KuroMonoFont,
@@ -212,7 +245,7 @@ fun MangaCard(
                         Text(
                             text = if (isFinished) "Completado" else "$progress%",
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             color = if (isFinished) kuro.success else kuro.accent
                         )
                         if (!manga.isAvailable) {
@@ -268,12 +301,14 @@ fun MangaCard(
 
     Surface(
         color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
+        tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onOpen(manga) }
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(interactionSource = interactionSource, indication = null) { onOpen(manga) }
             .testTag("manga_card_${manga.id}")
     ) {
         Column {
@@ -284,6 +319,30 @@ fun MangaCard(
                     .background(kuro.bgBase)
             ) {
                 MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
+
+                // Subtle top & bottom gradient scrims for crisp badge contrast
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                            )
+                        )
+                )
 
                 // Top badges
                 Row(
@@ -333,7 +392,7 @@ fun MangaCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 8.dp, bottom = 10.dp)
+                            .padding(start = 8.dp, bottom = 12.dp)
                     ) {
                         BadgePill(
                             text = manga.volumeLabel,
@@ -343,15 +402,18 @@ fun MangaCard(
                     }
                 }
 
-                // Quick Read Button bottom-right
+                // Quick Read Floating Button bottom-right
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(kuro.accent)
+                        .background(
+                            Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                         .clickable { onRead(manga) }
                 ) {
                     Icon(
@@ -362,7 +424,7 @@ fun MangaCard(
                     )
                 }
 
-                // Progress strip
+                // Animated Progress strip
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -373,13 +435,13 @@ fun MangaCard(
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(progress / 100f)
+                            .fillMaxWidth(animatedProgress)
                             .background(if (isFinished) kuro.success else kuro.accent)
                     )
                 }
             }
 
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
                 Text(
                     text = manga.title,
                     style = if (isCompact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
@@ -399,9 +461,7 @@ fun MangaCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(0.dp, Color.Transparent)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = "${manga.currentPage}/${manga.pageCount} pág.",
@@ -444,7 +504,7 @@ fun MangaCard(
 private fun BadgePill(text: String, bg: Color, fg: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(7.dp))
             .background(bg)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
