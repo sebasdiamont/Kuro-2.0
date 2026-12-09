@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
@@ -64,6 +65,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -106,7 +108,9 @@ import com.example.data.model.AppSettings
 import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.WebCaptureDraft
+import com.example.data.model.WebNovelDraft
 import com.example.data.web.AdGuardDnsBlocker
+import com.example.data.web.WebNovelExtractor
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -228,12 +232,21 @@ fun WebBrowserScreen(
     currentUrl: String?,
     settings: AppSettings,
     adGuardBlockedCount: Int,
+    stagedWebChaptersCount: Int = 0,
+    stagedMangaTitle: String = "",
+    stagedNovelChaptersCount: Int = 0,
+    stagedNovelTitle: String = "",
     onOpenUrl: (String?) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
     onIncrementBlocked: () -> Unit,
     onResetBlocked: () -> Unit,
     onImagesCaptured: (WebCaptureDraft) -> Unit,
+    onNovelCaptured: (WebNovelDraft) -> Unit,
+    onFinalizeStagedManga: (Boolean) -> Unit,
+    onDiscardStagedManga: () -> Unit,
+    onFinalizeStagedNovel: (Boolean) -> Unit,
+    onDiscardStagedNovel: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -250,6 +263,7 @@ fun WebBrowserScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var isScanning by remember { mutableStateOf(false) }
+    var showCaptureModeMenu by remember { mutableStateOf(false) }
     var showAdGuardMenu by remember { mutableStateOf(false) }
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
     var allowOnceHost by remember { mutableStateOf<String?>(null) }
@@ -655,6 +669,95 @@ fun WebBrowserScreen(
             }
         }
 
+        // Staged Multi-Chapter Banner (Manga or Novel)
+        if (stagedWebChaptersCount > 0) {
+            Surface(
+                color = kuro.accentSubtle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "${stagedMangaTitle.ifBlank { "Manga Web" }} · $stagedWebChaptersCount cap. listos",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = onDiscardStagedManga,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                        }
+                        Button(
+                            onClick = { onFinalizeStagedManga(true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("web_finalize_staged_manga_button")
+                        ) {
+                            Text(if (s.isEnglish) "Finish & Save" else "Finalizar manga", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (stagedNovelChaptersCount > 0) {
+            Surface(
+                color = kuro.bgCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "${stagedNovelTitle.ifBlank { "Novela Web" }} · $stagedNovelChaptersCount cap. EPUB",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = onDiscardStagedNovel,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                        }
+                        Button(
+                            onClick = { onFinalizeStagedNovel(true) },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("web_finalize_staged_novel_button")
+                        ) {
+                            Text(if (s.isEnglish) "Build EPUB" else "Crear EPUB", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
         // Main Content: Either Start Portal or Live WebView + Draggable Floating Capture Button
         if (currentUrl == null) {
             WebStartPortal(
@@ -736,66 +839,131 @@ fun WebBrowserScreen(
                     }
                 }
 
-                // Draggable Floating Capture Button ("Botón flotando")
+                // Draggable Floating Capture Button ("Botón flotando") with Image Manga / Novel EPUB menu
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 16.dp, bottom = 18.dp)
                         .offset { IntOffset(fabOffsetX.roundToInt(), fabOffsetY.roundToInt()) }
-                        .pointerInput(maxW, maxH) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                fabOffsetX = (fabOffsetX + dragAmount.x).coerceIn(-(maxW * 0.65f), 20f)
-                                fabOffsetY = (fabOffsetY + dragAmount.y).coerceIn(-(maxH * 0.75f), 20f)
-                            }
-                        }
-                        .shadow(10.dp, RoundedCornerShape(20.dp))
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
-                        .clickable(enabled = !isScanning) {
-                            isScanning = true
-                            val cookies = runCatching {
-                                CookieManager.getInstance().getCookie(webView.url ?: activeLoadedUrl).orEmpty()
-                            }.getOrDefault("")
-                            webView.evaluateJavascript(PAGE_IMAGE_SCANNER_JS) { raw ->
-                                isScanning = false
-                                val draft = parseScannedImagesJson(raw, activeLoadedUrl, pageTitle, cookies)
-                                if (draft == null || draft.images.isEmpty()) {
-                                    onShowMessage(s.captureNoImages)
-                                } else {
-                                    onImagesCaptured(draft)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .pointerInput(maxW, maxH) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    fabOffsetX = (fabOffsetX + dragAmount.x).coerceIn(-(maxW * 0.65f), 20f)
+                                    fabOffsetY = (fabOffsetY + dragAmount.y).coerceIn(-(maxH * 0.75f), 20f)
                                 }
                             }
-                        }
-                        .padding(horizontal = 16.dp, vertical = 13.dp)
-                        .testTag("web_floating_capture_button")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .shadow(10.dp, RoundedCornerShape(20.dp))
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
+                            )
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                            .clickable(enabled = !isScanning) {
+                                showCaptureModeMenu = true
+                            }
+                            .padding(horizontal = 16.dp, vertical = 13.dp)
+                            .testTag("web_floating_capture_button")
                     ) {
-                        if (isScanning) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Collections,
-                                contentDescription = s.capturePageBtn,
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isScanning) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Collections,
+                                    contentDescription = s.capturePageBtn,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isScanning) s.captureScanning else s.capturePageBtn,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
                             )
                         }
-                        Text(
-                            text = if (isScanning) s.captureScanning else s.capturePageBtn,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                    }
+
+                    DropdownMenu(
+                        expanded = showCaptureModeMenu,
+                        onDismissRequest = { showCaptureModeMenu = false },
+                        containerColor = kuro.bgCard
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (s.isEnglish) {
+                                        "Capture Images (Manga / Comic)"
+                                    } else {
+                                        "Capturar Imágenes (Manga)"
+                                    },
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Collections, null, tint = kuro.accent)
+                            },
+                            onClick = {
+                                showCaptureModeMenu = false
+                                isScanning = true
+                                val cookies = runCatching {
+                                    CookieManager.getInstance().getCookie(webView.url ?: activeLoadedUrl).orEmpty()
+                                }.getOrDefault("")
+                                webView.evaluateJavascript(PAGE_IMAGE_SCANNER_JS) { raw ->
+                                    isScanning = false
+                                    val draft = parseScannedImagesJson(raw, activeLoadedUrl, pageTitle, cookies)
+                                    if (draft == null || draft.images.isEmpty()) {
+                                        onShowMessage(s.captureNoImages)
+                                    } else {
+                                        onImagesCaptured(draft)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_mode_images")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (s.isEnglish) {
+                                        "Capture Novel / Book (EPUB)"
+                                    } else {
+                                        "Capturar Novela / Libro (EPUB)"
+                                    },
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accentSecondary)
+                            },
+                            onClick = {
+                                showCaptureModeMenu = false
+                                isScanning = true
+                                webView.evaluateJavascript(WebNovelExtractor.NOVEL_PAGE_SCANNER_JS) { raw ->
+                                    isScanning = false
+                                    val draft = WebNovelExtractor.parseScannedNovelJson(raw, activeLoadedUrl, pageTitle)
+                                    if (draft == null) {
+                                        onShowMessage(
+                                            if (s.isEnglish) "Could not extract readable text from this page"
+                                            else "No se pudo extraer texto legible de esta página"
+                                        )
+                                    } else {
+                                        onNovelCaptured(draft)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_mode_novel")
                         )
                     }
                 }

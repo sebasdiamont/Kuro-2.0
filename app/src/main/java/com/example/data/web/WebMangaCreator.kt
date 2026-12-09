@@ -35,16 +35,50 @@ object WebMangaCreator {
         cookies: String,
         images: List<ExtractedWebImage>,
         onProgress: (completed: Int, total: Int) -> Unit
+    ): MangaItem {
+        val singleChapter = com.example.data.model.StagedWebChapter(
+            id = "ch1",
+            chapterNumber = 1,
+            title = "Capítulo 1",
+            pageUrl = pageUrl,
+            userAgent = userAgent,
+            cookies = cookies,
+            images = images
+        )
+        return createMultiChapterMangaFromWeb(
+            context = context,
+            title = title,
+            author = author,
+            readingDirection = readingDirection,
+            seriesId = seriesId,
+            chapters = listOf(singleChapter),
+            onProgress = onProgress
+        )
+    }
+
+    suspend fun createMultiChapterMangaFromWeb(
+        context: Context,
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapters: List<com.example.data.model.StagedWebChapter>,
+        onProgress: (completed: Int, total: Int) -> Unit
     ): MangaItem = withContext(Dispatchers.IO) {
-        val selected = images.filter { it.selected }
-        if (selected.isEmpty()) {
+        val normalizedChapters = chapters.mapNotNull { ch ->
+            val sel = ch.images.filter { it.selected }
+            if (sel.isEmpty()) null else ch.copy(images = sel)
+        }
+        if (normalizedChapters.isEmpty()) {
             throw IllegalArgumentException("Selecciona al menos una imagen para crear el manga.")
         }
 
+        val totalToDownload = normalizedChapters.sumOf { it.images.size }
+        val firstUrl = normalizedChapters.first().pageUrl
         val id = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
         val cleanTitle = title.trim().ifBlank { "Manga Web" }
         val cleanAuthor = author.trim().ifBlank {
-            runCatching { URL(pageUrl).host.removePrefix("www.") }.getOrDefault("Web")
+            runCatching { URL(firstUrl).host.removePrefix("www.") }.getOrDefault("Web")
         }
         val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_manga" }
 
@@ -53,35 +87,66 @@ object WebMangaCreator {
         val cbzFile = File(filesDir, "${id}_${safeBase}.cbz")
         val coverFile = File(coversDir, "${id}_cover.jpg")
 
-        var savedCount = 0
+        var totalSaved = 0
+        var processed = 0
         var firstImageBytes: ByteArray? = null
+        val builtChapters = mutableListOf<MangaChapter>()
 
         ZipOutputStream(FileOutputStream(cbzFile)).use { zos ->
-            selected.forEachIndexed { idx, img ->
-                onProgress(idx + 1, selected.size)
-                val downloaded = runCatching {
-                    fetchImageBytes(
-                        rawUrl = img.url,
-                        referer = pageUrl,
-                        userAgent = userAgent,
-                        cookies = cookies
-                    )
-                }.getOrNull()
+            normalizedChapters.forEachIndexed { chIdx, stagedCh ->
+                val chNum = chIdx + 1
+                val chStartPage = totalSaved + 1
+                var chPageCount = 0
+                val folderPrefix = String.format("ch_%03d", chNum)
 
-                if (downloaded != null && downloaded.first.isNotEmpty() && isValidImage(downloaded.first)) {
-                    savedCount++
-                    if (firstImageBytes == null) {
-                        firstImageBytes = downloaded.first
+                stagedCh.images.forEach { img ->
+                    processed++
+                    onProgress(processed, totalToDownload)
+                    val downloaded = runCatching {
+                        fetchImageBytes(
+                            rawUrl = img.url,
+                            referer = stagedCh.pageUrl,
+                            userAgent = stagedCh.userAgent,
+                            cookies = stagedCh.cookies
+                        )
+                    }.getOrNull()
+
+                    if (downloaded != null && downloaded.first.isNotEmpty() && isValidImage(downloaded.first)) {
+                        totalSaved++
+                        chPageCount++
+                        if (firstImageBytes == null) {
+                            firstImageBytes = downloaded.first
+                        }
+                        val entryName = if (normalizedChapters.size > 1) {
+                            String.format("%s/%04d.%s", folderPrefix, chPageCount, downloaded.second)
+                        } else {
+                            String.format("%04d.%s", chPageCount, downloaded.second)
+                        }
+                        zos.putNextEntry(ZipEntry(entryName))
+                        zos.write(downloaded.first)
+                        zos.closeEntry()
                     }
-                    val entryName = String.format("%04d.%s", savedCount, downloaded.second)
-                    zos.putNextEntry(ZipEntry(entryName))
-                    zos.write(downloaded.first)
-                    zos.closeEntry()
+                }
+
+                if (chPageCount > 0) {
+                    builtChapters.add(
+                        MangaChapter(
+                            id = "${id}_ch$chNum",
+                            mangaId = id,
+                            title = stagedCh.title.trim().ifBlank { "Capítulo $chNum" },
+                            chapterNumber = chNum,
+                            pageCount = chPageCount,
+                            currentPage = chStartPage,
+                            isRead = false,
+                            startPage = chStartPage,
+                            endPage = totalSaved
+                        )
+                    )
                 }
             }
         }
 
-        if (savedCount == 0) {
+        if (totalSaved == 0) {
             runCatching { cbzFile.delete() }
             throw IllegalStateException("No se pudo descargar ninguna de las imágenes seleccionadas.")
         }
@@ -99,10 +164,10 @@ object WebMangaCreator {
             title = cleanTitle,
             originalFilename = "${safeBase}.cbz",
             author = cleanAuthor,
-            description = "Capturado desde $pageUrl ($savedCount páginas).",
+            description = "Capturado desde $firstUrl ($totalSaved páginas · ${builtChapters.size} capítulo(s)).",
             format = SupportedFormat.CBZ,
             coverPath = if (coverFile.exists()) coverFile.absolutePath else "",
-            pageCount = savedCount,
+            pageCount = totalSaved,
             currentPage = 1,
             addedDate = System.currentTimeMillis(),
             status = ReadingStatus.READING,
@@ -112,17 +177,7 @@ object WebMangaCreator {
             readingDirection = readingDirection,
             fileSize = cbzFile.length(),
             isFavorite = false,
-            chapters = listOf(
-                MangaChapter(
-                    id = "${id}_ch1",
-                    mangaId = id,
-                    title = cleanTitle,
-                    chapterNumber = 1,
-                    pageCount = savedCount,
-                    currentPage = 1,
-                    isRead = false
-                )
-            ),
+            chapters = builtChapters,
             seriesId = seriesId,
             storageType = StorageType.INTERNAL,
             isAvailable = true,

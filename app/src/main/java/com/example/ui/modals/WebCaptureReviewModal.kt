@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
@@ -72,6 +73,7 @@ import coil.request.ImageRequest
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.ReadingDirection
 import com.example.data.model.Series
+import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebCaptureDraft
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -82,33 +84,64 @@ import java.net.URL
 @Composable
 fun WebCaptureReviewModal(
     draft: WebCaptureDraft,
+    stagedChapters: List<StagedWebChapter>,
+    initialMangaTitle: String,
+    initialMangaAuthor: String,
+    initialDirection: ReadingDirection?,
+    initialSeriesId: String?,
     seriesList: List<Series>,
     defaultDirection: ReadingDirection,
     isCreating: Boolean,
     progress: Pair<Int, Int>?,
-    onCreate: (title: String, author: String, direction: ReadingDirection, seriesId: String?, images: List<ExtractedWebImage>, openAfter: Boolean) -> Unit,
+    onConfirmAndAddChapter: (
+        title: String,
+        author: String,
+        direction: ReadingDirection,
+        seriesId: String?,
+        chapterTitle: String,
+        images: List<ExtractedWebImage>
+    ) -> Unit,
+    onRemoveStagedChapter: (String) -> Unit,
+    onCreate: (
+        title: String,
+        author: String,
+        direction: ReadingDirection,
+        seriesId: String?,
+        chapterTitle: String,
+        images: List<ExtractedWebImage>,
+        openAfter: Boolean
+    ) -> Unit,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
     val context = LocalContext.current
 
-    var title by remember(draft.pageUrl) {
+    val nextChapterNumber = stagedChapters.size + 1
+    var title by remember(draft.pageUrl, initialMangaTitle) {
         mutableStateOf(
-            draft.pageTitle.trim().ifBlank { "Manga Web" }
+            initialMangaTitle.trim().ifBlank { draft.pageTitle.trim().ifBlank { "Manga Web" } }
         )
     }
-    var author by remember(draft.pageUrl) {
+    var author by remember(draft.pageUrl, initialMangaAuthor) {
         mutableStateOf(
-            runCatching { URL(draft.pageUrl).host.removePrefix("www.") }.getOrDefault("Web")
+            initialMangaAuthor.trim().ifBlank {
+                runCatching { URL(draft.pageUrl).host.removePrefix("www.") }.getOrDefault("Web")
+            }
         )
     }
-    var direction by remember { mutableStateOf(defaultDirection) }
-    var selectedSeriesId by remember { mutableStateOf<String?>(null) }
+    var chapterTitle by remember(draft.pageUrl, nextChapterNumber) {
+        mutableStateOf(
+            if (s.isEnglish) "Chapter $nextChapterNumber" else "Capítulo $nextChapterNumber"
+        )
+    }
+    var direction by remember(initialDirection) { mutableStateOf(initialDirection ?: defaultDirection) }
+    var selectedSeriesId by remember(initialSeriesId) { mutableStateOf(initialSeriesId) }
     var images by remember(draft) { mutableStateOf(draft.images) }
     var zoomedImage by remember { mutableStateOf<ExtractedWebImage?>(null) }
 
     val selectedCount = remember(images) { images.count { it.selected } }
+    val canCreate = !isCreating && (selectedCount > 0 || stagedChapters.isNotEmpty())
 
     Dialog(
         onDismissRequest = { if (!isCreating) onDismiss() },
@@ -142,13 +175,14 @@ fun WebCaptureReviewModal(
                         }
                         Column {
                             Text(
-                                text = s.captureReviewTitle,
+                                text = "${s.captureReviewTitle} · ${if (s.isEnglish) "Ch. $nextChapterNumber" else "Cap. $nextChapterNumber"}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary
                             )
                             Text(
-                                text = "$selectedCount / ${images.size} ${if (s.isEnglish) "selected" else "seleccionadas"}",
+                                text = "$selectedCount / ${images.size} ${if (s.isEnglish) "selected" else "seleccionadas"}" +
+                                    if (stagedChapters.isNotEmpty()) " · ${stagedChapters.size} cap. guardados" else "",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.accent
@@ -162,6 +196,64 @@ fun WebCaptureReviewModal(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
+                    if (stagedChapters.isNotEmpty()) {
+                        item {
+                            Surface(
+                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (s.isEnglish) {
+                                            "Confirmed chapters (${stagedChapters.size}):"
+                                        } else {
+                                            "Capítulos confirmados (${stagedChapters.size}):"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.accent
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        stagedChapters.forEach { ch ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(kuro.bgCard)
+                                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${ch.title} (${ch.images.size}p)",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textPrimary
+                                                )
+                                                IconButton(
+                                                    enabled = !isCreating,
+                                                    onClick = { onRemoveStagedChapter(ch.id) },
+                                                    modifier = Modifier.size(22.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Quitar", tint = kuro.textMuted, modifier = Modifier.size(13.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Metadata Editor Card
                     item {
                         Surface(
@@ -185,14 +277,28 @@ fun WebCaptureReviewModal(
                                         .fillMaxWidth()
                                         .testTag("capture_title_input")
                                 )
-                                OutlinedTextField(
-                                    value = author,
-                                    onValueChange = { author = it },
-                                    label = { Text(s.captureAuthorLabel) },
-                                    singleLine = true,
-                                    enabled = !isCreating,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = author,
+                                        onValueChange = { author = it },
+                                        label = { Text(s.captureAuthorLabel) },
+                                        singleLine = true,
+                                        enabled = !isCreating,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = chapterTitle,
+                                        onValueChange = { chapterTitle = it },
+                                        label = {
+                                            Text(if (s.isEnglish) "Ch. $nextChapterNumber name" else "Nombre Cap. $nextChapterNumber")
+                                        },
+                                        singleLine = true,
+                                        enabled = !isCreating,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("capture_chapter_title_input")
+                                    )
+                                }
 
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -504,14 +610,50 @@ fun WebCaptureReviewModal(
                             Spacer(modifier = Modifier.height(8.dp))
                         }
 
+                        OutlinedButton(
+                            enabled = !isCreating && selectedCount > 0,
+                            onClick = {
+                                onConfirmAndAddChapter(
+                                    title,
+                                    author,
+                                    direction,
+                                    selectedSeriesId,
+                                    chapterTitle,
+                                    images
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("capture_add_chapter_plus_button")
+                        ) {
+                            Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Confirm Ch. $nextChapterNumber ($selectedCount) & + Add chapter"
+                                } else {
+                                    "Confirmar Cap. $nextChapterNumber ($selectedCount) y + Añadir capítulo"
+                                },
+                                color = kuro.accent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val totalPagesToBuild = stagedChapters.sumOf { it.images.size } + selectedCount
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedButton(
-                                enabled = !isCreating && selectedCount > 0,
+                                enabled = canCreate,
                                 onClick = {
-                                    onCreate(title, author, direction, selectedSeriesId, images, false)
+                                    onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, false)
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
@@ -521,13 +663,13 @@ fun WebCaptureReviewModal(
                             ) {
                                 Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("${s.captureCreateBtn} ($selectedCount)", color = kuro.textPrimary, maxLines = 1)
+                                Text("${s.captureCreateBtn} ($totalPagesToBuild)", color = kuro.textPrimary, maxLines = 1)
                             }
 
                             Button(
-                                enabled = !isCreating && selectedCount > 0,
+                                enabled = canCreate,
                                 onClick = {
-                                    onCreate(title, author, direction, selectedSeriesId, images, true)
+                                    onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, true)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 shape = RoundedCornerShape(14.dp),

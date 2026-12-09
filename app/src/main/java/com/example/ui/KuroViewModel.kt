@@ -22,8 +22,13 @@ import com.example.data.model.SortOption
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
+import com.example.data.model.BackupExportFormat
+import com.example.data.model.DuplicateConflictResolution
+import com.example.data.model.ExtractedNovelChapter
+import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
+import com.example.data.model.WebNovelDraft
 import com.example.data.parser.FileParserService
 import com.example.data.repository.BackupInspection
 import com.example.data.repository.FileDiagnosticsReport
@@ -63,6 +68,18 @@ data class KuroUiState(
     // Web Browser & Capture
     val webCurrentUrl: String? = null,
     val webCaptureDraft: WebCaptureDraft? = null,
+    val stagedWebChapters: List<StagedWebChapter> = emptyList(),
+    val stagedMangaTitle: String = "",
+    val stagedMangaAuthor: String = "",
+    val stagedMangaDirection: ReadingDirection? = null,
+    val stagedMangaSeriesId: String? = null,
+    val webNovelDraft: WebNovelDraft? = null,
+    val stagedNovelChapters: List<ExtractedNovelChapter> = emptyList(),
+    val stagedNovelTitle: String = "",
+    val stagedNovelAuthor: String = "",
+    val stagedNovelSummary: String = "",
+    val stagedNovelSourceUrl: String = "",
+    val stagedNovelSeriesId: String? = null,
     val isCreatingWebManga: Boolean = false,
     val webCreateProgress: Pair<Int, Int>? = null,
     val adGuardBlockedCount: Int = 0,
@@ -200,6 +217,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         if (st.activeReaderManga != null) {
             closeReader(st.activeReaderManga.currentPage)
+            return true
+        }
+        if (st.webNovelDraft != null) {
+            _uiState.update { it.copy(webNovelDraft = null) }
             return true
         }
         if (st.webCaptureDraft != null) {
@@ -690,6 +711,56 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportSelectiveSingle(uri: Uri, selectedIds: Set<String>, format: BackupExportFormat) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(backupProgressText = "Preparando exportación (${format.ext.uppercase()})...") }
+            runCatching {
+                repository.exportSelectiveToUri(uri, selectedIds, format) { msg ->
+                    _uiState.update { it.copy(backupProgressText = msg) }
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        backupProgressText = null,
+                        snackbarMessage = "Exportación .${format.ext} guardada en almacenamiento externo"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        backupProgressText = null,
+                        snackbarMessage = "Error al exportar .${format.ext}: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportSelectiveTree(treeUri: Uri, selectedIds: Set<String>, format: BackupExportFormat) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(backupProgressText = "Exportando ${selectedIds.size} archivo(s)...") }
+            runCatching {
+                repository.exportSelectiveMultipleToTreeUri(treeUri, selectedIds, format) { msg ->
+                    _uiState.update { it.copy(backupProgressText = msg) }
+                }
+            }.onSuccess { count ->
+                _uiState.update {
+                    it.copy(
+                        backupProgressText = null,
+                        snackbarMessage = "$count archivo(s) .${format.ext} exportados a la carpeta elegida"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        backupProgressText = null,
+                        snackbarMessage = "Error al exportar carpeta: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
     fun inspectRestoreFile(uri: Uri) {
         viewModelScope.launch {
             _uiState.update { it.copy(backupProgressText = "Analizando respaldo...") }
@@ -706,11 +777,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun clearRestoreInspection() = _uiState.update { it.copy(pendingRestoreInspection = null) }
 
     fun applyRestore(overwrite: Boolean) {
+        applyRestoreWithResolution(
+            resolution = if (overwrite) DuplicateConflictResolution.OVERWRITE_EXISTING else DuplicateConflictResolution.SKIP_DUPLICATES,
+            clearLibraryFirst = overwrite
+        )
+    }
+
+    fun applyRestoreWithResolution(
+        resolution: DuplicateConflictResolution,
+        clearLibraryFirst: Boolean = false
+    ) {
         val inspection = _uiState.value.pendingRestoreInspection ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(pendingRestoreInspection = null, backupProgressText = "Restaurando datos...") }
             runCatching {
-                repository.applyRestore(inspection, overwrite) { msg ->
+                repository.applyRestoreWithResolution(inspection, resolution, clearLibraryFirst) { msg ->
                     _uiState.update { it.copy(backupProgressText = msg) }
                 }
             }.onSuccess { summary ->
@@ -730,7 +811,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissRestoreSummary() = _uiState.update { it.copy(restoreSummary = null) }
 
-    // Web Browser & Image Capture
+    // Web Browser & Multi-Chapter Image Capture
     fun openWebUrl(url: String?) = _uiState.update { it.copy(webCurrentUrl = url) }
 
     fun incrementAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = it.adGuardBlockedCount + 1) }
@@ -747,30 +828,164 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun confirmChapterAndAddMore(
+        mangaTitle: String,
+        mangaAuthor: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapterTitle: String,
+        images: List<ExtractedWebImage>,
+        closeModalToContinue: Boolean
+    ) {
+        val draft = _uiState.value.webCaptureDraft ?: return
+        val selected = images.filter { it.selected }
+        if (selected.isEmpty()) {
+            showSnackbar("Selecciona al menos una imagen para confirmar el capítulo")
+            return
+        }
+        _uiState.update { st ->
+            val nextNum = st.stagedWebChapters.size + 1
+            val newCh = StagedWebChapter(
+                id = "staged_ch_${System.currentTimeMillis()}_$nextNum",
+                chapterNumber = nextNum,
+                title = chapterTitle.trim().ifBlank { "Capítulo $nextNum" },
+                pageUrl = draft.pageUrl,
+                userAgent = draft.userAgent,
+                cookies = draft.cookies,
+                images = selected
+            )
+            st.copy(
+                stagedWebChapters = st.stagedWebChapters + newCh,
+                stagedMangaTitle = mangaTitle.trim().ifBlank { st.stagedMangaTitle.ifBlank { draft.pageTitle } },
+                stagedMangaAuthor = mangaAuthor.trim().ifBlank { st.stagedMangaAuthor },
+                stagedMangaDirection = readingDirection,
+                stagedMangaSeriesId = seriesId,
+                webCaptureDraft = if (closeModalToContinue) null else st.webCaptureDraft,
+                snackbarMessage = "Capítulo $nextNum confirmado (${selected.size} págs.). Navega al siguiente capítulo."
+            )
+        }
+    }
+
+    fun removeStagedWebChapter(chapterId: String) {
+        _uiState.update { st ->
+            val updated = st.stagedWebChapters
+                .filterNot { it.id == chapterId }
+                .mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) }
+            st.copy(stagedWebChapters = updated)
+        }
+    }
+
+    fun clearStagedWebChapters() {
+        _uiState.update {
+            it.copy(
+                stagedWebChapters = emptyList(),
+                stagedMangaTitle = "",
+                stagedMangaAuthor = "",
+                stagedMangaDirection = null,
+                stagedMangaSeriesId = null
+            )
+        }
+    }
+
+    fun finalizeStagedWebManga(openAfter: Boolean = false) {
+        val st = _uiState.value
+        if (st.stagedWebChapters.isEmpty() || st.isCreatingWebManga) return
+        val total = st.stagedWebChapters.sumOf { ch -> ch.images.count { it.selected } }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
+            runCatching {
+                repository.createMultiChapterMangaFromWeb(
+                    title = st.stagedMangaTitle.ifBlank { "Manga Web" },
+                    author = st.stagedMangaAuthor.ifBlank { "Web" },
+                    readingDirection = st.stagedMangaDirection ?: settings.value.defaultReadingDirection,
+                    seriesId = st.stagedMangaSeriesId,
+                    chapters = st.stagedWebChapters,
+                    onProgress = { done, tot -> _uiState.update { s -> s.copy(webCreateProgress = done to tot) } }
+                )
+            }.onSuccess { created ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        webCaptureDraft = null,
+                        stagedWebChapters = emptyList(),
+                        stagedMangaTitle = "",
+                        stagedMangaAuthor = "",
+                        stagedMangaDirection = null,
+                        stagedMangaSeriesId = null,
+                        snackbarMessage = "\"${created.title}\" guardado (${created.chapters.size} caps. · ${created.pageCount} págs.)",
+                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        snackbarMessage = err.message ?: "No se pudo crear el manga multi-capítulo"
+                    )
+                }
+            }
+        }
+    }
+
     fun createMangaFromWebCapture(
         title: String,
         author: String,
         readingDirection: ReadingDirection,
         seriesId: String?,
         images: List<ExtractedWebImage>,
+        chapterTitle: String = "Capítulo 1",
         openAfter: Boolean = false
     ) {
-        val draft = _uiState.value.webCaptureDraft ?: return
-        if (_uiState.value.isCreatingWebManga) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to images.count { img -> img.selected }) }
-            runCatching {
-                repository.createMangaFromWebCapture(
-                    title = title,
-                    author = author,
-                    readingDirection = readingDirection,
-                    seriesId = seriesId,
+        val st = _uiState.value
+        val draft = st.webCaptureDraft ?: return
+        if (st.isCreatingWebManga) return
+
+        val selected = images.filter { it.selected }
+        val chaptersToBuild = if (st.stagedWebChapters.isNotEmpty()) {
+            if (selected.isNotEmpty()) {
+                val nextNum = st.stagedWebChapters.size + 1
+                st.stagedWebChapters + StagedWebChapter(
+                    id = "staged_final_$nextNum",
+                    chapterNumber = nextNum,
+                    title = chapterTitle.trim().ifBlank { "Capítulo $nextNum" },
                     pageUrl = draft.pageUrl,
                     userAgent = draft.userAgent,
                     cookies = draft.cookies,
-                    images = images,
+                    images = selected
+                )
+            } else {
+                st.stagedWebChapters
+            }
+        } else {
+            listOf(
+                StagedWebChapter(
+                    id = "staged_single",
+                    chapterNumber = 1,
+                    title = chapterTitle.trim().ifBlank { "Capítulo 1" },
+                    pageUrl = draft.pageUrl,
+                    userAgent = draft.userAgent,
+                    cookies = draft.cookies,
+                    images = selected
+                )
+            )
+        }
+
+        val totalImages = chaptersToBuild.sumOf { it.images.size }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
+            runCatching {
+                repository.createMultiChapterMangaFromWeb(
+                    title = title.ifBlank { st.stagedMangaTitle.ifBlank { "Manga Web" } },
+                    author = author.ifBlank { st.stagedMangaAuthor },
+                    readingDirection = readingDirection,
+                    seriesId = seriesId ?: st.stagedMangaSeriesId,
+                    chapters = chaptersToBuild,
                     onProgress = { done, total ->
-                        _uiState.update { st -> st.copy(webCreateProgress = done to total) }
+                        _uiState.update { cur -> cur.copy(webCreateProgress = done to total) }
                     }
                 )
             }.onSuccess { created ->
@@ -780,7 +995,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isCreatingWebManga = false,
                         webCreateProgress = null,
                         webCaptureDraft = null,
-                        snackbarMessage = "\"${created.title}\" guardado (${created.pageCount} págs.)",
+                        stagedWebChapters = emptyList(),
+                        stagedMangaTitle = "",
+                        stagedMangaAuthor = "",
+                        stagedMangaDirection = null,
+                        stagedMangaSeriesId = null,
+                        snackbarMessage = "\"${created.title}\" guardado (${created.chapters.size} cap. · ${created.pageCount} págs.)",
                         activeReaderManga = if (openAfter) created else it.activeReaderManga,
                         readerStartPage = if (openAfter) 1 else it.readerStartPage
                     )
@@ -791,6 +1011,167 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isCreatingWebManga = false,
                         webCreateProgress = null,
                         snackbarMessage = err.message ?: "No se pudo crear el manga desde la web"
+                    )
+                }
+            }
+        }
+    }
+
+    // Web Novel & Book Capture (AO3 / Wattpad / Webnovel / Web)
+    fun openWebNovelDraft(draft: WebNovelDraft) {
+        _uiState.update { it.copy(webNovelDraft = draft) }
+    }
+
+    fun dismissWebNovelDraft() {
+        if (!_uiState.value.isCreatingWebManga) {
+            _uiState.update { it.copy(webNovelDraft = null) }
+        }
+    }
+
+    fun stageNovelChapterAndAddMore(
+        novelTitle: String,
+        novelAuthor: String,
+        novelSummary: String,
+        seriesId: String?,
+        chapters: List<ExtractedNovelChapter>
+    ) {
+        val draft = _uiState.value.webNovelDraft ?: return
+        val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
+        if (selected.isEmpty()) {
+            showSnackbar("Selecciona al menos un capítulo con texto")
+            return
+        }
+        _uiState.update { st ->
+            val baseNum = st.stagedNovelChapters.size
+            val renumbered = selected.mapIndexed { idx, ch ->
+                ch.copy(
+                    id = "novel_st_${System.currentTimeMillis()}_${baseNum + idx}",
+                    chapterNumber = baseNum + idx + 1
+                )
+            }
+            st.copy(
+                stagedNovelChapters = st.stagedNovelChapters + renumbered,
+                stagedNovelTitle = novelTitle.trim().ifBlank { st.stagedNovelTitle.ifBlank { draft.title } },
+                stagedNovelAuthor = novelAuthor.trim().ifBlank { st.stagedNovelAuthor.ifBlank { draft.author } },
+                stagedNovelSummary = novelSummary.trim().ifBlank { st.stagedNovelSummary.ifBlank { draft.summary } },
+                stagedNovelSourceUrl = st.stagedNovelSourceUrl.ifBlank { draft.pageUrl },
+                stagedNovelSeriesId = seriesId,
+                webNovelDraft = null,
+                snackbarMessage = "${renumbered.size} capítulo(s) añadido(s). Navega al siguiente capítulo."
+            )
+        }
+    }
+
+    fun clearStagedNovelChapters() {
+        _uiState.update {
+            it.copy(
+                stagedNovelChapters = emptyList(),
+                stagedNovelTitle = "",
+                stagedNovelAuthor = "",
+                stagedNovelSummary = "",
+                stagedNovelSourceUrl = "",
+                stagedNovelSeriesId = null
+            )
+        }
+    }
+
+    fun createNovelEpubFromWeb(
+        title: String,
+        author: String,
+        summary: String,
+        seriesId: String?,
+        currentChapters: List<ExtractedNovelChapter>,
+        openAfter: Boolean
+    ) {
+        val st = _uiState.value
+        if (st.isCreatingWebManga) return
+        val combined = st.stagedNovelChapters + currentChapters.filter { it.selected }
+        if (combined.isEmpty()) {
+            showSnackbar("No hay capítulos seleccionados para guardar")
+            return
+        }
+        val sourceUrl = st.stagedNovelSourceUrl.ifBlank { st.webNovelDraft?.pageUrl ?: "" }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true) }
+            runCatching {
+                repository.createNovelEpubFromWeb(
+                    title = title.ifBlank { st.stagedNovelTitle.ifBlank { "Novela Web" } },
+                    author = author.ifBlank { st.stagedNovelAuthor },
+                    summary = summary.ifBlank { st.stagedNovelSummary },
+                    sourceUrl = sourceUrl,
+                    seriesId = seriesId ?: st.stagedNovelSeriesId,
+                    chapters = combined
+                )
+            }.onSuccess { created ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webNovelDraft = null,
+                        stagedNovelChapters = emptyList(),
+                        stagedNovelTitle = "",
+                        stagedNovelAuthor = "",
+                        stagedNovelSummary = "",
+                        stagedNovelSourceUrl = "",
+                        stagedNovelSeriesId = null,
+                        snackbarMessage = "\"${created.title}\" guardado como EPUB (${created.pageCount} caps.)",
+                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        snackbarMessage = err.message ?: "No se pudo generar el EPUB"
+                    )
+                }
+            }
+        }
+    }
+
+    fun finalizeStagedNovelEpub(openAfter: Boolean = false) {
+        val st = _uiState.value
+        if (st.stagedNovelChapters.isEmpty()) return
+        createNovelEpubFromWeb(
+            title = st.stagedNovelTitle,
+            author = st.stagedNovelAuthor,
+            summary = st.stagedNovelSummary,
+            seriesId = st.stagedNovelSeriesId,
+            currentChapters = emptyList(),
+            openAfter = openAfter
+        )
+    }
+
+    fun downloadAo3OfficialEpub(
+        workId: String,
+        fallbackTitle: String,
+        seriesId: String?,
+        userAgent: String,
+        cookies: String,
+        openAfter: Boolean
+    ) {
+        if (_uiState.value.isCreatingWebManga) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true) }
+            runCatching {
+                repository.downloadAo3OfficialEpub(workId, fallbackTitle, seriesId, userAgent, cookies)
+            }.onSuccess { created ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webNovelDraft = null,
+                        snackbarMessage = "EPUB oficial de AO3 guardado: \"${created.title}\"",
+                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        snackbarMessage = err.message ?: "No se pudo descargar el EPUB oficial de AO3"
                     )
                 }
             }

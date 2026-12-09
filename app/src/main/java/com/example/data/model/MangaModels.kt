@@ -96,7 +96,9 @@ data class MangaChapter(
     val pageCount: Int,
     val currentPage: Int = 1,
     val isRead: Boolean = false,
-    val fileUri: String? = null
+    val fileUri: String? = null,
+    val startPage: Int = 1,
+    val endPage: Int = 0
 )
 
 @Serializable
@@ -174,6 +176,12 @@ data class Collection(
 )
 
 @Serializable
+data class SavedCustomFont(
+    val name: String,
+    val filePath: String
+)
+
+@Serializable
 data class ReaderSettings(
     val readingDirection: ReadingDirection = ReadingDirection.WEBTOON,
     val scaleMode: ScaleMode = ScaleMode.FIT_WIDTH,
@@ -192,7 +200,8 @@ data class ReaderSettings(
     val epubLineHeight: Float = 1.6f,
     val epubFontFamily: String = "Georgia, serif",
     val epubTheme: String = "sepia",
-    val epubCustomFontPath: String? = null
+    val epubCustomFontPath: String? = null,
+    val savedCustomFonts: List<SavedCustomFont> = emptyList()
 )
 
 @Serializable
@@ -218,7 +227,10 @@ val DEFAULT_WEB_BOOKMARKS = listOf(
     WebBookmark("bm_mangadex", "MangaDex", "https://mangadex.org"),
     WebBookmark("bm_webtoon", "WEBTOON", "https://www.webtoons.com"),
     WebBookmark("bm_mangaplus", "MANGA Plus", "https://mangaplus.shueisha.co.jp"),
-    WebBookmark("bm_archive", "Internet Archive Comics", "https://archive.org/details/comics"),
+    WebBookmark("bm_ao3", "AO3 (Novelas)", "https://archiveofourown.org"),
+    WebBookmark("bm_wattpad", "Wattpad", "https://www.wattpad.com"),
+    WebBookmark("bm_webnovel", "Webnovel", "https://www.webnovel.com"),
+    WebBookmark("bm_archive", "Internet Archive", "https://archive.org/details/comics"),
     WebBookmark("bm_ddg", "DuckDuckGo", "https://duckduckgo.com"),
     WebBookmark("bm_google", "Google", "https://www.google.com")
 )
@@ -240,6 +252,51 @@ data class WebCaptureDraft(
     val cookies: String,
     val images: List<ExtractedWebImage>
 )
+
+data class StagedWebChapter(
+    val id: String,
+    val chapterNumber: Int,
+    val title: String,
+    val pageUrl: String,
+    val userAgent: String,
+    val cookies: String,
+    val images: List<ExtractedWebImage>
+)
+
+data class ExtractedNovelChapter(
+    val id: String,
+    val chapterNumber: Int,
+    val title: String,
+    val htmlBody: String,
+    val plainPreview: String,
+    val wordCount: Int,
+    val selected: Boolean = true
+)
+
+data class WebNovelDraft(
+    val pageUrl: String,
+    val siteName: String,
+    val title: String,
+    val author: String,
+    val summary: String,
+    val ao3WorkId: String? = null,
+    val isProtectedOrLocked: Boolean = false,
+    val protectionReason: String? = null,
+    val chapters: List<ExtractedNovelChapter>
+)
+
+enum class BackupExportFormat(val ext: String, val label: String) {
+    KUROBACKUP("kurobackup", ".kurobackup (Completo Kuro)"),
+    ZIP("zip", ".zip (Carpetas originales)"),
+    PDF("pdf", ".pdf (Documento portable)"),
+    EPUB("epub", ".epub (Libro / Manga)")
+}
+
+enum class DuplicateConflictResolution {
+    SKIP_DUPLICATES,
+    KEEP_AS_COPY,
+    OVERWRITE_EXISTING
+}
 
 @Serializable
 data class AppSettings(

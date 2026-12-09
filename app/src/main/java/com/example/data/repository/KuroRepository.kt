@@ -26,8 +26,15 @@ import com.example.data.model.ReadingProgressBackupItem
 import com.example.data.model.ReadingStatus
 import com.example.data.model.Series
 import com.example.data.model.StorageType
+import com.example.data.backup.BackupExportManager
+import com.example.data.model.BackupExportFormat
+import com.example.data.model.DuplicateConflictResolution
+import com.example.data.model.ExtractedNovelChapter
+import com.example.data.model.StagedWebChapter
 import com.example.data.parser.FileParserService
+import com.example.data.web.EpubBuilder
 import com.example.data.web.WebMangaCreator
+import com.example.data.web.WebNovelExtractor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,6 +45,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -78,9 +86,13 @@ data class FileDiagnosticsReport(
 
 data class BackupInspection(
     val isZip: Boolean,
+    val isKuroBackup: Boolean = false,
+    val isPortableZip: Boolean = false,
     val manifest: BackupManifest,
     val payload: BackupPayload,
-    val sourceUri: Uri
+    val sourceUri: Uri,
+    val duplicateTitles: List<String> = emptyList(),
+    val portableItems: List<MangaItem> = emptyList()
 )
 
 data class RestoreSummary(
@@ -88,7 +100,8 @@ data class RestoreSummary(
     val seriesRestored: Int,
     val collectionsRestored: Int,
     val bookmarksRestored: Int,
-    val filesRestored: Int
+    val filesRestored: Int,
+    val duplicatesSkipped: Int = 0
 )
 
 class KuroRepository(
@@ -282,6 +295,76 @@ class KuroRepository(
             cookies = cookies,
             images = images,
             onProgress = onProgress
+        )
+        db.mangaDao().upsert(created.toEntity())
+        if (seriesId != null) {
+            addTomeToSeries(seriesId, created.id)
+        }
+        created
+    }
+
+    suspend fun createMultiChapterMangaFromWeb(
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapters: List<StagedWebChapter>,
+        onProgress: (Int, Int) -> Unit
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val created = WebMangaCreator.createMultiChapterMangaFromWeb(
+            context = context,
+            title = title,
+            author = author,
+            readingDirection = readingDirection,
+            seriesId = seriesId,
+            chapters = chapters,
+            onProgress = onProgress
+        )
+        db.mangaDao().upsert(created.toEntity())
+        if (seriesId != null) {
+            addTomeToSeries(seriesId, created.id)
+        }
+        created
+    }
+
+    suspend fun createNovelEpubFromWeb(
+        title: String,
+        author: String,
+        summary: String,
+        sourceUrl: String,
+        seriesId: String?,
+        chapters: List<ExtractedNovelChapter>
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val created = EpubBuilder.createNovelEpubMangaItem(
+            context = context,
+            title = title,
+            author = author,
+            summary = summary,
+            sourceUrl = sourceUrl,
+            seriesId = seriesId,
+            chapters = chapters
+        )
+        db.mangaDao().upsert(created.toEntity())
+        if (seriesId != null) {
+            addTomeToSeries(seriesId, created.id)
+        }
+        created
+    }
+
+    suspend fun downloadAo3OfficialEpub(
+        workId: String,
+        fallbackTitle: String,
+        seriesId: String?,
+        userAgent: String,
+        cookies: String
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val created = WebNovelExtractor.downloadAo3OfficialEpub(
+            context = context,
+            workId = workId,
+            fallbackTitle = fallbackTitle,
+            seriesId = seriesId,
+            userAgent = userAgent,
+            cookies = cookies
         )
         db.mangaDao().upsert(created.toEntity())
         if (seriesId != null) {
@@ -687,16 +770,67 @@ class KuroRepository(
         } ?: throw IllegalStateException("No se pudo crear el paquete ZIP de respaldo.")
     }
 
+    suspend fun exportSelectiveToUri(
+        destUri: Uri,
+        selectedMangaIds: Set<String>,
+        format: BackupExportFormat,
+        onProgress: (String) -> Unit
+    ) = withContext(Dispatchers.IO) {
+        val allMangas = db.mangaDao().getAll().map { it.toDomain() }
+        val selected = allMangas.filter { it.id in selectedMangaIds }
+        if (selected.isEmpty()) throw IllegalArgumentException("Selecciona al menos un título para exportar.")
+
+        when (format) {
+            BackupExportFormat.KUROBACKUP -> {
+                BackupExportManager.exportKuroBackupToUri(
+                    context = context,
+                    destUri = destUri,
+                    selectedMangas = selected,
+                    allSeries = db.seriesDao().getAll().map { it.toDomain() },
+                    allCollections = db.collectionDao().getAll().map { it.toDomain() },
+                    allBookmarks = db.bookmarkDao().getAll().map { it.toDomain() },
+                    settings = settingsStore.getSettings(),
+                    onProgress = onProgress
+                )
+            }
+            BackupExportFormat.ZIP -> {
+                BackupExportManager.exportPortableZipToUri(context, destUri, selected, onProgress)
+            }
+            BackupExportFormat.PDF -> {
+                BackupExportManager.exportSinglePdfToUri(context, destUri, selected.first(), onProgress)
+            }
+            BackupExportFormat.EPUB -> {
+                BackupExportManager.exportSingleEpubToUri(context, destUri, selected.first(), onProgress)
+            }
+        }
+    }
+
+    suspend fun exportSelectiveMultipleToTreeUri(
+        treeUri: Uri,
+        selectedMangaIds: Set<String>,
+        format: BackupExportFormat,
+        onProgress: (String) -> Unit
+    ): Int = withContext(Dispatchers.IO) {
+        val allMangas = db.mangaDao().getAll().map { it.toDomain() }
+        val selected = allMangas.filter { it.id in selectedMangaIds }
+        if (selected.isEmpty()) throw IllegalArgumentException("Selecciona al menos un título para exportar.")
+        BackupExportManager.exportMultipleToTreeUri(context, treeUri, selected, format, onProgress)
+    }
+
     suspend fun inspectBackupUri(uri: Uri): BackupInspection = withContext(Dispatchers.IO) {
         val (name, _) = FileParserService.queryUriDisplayNameAndSize(context, uri)
-        val isZip = name.lowercase().endsWith(".zip")
-        if (isZip) {
+        val lowerName = name.lowercase()
+        val isKuroBackup = lowerName.endsWith(".kurobackup")
+        val isZipArchive = isKuroBackup || lowerName.endsWith(".zip")
+        val existingMangas = db.mangaDao().getAll().map { it.toDomain() }
+
+        if (isZipArchive) {
             var manifestText: String? = null
             context.contentResolver.openInputStream(uri)?.use { raw ->
                 ZipInputStream(raw).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        if (entry.name == "manifest.json") {
+                        if (entry.name == "manifest.json" || entry.name == "kuro_manifest_v3.json") {
                             manifestText = zis.readBytes().toString(Charsets.UTF_8)
                             break
                         }
@@ -705,15 +839,68 @@ class KuroRepository(
                     }
                 }
             }
-            val text = manifestText
-                ?: throw IllegalArgumentException("El archivo ZIP no contiene un manifiesto válido de Kuro Library (manifest.json).")
-            val payload = json.decodeFromString<BackupPayload>(text)
-            BackupInspection(isZip = true, manifest = payload.manifest, payload = payload, sourceUri = uri)
+            if (manifestText != null) {
+                val payload = json.decodeFromString<BackupPayload>(manifestText!!)
+                val duplicates = findDuplicates(existingMangas, payload.mangas.orEmpty())
+                return@withContext BackupInspection(
+                    isZip = true,
+                    isKuroBackup = isKuroBackup,
+                    isPortableZip = false,
+                    manifest = payload.manifest,
+                    payload = payload,
+                    sourceUri = uri,
+                    duplicateTitles = duplicates
+                )
+            }
+
+            // Fallback: try importing compatible portable chapter-folder ZIP
+            val portableItems = BackupExportManager.inspectPortableZipStructure(context, uri, name)
+            val duplicates = findDuplicates(existingMangas, portableItems)
+            val syntheticManifest = BackupManifest(
+                version = 3,
+                schemaVersion = "zip-portable",
+                exportedAt = nowIso(),
+                scope = BackupScope.FULL_WITH_FILES,
+                counts = BackupCounts(mangas = portableItems.size, filesIncluded = portableItems.size)
+            )
+            return@withContext BackupInspection(
+                isZip = true,
+                isKuroBackup = false,
+                isPortableZip = true,
+                manifest = syntheticManifest,
+                payload = BackupPayload(manifest = syntheticManifest, mangas = portableItems),
+                sourceUri = uri,
+                duplicateTitles = duplicates,
+                portableItems = portableItems
+            )
         } else {
             val text = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                ?: throw IllegalArgumentException("No se pudo leer el archivo JSON.")
+                ?: throw IllegalArgumentException("No se pudo leer el archivo de respaldo.")
             val payload = json.decodeFromString<BackupPayload>(text)
-            BackupInspection(isZip = false, manifest = payload.manifest, payload = payload, sourceUri = uri)
+            val duplicates = findDuplicates(existingMangas, payload.mangas.orEmpty())
+            BackupInspection(
+                isZip = false,
+                isKuroBackup = false,
+                manifest = payload.manifest,
+                payload = payload,
+                sourceUri = uri,
+                duplicateTitles = duplicates
+            )
+        }
+    }
+
+    private fun findDuplicates(existing: List<MangaItem>, incoming: List<MangaItem>): List<String> {
+        return incoming.filter { inc ->
+            findMatchingExistingManga(existing, inc) != null
+        }.map { it.title }
+    }
+
+    private fun findMatchingExistingManga(existing: List<MangaItem>, incoming: MangaItem): MangaItem? {
+        return existing.firstOrNull { cur ->
+            cur.id == incoming.id ||
+                (cur.title.trim().equals(incoming.title.trim(), ignoreCase = true) &&
+                    cur.author.trim().equals(incoming.author.trim(), ignoreCase = true)) ||
+                (cur.originalFilename.isNotBlank() && cur.originalFilename.equals(incoming.originalFilename, ignoreCase = true))
         }
     }
 
@@ -721,30 +908,135 @@ class KuroRepository(
         inspection: BackupInspection,
         overwrite: Boolean,
         onProgress: (String) -> Unit
+    ): RestoreSummary {
+        return applyRestoreWithResolution(
+            inspection = inspection,
+            resolution = if (overwrite) DuplicateConflictResolution.OVERWRITE_EXISTING else DuplicateConflictResolution.SKIP_DUPLICATES,
+            clearLibraryFirst = overwrite,
+            onProgress = onProgress
+        )
+    }
+
+    suspend fun applyRestoreWithResolution(
+        inspection: BackupInspection,
+        resolution: DuplicateConflictResolution,
+        clearLibraryFirst: Boolean = false,
+        onProgress: (String) -> Unit
     ): RestoreSummary = withContext(Dispatchers.IO) {
-        if (overwrite) {
-            onProgress("Limpiando base de datos existente...")
+        if (clearLibraryFirst) {
+            onProgress("Limpiando biblioteca existente...")
             clearAllData()
         }
 
+        if (inspection.isPortableZip) {
+            val existing = db.mangaDao().getAll().map { it.toDomain() }
+            var restored = 0
+            var skipped = 0
+            inspection.portableItems.forEach { item ->
+                val match = findMatchingExistingManga(existing, item)
+                if (match != null) {
+                    when (resolution) {
+                        DuplicateConflictResolution.SKIP_DUPLICATES -> {
+                            item.internalFilePath?.let { runCatching { File(it).delete() } }
+                            item.coverPath.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
+                            skipped++
+                        }
+                        DuplicateConflictResolution.KEEP_AS_COPY -> {
+                            db.mangaDao().upsert(item.copy(title = "${item.title} (Copia)").toEntity())
+                            restored++
+                        }
+                        DuplicateConflictResolution.OVERWRITE_EXISTING -> {
+                            match.internalFilePath?.let { runCatching { File(it).delete() } }
+                            db.mangaDao().upsert(item.copy(id = match.id).toEntity())
+                            restored++
+                        }
+                    }
+                } else {
+                    db.mangaDao().upsert(item.toEntity())
+                    restored++
+                }
+            }
+            return@withContext RestoreSummary(
+                mangasRestored = restored,
+                seriesRestored = 0,
+                collectionsRestored = 0,
+                bookmarksRestored = 0,
+                filesRestored = restored,
+                duplicatesSkipped = skipped
+            )
+        }
+
         val payload = inspection.payload
+        val existingMangas = db.mangaDao().getAll().map { it.toDomain() }
+        val idRemap = mutableMapOf<String, String>()
+        val skippedIds = mutableSetOf<String>()
+
+        payload.mangas?.forEach { m ->
+            val match = findMatchingExistingManga(existingMangas, m)
+            if (match != null) {
+                when (resolution) {
+                    DuplicateConflictResolution.SKIP_DUPLICATES -> skippedIds.add(m.id)
+                    DuplicateConflictResolution.KEEP_AS_COPY -> {
+                        val freshId = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+                        idRemap[m.id] = freshId
+                    }
+                    DuplicateConflictResolution.OVERWRITE_EXISTING -> {
+                        idRemap[m.id] = match.id
+                    }
+                }
+            }
+        }
+
         val restoredPaths = mutableMapOf<String, String>()
+        val restoredCovers = mutableMapOf<String, String>()
         var filesRestored = 0
 
-        if (inspection.isZip && payload.manifest.fileList.isNotEmpty()) {
+        if (inspection.isZip) {
             val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
+            val foldersDir = File(context.filesDir, "kuro_folders").apply { mkdirs() }
+            val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
             val byName = payload.manifest.fileList.associateBy { "manga_files/${it.filename}" }
+
             context.contentResolver.openInputStream(inspection.sourceUri)?.use { raw ->
                 ZipInputStream(raw).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val fileMeta = byName[entry.name]
-                        if (fileMeta != null) {
-                            onProgress("Restaurando documento: ${fileMeta.filename}")
-                            val outFile = File(filesDir, fileMeta.filename)
-                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                            restoredPaths[fileMeta.mangaId] = outFile.absolutePath
-                            filesRestored++
+                        val name = entry.name
+                        when {
+                            byName.containsKey(name) -> {
+                                val fileMeta = byName.getValue(name)
+                                if (fileMeta.mangaId !in skippedIds) {
+                                    val targetId = idRemap[fileMeta.mangaId] ?: fileMeta.mangaId
+                                    val outName = if (targetId == fileMeta.mangaId) fileMeta.filename else "${targetId}_${fileMeta.filename.substringAfter('_')}"
+                                    onProgress("Restaurando archivo: $outName")
+                                    val outFile = File(filesDir, outName)
+                                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                                    restoredPaths[fileMeta.mangaId] = outFile.absolutePath
+                                    filesRestored++
+                                }
+                            }
+                            name.startsWith("manga_folders/") && !entry.isDirectory -> {
+                                val rest = name.removePrefix("manga_folders/")
+                                val origId = rest.substringBefore('/')
+                                val relPath = rest.substringAfter('/', "")
+                                if (origId !in skippedIds && relPath.isNotBlank()) {
+                                    val targetId = idRemap[origId] ?: origId
+                                    val destFolder = File(foldersDir, targetId).apply { mkdirs() }
+                                    val outFile = File(destFolder, relPath.replace("/", "_"))
+                                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                                    restoredPaths[origId] = destFolder.absolutePath
+                                    filesRestored++
+                                }
+                            }
+                            name.startsWith("covers/") && !entry.isDirectory -> {
+                                val origId = name.removePrefix("covers/").substringBefore("_cover.")
+                                if (origId !in skippedIds && origId.isNotBlank()) {
+                                    val targetId = idRemap[origId] ?: origId
+                                    val outCover = File(coversDir, "${targetId}_cover.jpg")
+                                    FileOutputStream(outCover).use { fos -> zis.copyTo(fos) }
+                                    restoredCovers[origId] = outCover.absolutePath
+                                }
+                            }
                         }
                         zis.closeEntry()
                         entry = zis.nextEntry
@@ -754,37 +1046,60 @@ class KuroRepository(
         }
 
         onProgress("Restaurando ajustes y organización...")
-        payload.settings?.let { settingsStore.setSettings(it) }
+        if (clearLibraryFirst || existingMangas.isEmpty()) {
+            payload.settings?.let { settingsStore.setSettings(it) }
+        }
 
         var seriesRestored = 0
         payload.series?.forEach {
-            db.seriesDao().upsert(it.toEntity())
-            seriesRestored++
+            if (clearLibraryFirst || db.seriesDao().getById(it.id) == null) {
+                db.seriesDao().upsert(it.toEntity())
+                seriesRestored++
+            }
         }
 
+        val existingColIds = db.collectionDao().getAll().map { it.id }.toSet()
         var colsRestored = 0
         payload.collections?.forEach {
-            db.collectionDao().upsert(it.toEntity())
-            colsRestored++
+            if (clearLibraryFirst || it.id !in existingColIds) {
+                db.collectionDao().upsert(it.toEntity())
+                colsRestored++
+            }
         }
 
         var bmRestored = 0
-        payload.bookmarks?.forEach {
-            db.bookmarkDao().upsert(it.toEntity())
-            bmRestored++
+        payload.bookmarks?.forEach { bm ->
+            if (bm.mangaId !in skippedIds) {
+                val targetMangaId = idRemap[bm.mangaId] ?: bm.mangaId
+                val finalBm = if (targetMangaId == bm.mangaId) bm else bm.copy(id = "bm_${System.currentTimeMillis()}_${bmRestored}", mangaId = targetMangaId)
+                db.bookmarkDao().upsert(finalBm.toEntity())
+                bmRestored++
+            }
         }
 
         var mangasRestored = 0
         if (payload.mangas != null) {
             payload.mangas.forEach { m ->
-                val restoredFile = restoredPaths[m.id]
-                val finalManga = if (restoredFile != null) {
-                    m.copy(storageType = StorageType.INTERNAL, internalFilePath = restoredFile, isAvailable = true)
-                } else {
-                    m
+                if (m.id !in skippedIds) {
+                    val targetId = idRemap[m.id] ?: m.id
+                    val isCopy = resolution == DuplicateConflictResolution.KEEP_AS_COPY && idRemap.containsKey(m.id)
+                    val restoredFile = restoredPaths[m.id]
+                    val restoredCover = restoredCovers[m.id] ?: m.coverPath
+                    val remappedChapters = if (targetId == m.id) m.chapters else m.chapters.map { ch ->
+                        ch.copy(id = "${targetId}_ch${ch.chapterNumber}", mangaId = targetId)
+                    }
+                    val finalManga = m.copy(
+                        id = targetId,
+                        title = if (isCopy) "${m.title} (Copia)" else m.title,
+                        coverPath = restoredCover,
+                        chapters = remappedChapters,
+                        storageType = if (restoredFile != null) StorageType.INTERNAL else m.storageType,
+                        internalFilePath = restoredFile ?: m.internalFilePath,
+                        isAvailable = if (restoredFile != null) true else m.isAvailable
+                    )
+                    db.mangaDao().upsert(finalManga.toEntity())
+                    mangasRestored++
                 }
-                db.mangaDao().upsert(finalManga.toEntity())
-                mangasRestored++
             }
         } else if (payload.readingProgress != null) {
             payload.readingProgress.forEach { p ->
@@ -808,7 +1123,8 @@ class KuroRepository(
             seriesRestored = seriesRestored,
             collectionsRestored = colsRestored,
             bookmarksRestored = bmRestored,
-            filesRestored = filesRestored
+            filesRestored = filesRestored,
+            duplicatesSkipped = skippedIds.size
         )
     }
 }

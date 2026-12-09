@@ -44,7 +44,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.data.model.BackupCustomOptions
+import com.example.data.model.DuplicateConflictResolution
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.repository.BackupInspection
@@ -257,29 +261,42 @@ private fun CheckOption(label: String, checked: Boolean, onChange: (Boolean) -> 
 @Composable
 fun RestorePreviewModal(
     inspection: BackupInspection,
-    onMerge: () -> Unit,
-    onOverwrite: () -> Unit,
+    onResolve: (DuplicateConflictResolution, clearLibraryFirst: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     val counts = inspection.manifest.counts
+    var confirmFullWipe by remember(inspection) { mutableStateOf(false) }
+
+    val formatLabel = when {
+        inspection.isKuroBackup -> "Respaldo completo Kuro (.kurobackup)"
+        inspection.isPortableZip -> "Archivo ZIP portátil de capítulos (.zip)"
+        inspection.isZip -> "Paquete completo (.zip)"
+        else -> "Archivo de datos (.json)"
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
         title = { Text("Vista previa del respaldo", color = kuro.textPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Text(
-                    text = "Formato: ${if (inspection.isZip) "Paquete completo (.ZIP)" else "Archivo de datos (.JSON)"}",
+                    text = "Formato: $formatLabel",
                     style = MaterialTheme.typography.labelMedium,
                     color = kuro.accent
                 )
-                Text(
-                    text = "Fecha: ${inspection.manifest.exportedAt.ifBlank { "Desconocida" }}",
-                    fontFamily = KuroMonoFont,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = kuro.textMuted
-                )
+                if (inspection.manifest.exportedAt.isNotBlank()) {
+                    Text(
+                        text = "Fecha: ${inspection.manifest.exportedAt}",
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textMuted
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -291,29 +308,113 @@ fun RestorePreviewModal(
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Contenido detectado:", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
                         Text("· Títulos: ${counts.mangas}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                        Text("· Series: ${counts.series}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                        Text("· Colecciones: ${counts.collections}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                        Text("· Marcadores: ${counts.bookmarks}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                        if (!inspection.isPortableZip) {
+                            Text("· Series: ${counts.series}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text("· Colecciones: ${counts.collections}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                            Text("· Marcadores: ${counts.bookmarks}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                        }
                         if (counts.filesIncluded > 0) {
                             Text("· Archivos físicos: ${counts.filesIncluded}", style = MaterialTheme.typography.bodySmall, color = kuro.success, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                Text("¿Cómo deseas aplicar la restauración?", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                OutlinedButton(
-                    onClick = onMerge,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("restore_merge_button")
-                ) {
-                    Text("Combinar con mi biblioteca actual", color = kuro.textPrimary)
+
+                if (inspection.duplicateTitles.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.danger.copy(alpha = 0.12f))
+                            .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.Warning, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Duplicados detectados (${inspection.duplicateTitles.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.danger
+                                )
+                            }
+                            val sampleNames = inspection.duplicateTitles.take(4).joinToString(", ") +
+                                if (inspection.duplicateTitles.size > 4) "..." else ""
+                            Text(
+                                text = "Ya existen en tu biblioteca: $sampleNames. No se sobrescribirán salvo que lo confirmes.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textPrimary
+                            )
+                        }
+                    }
                 }
+
+                Text("Elige cómo importar:", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+
                 Button(
-                    onClick = onOverwrite,
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                    onClick = { onResolve(DuplicateConflictResolution.SKIP_DUPLICATES, false) },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("restore_overwrite_button")
+                    modifier = Modifier.fillMaxWidth().testTag("restore_skip_duplicates_button")
                 ) {
-                    Text("Sobrescribir todo")
+                    Text(if (inspection.duplicateTitles.isNotEmpty()) "Añadir nuevos y omitir duplicados" else "Importar y combinar")
+                }
+
+                if (inspection.duplicateTitles.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onResolve(DuplicateConflictResolution.KEEP_AS_COPY, false) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("restore_keep_copy_button")
+                    ) {
+                        Text("Importar todo (conservar duplicados como copia)", color = kuro.textPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = { onResolve(DuplicateConflictResolution.OVERWRITE_EXISTING, false) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("restore_overwrite_duplicates_button")
+                    ) {
+                        Text("Actualizar / sobrescribir repetidos", color = kuro.danger)
+                    }
+                }
+
+                if (!inspection.isPortableZip) {
+                    if (!confirmFullWipe) {
+                        TextButton(
+                            onClick = { confirmFullWipe = true },
+                            modifier = Modifier.fillMaxWidth().testTag("restore_overwrite_button")
+                        ) {
+                            Text("Reemplazar toda la biblioteca actual...", color = kuro.danger)
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.danger.copy(alpha = 0.14f))
+                                .border(1.dp, kuro.danger, RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Advertencia: se borrarán todos los títulos actuales antes de restaurar este respaldo.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.danger,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Button(
+                                    onClick = { onResolve(DuplicateConflictResolution.OVERWRITE_EXISTING, true) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("restore_confirm_wipe_button")
+                                ) {
+                                    Text("Confirmar sobrescritura total")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -353,6 +454,9 @@ fun BackupProgressAndResultDialogs(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("· Títulos restaurados: ${summary.mangasRestored}", color = kuro.textSecondary)
+                    if (summary.duplicatesSkipped > 0) {
+                        Text("· Duplicados omitidos: ${summary.duplicatesSkipped}", color = kuro.accent)
+                    }
                     Text("· Series restauradas: ${summary.seriesRestored}", color = kuro.textSecondary)
                     Text("· Colecciones: ${summary.collectionsRestored}", color = kuro.textSecondary)
                     Text("· Marcadores: ${summary.bookmarksRestored}", color = kuro.textSecondary)

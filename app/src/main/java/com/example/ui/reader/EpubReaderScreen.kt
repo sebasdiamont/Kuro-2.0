@@ -5,6 +5,7 @@ import android.app.Activity
 import android.net.Uri
 import android.view.WindowManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -77,8 +78,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.rememberUpdatedState
 import com.example.data.model.MangaItem
 import com.example.data.model.ReaderSettings
+import com.example.data.model.SavedCustomFont
 import com.example.data.parser.EpubBookSession
 import com.example.data.parser.FileParserService
 import com.example.ui.theme.KuroMonoFont
@@ -113,20 +118,29 @@ fun EpubReaderScreen(
     var showTypographySheet by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    val latestSettings by rememberUpdatedState(readerSettings)
+
     val customFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             runCatching {
+                val (displayName, _) = FileParserService.queryUriDisplayNameAndSize(context, uri)
+                val isOtf = displayName.lowercase().endsWith(".otf")
+                val ext = if (isOtf) "otf" else "ttf"
+                val cleanName = displayName.substringBeforeLast('.').ifBlank { "Fuente personalizada" }
                 val fontsDir = File(context.filesDir, "kuro_fonts").apply { mkdirs() }
-                val dest = File(fontsDir, "custom_epub_${System.currentTimeMillis()}.ttf")
+                val dest = File(fontsDir, "custom_epub_${System.currentTimeMillis()}.$ext")
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { output -> input.copyTo(output) }
                 }
-                onUpdateReaderSettings {
-                    it.copy(
+                onUpdateReaderSettings { current ->
+                    val existing = current.savedCustomFonts.filter { File(it.filePath).exists() && it.filePath != dest.absolutePath }
+                    val updatedList = (listOf(SavedCustomFont(name = cleanName, filePath = dest.absolutePath)) + existing).take(10)
+                    current.copy(
                         epubCustomFontPath = dest.absolutePath,
-                        epubFontFamily = "'KuroCustomFont', serif"
+                        epubFontFamily = "'KuroCustomFont', serif",
+                        savedCustomFonts = updatedList
                     )
                 }
             }
@@ -180,30 +194,35 @@ fun EpubReaderScreen(
         onSaveChapterProgress(currentChapterIndex + 1)
     }
 
-    fun applyTypographyJs(wv: WebView?) {
+    fun applyTypographyJs(wv: WebView?, activeSettings: ReaderSettings = latestSettings) {
         wv ?: return
-        val bg = when (readerSettings.epubTheme) {
+        val bg = when (activeSettings.epubTheme) {
             "light" -> "#FFFFFF"
             "dark" -> "#0B0B0E"
             else -> "#F4ECD8"
         }
-        val fg = when (readerSettings.epubTheme) {
+        val fg = when (activeSettings.epubTheme) {
             "light" -> "#18181B"
             "dark" -> "#E4E4E7"
             else -> "#433422"
         }
-        val customFace = readerSettings.epubCustomFontPath?.let { path ->
+        val customFace = activeSettings.epubCustomFontPath?.let { path ->
             val f = File(path)
-            if (f.exists()) "@font-face { font-family: 'KuroCustomFont'; src: url('file://${f.absolutePath}'); }" else ""
+            if (f.exists()) {
+                val fmt = if (f.name.lowercase().endsWith(".otf")) "opentype" else "truetype"
+                "@font-face { font-family: 'KuroCustomFont'; src: url('https://kuro-fonts.local/${f.name}') format('$fmt'); font-weight: normal; font-style: normal; }"
+            } else ""
         }.orEmpty()
         val css = """
             $customFace
+            html, body, p, div, span, li, blockquote, h1, h2, h3, h4 {
+                font-family: ${activeSettings.epubFontFamily} !important;
+            }
             html, body {
                 background: $bg !important;
                 color: $fg !important;
-                font-size: ${readerSettings.epubFontSize}% !important;
-                line-height: ${readerSettings.epubLineHeight} !important;
-                font-family: ${readerSettings.epubFontFamily} !important;
+                font-size: ${activeSettings.epubFontSize}% !important;
+                line-height: ${activeSettings.epubLineHeight} !important;
                 padding: 16px 18px 48px 18px !important;
                 margin: 0 !important;
                 max-width: 100% !important;
@@ -231,9 +250,10 @@ fun EpubReaderScreen(
         readerSettings.epubLineHeight,
         readerSettings.epubFontFamily,
         readerSettings.epubTheme,
-        readerSettings.epubCustomFontPath
+        readerSettings.epubCustomFontPath,
+        webViewRef
     ) {
-        applyTypographyJs(webViewRef)
+        applyTypographyJs(webViewRef, readerSettings)
     }
 
     val themeBgColor = when (readerSettings.epubTheme) {
@@ -333,12 +353,26 @@ fun EpubReaderScreen(
                                 settings.allowContentAccess = true
                                 settings.builtInZoomControls = false
                                 webViewClient = object : WebViewClient() {
+                                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                        val reqUri = request?.url ?: return null
+                                        if (reqUri.host == "kuro-fonts.local") {
+                                            val fileName = reqUri.lastPathSegment ?: return null
+                                            val fontFile = File(File(ctx.filesDir, "kuro_fonts"), fileName)
+                                            if (fontFile.exists() && fontFile.isFile) {
+                                                val mime = if (fileName.lowercase().endsWith(".otf")) "font/otf" else "font/ttf"
+                                                val headers = mapOf("Access-Control-Allow-Origin" to "*")
+                                                return WebResourceResponse(mime, null, 200, "OK", headers, fontFile.inputStream())
+                                            }
+                                        }
+                                        return super.shouldInterceptRequest(view, request)
+                                    }
+
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         return false
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
-                                        applyTypographyJs(view)
+                                        applyTypographyJs(view, latestSettings)
                                     }
                                 }
                                 webViewRef = this
@@ -349,7 +383,7 @@ fun EpubReaderScreen(
                             if (wv.url != targetUrl) {
                                 wv.loadUrl(targetUrl)
                             } else {
-                                applyTypographyJs(wv)
+                                applyTypographyJs(wv, latestSettings)
                             }
                         },
                         modifier = Modifier.fillMaxSize()
@@ -507,24 +541,55 @@ fun EpubReaderScreen(
                 }
 
                 Text("Fuente", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
                     listOf(
                         "Georgia, serif" to "Serif",
                         "sans-serif" to "Sans",
-                        "monospace" to "Mono"
+                        "monospace" to "Mono",
+                        "'Palatino Linotype', Palatino, serif" to "Clásica"
                     ).forEach { (fam, title) ->
                         val sel = readerSettings.epubFontFamily == fam
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                 .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                 .clickable { onUpdateReaderSettings { it.copy(epubFontFamily = fam) } }
-                                .padding(vertical = 8.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                        }
+                    }
+                    readerSettings.savedCustomFonts.filter { File(it.filePath).exists() }.forEach { customFont ->
+                        val sel = readerSettings.epubFontFamily.contains("KuroCustomFont") &&
+                            readerSettings.epubCustomFontPath == customFont.filePath
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onUpdateReaderSettings {
+                                        it.copy(
+                                            epubCustomFontPath = customFont.filePath,
+                                            epubFontFamily = "'KuroCustomFont', serif"
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = customFont.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (sel) kuro.accent else kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

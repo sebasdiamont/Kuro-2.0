@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,12 +29,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
@@ -38,9 +46,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,19 +74,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppSettings
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BackupCustomOptions
+import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.MangaItem
 import com.example.data.model.PRESET_PALETTES
 import com.example.data.model.ReadingDirection
+import com.example.data.model.SavedCustomFont
 import com.example.data.model.ScaleMode
 import com.example.data.model.StorageType
 import com.example.data.model.SwipeSensitivity
+import com.example.data.parser.FileParserService
 import com.example.data.repository.StorageUsageStats
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -82,6 +99,8 @@ import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedDesc
 import com.example.ui.theme.localizedLabel
 import com.example.ui.theme.parseHexColor
+import java.io.File
+import java.io.FileOutputStream
 
 private val ACCENT_SWATCHES = listOf("#8B5CF6", "#EC4899", "#3B82F6", "#10B981", "#F59E0B", "#E11D48")
 
@@ -96,6 +115,7 @@ fun SettingsScreen(
     onFreeInternalCopies: (Set<String>) -> Unit,
     onExportBackup: (BackupScope, BackupCustomOptions) -> Unit,
     onExportFullZip: () -> Unit,
+    onExportSelective: (Set<String>, BackupExportFormat) -> Unit,
     onInspectRestore: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onReplayOnboarding: () -> Unit,
@@ -104,10 +124,44 @@ fun SettingsScreen(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val context = LocalContext.current
     var activeSubTab by remember { mutableIntStateOf(0) }
     var showFreeModal by remember { mutableStateOf(false) }
     var showCustomBackupModal by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+
+    val selectedExportIds = remember { mutableStateListOf<String>() }
+    var selectedExportFormat by remember { mutableStateOf(BackupExportFormat.KUROBACKUP) }
+
+    val settingsFontPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val (displayName, _) = FileParserService.queryUriDisplayNameAndSize(context, uri)
+                val ext = if (displayName.lowercase().endsWith(".otf")) "otf" else "ttf"
+                val cleanName = displayName.substringBeforeLast('.').ifBlank { "Fuente personalizada" }
+                val fontsDir = File(context.filesDir, "kuro_fonts").apply { mkdirs() }
+                val dest = File(fontsDir, "custom_epub_${System.currentTimeMillis()}.$ext")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { output -> input.copyTo(output) }
+                }
+                onUpdateSettings { st ->
+                    val existing = st.readerSettings.savedCustomFonts.filter {
+                        File(it.filePath).exists() && it.filePath != dest.absolutePath
+                    }
+                    val updatedList = (listOf(SavedCustomFont(name = cleanName, filePath = dest.absolutePath)) + existing).take(10)
+                    st.copy(
+                        readerSettings = st.readerSettings.copy(
+                            epubCustomFontPath = dest.absolutePath,
+                            epubFontFamily = "'KuroCustomFont', serif",
+                            savedCustomFonts = updatedList
+                        )
+                    )
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) { onRefreshStorage() }
 
@@ -262,9 +316,173 @@ fun SettingsScreen(
                     }
                 }
 
-                1 -> { // Copias de Seguridad
+                1 -> { // Copias de Seguridad, Exportación Selectiva & Recuperación
                     item {
-                        SettingsSectionCard(title = "Exportar copias de seguridad", icon = Icons.Default.Backup) {
+                        SettingsSectionCard(title = "Exportación independiente al dispositivo", icon = Icons.Default.FileDownload) {
+                            Text(
+                                text = "Selecciona uno, varios o todos tus mangas, libros y novelas para guardarlos fuera de la aplicación y conservarlos incluso si la desinstalas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Contenidos (${selectedExportIds.size} / ${mangas.size})",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = kuro.accent
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            selectedExportIds.clear()
+                                            selectedExportIds.addAll(mangas.map { it.id })
+                                        },
+                                        modifier = Modifier.testTag("export_select_all_button")
+                                    ) {
+                                        Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Todos", color = kuro.accent)
+                                    }
+                                    if (selectedExportIds.isNotEmpty()) {
+                                        TextButton(onClick = { selectedExportIds.clear() }) {
+                                            Text("Ninguno", color = kuro.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (mangas.isEmpty()) {
+                                Text(
+                                    text = "No tienes mangas ni libros descargados en tu biblioteca.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textMuted,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            } else {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 230.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    mangas.forEach { m ->
+                                        val checked = selectedExportIds.contains(m.id)
+                                        val mb = m.fileSize / (1024f * 1024f)
+                                        val chLabel = if (m.chapters.isNotEmpty()) "${m.chapters.size} caps." else "${m.pageCount} págs."
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (checked) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated)
+                                                .border(
+                                                    1.dp,
+                                                    if (checked) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable {
+                                                    if (checked) selectedExportIds.remove(m.id) else selectedExportIds.add(m.id)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = {
+                                                    if (checked) selectedExportIds.remove(m.id) else selectedExportIds.add(m.id)
+                                                },
+                                                colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = m.title,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = kuro.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${m.format.ext.uppercase()} · $chLabel · ${String.format("%.1f MB", mb)}",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textMuted
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text("Formato de exportación:", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                            ) {
+                                BackupExportFormat.entries.forEach { fmt ->
+                                    val sel = selectedExportFormat == fmt
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { selectedExportFormat = fmt }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            .testTag("export_format_${fmt.ext}")
+                                    ) {
+                                        Text(
+                                            text = ".${fmt.ext}",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (sel) kuro.accent else kuro.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            val formatNote = when (selectedExportFormat) {
+                                BackupExportFormat.KUROBACKUP -> "Respaldo integral Kuro: conserva título, autor, metadatos, capítulos, imágenes originales y textos completos para restaurar la app tal cual."
+                                BackupExportFormat.ZIP -> "Carpetas por obra y capítulo (Obra/Capítulo 1/...) con imágenes originales sin compresión ni pérdida y textos de libros."
+                                BackupExportFormat.PDF -> "Documento portable de lectura universal en calidad original. Si eliges varios títulos, se guardarán uno a uno en la carpeta que elijas."
+                                BackupExportFormat.EPUB -> "Estándar para lectores externos: conserva estructura de capítulos en libros y crea cómics EPUB con imágenes por capítulos."
+                            }
+                            Text(
+                                text = formatNote,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textMuted
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                enabled = selectedExportIds.isNotEmpty(),
+                                onClick = {
+                                    onExportSelective(selectedExportIds.toSet(), selectedExportFormat)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_selective_export_button")
+                            ) {
+                                Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Exportar (${selectedExportIds.size}) en .${selectedExportFormat.ext}")
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsSectionCard(title = "Copias de seguridad rápidas", icon = Icons.Default.Backup) {
                             BackupActionRow(
                                 title = "Ajustes y progreso de lectura (.JSON)",
                                 subtitle = "Archivo ligero con tus preferencias, marcadores y página actual.",
@@ -297,9 +515,9 @@ fun SettingsScreen(
                     }
 
                     item {
-                        SettingsSectionCard(title = "Restaurar desde archivo", icon = Icons.Default.Restore) {
+                        SettingsSectionCard(title = "Importar y recuperar respaldo", icon = Icons.Default.Restore) {
                             Text(
-                                text = "Selecciona un archivo .json o .zip exportado previamente por Kuro Library para inspeccionar su contenido y combinarlo o restaurarlo.",
+                                text = "Selecciona un archivo .kurobackup, .zip (respaldo Kuro o carpetas por capítulos) o .json para inspeccionarlo, detectar duplicados y restaurar tus libros y mangas.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
@@ -310,7 +528,7 @@ fun SettingsScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("import_backup_button")
                             ) {
-                                Text("Seleccionar respaldo (.json / .zip)")
+                                Text("Importar respaldo (.kurobackup / .zip / .json)")
                             }
                         }
                     }
@@ -410,6 +628,87 @@ fun SettingsScreen(
                             }
                             SettingToggleRow("Ocultar barra automáticamente", settings.readerSettings.autoHideControls) { v ->
                                 onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(autoHideControls = v)) }
+                            }
+                        }
+                    }
+
+                    item {
+                        SettingsSectionCard(title = "Fuentes tipográficas (EPUB / Novelas)", icon = Icons.Default.TextFields) {
+                            Text(
+                                text = "La fuente que elijas aquí o dentro del lector permanecerá guardada al cerrar y volver a abrir la aplicación.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                            ) {
+                                val builtInFonts = listOf(
+                                    "Georgia, serif" to "Serif",
+                                    "sans-serif" to "Sans",
+                                    "monospace" to "Mono",
+                                    "'Palatino Linotype', serif" to "Clásica"
+                                )
+                                builtInFonts.forEach { (css, label) ->
+                                    val sel = settings.readerSettings.epubCustomFontPath == null &&
+                                        settings.readerSettings.epubFontFamily == css
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                onUpdateSettings { st ->
+                                                    st.copy(
+                                                        readerSettings = st.readerSettings.copy(
+                                                            epubFontFamily = css,
+                                                            epubCustomFontPath = null
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                                    }
+                                }
+                                settings.readerSettings.savedCustomFonts
+                                    .filter { File(it.filePath).exists() }
+                                    .forEach { savedFont ->
+                                        val sel = settings.readerSettings.epubCustomFontPath == savedFont.filePath
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    onUpdateSettings { st ->
+                                                        st.copy(
+                                                            readerSettings = st.readerSettings.copy(
+                                                                epubCustomFontPath = savedFont.filePath,
+                                                                epubFontFamily = "'KuroCustomFont', serif"
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(savedFont.name, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1)
+                                        }
+                                    }
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { settingsFontPicker.launch(arrayOf("*/*")) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_import_font_button")
+                            ) {
+                                Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Importar fuente (.ttf / .otf)", color = kuro.textPrimary)
                             }
                         }
                     }

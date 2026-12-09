@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -37,12 +38,14 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.Bookmark
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,12 +98,15 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -148,8 +155,14 @@ fun ReaderScreen(
     var showJumpDialog by remember { mutableStateOf(false) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
     var showThumbnailsSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var isZoomed by remember { mutableStateOf(false) }
+    var webtoonScale by remember(manga.id) { mutableFloatStateOf(1f) }
+    var webtoonOffset by remember(manga.id) { mutableStateOf(Offset.Zero) }
+    var webtoonViewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var isPinchingWebtoon by remember { mutableStateOf(false) }
+    var resetZoomSignal by remember { mutableIntStateOf(0) }
 
     BackHandler {
         onClose(currentPage)
@@ -180,8 +193,8 @@ fun ReaderScreen(
     }
 
     // Auto-hide controls after inactivity
-    LaunchedEffect(showControls, readerSettings.autoHideControls, showSettingsSheet, showBookmarksSheet, showThumbnailsSheet, showJumpDialog) {
-        if (showControls && readerSettings.autoHideControls && !showSettingsSheet && !showBookmarksSheet && !showThumbnailsSheet && !showJumpDialog) {
+    LaunchedEffect(showControls, readerSettings.autoHideControls, showSettingsSheet, showBookmarksSheet, showThumbnailsSheet, showChaptersSheet, showJumpDialog) {
+        if (showControls && readerSettings.autoHideControls && !showSettingsSheet && !showBookmarksSheet && !showThumbnailsSheet && !showChaptersSheet && !showJumpDialog) {
             delay(3600)
             showControls = false
         }
@@ -283,9 +296,19 @@ fun ReaderScreen(
             else -> {
                 val activeSession = session!!
                 val totalPages = activeSession.totalPageCount
+                val sortedChapters = remember(manga.chapters) {
+                    manga.chapters.sortedBy { it.chapterNumber }
+                }
+                val activeChapterIndex = remember(sortedChapters, currentPage, totalPages) {
+                    resolveActiveChapterIndex(sortedChapters, currentPage, totalPages)
+                }
 
                 if (readerSettings.readingDirection == ReadingDirection.WEBTOON) {
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentPage - 1).coerceAtLeast(0))
+
+                    LaunchedEffect(webtoonScale) {
+                        isZoomed = webtoonScale > 1.05f
+                    }
 
                     LaunchedEffect(listState) {
                         snapshotFlow { listState.firstVisibleItemIndex + 1 }
@@ -303,29 +326,96 @@ fun ReaderScreen(
                         }
                     }
 
-                    LazyColumn(
-                        state = listState,
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clickable(
-                                interactionSource = null,
-                                indication = null
-                            ) { showControls = !showControls }
+                            .onSizeChanged { webtoonViewportSize = it }
+                            .pointerInput(readerSettings.doubleTapZoom) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        if (pressedCount >= 2) {
+                                            isPinchingWebtoon = true
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            val newScale = (webtoonScale * zoomChange).coerceIn(1f, 4.5f)
+                                            webtoonScale = newScale
+                                            if (newScale > 1.05f) {
+                                                val maxX = webtoonViewportSize.width * (newScale - 1f) / 2f
+                                                val maxY = webtoonViewportSize.height * (newScale - 1f) / 2f
+                                                webtoonOffset = Offset(
+                                                    x = (webtoonOffset.x + panChange.x).coerceIn(-maxX, maxX),
+                                                    y = (webtoonOffset.y + panChange.y).coerceIn(-maxY, maxY)
+                                                )
+                                            } else {
+                                                webtoonOffset = Offset.Zero
+                                            }
+                                            event.changes.forEach { it.consume() }
+                                        } else {
+                                            if (isPinchingWebtoon) {
+                                                isPinchingWebtoon = false
+                                            }
+                                            if (webtoonScale > 1.05f && pressedCount == 1) {
+                                                val panChange = event.calculatePan()
+                                                if (abs(panChange.x) > abs(panChange.y) * 0.75f && abs(panChange.x) > 1f) {
+                                                    val maxX = webtoonViewportSize.width * (webtoonScale - 1f) / 2f
+                                                    webtoonOffset = webtoonOffset.copy(
+                                                        x = (webtoonOffset.x + panChange.x).coerceIn(-maxX, maxX)
+                                                    )
+                                                    event.changes.forEach { it.consume() }
+                                                }
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                    isPinchingWebtoon = false
+                                }
+                            }
                     ) {
-                        items(totalPages, key = { it }) { idx ->
-                            val pageNum = idx + 1
-                            ReaderPageSlot(
-                                session = activeSession,
-                                pageNumber = pageNum,
-                                scaleMode = readerSettings.scaleMode,
-                                colorFilter = imageColorFilter,
-                                isWebtoon = true,
-                                doubleTapZoom = false,
-                                onToggleControls = { showControls = !showControls },
-                                onTapLeft = { showControls = !showControls },
-                                onTapRight = { showControls = !showControls },
-                                onZoomChanged = {}
-                            )
+                        LazyColumn(
+                            state = listState,
+                            userScrollEnabled = !isPinchingWebtoon,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = webtoonScale,
+                                    scaleY = webtoonScale,
+                                    translationX = webtoonOffset.x,
+                                    translationY = webtoonOffset.y
+                                )
+                                .pointerInput(readerSettings.doubleTapZoom) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (readerSettings.doubleTapZoom) {
+                                                if (webtoonScale > 1.05f) {
+                                                    webtoonScale = 1f
+                                                    webtoonOffset = Offset.Zero
+                                                } else {
+                                                    webtoonScale = 2.1f
+                                                }
+                                            }
+                                        },
+                                        onTap = { showControls = !showControls }
+                                    )
+                                }
+                        ) {
+                            items(totalPages, key = { it }) { idx ->
+                                val pageNum = idx + 1
+                                ReaderPageSlot(
+                                    session = activeSession,
+                                    pageNumber = pageNum,
+                                    scaleMode = readerSettings.scaleMode,
+                                    colorFilter = imageColorFilter,
+                                    isWebtoon = true,
+                                    doubleTapZoom = false,
+                                    resetZoomSignal = resetZoomSignal,
+                                    onToggleControls = { showControls = !showControls },
+                                    onTapLeft = { showControls = !showControls },
+                                    onTapRight = { showControls = !showControls },
+                                    onZoomChanged = {}
+                                )
+                            }
                         }
                     }
                 } else {
@@ -391,6 +481,7 @@ fun ReaderScreen(
                                             colorFilter = imageColorFilter,
                                             isWebtoon = false,
                                             doubleTapZoom = readerSettings.doubleTapZoom,
+                                            resetZoomSignal = resetZoomSignal,
                                             onToggleControls = { showControls = !showControls },
                                             onTapLeft = { if (isRtl) goNext() else goPrev() },
                                             onTapRight = { if (isRtl) goPrev() else goNext() },
@@ -407,6 +498,7 @@ fun ReaderScreen(
                                             colorFilter = imageColorFilter,
                                             isWebtoon = false,
                                             doubleTapZoom = readerSettings.doubleTapZoom,
+                                            resetZoomSignal = resetZoomSignal,
                                             onToggleControls = { showControls = !showControls },
                                             onTapLeft = { if (isRtl) goNext() else goPrev() },
                                             onTapRight = { if (isRtl) goPrev() else goNext() },
@@ -423,10 +515,46 @@ fun ReaderScreen(
                                 colorFilter = imageColorFilter,
                                 isWebtoon = false,
                                 doubleTapZoom = readerSettings.doubleTapZoom,
+                                resetZoomSignal = resetZoomSignal,
                                 onToggleControls = { showControls = !showControls },
                                 onTapLeft = { if (isRtl) goNext() else goPrev() },
                                 onTapRight = { if (isRtl) goPrev() else goNext() },
                                 onZoomChanged = { isZoomed = it }
+                            )
+                        }
+                    }
+                }
+
+                // Floating Zoom Reset badge when zoomed in
+                if (isZoomed) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .navigationBarsPadding()
+                            .padding(start = 14.dp, bottom = if (showControls) 128.dp else 14.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                webtoonScale = 1f
+                                webtoonOffset = Offset.Zero
+                                resetZoomSignal++
+                                isZoomed = false
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("reader_reset_zoom_button")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Icon(Icons.Default.ZoomOutMap, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = if (readerSettings.readingDirection == ReadingDirection.WEBTOON) {
+                                    "${String.format("%.1fx", webtoonScale)} · Restablecer"
+                                } else {
+                                    "Zoom · Restablecer"
+                                },
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
                             )
                         }
                     }
@@ -484,13 +612,26 @@ fun ReaderScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val activeChapLabel = sortedChapters.getOrNull(activeChapterIndex)?.let {
+                                    "Cap. ${it.chapterNumber} · "
+                                }.orEmpty()
                                 Text(
-                                    text = "${readerSettings.readingDirection.label} · Pág. $currentPage/$totalPages",
+                                    text = "${activeChapLabel}${readerSettings.readingDirection.label} · Pág. $currentPage/$totalPages",
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.LightGray,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable { showJumpDialog = true }
                                 )
+                            }
+                            if (sortedChapters.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { showChaptersSheet = true },
+                                    modifier = Modifier.testTag("reader_chapters_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.FormatListBulleted, "Capítulos", tint = Color.White)
+                                }
                             }
                             IconButton(
                                 onClick = { onAddBookmark(currentPage, null) },
@@ -571,20 +712,52 @@ fun ReaderScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .clickable { showJumpDialog = true }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        .testTag("reader_jump_pill")
-                                ) {
-                                    Text(
-                                        text = "# $currentPage / $totalPages",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .clickable { showJumpDialog = true }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            .testTag("reader_jump_pill")
+                                    ) {
+                                        Text(
+                                            text = "# $currentPage / $totalPages",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White
+                                        )
+                                    }
+                                    if (sortedChapters.size > 1) {
+                                        val hasPrevCh = activeChapterIndex > 0
+                                        val hasNextCh = activeChapterIndex in 0 until sortedChapters.lastIndex
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.White.copy(alpha = if (hasPrevCh) 0.16f else 0.06f))
+                                                .clickable(enabled = hasPrevCh) {
+                                                    val target = sortedChapters[activeChapterIndex - 1]
+                                                    currentPage = chapterStartPage(target).coerceIn(1, totalPages)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                .testTag("reader_prev_chapter_button")
+                                        ) {
+                                            Text("« Cap.", style = MaterialTheme.typography.labelSmall, color = if (hasPrevCh) Color.White else Color.Gray)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(kuro.accent.copy(alpha = if (hasNextCh) 0.85f else 0.25f))
+                                                .clickable(enabled = hasNextCh) {
+                                                    val target = sortedChapters[activeChapterIndex + 1]
+                                                    currentPage = chapterStartPage(target).coerceIn(1, totalPages)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                .testTag("reader_next_chapter_button")
+                                        ) {
+                                            Text("Cap. »", style = MaterialTheme.typography.labelSmall, color = if (hasNextCh) Color.White else Color.Gray)
+                                        }
+                                    }
                                 }
 
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -769,6 +942,62 @@ fun ReaderScreen(
                     }
                 }
 
+                // Chapters Navigation Sheet
+                if (showChaptersSheet && sortedChapters.isNotEmpty()) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showChaptersSheet = false },
+                        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                        containerColor = kuro.bgCard
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                            Text("Capítulos (${sortedChapters.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyColumn(modifier = Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(sortedChapters, key = { _, ch -> ch.id }) { idx, ch ->
+                                    val startP = chapterStartPage(ch).coerceIn(1, totalPages)
+                                    val endP = chapterEndPage(ch, sortedChapters.getOrNull(idx + 1), totalPages).coerceIn(startP, totalPages)
+                                    val active = idx == activeChapterIndex
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (active) kuro.accentSubtle else kuro.bgElevated)
+                                            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                currentPage = startP
+                                                showChaptersSheet = false
+                                            }
+                                            .padding(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Cap. ${ch.chapterNumber} · ${ch.title}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (active) kuro.accent else kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Páginas $startP – $endP (${(endP - startP + 1).coerceAtLeast(1)} págs.)",
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textSecondary
+                                            )
+                                        }
+                                        if (active) {
+                                            Text("Actual", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.accent)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
+                        }
+                    }
+                }
+
                 // 4-tab Reader Settings Sheet
                 if (showSettingsSheet) {
                     ReaderSettingsSheet(
@@ -790,6 +1019,7 @@ private fun ReaderPageSlot(
     colorFilter: ColorFilter?,
     isWebtoon: Boolean,
     doubleTapZoom: Boolean,
+    resetZoomSignal: Int,
     onToggleControls: () -> Unit,
     onTapLeft: () -> Unit,
     onTapRight: () -> Unit,
@@ -801,6 +1031,14 @@ private fun ReaderPageSlot(
 
     var scale by remember(pageNumber) { mutableFloatStateOf(1f) }
     var offset by remember(pageNumber) { mutableStateOf(Offset.Zero) }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(resetZoomSignal) {
+        if (resetZoomSignal > 0 && !isWebtoon) {
+            scale = 1f
+            offset = Offset.Zero
+        }
+    }
 
     LaunchedEffect(scale) {
         onZoomChanged(scale > 1.05f)
@@ -834,32 +1072,37 @@ private fun ReaderPageSlot(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (isWebtoon) Modifier.aspectRatio(aspect) else Modifier.fillMaxSize())
-            .pointerInput(doubleTapZoom, isWebtoon) {
-                detectTapGestures(
-                    onDoubleTap = {
-                        if (doubleTapZoom && !isWebtoon) {
-                            if (scale > 1.05f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.2f
+            .onSizeChanged { containerSize = it }
+            .then(
+                if (!isWebtoon) {
+                    Modifier.pointerInput(doubleTapZoom, pageNumber) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (doubleTapZoom) {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.3f
+                                    }
+                                }
+                            },
+                            onTap = { tapOffset ->
+                                if (scale > 1.05f) {
+                                    onToggleControls()
+                                } else {
+                                    val w = size.width.toFloat()
+                                    when {
+                                        tapOffset.x < w * 0.28f -> onTapLeft()
+                                        tapOffset.x > w * 0.72f -> onTapRight()
+                                        else -> onToggleControls()
+                                    }
+                                }
                             }
-                        }
-                    },
-                    onTap = { tapOffset ->
-                        if (isWebtoon) {
-                            onToggleControls()
-                        } else {
-                            val w = size.width.toFloat()
-                            when {
-                                tapOffset.x < w * 0.28f -> onTapLeft()
-                                tapOffset.x > w * 0.72f -> onTapRight()
-                                else -> onToggleControls()
-                            }
-                        }
+                        )
                     }
-                )
-            }
+                } else Modifier
+            )
             .then(
                 if (!isWebtoon) {
                     Modifier.pointerInput(pageNumber) {
@@ -869,11 +1112,17 @@ private fun ReaderPageSlot(
                                 val event = awaitPointerEvent()
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
-                                if (event.changes.size >= 2 || scale > 1.05f) {
-                                    val newScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount >= 2 || scale > 1.05f) {
+                                    val newScale = (scale * zoomChange).coerceIn(1f, 4.5f)
                                     scale = newScale
                                     if (newScale > 1.05f) {
-                                        offset += panChange
+                                        val maxX = containerSize.width * (newScale - 1f) / 2f
+                                        val maxY = containerSize.height * (newScale - 1f) / 2f
+                                        offset = Offset(
+                                            x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                            y = (offset.y + panChange.y).coerceIn(-maxY, maxY)
+                                        )
                                         event.changes.forEach { it.consume() }
                                     } else {
                                         offset = Offset.Zero
@@ -900,6 +1149,38 @@ private fun ReaderPageSlot(
                 )
         )
     }
+}
+
+private fun chapterStartPage(ch: com.example.data.model.MangaChapter): Int {
+    return if (ch.endPage > 0 || ch.startPage > 1) ch.startPage.coerceAtLeast(1) else ch.currentPage.coerceAtLeast(1)
+}
+
+private fun chapterEndPage(
+    ch: com.example.data.model.MangaChapter,
+    nextCh: com.example.data.model.MangaChapter?,
+    totalPages: Int
+): Int {
+    if (ch.endPage >= ch.startPage && ch.endPage > 0) return ch.endPage.coerceAtMost(totalPages)
+    val start = chapterStartPage(ch)
+    if (nextCh != null) {
+        val nextStart = chapterStartPage(nextCh)
+        if (nextStart > start) return (nextStart - 1).coerceAtMost(totalPages)
+    }
+    return (start + ch.pageCount.coerceAtLeast(1) - 1).coerceAtMost(totalPages)
+}
+
+private fun resolveActiveChapterIndex(
+    chapters: List<com.example.data.model.MangaChapter>,
+    currentPage: Int,
+    totalPages: Int
+): Int {
+    if (chapters.isEmpty()) return -1
+    chapters.forEachIndexed { idx, ch ->
+        val start = chapterStartPage(ch)
+        val end = chapterEndPage(ch, chapters.getOrNull(idx + 1), totalPages)
+        if (currentPage in start..end) return idx
+    }
+    return chapters.indexOfLast { chapterStartPage(it) <= currentPage }.coerceAtLeast(0)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

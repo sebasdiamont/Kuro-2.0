@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.BackupCustomOptions
+import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
@@ -75,6 +76,7 @@ import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.MangaDetailsModal
 import com.example.ui.modals.WebCaptureReviewModal
+import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
 import com.example.ui.screens.BackupProgressAndResultDialogs
@@ -137,6 +139,7 @@ fun KuroLibraryApp(
     var pendingCoverManga by remember { mutableStateOf<MangaItem?>(null) }
     var pendingConvertMangaId by remember { mutableStateOf<String?>(null) }
     var pendingJsonBackupSpec by remember { mutableStateOf<Pair<BackupScope, BackupCustomOptions>?>(null) }
+    var pendingSelectiveExport by remember { mutableStateOf<Pair<Set<String>, BackupExportFormat>?>(null) }
 
     val importFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -203,6 +206,56 @@ fun KuroLibraryApp(
         }
     }
 
+    val exportKuroBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        val spec = pendingSelectiveExport
+        if (uri != null && spec != null) {
+            viewModel.exportSelectiveSingle(uri, spec.first, BackupExportFormat.KUROBACKUP)
+        }
+        pendingSelectiveExport = null
+    }
+
+    val exportSelectiveZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri: Uri? ->
+        val spec = pendingSelectiveExport
+        if (uri != null && spec != null) {
+            viewModel.exportSelectiveSingle(uri, spec.first, BackupExportFormat.ZIP)
+        }
+        pendingSelectiveExport = null
+    }
+
+    val exportSinglePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri: Uri? ->
+        val spec = pendingSelectiveExport
+        if (uri != null && spec != null) {
+            viewModel.exportSelectiveSingle(uri, spec.first, BackupExportFormat.PDF)
+        }
+        pendingSelectiveExport = null
+    }
+
+    val exportSingleEpubLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
+    ) { uri: Uri? ->
+        val spec = pendingSelectiveExport
+        if (uri != null && spec != null) {
+            viewModel.exportSelectiveSingle(uri, spec.first, BackupExportFormat.EPUB)
+        }
+        pendingSelectiveExport = null
+    }
+
+    val exportMultiTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        val spec = pendingSelectiveExport
+        if (treeUri != null && spec != null) {
+            viewModel.exportSelectiveTree(treeUri, spec.first, spec.second)
+        }
+        pendingSelectiveExport = null
+    }
+
     val inspectRestoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -220,6 +273,7 @@ fun KuroLibraryApp(
     }
 
     val shouldInterceptBack = uiState.activeReaderManga != null ||
+        uiState.webNovelDraft != null ||
         uiState.webCaptureDraft != null ||
         uiState.selectedDetailsMangaId != null ||
         uiState.isImportOpen ||
@@ -457,12 +511,21 @@ fun KuroLibraryApp(
                                     currentUrl = uiState.webCurrentUrl,
                                     settings = settings,
                                     adGuardBlockedCount = uiState.adGuardBlockedCount,
+                                    stagedWebChaptersCount = uiState.stagedWebChapters.size,
+                                    stagedMangaTitle = uiState.stagedMangaTitle,
+                                    stagedNovelChaptersCount = uiState.stagedNovelChapters.size,
+                                    stagedNovelTitle = uiState.stagedNovelTitle,
                                     onOpenUrl = viewModel::openWebUrl,
                                     onUpdateSettings = viewModel::updateSettings,
                                     onToggleBookmark = viewModel::toggleWebBookmark,
                                     onIncrementBlocked = viewModel::incrementAdGuardBlocked,
                                     onResetBlocked = viewModel::resetAdGuardBlocked,
                                     onImagesCaptured = viewModel::openWebCaptureDraft,
+                                    onNovelCaptured = viewModel::openWebNovelDraft,
+                                    onFinalizeStagedManga = viewModel::finalizeStagedWebManga,
+                                    onDiscardStagedManga = viewModel::clearStagedWebChapters,
+                                    onFinalizeStagedNovel = viewModel::finalizeStagedNovelEpub,
+                                    onDiscardStagedNovel = viewModel::clearStagedNovelChapters,
                                     onShowMessage = viewModel::showSnackbar
                                 )
 
@@ -522,6 +585,36 @@ fun KuroLibraryApp(
                                         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
                                         exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
                                     },
+                                    onExportSelective = { selectedIds, format ->
+                                        pendingSelectiveExport = selectedIds to format
+                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                        val singleTitle = if (selectedIds.size == 1) {
+                                            mangas.firstOrNull { it.id == selectedIds.first() }?.title
+                                                ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                                ?.take(40)
+                                                ?.ifBlank { "KuroExport" } ?: "KuroExport"
+                                        } else {
+                                            "KuroLibrary_$stamp"
+                                        }
+                                        when (format) {
+                                            BackupExportFormat.KUROBACKUP -> exportKuroBackupLauncher.launch("${singleTitle}.kurobackup")
+                                            BackupExportFormat.ZIP -> exportSelectiveZipLauncher.launch("${singleTitle}.zip")
+                                            BackupExportFormat.PDF -> {
+                                                if (selectedIds.size == 1) {
+                                                    exportSinglePdfLauncher.launch("${singleTitle}.pdf")
+                                                } else {
+                                                    exportMultiTreeLauncher.launch(null)
+                                                }
+                                            }
+                                            BackupExportFormat.EPUB -> {
+                                                if (selectedIds.size == 1) {
+                                                    exportSingleEpubLauncher.launch("${singleTitle}.epub")
+                                                } else {
+                                                    exportMultiTreeLauncher.launch(null)
+                                                }
+                                            }
+                                        }
+                                    },
                                     onInspectRestore = {
                                         inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
                                     },
@@ -541,14 +634,50 @@ fun KuroLibraryApp(
         if (captureDraft != null) {
             WebCaptureReviewModal(
                 draft = captureDraft,
+                stagedChapters = uiState.stagedWebChapters,
+                initialMangaTitle = uiState.stagedMangaTitle,
+                initialMangaAuthor = uiState.stagedMangaAuthor,
+                initialDirection = uiState.stagedMangaDirection,
+                initialSeriesId = uiState.stagedMangaSeriesId,
                 seriesList = seriesList,
                 defaultDirection = settings.defaultReadingDirection,
                 isCreating = uiState.isCreatingWebManga,
                 progress = uiState.webCreateProgress,
-                onCreate = { title, author, dir, sid, imgs, openAfter ->
-                    viewModel.createMangaFromWebCapture(title, author, dir, sid, imgs, openAfter)
+                onConfirmAndAddChapter = { title, author, dir, sid, chTitle, imgs ->
+                    viewModel.confirmChapterAndAddMore(title, author, dir, sid, chTitle, imgs, closeModalToContinue = true)
+                },
+                onRemoveStagedChapter = viewModel::removeStagedWebChapter,
+                onCreate = { title, author, dir, sid, chTitle, imgs, openAfter ->
+                    viewModel.createMangaFromWebCapture(title, author, dir, sid, imgs, chTitle, openAfter)
                 },
                 onDismiss = viewModel::dismissWebCaptureDraft
+            )
+        }
+
+        val novelDraft = uiState.webNovelDraft
+        if (novelDraft != null) {
+            WebNovelCaptureModal(
+                draft = novelDraft,
+                stagedChapters = uiState.stagedNovelChapters,
+                initialTitle = uiState.stagedNovelTitle,
+                initialAuthor = uiState.stagedNovelAuthor,
+                initialSummary = uiState.stagedNovelSummary,
+                initialSeriesId = uiState.stagedNovelSeriesId,
+                seriesList = seriesList,
+                isCreating = uiState.isCreatingWebManga,
+                onStageAndAddMore = viewModel::stageNovelChapterAndAddMore,
+                onCreateEpub = viewModel::createNovelEpubFromWeb,
+                onDownloadAo3Official = { workId, title, sid, openAfter ->
+                    viewModel.downloadAo3OfficialEpub(
+                        workId = workId,
+                        fallbackTitle = title,
+                        seriesId = sid,
+                        userAgent = "",
+                        cookies = "",
+                        openAfter = openAfter
+                    )
+                },
+                onDismiss = viewModel::dismissWebNovelDraft
             )
         }
 
@@ -666,8 +795,9 @@ fun KuroLibraryApp(
         uiState.pendingRestoreInspection?.let { inspection ->
             RestorePreviewModal(
                 inspection = inspection,
-                onMerge = { viewModel.applyRestore(overwrite = false) },
-                onOverwrite = { viewModel.applyRestore(overwrite = true) },
+                onResolve = { resolution, clearFirst ->
+                    viewModel.applyRestoreWithResolution(resolution, clearFirst)
+                },
                 onDismiss = viewModel::clearRestoreInspection
             )
         }

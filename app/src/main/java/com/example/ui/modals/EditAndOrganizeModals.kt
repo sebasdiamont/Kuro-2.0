@@ -290,36 +290,45 @@ fun ChapterManagerModal(
             } else {
                 LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(manga.chapters, key = { it.id }) { ch ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(kuro.bgElevated)
-                                .padding(10.dp)
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    val updated = manga.chapters.map {
-                                        if (it.id == ch.id) it.copy(isRead = !it.isRead) else it
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(kuro.bgElevated)
+                                        .padding(10.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val updated = manga.chapters.map {
+                                                if (it.id == ch.id) it.copy(isRead = !it.isRead) else it
+                                            }
+                                            onUpdateManga(manga.copy(chapters = updated))
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (ch.isRead) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                            contentDescription = "Marcar leído",
+                                            tint = if (ch.isRead) kuro.success else kuro.textMuted
+                                        )
                                     }
-                                    onUpdateManga(manga.copy(chapters = updated))
+                                    val rangeInfo = if (ch.endPage >= ch.startPage && ch.endPage > 0) {
+                                        "Págs. ${ch.startPage}–${ch.endPage} (${ch.pageCount})"
+                                    } else {
+                                        "${ch.pageCount} pág."
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ch.title, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Cap. ${ch.chapterNumber} · $rangeInfo", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                                    }
+                                    IconButton(onClick = {
+                                        val jumpPage = if (ch.startPage > 0) ch.startPage else ch.currentPage.coerceAtLeast(1)
+                                        onReadChapter(jumpPage)
+                                        onDismiss()
+                                    }) {
+                                        Icon(Icons.Default.PlayArrow, "Leer capítulo", tint = kuro.accent)
+                                    }
                                 }
-                            ) {
-                                Icon(
-                                    imageVector = if (ch.isRead) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                    contentDescription = "Marcar leído",
-                                    tint = if (ch.isRead) kuro.success else kuro.textMuted
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(ch.title, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("Cap. ${ch.chapterNumber} · ${ch.pageCount} pág.", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
-                            }
-                            IconButton(onClick = { onReadChapter(ch.currentPage.coerceAtLeast(1)); onDismiss() }) {
-                                Icon(Icons.Default.PlayArrow, "Leer capítulo", tint = kuro.accent)
-                            }
-                        }
                     }
                 }
             }
