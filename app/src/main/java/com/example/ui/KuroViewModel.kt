@@ -23,18 +23,32 @@ import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
 import com.example.data.model.BackupExportFormat
+import com.example.data.model.CrawlTargetType
+import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.DuplicateConflictResolution
+import com.example.data.model.EditableTextChapter
+import com.example.data.model.EditableWebBookPayload
 import com.example.data.model.ExtractedNovelChapter
+import com.example.data.model.LocalBookChapterDraft
+import com.example.data.model.LocalMangaChapterDraft
+import com.example.data.model.SavedWebPage
 import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
+import com.example.data.model.WebHistoryItem
 import com.example.data.model.WebNovelDraft
+import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.parser.FileParserService
 import com.example.data.repository.BackupInspection
 import com.example.data.repository.FileDiagnosticsReport
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.RestoreSummary
 import com.example.data.repository.StorageUsageStats
+import com.example.data.web.TranslationProgress
+import com.example.data.web.WebSeriesCrawler
+import com.example.data.web.WebTextStorage
+import com.example.data.web.WebTranslatorService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -80,6 +94,12 @@ data class KuroUiState(
     val stagedNovelSummary: String = "",
     val stagedNovelSourceUrl: String = "",
     val stagedNovelSeriesId: String? = null,
+    val webTextEditorPayload: EditableWebBookPayload? = null,
+    val autoCrawlDraft: WebSeriesCrawlDraft? = null,
+    val isAutoCrawling: Boolean = false,
+    val autoCrawlProgressText: String? = null,
+    val isTranslatingWeb: Boolean = false,
+    val translationProgress: TranslationProgress? = null,
     val isCreatingWebManga: Boolean = false,
     val webCreateProgress: Pair<Int, Int>? = null,
     val adGuardBlockedCount: Int = 0,
@@ -120,6 +140,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<KuroUiState> = _uiState.asStateFlow()
 
     private val tabHistory = ArrayDeque<NavTab>()
+    private var translationJob: Job? = null
+    private var autoCrawlJob: Job? = null
 
     val mangas: StateFlow<List<MangaItem>> = repository.mangasFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -217,6 +239,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         if (st.activeReaderManga != null) {
             closeReader(st.activeReaderManga.currentPage)
+            return true
+        }
+        if (st.webTextEditorPayload != null) {
+            if (!st.isCreatingWebManga && !st.isTranslatingWeb) {
+                _uiState.update { it.copy(webTextEditorPayload = null) }
+            }
+            return true
+        }
+        if (st.autoCrawlDraft != null) {
+            if (!st.isAutoCrawling) {
+                _uiState.update { it.copy(autoCrawlDraft = null) }
+            }
             return true
         }
         if (st.webNovelDraft != null) {
@@ -1191,6 +1225,635 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     listOf(WebBookmark(id = "bm_${System.currentTimeMillis()}", title = label, url = cleanUrl)) + st.webBookmarks
                 }
                 st.copy(webBookmarks = updated)
+            }
+        }
+    }
+
+    fun editWebBookmark(id: String, title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        val normalizedUrl = if (cleanUrl.startsWith("http://", true) || cleanUrl.startsWith("https://", true)) cleanUrl else "https://$cleanUrl"
+        val cleanTitle = title.trim().ifBlank { normalizedUrl.removePrefix("https://").substringBefore("/") }
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                st.copy(
+                    webBookmarks = st.webBookmarks.map { bm ->
+                        if (bm.id == id) bm.copy(title = cleanTitle, url = normalizedUrl) else bm
+                    }
+                )
+            }
+            showSnackbar("Marcador actualizado")
+        }
+    }
+
+    // Web History & Saved Pages Management
+    fun recordWebHistory(title: String, url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank() || cleanUrl == "about:blank") return
+        val cleanTitle = title.trim().ifBlank {
+            cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+        }
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                val deduped = st.webHistory.filterNot { it.url.equals(cleanUrl, ignoreCase = true) }
+                val newItem = WebHistoryItem(
+                    id = "hist_${System.currentTimeMillis()}",
+                    title = cleanTitle,
+                    url = cleanUrl,
+                    visitedAt = System.currentTimeMillis()
+                )
+                st.copy(webHistory = (listOf(newItem) + deduped).take(80))
+            }
+        }
+    }
+
+    fun deleteWebHistoryItem(id: String) {
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                st.copy(webHistory = st.webHistory.filterNot { it.id == id })
+            }
+        }
+    }
+
+    fun clearWebHistory() {
+        viewModelScope.launch {
+            repository.updateSettings { st -> st.copy(webHistory = emptyList()) }
+            showSnackbar("Historial web borrado")
+        }
+    }
+
+    fun saveOrUpdateWebPage(
+        id: String?,
+        title: String,
+        url: String,
+        category: String = "General",
+        notes: String = ""
+    ) {
+        val rawUrl = url.trim()
+        if (rawUrl.isBlank()) return
+        val normalizedUrl = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) rawUrl else "https://$rawUrl"
+        val cleanTitle = title.trim().ifBlank {
+            normalizedUrl.removePrefix("https://").removePrefix("http://").substringBefore("/")
+        }
+        val cleanCat = category.trim().ifBlank { "General" }
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                val list = st.savedWebPages.toMutableList()
+                val idx = if (id != null) list.indexOfFirst { it.id == id } else -1
+                if (idx >= 0) {
+                    list[idx] = list[idx].copy(
+                        title = cleanTitle,
+                        url = normalizedUrl,
+                        category = cleanCat,
+                        notes = notes.trim()
+                    )
+                } else {
+                    list.add(
+                        0,
+                        SavedWebPage(
+                            id = "sp_${System.currentTimeMillis()}",
+                            title = cleanTitle,
+                            url = normalizedUrl,
+                            category = cleanCat,
+                            notes = notes.trim(),
+                            savedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+                st.copy(savedWebPages = list)
+            }
+            showSnackbar(if (id != null) "Página guardada actualizada" else "Página guardada en tus accesos")
+        }
+    }
+
+    fun deleteSavedWebPage(id: String) {
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                st.copy(savedWebPages = st.savedWebPages.filterNot { it.id == id })
+            }
+        }
+    }
+
+    fun moveSavedWebPage(id: String, delta: Int) {
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                val list = st.savedWebPages.toMutableList()
+                val idx = list.indexOfFirst { it.id == id }
+                val target = idx + delta
+                if (idx >= 0 && target in list.indices) {
+                    val item = list.removeAt(idx)
+                    list.add(target, item)
+                }
+                st.copy(savedWebPages = list)
+            }
+        }
+    }
+
+    // Long-Form Web Text Editor (Pre-Save & Post-Save)
+    fun openWebTextEditorFromNovelDraft(
+        draft: WebNovelDraft,
+        title: String,
+        author: String,
+        summary: String,
+        seriesId: String?,
+        chapters: List<ExtractedNovelChapter>
+    ) {
+        val st = _uiState.value
+        val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
+        val combined = st.stagedNovelChapters + selected
+        val finalChapters = if (combined.isNotEmpty()) {
+            WebTextStorage.fromExtractedChapters(combined)
+        } else {
+            listOf(
+                EditableTextChapter(
+                    id = "ed_ch_${System.currentTimeMillis()}",
+                    chapterNumber = 1,
+                    title = "Capítulo 1",
+                    bodyText = ""
+                )
+            )
+        }
+        val payload = EditableWebBookPayload(
+            mangaId = null,
+            title = title.ifBlank { draft.title.ifBlank { "Texto Web" } },
+            author = author.ifBlank { draft.author },
+            summary = summary.ifBlank { draft.summary },
+            sourceUrl = st.stagedNovelSourceUrl.ifBlank { draft.pageUrl },
+            seriesId = seriesId ?: st.stagedNovelSeriesId,
+            chapters = finalChapters
+        )
+        _uiState.update {
+            it.copy(
+                webNovelDraft = null,
+                webTextEditorPayload = payload
+            )
+        }
+    }
+
+    fun openWebTextEditorForManga(manga: MangaItem) {
+        viewModelScope.launch {
+            val payload = repository.loadEditableBookPayload(manga)
+            if (payload == null) {
+                showSnackbar("No se pudo extraer texto editable de este archivo.")
+            } else {
+                _uiState.update {
+                    it.copy(
+                        selectedDetailsMangaId = null,
+                        webTextEditorPayload = payload
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissWebTextEditor() {
+        if (!_uiState.value.isCreatingWebManga && !_uiState.value.isTranslatingWeb) {
+            _uiState.update { it.copy(webTextEditorPayload = null) }
+        }
+    }
+
+    fun translateWebTextEditorChapters(
+        currentPayload: EditableWebBookPayload,
+        sourceLang: String,
+        targetLang: String
+    ) {
+        if (_uiState.value.isTranslatingWeb) return
+        translationJob?.cancel()
+        translationJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTranslatingWeb = true,
+                    translationProgress = null,
+                    webTextEditorPayload = currentPayload
+                )
+            }
+            runCatching {
+                val translatedTitle = runCatching {
+                    WebTranslatorService.translateText(currentPayload.title, sourceLang, targetLang)
+                }.getOrDefault(currentPayload.title)
+                val translatedChapters = WebTranslatorService.translateEditableChapters(
+                    chapters = currentPayload.chapters,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    translateTitles = true,
+                    onProgress = { prog ->
+                        _uiState.update { st -> st.copy(translationProgress = prog) }
+                    }
+                )
+                currentPayload.copy(
+                    title = translatedTitle,
+                    chapters = translatedChapters
+                )
+            }.onSuccess { updatedPayload ->
+                _uiState.update {
+                    it.copy(
+                        isTranslatingWeb = false,
+                        translationProgress = null,
+                        webTextEditorPayload = updatedPayload,
+                        snackbarMessage = "Traducción completada (${updatedPayload.chapters.size} cap.). Revisa o edita antes de guardar."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTranslatingWeb = false,
+                        translationProgress = null,
+                        snackbarMessage = err.message ?: "No se pudo completar la traducción"
+                    )
+                }
+            }
+        }
+    }
+
+    fun translateAndOpenTextEditor(
+        draft: WebNovelDraft,
+        sourceLang: String,
+        targetLang: String
+    ) {
+        val editable = EditableWebBookPayload(
+            mangaId = null,
+            title = draft.title,
+            author = draft.author,
+            summary = draft.summary,
+            sourceUrl = draft.pageUrl,
+            seriesId = null,
+            chapters = WebTextStorage.fromExtractedChapters(draft.chapters)
+        )
+        _uiState.update {
+            it.copy(
+                webNovelDraft = null,
+                webTextEditorPayload = editable
+            )
+        }
+        translateWebTextEditorChapters(editable, sourceLang, targetLang)
+    }
+
+    fun translateNovelDraft(
+        draft: WebNovelDraft,
+        sourceLang: String,
+        targetLang: String
+    ) {
+        if (_uiState.value.isTranslatingWeb) return
+        translationJob?.cancel()
+        translationJob = viewModelScope.launch {
+            _uiState.update { it.copy(isTranslatingWeb = true, translationProgress = null) }
+            runCatching {
+                val newChapters = WebTranslatorService.translateNovelChapters(
+                    chapters = draft.chapters,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    onProgress = { prog -> _uiState.update { s -> s.copy(translationProgress = prog) } }
+                )
+                draft.copy(chapters = newChapters)
+            }.onSuccess { updatedDraft ->
+                _uiState.update {
+                    it.copy(
+                        isTranslatingWeb = false,
+                        translationProgress = null,
+                        webNovelDraft = updatedDraft,
+                        snackbarMessage = "Capítulos traducidos correctamente"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTranslatingWeb = false,
+                        translationProgress = null,
+                        snackbarMessage = err.message ?: "Error al traducir capítulos"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelWebTranslation() {
+        translationJob?.cancel()
+        translationJob = null
+        _uiState.update {
+            it.copy(
+                isTranslatingWeb = false,
+                translationProgress = null,
+                snackbarMessage = "Traducción cancelada"
+            )
+        }
+    }
+
+    fun saveEditedWebTextBook(
+        payload: EditableWebBookPayload,
+        openAfter: Boolean
+    ) {
+        if (_uiState.value.isCreatingWebManga) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true) }
+            runCatching {
+                val existing = payload.mangaId?.let { id -> mangas.value.firstOrNull { it.id == id } }
+                repository.saveEditedWebTextBook(
+                    existingManga = existing,
+                    title = payload.title,
+                    author = payload.author,
+                    summary = payload.summary,
+                    sourceUrl = payload.sourceUrl,
+                    seriesId = payload.seriesId,
+                    editableChapters = payload.chapters
+                )
+            }.onSuccess { saved ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webTextEditorPayload = null,
+                        stagedNovelChapters = emptyList(),
+                        stagedNovelTitle = "",
+                        stagedNovelAuthor = "",
+                        stagedNovelSummary = "",
+                        stagedNovelSourceUrl = "",
+                        stagedNovelSeriesId = null,
+                        snackbarMessage = "\"${saved.title}\" guardado como EPUB (${saved.pageCount} cap.)",
+                        activeReaderManga = if (openAfter) saved else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        snackbarMessage = err.message ?: "No se pudo guardar el texto editado"
+                    )
+                }
+            }
+        }
+    }
+
+    // Automatic Multi-Chapter URL Crawler (Novels & Mangas)
+    fun openAutoChapterCrawler(draft: WebSeriesCrawlDraft) {
+        _uiState.update { it.copy(autoCrawlDraft = draft) }
+    }
+
+    fun dismissAutoChapterCrawler() {
+        if (!_uiState.value.isAutoCrawling) {
+            _uiState.update { it.copy(autoCrawlDraft = null, autoCrawlProgressText = null) }
+        }
+    }
+
+    fun cancelAutoChapterCrawl() {
+        autoCrawlJob?.cancel()
+        autoCrawlJob = null
+        _uiState.update {
+            it.copy(
+                isAutoCrawling = false,
+                autoCrawlProgressText = null,
+                snackbarMessage = "Detección/descarga automática cancelada"
+            )
+        }
+    }
+
+    fun startAutoChapterCrawl(
+        draft: WebSeriesCrawlDraft,
+        title: String,
+        author: String,
+        selectedLinks: List<DiscoveredChapterLink>,
+        targetType: CrawlTargetType,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        translateTargetLang: String?,
+        openEditorBeforeSave: Boolean,
+        openReaderAfter: Boolean
+    ) {
+        if (_uiState.value.isAutoCrawling || selectedLinks.isEmpty()) return
+        val ctx = getApplication<Application>()
+        val adGuard = settings.value.adGuardDnsEnabled
+
+        autoCrawlJob?.cancel()
+        autoCrawlJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isAutoCrawling = true,
+                    autoCrawlProgressText = "Preparando ${selectedLinks.size} capítulos..."
+                )
+            }
+            runCatching {
+                if (targetType == CrawlTargetType.NOVEL) {
+                    val extracted = mutableListOf<ExtractedNovelChapter>()
+                    var skippedCount = 0
+                    selectedLinks.forEachIndexed { idx, link ->
+                        _uiState.update {
+                            it.copy(autoCrawlProgressText = "Extrayendo texto ${idx + 1}/${selectedLinks.size}: ${link.title}")
+                        }
+                        val res = WebSeriesCrawler.extractSingleNovelChapterOffscreen(ctx, link, adGuard)
+                        if (res.chapter != null) {
+                            extracted.add(res.chapter.copy(chapterNumber = extracted.size + 1))
+                        } else {
+                            skippedCount++
+                        }
+                    }
+
+                    if (extracted.isEmpty()) {
+                        throw IllegalStateException("No se pudo extraer texto legible (es posible que los capítulos requieran sesión, pago o verificación web).")
+                    }
+
+                    val finalChapters = if (!translateTargetLang.isNullOrBlank()) {
+                        WebTranslatorService.translateNovelChapters(
+                            chapters = extracted,
+                            sourceLang = "auto",
+                            targetLang = translateTargetLang,
+                            onProgress = { p ->
+                                _uiState.update {
+                                    it.copy(autoCrawlProgressText = "Traduciendo ${p.currentChapter}/${p.totalChapters}: ${p.chapterTitle}")
+                                }
+                            }
+                        )
+                    } else {
+                        extracted
+                    }
+
+                    if (openEditorBeforeSave) {
+                        val payload = EditableWebBookPayload(
+                            mangaId = null,
+                            title = title.ifBlank { draft.seriesTitle },
+                            author = author.ifBlank { draft.author },
+                            summary = draft.summary,
+                            sourceUrl = draft.sourceUrl,
+                            seriesId = seriesId,
+                            chapters = WebTextStorage.fromExtractedChapters(finalChapters)
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isAutoCrawling = false,
+                                autoCrawlProgressText = null,
+                                autoCrawlDraft = null,
+                                webTextEditorPayload = payload,
+                                snackbarMessage = "${finalChapters.size} cap. listos en el editor" +
+                                    if (skippedCount > 0) " ($skippedCount omitidos)" else ""
+                            )
+                        }
+                        return@launch
+                    }
+
+                    _uiState.update { it.copy(autoCrawlProgressText = "Construyendo EPUB...") }
+                    val created = repository.createNovelEpubFromWeb(
+                        title = title.ifBlank { draft.seriesTitle },
+                        author = author.ifBlank { draft.author },
+                        summary = draft.summary,
+                        sourceUrl = draft.sourceUrl,
+                        seriesId = seriesId,
+                        chapters = finalChapters
+                    )
+                    refreshStorageStats()
+                    _uiState.update {
+                        it.copy(
+                            isAutoCrawling = false,
+                            autoCrawlProgressText = null,
+                            autoCrawlDraft = null,
+                            snackbarMessage = "EPUB guardado: \"${created.title}\" (${created.pageCount} cap.)" +
+                                if (skippedCount > 0) " · $skippedCount bloqueados/omitidos" else "",
+                            activeReaderManga = if (openReaderAfter) created else it.activeReaderManga,
+                            readerStartPage = if (openReaderAfter) 1 else it.readerStartPage
+                        )
+                    }
+                } else {
+                    val stagedList = mutableListOf<StagedWebChapter>()
+                    var skippedCount = 0
+                    selectedLinks.forEachIndexed { idx, link ->
+                        _uiState.update {
+                            it.copy(autoCrawlProgressText = "Escaneando imágenes ${idx + 1}/${selectedLinks.size}: ${link.title}")
+                        }
+                        val res = WebSeriesCrawler.extractSingleMangaChapterOffscreen(ctx, link, adGuard)
+                        if (res.stagedChapter != null) {
+                            stagedList.add(res.stagedChapter.copy(chapterNumber = stagedList.size + 1))
+                        } else {
+                            skippedCount++
+                        }
+                    }
+
+                    if (stagedList.isEmpty()) {
+                        throw IllegalStateException("No se encontraron imágenes descargables en los capítulos seleccionados.")
+                    }
+
+                    val totalImgs = stagedList.sumOf { it.images.size }
+                    val created = repository.createMultiChapterMangaFromWeb(
+                        title = title.ifBlank { draft.seriesTitle },
+                        author = author.ifBlank { draft.author },
+                        readingDirection = readingDirection,
+                        seriesId = seriesId,
+                        chapters = stagedList,
+                        onProgress = { done, tot ->
+                            _uiState.update {
+                                it.copy(autoCrawlProgressText = "Descargando páginas $done/$tot (de $totalImgs)...")
+                            }
+                        }
+                    )
+                    refreshStorageStats()
+                    _uiState.update {
+                        it.copy(
+                            isAutoCrawling = false,
+                            autoCrawlProgressText = null,
+                            autoCrawlDraft = null,
+                            snackbarMessage = "Manga guardado: \"${created.title}\" (${created.chapters.size} cap.)" +
+                                if (skippedCount > 0) " · $skippedCount omitidos" else "",
+                            activeReaderManga = if (openReaderAfter) created else it.activeReaderManga,
+                            readerStartPage = if (openReaderAfter) 1 else it.readerStartPage
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAutoCrawling = false,
+                        autoCrawlProgressText = null,
+                        snackbarMessage = err.message ?: "Error al descargar los capítulos"
+                    )
+                }
+            }
+        }
+    }
+
+    // Creation Studio (Local Manga & Local EPUB)
+    fun createLocalMangaFromChapters(
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapters: List<LocalMangaChapterDraft>,
+        openAfter: Boolean
+    ) {
+        if (_uiState.value.isImporting || _uiState.value.isCreatingWebManga) return
+        val total = chapters.sumOf { it.imageUris.size }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
+            runCatching {
+                repository.createLocalMangaFromChapters(
+                    title = title,
+                    author = author,
+                    readingDirection = readingDirection,
+                    seriesId = seriesId ?: _uiState.value.importTargetSeriesId,
+                    chapters = chapters,
+                    onProgress = { done, tot ->
+                        _uiState.update { st -> st.copy(webCreateProgress = done to tot) }
+                    }
+                )
+            }.onSuccess { created ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        isImportOpen = false,
+                        importTargetSeriesId = null,
+                        snackbarMessage = "Manga \"${created.title}\" creado (${created.chapters.size} cap. · ${created.pageCount} págs.)",
+                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        snackbarMessage = err.message ?: "No se pudo crear el manga local"
+                    )
+                }
+            }
+        }
+    }
+
+    fun createLocalEpubFromChapters(
+        title: String,
+        author: String,
+        summary: String,
+        seriesId: String?,
+        chapters: List<LocalBookChapterDraft>,
+        openAfter: Boolean
+    ) {
+        if (_uiState.value.isImporting || _uiState.value.isCreatingWebManga) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true) }
+            runCatching {
+                repository.createLocalEpubFromChapters(
+                    title = title,
+                    author = author,
+                    summary = summary,
+                    seriesId = seriesId ?: _uiState.value.importTargetSeriesId,
+                    chapters = chapters
+                )
+            }.onSuccess { created ->
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        isImportOpen = false,
+                        importTargetSeriesId = null,
+                        snackbarMessage = "Libro EPUB \"${created.title}\" creado (${created.pageCount} cap.)",
+                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        snackbarMessage = err.message ?: "No se pudo crear el EPUB local"
+                    )
+                }
             }
         }
     }

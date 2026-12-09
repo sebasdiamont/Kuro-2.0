@@ -1,0 +1,533 @@
+package com.example.data.web
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.example.data.model.CrawlTargetType
+import com.example.data.model.DiscoveredChapterLink
+import com.example.data.model.ExtractedNovelChapter
+import com.example.data.model.ExtractedWebImage
+import com.example.data.model.StagedWebChapter
+import com.example.data.model.WebSeriesCrawlDraft
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayInputStream
+import kotlin.coroutines.resume
+
+object WebSeriesCrawler {
+
+    val CHAPTER_DISCOVERY_JS = """
+        (function() {
+          try {
+            var curUrl = window.location.href || '';
+            var host = (window.location.hostname || '').toLowerCase();
+            var siteName = host.replace(/^www\./, '');
+            var title = (document.title || '').trim();
+            var author = '';
+            var summary = '';
+            var ao3WorkId = '';
+            var suggestedType = 'NOVEL';
+            var warning = '';
+            var items = [];
+            var seenUrl = {};
+
+            function absUrl(u) {
+              if (!u) return '';
+              u = ('' + u).trim();
+              if (!u || u.indexOf('javascript:') === 0 || u.indexOf('#') === 0) return '';
+              try { return new URL(u, curUrl).href.split('#')[0]; } catch (e) { return ''; }
+            }
+
+            function textOf(sel) {
+              var el = document.querySelector(sel);
+              return el ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+            }
+
+            function addChapter(cTitle, cUrl, locked, lockReason) {
+              var u = absUrl(cUrl);
+              if (!u || seenUrl[u]) return;
+              seenUrl[u] = true;
+              items.push({
+                title: (cTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+                url: u,
+                locked: !!locked,
+                lockReason: lockReason || ''
+              });
+            }
+
+            // 1. AO3 detection
+            if (host.indexOf('archiveofourown.org') !== -1) {
+              siteName = 'AO3';
+              suggestedType = 'NOVEL';
+              var wm = curUrl.match(/\/works\/(\d+)/);
+              if (wm) ao3WorkId = wm[1];
+              title = textOf('.preface h2.title') || textOf('h2.title') || title;
+              author = textOf('.preface h3.byline a[rel="author"]') || textOf('.byline a') || 'AO3';
+              summary = textOf('.summary .userstuff') || '';
+              var selOpts = document.querySelectorAll('#chapter_index select option, select#selected_id option');
+              if (selOpts.length > 0 && ao3WorkId) {
+                for (var i = 0; i < selOpts.length; i++) {
+                  var opt = selOpts[i];
+                  var cid = (opt.value || '').trim();
+                  if (/^\d+$/.test(cid)) {
+                    addChapter(opt.textContent || ('Capítulo ' + (i + 1)), 'https://archiveofourown.org/works/' + ao3WorkId + '/chapters/' + cid, false, '');
+                  }
+                }
+              }
+              if (items.length === 0) {
+                var navOpts = document.querySelectorAll('a[href*="/works/"][href*="/chapters/"]');
+                for (var j = 0; j < navOpts.length; j++) {
+                  var href = navOpts[j].getAttribute('href');
+                  if (href && /\/works\/\d+\/chapters\/\d+/.test(href)) {
+                    addChapter(navOpts[j].textContent || ('Capítulo ' + (items.length + 1)), href, false, '');
+                  }
+                }
+              }
+            }
+            // 2. Wattpad detection
+            else if (host.indexOf('wattpad.com') !== -1) {
+              siteName = 'Wattpad';
+              suggestedType = 'NOVEL';
+              title = textOf('.story-info__title, .story-title h1, h1') || title;
+              author = textOf('.author-info__username a, a[href*="/user/"]') || 'Wattpad';
+              summary = textOf('.description-text, pre.description') || '';
+              var isPaidStory = !!document.querySelector('.paid-story-badge, [data-testid="paid-story"]');
+              var wpLinks = document.querySelectorAll('.table-of-contents a[href], .story-parts a[href], ul.table-of-contents li a[href], a[href*="wattpad.com/"]');
+              for (var w = 0; w < wpLinks.length; w++) {
+                var a = wpLinks[w];
+                var h = absUrl(a.getAttribute('href'));
+                if (!h) continue;
+                // Wattpad part URLs have numeric part ID right after domain: wattpad.com/123456789-slug
+                if (/wattpad\.com\/\d{5,}/.test(h)) {
+                  var locked = isPaidStory || !!a.querySelector('.icon-lock, .paid-icon, [data-testid="lock-icon"]') || a.className.indexOf('locked') !== -1;
+                  addChapter(a.innerText || a.textContent || ('Parte ' + (items.length + 1)), h, locked, locked ? 'Capítulo de pago en Wattpad' : '');
+                }
+              }
+              if (items.length === 0) {
+                var wpDropdown = document.querySelectorAll('.part-navigation-list a[href], #parts-container-new a[href]');
+                for (var wd = 0; wd < wpDropdown.length; wd++) {
+                  var wh = absUrl(wpDropdown[wd].getAttribute('href'));
+                  if (/wattpad\.com\/\d{5,}/.test(wh)) {
+                    addChapter(wpDropdown[wd].innerText || ('Parte ' + (items.length + 1)), wh, isPaidStory, isPaidStory ? 'De pago' : '');
+                  }
+                }
+              }
+            }
+            // 3. Webnovel detection
+            else if (host.indexOf('webnovel.com') !== -1) {
+              siteName = 'Webnovel';
+              suggestedType = 'NOVEL';
+              title = textOf('h1.pt4, .det-info h2, h1') || title;
+              author = textOf('a[href*="/profile/"]') || 'Webnovel';
+              var wnLinks = document.querySelectorAll('a[href*="/book/"]');
+              for (var n = 0; n < wnLinks.length; n++) {
+                var wa = wnLinks[n];
+                var wh2 = absUrl(wa.getAttribute('href'));
+                if (!wh2) continue;
+                var segs = new URL(wh2).pathname.split('/').filter(Boolean);
+                if (segs.length >= 3 && segs[0] === 'book') {
+                  var wLocked = !!wa.querySelector('svg[class*="lock"], .icon-lock, .g_lock, ._lock') || /vip|lock|coin/i.test(wa.className + ' ' + (wa.parentElement ? wa.parentElement.className : ''));
+                  addChapter(wa.innerText || wa.textContent || ('Capítulo ' + (items.length + 1)), wh2, wLocked, wLocked ? 'Capítulo VIP / bloqueado' : '');
+                }
+              }
+            }
+
+            // 4. Generic chapter <select> or chapter link cluster (Works for Novels & Manga readers!)
+            if (items.length < 2) {
+              var bigImgs = 0;
+              var allImgs = document.querySelectorAll('img');
+              for (var ig = 0; ig < allImgs.length; ig++) {
+                var r = allImgs[ig].getBoundingClientRect();
+                if (r.width >= 300 || r.height >= 300) bigImgs++;
+              }
+              if (/manga|comic|webtoon|manhwa|manhua|scan|lectormanga|mangadex|webtoons/i.test(host + ' ' + curUrl) || bigImgs >= 3) {
+                suggestedType = 'MANGA';
+              }
+
+              // Check <select> chapter dropdowns
+              var selects = document.querySelectorAll('select');
+              for (var s = 0; s < selects.length; s++) {
+                var selEl = selects[s];
+                var opts = selEl.querySelectorAll('option');
+                if (opts.length < 2) continue;
+                var selectCandidates = [];
+                for (var o = 0; o < opts.length; o++) {
+                  var op = opts[o];
+                  var val = (op.value || '').trim();
+                  var dUrl = op.getAttribute('data-url') || op.getAttribute('data-href') || '';
+                  var target = dUrl || (val.indexOf('http') === 0 || val.indexOf('/') === 0 ? val : '');
+                  if (target) {
+                    selectCandidates.push({ t: op.textContent || ('Cap. ' + (o + 1)), u: absUrl(target) });
+                  }
+                }
+                if (selectCandidates.length >= 2) {
+                  for (var sc = 0; sc < selectCandidates.length; sc++) {
+                    addChapter(selectCandidates[sc].t, selectCandidates[sc].u, false, '');
+                  }
+                  break;
+                }
+              }
+            }
+
+            if (items.length < 2) {
+              // Cluster same-origin <a> links that look like chapter lists
+              var curOrigin = window.location.origin;
+              var anchors = document.querySelectorAll('a[href]');
+              var chapPattern = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|reader|read)/i;
+              var candidates = [];
+              var candSeen = {};
+              for (var aIdx = 0; aIdx < anchors.length; aIdx++) {
+                var anc = anchors[aIdx];
+                var href2 = absUrl(anc.getAttribute('href'));
+                if (!href2 || candSeen[href2]) continue;
+                if (href2.indexOf(curOrigin) !== 0) continue;
+                var label = (anc.innerText || anc.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!label || label.length > 100) continue;
+                if (chapPattern.test(href2) || /^(cap|ch|ep|#|capitulo|chapter|parte|\d+)/i.test(label)) {
+                  candSeen[href2] = true;
+                  var isLk = !!anc.querySelector('[class*="lock"], svg[class*="lock"]') || /lock|vip|premium/i.test(anc.className);
+                  candidates.push({ title: label, url: href2, locked: isLk });
+                }
+              }
+              if (candidates.length >= 2) {
+                for (var ci = 0; ci < candidates.length; ci++) {
+                  addChapter(candidates[ci].title, candidates[ci].url, candidates[ci].locked, candidates[ci].locked ? 'Bloqueado' : '');
+                }
+              }
+            }
+
+            // Detect if list appears to be newest-first (descending chapter numbers) and preserve or let user toggle
+            if (items.length >= 2) {
+              var firstNumMatch = items[0].title.match(/(\d+)/);
+              var lastNumMatch = items[items.length - 1].title.match(/(\d+)/);
+              if (firstNumMatch && lastNumMatch) {
+                var n1 = parseInt(firstNumMatch[1], 10);
+                var n2 = parseInt(lastNumMatch[1], 10);
+                if (n1 > n2 && n1 - n2 >= 1) {
+                  items.reverse();
+                }
+              }
+            }
+
+            if (items.length === 0) {
+              warning = 'No se detectó un índice de capítulos en esta URL. Navega a la ficha/índice de la obra o a una página con selector de capítulos.';
+            }
+
+            return JSON.stringify({
+              sourceUrl: curUrl,
+              siteName: siteName,
+              seriesTitle: title.slice(0, 120),
+              author: author.slice(0, 80),
+              summary: summary.slice(0, 400),
+              ao3WorkId: ao3WorkId,
+              suggestedType: suggestedType,
+              warning: warning,
+              chapters: items.slice(0, 400)
+            });
+          } catch (e) {
+            return JSON.stringify({
+              sourceUrl: window.location.href || '',
+              siteName: 'Web',
+              seriesTitle: document.title || '',
+              author: '',
+              summary: '',
+              ao3WorkId: '',
+              suggestedType: 'NOVEL',
+              warning: 'No se pudo analizar la estructura de capítulos de esta página.',
+              chapters: []
+            });
+          }
+        })();
+    """.trimIndent()
+
+    fun parseDiscoveredChaptersJson(
+        raw: String?,
+        fallbackUrl: String,
+        fallbackTitle: String
+    ): WebSeriesCrawlDraft? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return runCatching {
+            val unwrapped = when (val tok = JSONTokener(raw).nextValue()) {
+                is String -> tok
+                is JSONObject -> tok.toString()
+                else -> raw
+            }
+            val obj = JSONObject(unwrapped)
+            val sourceUrl = obj.optString("sourceUrl", fallbackUrl).ifBlank { fallbackUrl }
+            val siteName = obj.optString("siteName", "Web")
+            val seriesTitle = obj.optString("seriesTitle", fallbackTitle).ifBlank { fallbackTitle.ifBlank { "Obra Web" } }
+            val author = obj.optString("author", siteName).ifBlank { siteName }
+            val summary = obj.optString("summary", "")
+            val ao3WorkId = obj.optString("ao3WorkId", "").takeIf { it.isNotBlank() }
+            val typeStr = obj.optString("suggestedType", "NOVEL")
+            val suggestedType = if (typeStr.equals("MANGA", true)) CrawlTargetType.MANGA else CrawlTargetType.NOVEL
+            val warning = obj.optString("warning", "").takeIf { it.isNotBlank() }
+
+            val arr = obj.optJSONArray("chapters")
+            val list = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val url = item.optString("url").trim()
+                        if (url.isBlank()) continue
+                        val isLocked = item.optBoolean("locked", false)
+                        add(
+                            DiscoveredChapterLink(
+                                id = "disc_${i}_${url.hashCode()}",
+                                index = i + 1,
+                                title = item.optString("title", "Capítulo ${i + 1}").ifBlank { "Capítulo ${i + 1}" },
+                                url = url,
+                                isLocked = isLocked,
+                                lockReason = item.optString("lockReason", ""),
+                                selected = !isLocked
+                            )
+                        )
+                    }
+                }
+            }
+
+            WebSeriesCrawlDraft(
+                sourceUrl = sourceUrl,
+                siteName = siteName,
+                seriesTitle = seriesTitle,
+                author = author,
+                summary = summary,
+                ao3WorkId = ao3WorkId,
+                suggestedType = suggestedType,
+                warningMessage = warning,
+                chapters = list
+            )
+        }.getOrNull()
+    }
+
+    private val OFF_SCREEN_IMAGE_SCANNER_JS = """
+        (function() {
+          try {
+            var results = [];
+            var seen = {};
+            function absUrl(u) {
+              if (!u) return '';
+              u = ('' + u).trim();
+              if (!u || u.indexOf('javascript:') === 0) return '';
+              if (u.indexOf('data:image/') === 0) return u;
+              try { return new URL(u, window.location.href).href; } catch (e) { return u; }
+            }
+            var imgs = document.querySelectorAll('img');
+            for (var i = 0; i < imgs.length; i++) {
+              var el = imgs[i];
+              var rect = el.getBoundingClientRect();
+              var w = el.naturalWidth || rect.width || 0;
+              var h = el.naturalHeight || rect.height || 0;
+              var chosen = el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.currentSrc || el.getAttribute('src') || '';
+              var u = absUrl(chosen);
+              if (!u || seen[u] || u.indexOf('data:image/svg') === 0 || u.toLowerCase().indexOf('.svg') !== -1) continue;
+              if (w > 0 && h > 0 && (w < 180 || h < 180)) continue;
+              seen[u] = true;
+              results.push({ url: u, w: Math.round(w), h: Math.round(h), top: Math.round(rect.top + window.scrollY) });
+            }
+            results.sort(function(a, b) { return a.top - b.top; });
+            return JSON.stringify({ ua: navigator.userAgent || '', images: results.slice(0, 180) });
+          } catch (e) {
+            return JSON.stringify({ ua: '', images: [] });
+          }
+        })();
+    """.trimIndent()
+
+    data class CrawledChapterNovelResult(
+        val chapter: ExtractedNovelChapter?,
+        val skippedReason: String? = null
+    )
+
+    data class CrawledChapterMangaResult(
+        val stagedChapter: StagedWebChapter?,
+        val skippedReason: String? = null
+    )
+
+    suspend fun extractSingleNovelChapterOffscreen(
+        context: Context,
+        chapterLink: DiscoveredChapterLink,
+        adGuardEnabled: Boolean
+    ): CrawledChapterNovelResult {
+        if (chapterLink.isLocked) {
+            return CrawledChapterNovelResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
+        }
+        val raw = runOffscreenScript(
+            context = context,
+            targetUrl = chapterLink.url,
+            script = WebNovelExtractor.NOVEL_PAGE_SCANNER_JS,
+            adGuardEnabled = adGuardEnabled
+        ) ?: return CrawledChapterNovelResult(null, "Tiempo de espera agotado")
+
+        val draft = WebNovelExtractor.parseScannedNovelJson(raw, chapterLink.url, chapterLink.title)
+            ?: return CrawledChapterNovelResult(null, "No se pudo leer el contenido HTML")
+
+        if (draft.isProtectedOrLocked) {
+            return CrawledChapterNovelResult(null, draft.protectionReason ?: "Contenido protegido/bloqueado")
+        }
+
+        val ch = draft.chapters.firstOrNull()
+            ?: return CrawledChapterNovelResult(null, "Sin texto legible en este capítulo")
+
+        return CrawledChapterNovelResult(
+            chapter = ch.copy(
+                id = "crawl_n_${chapterLink.index}_${System.currentTimeMillis()}",
+                chapterNumber = chapterLink.index,
+                title = chapterLink.title.ifBlank { ch.title }
+            )
+        )
+    }
+
+    suspend fun extractSingleMangaChapterOffscreen(
+        context: Context,
+        chapterLink: DiscoveredChapterLink,
+        adGuardEnabled: Boolean
+    ): CrawledChapterMangaResult {
+        if (chapterLink.isLocked) {
+            return CrawledChapterMangaResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
+        }
+        val raw = runOffscreenScript(
+            context = context,
+            targetUrl = chapterLink.url,
+            script = OFF_SCREEN_IMAGE_SCANNER_JS,
+            adGuardEnabled = adGuardEnabled
+        ) ?: return CrawledChapterMangaResult(null, "Tiempo de espera agotado")
+
+        val parsed = runCatching {
+            val unwrapped = when (val tok = JSONTokener(raw).nextValue()) {
+                is String -> tok
+                is JSONObject -> tok.toString()
+                else -> raw
+            }
+            val obj = JSONObject(unwrapped)
+            val ua = obj.optString("ua", "")
+            val arr = obj.optJSONArray("images")
+            val imgs = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val imgUrl = item.optString("url").trim()
+                        if (imgUrl.isBlank()) continue
+                        add(
+                            ExtractedWebImage(
+                                id = "cimg_${chapterLink.index}_$i",
+                                url = imgUrl,
+                                width = item.optInt("w", 0),
+                                height = item.optInt("h", 0),
+                                selected = true
+                            )
+                        )
+                    }
+                }
+            }
+            ua to imgs
+        }.getOrNull()
+
+        if (parsed == null || parsed.second.isEmpty()) {
+            return CrawledChapterMangaResult(null, "No se detectaron imágenes en el capítulo")
+        }
+
+        val cookies = runCatching {
+            CookieManager.getInstance().getCookie(chapterLink.url).orEmpty()
+        }.getOrDefault("")
+
+        return CrawledChapterMangaResult(
+            stagedChapter = StagedWebChapter(
+                id = "crawl_m_${chapterLink.index}_${System.currentTimeMillis()}",
+                chapterNumber = chapterLink.index,
+                title = chapterLink.title,
+                pageUrl = chapterLink.url,
+                userAgent = parsed.first,
+                cookies = cookies,
+                images = parsed.second
+            )
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun runOffscreenScript(
+        context: Context,
+        targetUrl: String,
+        script: String,
+        adGuardEnabled: Boolean
+    ): String? = withTimeoutOrNull(22_000L) {
+        withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { cont: CancellableContinuation<String?> ->
+                val webView = WebView(context)
+                var finished = false
+                fun cleanup() {
+                    runCatching {
+                        webView.stopLoading()
+                        webView.destroy()
+                    }
+                }
+
+                cont.invokeOnCancellation {
+                    webView.post { cleanup() }
+                }
+
+                webView.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    loadsImagesAutomatically = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    userAgentString = settingsUserAgentFallback(this.userAgentString)
+                }
+
+                webView.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        if (!adGuardEnabled) return null
+                        val host = request?.url?.host?.lowercase() ?: return null
+                        return if (AdGuardDnsBlocker.isHostBlocked(host, true)) {
+                            WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        } else null
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (finished) return
+                        finished = true
+                        view?.postDelayed({
+                            if (!cont.isActive) {
+                                cleanup()
+                                return@postDelayed
+                            }
+                            view.evaluateJavascript(script) { value ->
+                                cleanup()
+                                if (cont.isActive) cont.resume(value)
+                            }
+                        }, 900L)
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: android.webkit.WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true && !finished) {
+                            finished = true
+                            cleanup()
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                }
+                webView.loadUrl(targetUrl)
+            }
+        }
+    }
+
+    private fun settingsUserAgentFallback(current: String?): String =
+        current?.takeIf { it.isNotBlank() }
+            ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+}

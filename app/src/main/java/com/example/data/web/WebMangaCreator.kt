@@ -186,6 +186,127 @@ object WebMangaCreator {
         )
     }
 
+    suspend fun createLocalMangaFromChapters(
+        context: Context,
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapters: List<com.example.data.model.LocalMangaChapterDraft>,
+        onProgress: (completed: Int, total: Int) -> Unit
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val validChapters = chapters.filter { it.imageUris.isNotEmpty() }
+        if (validChapters.isEmpty()) {
+            throw IllegalArgumentException("Agrega al menos un capítulo con imágenes.")
+        }
+
+        val totalImages = validChapters.sumOf { it.imageUris.size }
+        val id = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        val cleanTitle = title.trim().ifBlank { "Manga Local" }
+        val cleanAuthor = author.trim().ifBlank { "Autor desconocido" }
+        val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "local_manga" }
+
+        val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
+        val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+        val cbzFile = File(filesDir, "${id}_${safeBase}.cbz")
+        val coverFile = File(coversDir, "${id}_cover.jpg")
+
+        var totalSaved = 0
+        var processed = 0
+        var firstImageBytes: ByteArray? = null
+        val builtChapters = mutableListOf<MangaChapter>()
+
+        ZipOutputStream(FileOutputStream(cbzFile)).use { zos ->
+            validChapters.forEachIndexed { chIdx, draftCh ->
+                val chNum = chIdx + 1
+                val chStartPage = totalSaved + 1
+                var chPageCount = 0
+                val folderPrefix = String.format("ch_%03d", chNum)
+
+                draftCh.imageUris.forEach { uriStr ->
+                    processed++
+                    onProgress(processed, totalImages)
+                    val uri = android.net.Uri.parse(uriStr)
+                    val bytes = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    }.getOrNull()
+
+                    if (bytes != null && bytes.isNotEmpty() && isValidImage(bytes)) {
+                        totalSaved++
+                        chPageCount++
+                        if (firstImageBytes == null) {
+                            firstImageBytes = bytes
+                        }
+                        val ext = detectImageExtension(bytes, context.contentResolver.getType(uri).orEmpty(), uriStr)
+                        val entryName = if (validChapters.size > 1) {
+                            String.format("%s/%04d.%s", folderPrefix, chPageCount, ext)
+                        } else {
+                            String.format("%04d.%s", chPageCount, ext)
+                        }
+                        zos.putNextEntry(ZipEntry(entryName))
+                        zos.write(bytes)
+                        zos.closeEntry()
+                    }
+                }
+
+                if (chPageCount > 0) {
+                    builtChapters.add(
+                        MangaChapter(
+                            id = "${id}_ch$chNum",
+                            mangaId = id,
+                            title = draftCh.title.trim().ifBlank { "Capítulo $chNum" },
+                            chapterNumber = chNum,
+                            pageCount = chPageCount,
+                            currentPage = chStartPage,
+                            isRead = false,
+                            startPage = chStartPage,
+                            endPage = totalSaved
+                        )
+                    )
+                }
+            }
+        }
+
+        if (totalSaved == 0) {
+            runCatching { cbzFile.delete() }
+            throw IllegalStateException("No se pudo leer ninguna de las imágenes seleccionadas.")
+        }
+
+        firstImageBytes?.let { bytes ->
+            runCatching {
+                ByteArrayInputStream(bytes).use { stream ->
+                    FileParserService.saveBitmapStreamAsJpeg(stream, coverFile)
+                }
+            }
+        }
+
+        MangaItem(
+            id = id,
+            title = cleanTitle,
+            originalFilename = "${safeBase}.cbz",
+            author = cleanAuthor,
+            description = "Manga creado en Kuro ($totalSaved páginas · ${builtChapters.size} capítulo(s)).",
+            format = SupportedFormat.CBZ,
+            coverPath = if (coverFile.exists()) coverFile.absolutePath else "",
+            pageCount = totalSaved,
+            currentPage = 1,
+            addedDate = System.currentTimeMillis(),
+            status = ReadingStatus.READING,
+            collections = listOf("manga"),
+            tags = listOf("Creado", "CBZ"),
+            genre = "Manga",
+            readingDirection = readingDirection,
+            fileSize = cbzFile.length(),
+            isFavorite = false,
+            chapters = builtChapters,
+            seriesId = seriesId,
+            storageType = StorageType.INTERNAL,
+            isAvailable = true,
+            fileUri = null,
+            internalFilePath = cbzFile.absolutePath
+        )
+    }
+
     private fun fetchImageBytes(
         rawUrl: String,
         referer: String,

@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -724,21 +725,39 @@ object FileParserService {
         val spineCount: Int
     )
 
+    private fun parseXmlSafely(rawBytes: ByteArray): org.w3c.dom.Document {
+        var text = rawBytes.toString(Charsets.UTF_8)
+        if (text.startsWith("\uFEFF")) {
+            text = text.substring(1)
+        }
+        // Strip leading whitespace / invalid preamble before '<' (fixes "processing instructions must not start with xm @1:15")
+        val firstLt = text.indexOf('<')
+        if (firstLt > 0) {
+            text = text.substring(firstLt)
+        }
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = true
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        }
+        return factory.newDocumentBuilder().parse(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)))
+    }
+
     private fun parseEpubMetadata(epubFile: File, filename: String, coverOutFile: File): ParsedEpubMeta {
         val fallback = parseFilenameMetadata(filename)
         ZipFile(epubFile).use { zf ->
             val containerEntry = zf.getEntry("META-INF/container.xml")
                 ?: throw IllegalArgumentException("\"$filename\" no contiene META-INF/container.xml; no parece ser un EPUB válido.")
-            val containerDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-                .newDocumentBuilder().parse(zf.getInputStream(containerEntry))
+            val containerDoc = parseXmlSafely(zf.getInputStream(containerEntry).use { it.readBytes() })
             val rootfiles = containerDoc.getElementsByTagNameNS("*", "rootfile")
-            val opfPath = (rootfiles.item(0) as? Element)?.getAttribute("full-path")
+            val opfPath = (rootfiles.item(0) as? Element)?.getAttribute("full-path")?.let { Uri.decode(it) }
                 ?: throw IllegalArgumentException("No se encontró el archivo OPF dentro de \"$filename\".")
             val opfEntry = zf.getEntry(opfPath)
+                ?: zf.getEntry(normalizeZipPath(opfPath))
                 ?: throw IllegalArgumentException("No se encontró $opfPath dentro de \"$filename\".")
 
-            val opfDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-                .newDocumentBuilder().parse(zf.getInputStream(opfEntry))
+            val opfDoc = parseXmlSafely(zf.getInputStream(opfEntry).use { it.readBytes() })
 
             fun firstText(localName: String): String? {
                 val list = opfDoc.getElementsByTagNameNS("*", localName)
@@ -777,7 +796,7 @@ object FileParserService {
             }
             if (!coverHref.isNullOrBlank()) {
                 val opfDir = if (opfPath.contains('/')) opfPath.substringBeforeLast('/') + "/" else ""
-                val resolved = normalizeZipPath(opfDir + coverHref)
+                val resolved = normalizeZipPath(opfDir + Uri.decode(coverHref))
                 zf.getEntry(resolved)?.let { entry ->
                     zf.getInputStream(entry).use { stream ->
                         saveBitmapStreamAsJpeg(stream, coverOutFile)
@@ -800,8 +819,11 @@ object FileParserService {
             mkdirs()
         }
 
-        val sourceStream = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() }?.inputStream()
-            ?: manga.fileUri?.let { context.contentResolver.openInputStream(Uri.parse(it)) }
+        val internalFile = manga.internalFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+        val sourceStream = internalFile?.inputStream()
+            ?: manga.fileUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                runCatching { context.contentResolver.openInputStream(Uri.parse(uriStr)) }.getOrNull()
+            }
             ?: throw IllegalStateException("No se encontró el archivo EPUB. Vuelve a importarlo o localiza el archivo original.")
 
         sourceStream.use { raw ->
@@ -827,15 +849,17 @@ object FileParserService {
 
         val containerFile = File(extractDir, "META-INF/container.xml")
         if (!containerFile.exists()) throw IllegalStateException("EPUB inválido: falta META-INF/container.xml")
-        val containerDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-            .newDocumentBuilder().parse(containerFile)
+        val containerDoc = parseXmlSafely(containerFile.readBytes())
         val opfPath = (containerDoc.getElementsByTagNameNS("*", "rootfile").item(0) as? Element)
-            ?.getAttribute("full-path")
+            ?.getAttribute("full-path")?.let { Uri.decode(it) }
             ?: throw IllegalStateException("No se encontró OPF.")
-        val opfFile = File(extractDir, opfPath)
+        val opfFile = File(extractDir, opfPath).takeIf { it.exists() }
+            ?: File(extractDir, normalizeZipPath(opfPath))
+        if (!opfFile.exists()) {
+            throw IllegalStateException("No se encontró el archivo OPF ($opfPath) dentro del EPUB.")
+        }
         val opfDir = opfFile.parentFile ?: extractDir
-        val opfDoc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
-            .newDocumentBuilder().parse(opfFile)
+        val opfDoc = parseXmlSafely(opfFile.readBytes())
 
         val manifestMap = mutableMapOf<String, String>()
         val manifestNodes = opfDoc.getElementsByTagNameNS("*", "item")
@@ -854,8 +878,10 @@ object FileParserService {
             val ref = spineNodes.item(i) as? Element ?: continue
             val idref = ref.getAttribute("idref")
             val href = manifestMap[idref] ?: continue
-            val resolved = File(opfDir, href)
-            if (resolved.exists()) {
+            val cleanHref = href.substringBefore('#')
+            val resolved = File(opfDir, cleanHref).takeIf { it.exists() }
+                ?: File(extractDir, normalizeZipPath(cleanHref)).takeIf { it.exists() }
+            if (resolved != null && resolved.exists()) {
                 val chapterTitle = extractHtmlTitle(resolved) ?: "Capítulo ${chapters.size + 1}"
                 chapters.add(EpubChapter(index = chapters.size + 1, title = chapterTitle, filePath = resolved.absolutePath))
             }

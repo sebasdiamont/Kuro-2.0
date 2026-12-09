@@ -58,9 +58,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Translate
 import com.example.data.model.ExtractedNovelChapter
+import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.Series
 import com.example.data.model.WebNovelDraft
+import com.example.data.web.TranslationProgress
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -75,6 +79,8 @@ fun WebNovelCaptureModal(
     initialSeriesId: String?,
     seriesList: List<Series>,
     isCreating: Boolean,
+    isTranslating: Boolean = false,
+    translationProgress: TranslationProgress? = null,
     onStageAndAddMore: (
         title: String,
         author: String,
@@ -82,6 +88,15 @@ fun WebNovelCaptureModal(
         seriesId: String?,
         chapters: List<ExtractedNovelChapter>
     ) -> Unit,
+    onOpenInTextEditor: (
+        title: String,
+        author: String,
+        summary: String,
+        seriesId: String?,
+        chapters: List<ExtractedNovelChapter>
+    ) -> Unit = { _, _, _, _, _ -> },
+    onTranslateDraft: (sourceLang: String, targetLang: String) -> Unit = { _, _ -> },
+    onCancelTranslate: () -> Unit = {},
     onCreateEpub: (
         title: String,
         author: String,
@@ -107,12 +122,15 @@ fun WebNovelCaptureModal(
     }
     var selectedSeriesId by remember(initialSeriesId) { mutableStateOf(initialSeriesId) }
     var chapters by remember(draft) { mutableStateOf(draft.chapters) }
+    var translateTargetLang by remember { mutableStateOf(if (s.isEnglish) "en" else "es") }
+    var showTranslateMenu by remember { mutableStateOf(false) }
 
     val selectedCount = remember(chapters) { chapters.count { it.selected } }
     val totalWords = remember(chapters, stagedChapters) {
         stagedChapters.sumOf { it.wordCount } + chapters.filter { it.selected }.sumOf { it.wordCount }
     }
-    val canBuild = !isCreating && (selectedCount > 0 || stagedChapters.isNotEmpty())
+    val busy = isCreating || isTranslating
+    val canBuild = !busy && (selectedCount > 0 || stagedChapters.isNotEmpty())
 
     Dialog(
         onDismissRequest = { if (!isCreating) onDismiss() },
@@ -370,10 +388,10 @@ fun WebNovelCaptureModal(
                         item {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
                                 OutlinedButton(
-                                    enabled = !isCreating,
+                                    enabled = !busy,
                                     onClick = { chapters = chapters.map { it.copy(selected = true) } },
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
@@ -382,13 +400,46 @@ fun WebNovelCaptureModal(
                                     Text(s.captureSelectAll, color = kuro.textPrimary)
                                 }
                                 OutlinedButton(
-                                    enabled = !isCreating,
+                                    enabled = !busy,
                                     onClick = { chapters = chapters.map { it.copy(selected = false) } },
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(s.captureSelectNone, color = kuro.textPrimary)
+                                }
+                                Box {
+                                    OutlinedButton(
+                                        enabled = !busy && selectedCount > 0,
+                                        onClick = { showTranslateMenu = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("novel_translate_button")
+                                    ) {
+                                        Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary)
+                                    }
+                                    androidx.compose.material3.DropdownMenu(
+                                        expanded = showTranslateMenu,
+                                        onDismissRequest = { showTranslateMenu = false },
+                                        containerColor = kuro.bgCard
+                                    ) {
+                                        SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { lang ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = "Traducir a ${if (s.isEnglish) lang.labelEn else lang.labelEs}",
+                                                        color = kuro.textPrimary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    translateTargetLang = lang.code
+                                                    showTranslateMenu = false
+                                                    onTranslateDraft("auto", translateTargetLang)
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -498,7 +549,29 @@ fun WebNovelCaptureModal(
                         .border(0.5.dp, kuro.border)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        if (isCreating) {
+                        if (isTranslating) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
+                                    CircularProgressIndicator(color = kuro.accentSecondary, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = translationProgress?.let {
+                                            "Traduciendo ${it.currentChapter}/${it.totalChapters} (${it.currentChunk}/${it.totalChunks})..."
+                                        } ?: "Traduciendo capítulos...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.accentSecondary
+                                    )
+                                }
+                                OutlinedButton(onClick = onCancelTranslate, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(32.dp)) {
+                                    Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                                }
+                            }
+                        } else if (isCreating) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -513,23 +586,45 @@ fun WebNovelCaptureModal(
                             }
                         }
 
-                        OutlinedButton(
-                            enabled = !isCreating && selectedCount > 0,
-                            onClick = { onStageAndAddMore(title, author, summary, selectedSeriesId, chapters) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .testTag("novel_add_chapter_plus_button")
-                        ) {
-                            Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (s.isEnglish) "Confirm & + Add another chapter" else "Confirmar y + Añadir otro capítulo",
-                                color = kuro.accent,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                enabled = !busy && selectedCount > 0,
+                                onClick = { onStageAndAddMore(title, author, summary, selectedSeriesId, chapters) },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("novel_add_chapter_plus_button")
+                            ) {
+                                Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (s.isEnglish) "+ Chapter" else "+ Capítulo",
+                                    color = kuro.accent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                            OutlinedButton(
+                                enabled = canBuild,
+                                onClick = { onOpenInTextEditor(title, author, summary, selectedSeriesId, chapters) },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .testTag("novel_open_text_editor_button")
+                            ) {
+                                Icon(Icons.Default.EditNote, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (s.isEnglish) "Edit Text" else "Editar texto",
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))

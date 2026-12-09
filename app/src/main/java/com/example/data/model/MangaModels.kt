@@ -223,6 +223,101 @@ data class WebBookmark(
     val url: String
 )
 
+@Serializable
+data class WebHistoryItem(
+    val id: String,
+    val title: String,
+    val url: String,
+    val visitedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class SavedWebPage(
+    val id: String,
+    val title: String,
+    val url: String,
+    val category: String = "General",
+    val notes: String = "",
+    val savedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class EditableTextChapter(
+    val id: String,
+    val chapterNumber: Int,
+    val title: String,
+    val bodyText: String
+)
+
+@Serializable
+data class EditableWebBookPayload(
+    val mangaId: String? = null,
+    val title: String,
+    val author: String,
+    val summary: String = "",
+    val sourceUrl: String = "",
+    val seriesId: String? = null,
+    val chapters: List<EditableTextChapter> = emptyList(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class TranslationLanguageOption(
+    val code: String,
+    val labelEs: String,
+    val labelEn: String
+)
+
+val SUPPORTED_TRANSLATION_LANGUAGES = listOf(
+    TranslationLanguageOption("auto", "Detectar idioma", "Auto-detect"),
+    TranslationLanguageOption("es", "Español", "Spanish"),
+    TranslationLanguageOption("en", "Inglés", "English"),
+    TranslationLanguageOption("pt", "Portugués", "Portuguese"),
+    TranslationLanguageOption("fr", "Francés", "French"),
+    TranslationLanguageOption("ja", "Japonés", "Japanese"),
+    TranslationLanguageOption("ko", "Coreano", "Korean"),
+    TranslationLanguageOption("zh-CN", "Chino", "Chinese"),
+    TranslationLanguageOption("it", "Italiano", "Italian"),
+    TranslationLanguageOption("de", "Alemán", "German")
+)
+
+enum class CrawlTargetType { NOVEL, MANGA }
+
+data class DiscoveredChapterLink(
+    val id: String,
+    val index: Int,
+    val title: String,
+    val url: String,
+    val isLocked: Boolean = false,
+    val lockReason: String = "",
+    val selected: Boolean = !isLocked
+)
+
+data class WebSeriesCrawlDraft(
+    val sourceUrl: String,
+    val siteName: String,
+    val seriesTitle: String,
+    val author: String,
+    val summary: String = "",
+    val ao3WorkId: String? = null,
+    val suggestedType: CrawlTargetType = CrawlTargetType.NOVEL,
+    val warningMessage: String? = null,
+    val chapters: List<DiscoveredChapterLink> = emptyList()
+)
+
+data class LocalMangaChapterDraft(
+    val id: String,
+    val chapterNumber: Int,
+    val title: String,
+    val imageUris: List<String> = emptyList()
+)
+
+data class LocalBookChapterDraft(
+    val id: String,
+    val chapterNumber: Int,
+    val title: String,
+    val bodyText: String
+)
+
 val DEFAULT_WEB_BOOKMARKS = listOf(
     WebBookmark("bm_mangadex", "MangaDex", "https://mangadex.org"),
     WebBookmark("bm_webtoon", "WEBTOON", "https://www.webtoons.com"),
@@ -318,7 +413,9 @@ data class AppSettings(
     val adGuardDnsEnabled: Boolean = true,
     val adGuardBlockPopups: Boolean = true,
     val webSearchEngine: String = "duckduckgo",
-    val webBookmarks: List<WebBookmark> = DEFAULT_WEB_BOOKMARKS
+    val webBookmarks: List<WebBookmark> = DEFAULT_WEB_BOOKMARKS,
+    val webHistory: List<WebHistoryItem> = emptyList(),
+    val savedWebPages: List<SavedWebPage> = emptyList()
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

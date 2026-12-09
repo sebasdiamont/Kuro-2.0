@@ -53,9 +53,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.EditNote
 import com.example.data.model.MangaItem
 import com.example.data.model.Series
 import com.example.data.model.StorageType
+import com.example.data.model.SupportedFormat
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -70,6 +72,7 @@ fun MangaDetailsModal(
     onToggleFavorite: () -> Unit,
     onToggleRead: () -> Unit,
     onEdit: () -> Unit,
+    onEditBookText: (() -> Unit)? = null,
     onManageCollections: () -> Unit,
     onManageChapters: () -> Unit,
     onChangeCover: () -> Unit,
@@ -275,9 +278,17 @@ fun MangaDetailsModal(
                 )
                 QuickActionChip(
                     icon = Icons.Default.Edit,
-                    label = "Editar",
+                    label = "Metadatos",
                     onClick = onEdit
                 )
+                if (manga.format == SupportedFormat.EPUB && onEditBookText != null) {
+                    QuickActionChip(
+                        icon = Icons.Default.EditNote,
+                        label = "Editar texto",
+                        active = true,
+                        onClick = onEditBookText
+                    )
+                }
             }
 
             if (manga.storageType == StorageType.REFERENCE) {

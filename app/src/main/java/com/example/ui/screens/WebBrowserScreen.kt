@@ -13,8 +13,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,9 +37,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,19 +49,33 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.GppGood
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.TravelExplore
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,10 +86,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -107,10 +124,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AppSettings
 import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedWebImage
+import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
+import com.example.data.model.SavedWebPage
+import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebNovelDraft
+import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.WebNovelExtractor
+import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -118,6 +140,9 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private val PAGE_IMAGE_SCANNER_JS = """
@@ -239,10 +264,20 @@ fun WebBrowserScreen(
     onOpenUrl: (String?) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
+    onEditBookmark: (id: String, title: String, url: String) -> Unit = { _, _, _ -> },
+    onRecordHistory: (title: String, url: String) -> Unit = { _, _ -> },
+    onDeleteHistoryItem: (id: String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
+    onSaveOrUpdatePage: (id: String?, title: String, url: String, category: String, notes: String) -> Unit = { _, _, _, _, _ -> },
+    onDeleteSavedPage: (id: String) -> Unit = {},
+    onMoveSavedPage: (id: String, delta: Int) -> Unit = { _, _ -> },
     onIncrementBlocked: () -> Unit,
     onResetBlocked: () -> Unit,
     onImagesCaptured: (WebCaptureDraft) -> Unit,
     onNovelCaptured: (WebNovelDraft) -> Unit,
+    onOpenNovelInTextEditor: (WebNovelDraft) -> Unit = {},
+    onTranslatePageToEditor: (WebNovelDraft, sourceLang: String, targetLang: String) -> Unit = { _, _, _ -> },
+    onChaptersDiscovered: (WebSeriesCrawlDraft) -> Unit = {},
     onFinalizeStagedManga: (Boolean) -> Unit,
     onDiscardStagedManga: () -> Unit,
     onFinalizeStagedNovel: (Boolean) -> Unit,
@@ -264,6 +299,8 @@ fun WebBrowserScreen(
     var canGoForward by remember { mutableStateOf(false) }
     var isScanning by remember { mutableStateOf(false) }
     var showCaptureModeMenu by remember { mutableStateOf(false) }
+    var showTranslateLangPicker by remember { mutableStateOf(false) }
+    var showSavePageDialog by remember { mutableStateOf(false) }
     var showAdGuardMenu by remember { mutableStateOf(false) }
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
     var allowOnceHost by remember { mutableStateOf<String?>(null) }
@@ -271,6 +308,7 @@ fun WebBrowserScreen(
     val adGuardEnabledState by rememberUpdatedState(settings.adGuardDnsEnabled)
     val blockPopupsState by rememberUpdatedState(settings.adGuardBlockPopups)
     val allowOnceHostState by rememberUpdatedState(allowOnceHost)
+    val recordHistoryState by rememberUpdatedState(onRecordHistory)
 
     val webView = remember(context) {
         WebView(context).apply {
@@ -346,9 +384,13 @@ fun WebBrowserScreen(
                     activeLoadedUrl = url
                     omniboxText = url
                 }
-                pageTitle = view?.title.orEmpty()
+                val resolvedTitle = view?.title.orEmpty()
+                pageTitle = resolvedTitle
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
+                if (!url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
+                    recordHistoryState(resolvedTitle, url)
+                }
             }
         }
 
@@ -523,12 +565,23 @@ fun WebBrowserScreen(
                         }
                         IconButton(
                             onClick = { onToggleBookmark(pageTitle, activeLoadedUrl) },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                imageVector = if (isBookmarked) Icons.Default.Star else Icons.Default.BookmarkBorder,
                                 contentDescription = "Marcador",
                                 tint = if (isBookmarked) kuro.accent else kuro.textSecondary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showSavePageDialog = true },
+                            modifier = Modifier.size(36.dp).testTag("web_save_page_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BookmarkAdd,
+                                contentDescription = "Guardar página",
+                                tint = kuro.accentSecondary,
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -765,7 +818,14 @@ fun WebBrowserScreen(
                 onSearchSubmit = { submitInput(it) },
                 onSelectEngine = { eng -> onUpdateSettings { it.copy(webSearchEngine = eng) } },
                 onToggleAdGuard = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
+                onAddBookmark = { title, url -> onToggleBookmark(title, url) },
+                onEditBookmark = onEditBookmark,
                 onRemoveBookmark = { title, url -> onToggleBookmark(title, url) },
+                onDeleteHistoryItem = onDeleteHistoryItem,
+                onClearHistory = onClearHistory,
+                onSaveOrUpdatePage = onSaveOrUpdatePage,
+                onDeleteSavedPage = onDeleteSavedPage,
+                onMoveSavedPage = onMoveSavedPage,
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -965,10 +1025,169 @@ fun WebBrowserScreen(
                             },
                             modifier = Modifier.testTag("capture_mode_novel")
                         )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (s.isEnglish) {
+                                        "Extract & Edit Long Text (EPUB)"
+                                    } else {
+                                        "Extraer y Editar Texto Largo"
+                                    },
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.EditNote, null, tint = kuro.accentSecondary)
+                            },
+                            onClick = {
+                                showCaptureModeMenu = false
+                                isScanning = true
+                                webView.evaluateJavascript(WebNovelExtractor.NOVEL_PAGE_SCANNER_JS) { raw ->
+                                    isScanning = false
+                                    val draft = WebNovelExtractor.parseScannedNovelJson(raw, activeLoadedUrl, pageTitle)
+                                    if (draft == null || (draft.chapters.isEmpty() && !draft.isProtectedOrLocked)) {
+                                        onShowMessage(
+                                            if (s.isEnglish) "Could not extract readable text from this page"
+                                            else "No se pudo extraer texto legible de esta página"
+                                        )
+                                    } else if (draft.isProtectedOrLocked) {
+                                        onNovelCaptured(draft)
+                                    } else {
+                                        onOpenNovelInTextEditor(draft)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_mode_text_editor")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (s.isEnglish) {
+                                        "Translate Page Before Saving"
+                                    } else {
+                                        "Traducir Página y Guardar"
+                                    },
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.Translate, null, tint = kuro.success)
+                            },
+                            onClick = {
+                                showCaptureModeMenu = false
+                                showTranslateLangPicker = true
+                            },
+                            modifier = Modifier.testTag("capture_mode_translate")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (s.isEnglish) {
+                                        "Auto-Detect All Chapters (URL)"
+                                    } else {
+                                        "Detectar Capítulos (URL)"
+                                    },
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent)
+                            },
+                            onClick = {
+                                showCaptureModeMenu = false
+                                isScanning = true
+                                webView.evaluateJavascript(WebSeriesCrawler.CHAPTER_DISCOVERY_JS) { raw ->
+                                    isScanning = false
+                                    val crawlDraft = WebSeriesCrawler.parseDiscoveredChaptersJson(raw, activeLoadedUrl, pageTitle)
+                                    if (crawlDraft == null) {
+                                        onShowMessage("No se pudo analizar la página actual")
+                                    } else {
+                                        onChaptersDiscovered(crawlDraft)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_mode_auto_crawl")
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (showSavePageDialog && activeLoadedUrl.isNotBlank()) {
+        SaveOrEditWebPageDialog(
+            initialTitle = pageTitle.ifBlank { activeLoadedUrl },
+            initialUrl = activeLoadedUrl,
+            initialCategory = "General",
+            initialNotes = "",
+            isEditing = false,
+            onConfirm = { t, u, c, n ->
+                onSaveOrUpdatePage(null, t, u, c, n)
+                showSavePageDialog = false
+            },
+            onDismiss = { showSavePageDialog = false }
+        )
+    }
+
+    if (showTranslateLangPicker) {
+        AlertDialog(
+            onDismissRequest = { showTranslateLangPicker = false },
+            containerColor = kuro.bgCard,
+            title = {
+                Text(
+                    text = if (s.isEnglish) "Translate Page To..." else "Traducir texto de la página a:",
+                    color = kuro.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (s.isEnglish) {
+                            "Extracts the page text, translates it chunk-by-chunk, and opens the editor so you can review it before saving."
+                        } else {
+                            "Extrae el texto completo, lo traduce por bloques manteniendo el orden y abre el editor para revisarlo antes de guardar el EPUB."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.take(6).forEach { lang ->
+                        OutlinedButton(
+                            onClick = {
+                                showTranslateLangPicker = false
+                                isScanning = true
+                                webView.evaluateJavascript(WebNovelExtractor.NOVEL_PAGE_SCANNER_JS) { raw ->
+                                    isScanning = false
+                                    val draft = WebNovelExtractor.parseScannedNovelJson(raw, activeLoadedUrl, pageTitle)
+                                    if (draft == null || draft.chapters.isEmpty()) {
+                                        onShowMessage("No se encontró texto traducible en esta página.")
+                                    } else if (draft.isProtectedOrLocked) {
+                                        onNovelCaptured(draft)
+                                    } else {
+                                        onTranslatePageToEditor(draft, "auto", lang.code)
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (s.isEnglish) lang.labelEn else lang.labelEs, color = kuro.textPrimary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTranslateLangPicker = false }) {
+                    Text(if (s.isEnglish) "Cancel" else "Cancelar", color = kuro.textMuted)
+                }
+            }
+        )
     }
 }
 
@@ -978,243 +1197,437 @@ private fun WebStartPortal(
     onSearchSubmit: (String) -> Unit,
     onSelectEngine: (String) -> Unit,
     onToggleAdGuard: (Boolean) -> Unit,
+    onAddBookmark: (String, String) -> Unit,
+    onEditBookmark: (String, String, String) -> Unit,
     onRemoveBookmark: (String, String) -> Unit,
+    onDeleteHistoryItem: (String) -> Unit,
+    onClearHistory: () -> Unit,
+    onSaveOrUpdatePage: (id: String?, title: String, url: String, category: String, notes: String) -> Unit,
+    onDeleteSavedPage: (String) -> Unit,
+    onMoveSavedPage: (String, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
     var query by remember { mutableStateOf("") }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(16.dp)
+    // Collapsible sections (independent Bookmarks / Saved Pages / History)
+    var bookmarksExpanded by remember { mutableStateOf(true) }
+    var savedPagesExpanded by remember { mutableStateOf(false) }
+    var historyExpanded by remember { mutableStateOf(false) }
+    var selectedCategoryFilter by remember { mutableStateOf("Todas") }
+
+    var editingSavedPage by remember { mutableStateOf<SavedWebPage?>(null) }
+    var showCreateSavedPage by remember { mutableStateOf(false) }
+    var editingBookmark by remember { mutableStateOf<WebBookmark?>(null) }
+    var showAddBookmark by remember { mutableStateOf(false) }
+
+    val savedCategories = remember(settings.savedWebPages) {
+        listOf("Todas") + settings.savedWebPages.map { it.category.ifBlank { "General" } }.distinct().sorted()
+    }
+    val filteredSavedPages = remember(settings.savedWebPages, selectedCategoryFilter) {
+        if (selectedCategoryFilter == "Todas") settings.savedWebPages
+        else settings.savedWebPages.filter { it.category.equals(selectedCategoryFilter, ignoreCase = true) }
+    }
+    val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
+
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier.fillMaxSize()
     ) {
         // Hero Search Card
-        Surface(
-            color = kuro.bgCard,
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
-        ) {
-            Column(
+        item {
+            Surface(
+                color = kuro.bgCard,
+                shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
-                    .background(
-                        Brush.linearGradient(
-                            listOf(kuro.accent.copy(alpha = 0.16f), Color.Transparent)
-                        )
-                    )
-                    .padding(18.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(kuro.accentSubtle)
-                    ) {
-                        Icon(Icons.Default.TravelExplore, null, tint = kuro.accent, modifier = Modifier.size(24.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = s.webStartTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary
-                        )
-                        Text(
-                            text = s.webStartSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.textSecondary
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(kuro.bgInput)
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp)
-                ) {
-                    Icon(Icons.Default.Search, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = s.webSearchPlaceholder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = kuro.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        .background(
+                            Brush.linearGradient(
+                                listOf(kuro.accent.copy(alpha = 0.16f), Color.Transparent)
                             )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
-                            cursorBrush = SolidColor(kuro.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit(query) }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("web_portal_search_input")
                         )
-                    }
-                    if (query.isNotBlank()) {
-                        Button(
-                            onClick = { onSearchSubmit(query) },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Text(if (s.isEnglish) "Go" else "Ir", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Search Engine & AdGuard quick strip
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    listOf("duckduckgo" to "DuckDuckGo", "google" to "Google").forEach { (id, label) ->
-                        val sel = settings.webSearchEngine == id
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable { onSelectEngine(id) }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.16f) else kuro.bgElevated)
-                            .border(
-                                1.dp,
-                                if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.55f) else kuro.border,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable { onToggleAdGuard(!settings.adGuardDnsEnabled) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.Shield, null, tint = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = if (settings.adGuardDnsEnabled) s.adGuardOn else s.adGuardOff,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Capture Hint Card
-        Surface(
-            color = kuro.bgSurface,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(12.dp)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(kuro.accentSubtle)
-                ) {
-                    Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                }
-                Text(
-                    text = s.webCaptureHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = kuro.textSecondary,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(s.webBookmarksTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 152.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            items(settings.webBookmarks, key = { it.id }) { bm ->
-                Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { onSearchSubmit(bm.url) }
-                        .testTag("web_bookmark_${bm.id}")
+                        .padding(18.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.padding(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(kuro.accentSubtle)
                         ) {
-                            Icon(Icons.Default.Public, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                            Column {
-                                Text(bm.title, style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Icon(Icons.Default.TravelExplore, null, tint = kuro.accent, modifier = Modifier.size(24.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = s.webStartTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = s.webStartSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(kuro.bgInput)
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp)
+                    ) {
+                        Icon(Icons.Default.Search, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (query.isEmpty()) {
                                 Text(
-                                    text = bm.url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = s.webSearchPlaceholder,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = kuro.textMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
+                                cursorBrush = SolidColor(kuro.accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit(query) }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("web_portal_search_input")
+                            )
                         }
-                        if (DEFAULT_WEB_BOOKMARKS.none { it.id == bm.id }) {
-                            IconButton(
-                                onClick = { onRemoveBookmark(bm.title, bm.url) },
-                                modifier = Modifier.size(28.dp)
+                        if (query.isNotBlank()) {
+                            Button(
+                                onClick = { onSearchSubmit(query) },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
                             ) {
-                                Icon(Icons.Default.Close, "Quitar", tint = kuro.textMuted, modifier = Modifier.size(14.dp))
+                                Text(if (s.isEnglish) "Go" else "Ir", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        listOf("duckduckgo" to "DuckDuckGo", "google" to "Google").forEach { (id, label) ->
+                            val sel = settings.webSearchEngine == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                    .clickable { onSelectEngine(id) }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.16f) else kuro.bgElevated)
+                                .border(
+                                    1.dp,
+                                    if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.55f) else kuro.border,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { onToggleAdGuard(!settings.adGuardDnsEnabled) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Default.Shield, null, tint = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = if (settings.adGuardDnsEnabled) s.adGuardOn else s.adGuardOff,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 1: Independent Collapsible Bookmarks
+        item {
+            CollapsibleWebSectionCard(
+                title = "Marcadores (${settings.webBookmarks.size})",
+                subtitle = "Accesos rápidos independientes para tus portales favoritos",
+                icon = Icons.Default.Star,
+                expanded = bookmarksExpanded,
+                onToggle = { bookmarksExpanded = !bookmarksExpanded },
+                headerAction = {
+                    IconButton(
+                        onClick = { showAddBookmark = true },
+                        modifier = Modifier.size(34.dp).testTag("web_add_bookmark_button")
+                    ) {
+                        Icon(Icons.Default.Add, "Añadir marcador", tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    }
+                },
+                modifier = Modifier.testTag("web_section_bookmarks")
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    settings.webBookmarks.chunked(2).forEach { pair ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            pair.forEach { bm ->
+                                Surface(
+                                    color = kuro.bgElevated,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onSearchSubmit(bm.url) }
+                                        .testTag("web_bookmark_${bm.id}")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Default.Public, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(bm.title, style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = bm.url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = { editingBookmark = bm }, modifier = Modifier.size(26.dp)) {
+                                            Icon(Icons.Default.Edit, "Editar marcador", tint = kuro.textMuted, modifier = Modifier.size(13.dp))
+                                        }
+                                        if (DEFAULT_WEB_BOOKMARKS.none { it.id == bm.id }) {
+                                            IconButton(onClick = { onRemoveBookmark(bm.title, bm.url) }, modifier = Modifier.size(26.dp)) {
+                                                Icon(Icons.Default.Close, "Quitar", tint = kuro.danger, modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2: Collapsible Saved Pages (with Edit Title/URL/Category, Reorder & Delete)
+        item {
+            CollapsibleWebSectionCard(
+                title = "Páginas guardadas (${settings.savedWebPages.size})",
+                subtitle = "Organiza obras pendientes por categoría y edita sus enlaces",
+                icon = Icons.Default.Bookmark,
+                expanded = savedPagesExpanded,
+                onToggle = { savedPagesExpanded = !savedPagesExpanded },
+                headerAction = {
+                    IconButton(
+                        onClick = { showCreateSavedPage = true },
+                        modifier = Modifier.size(34.dp).testTag("web_add_saved_page_button")
+                    ) {
+                        Icon(Icons.Default.Add, "Guardar página", tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
+                    }
+                },
+                modifier = Modifier.testTag("web_section_saved_pages")
+            ) {
+                if (settings.savedWebPages.isEmpty()) {
+                    Text(
+                        text = "Aún no tienes páginas guardadas. Usa el botón + o el icono de guardar en cualquier página web.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textMuted
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        ) {
+                            savedCategories.forEach { cat ->
+                                val sel = selectedCategoryFilter == cat
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                        .clickable { selectedCategoryFilter = cat }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(cat, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                                }
+                            }
+                        }
+
+                        filteredSavedPages.forEachIndexed { idx, page ->
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSearchSubmit(page.url) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = page.title,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(kuro.accentSubtle)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(page.category, style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                                            }
+                                        }
+                                        Text(
+                                            text = page.url,
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (page.notes.isNotBlank()) {
+                                            Text(page.notes, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+
+                                    if (selectedCategoryFilter == "Todas") {
+                                        IconButton(enabled = idx > 0, onClick = { onMoveSavedPage(page.id, -1) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Default.ArrowUpward, "Subir", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
+                                        }
+                                        IconButton(enabled = idx < filteredSavedPages.lastIndex, onClick = { onMoveSavedPage(page.id, 1) }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Default.ArrowDownward, "Bajar", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                    IconButton(onClick = { editingSavedPage = page }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.Edit, "Editar", tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = { onDeleteSavedPage(page.id) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.DeleteOutline, "Eliminar", tint = kuro.danger, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 3: Collapsible Browsing History
+        item {
+            CollapsibleWebSectionCard(
+                title = "Historial (${settings.webHistory.size})",
+                subtitle = "Páginas visitadas recientemente en el navegador",
+                icon = Icons.Default.History,
+                expanded = historyExpanded,
+                onToggle = { historyExpanded = !historyExpanded },
+                headerAction = {
+                    if (settings.webHistory.isNotEmpty()) {
+                        TextButton(
+                            onClick = onClearHistory,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp).testTag("web_clear_history_button")
+                        ) {
+                            Text("Borrar todo", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("web_section_history")
+            ) {
+                if (settings.webHistory.isEmpty()) {
+                    Text(
+                        text = "Tu historial web está vacío.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textMuted
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        settings.webHistory.take(30).forEach { hItem ->
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSearchSubmit(hItem.url) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = hItem.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${dateFmt.format(Date(hItem.visitedAt))} · ${hItem.url}",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteHistoryItem(hItem.id) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Eliminar del historial", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1222,6 +1635,261 @@ private fun WebStartPortal(
             }
         }
     }
+
+    if (showCreateSavedPage || editingSavedPage != null) {
+        val target = editingSavedPage
+        SaveOrEditWebPageDialog(
+            initialTitle = target?.title.orEmpty(),
+            initialUrl = target?.url.orEmpty(),
+            initialCategory = target?.category ?: "General",
+            initialNotes = target?.notes.orEmpty(),
+            isEditing = target != null,
+            onConfirm = { t, u, c, n ->
+                onSaveOrUpdatePage(target?.id, t, u, c, n)
+                showCreateSavedPage = false
+                editingSavedPage = null
+            },
+            onDismiss = {
+                showCreateSavedPage = false
+                editingSavedPage = null
+            }
+        )
+    }
+
+    if (showAddBookmark || editingBookmark != null) {
+        val bm = editingBookmark
+        BookmarkEditDialog(
+            initialTitle = bm?.title.orEmpty(),
+            initialUrl = bm?.url.orEmpty(),
+            isEditing = bm != null,
+            onConfirm = { t, u ->
+                if (bm != null) {
+                    onEditBookmark(bm.id, t, u)
+                } else {
+                    onAddBookmark(t, u)
+                }
+                showAddBookmark = false
+                editingBookmark = null
+            },
+            onDismiss = {
+                showAddBookmark = false
+                editingBookmark = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun CollapsibleWebSectionCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    headerAction: @Composable () -> Unit = {},
+    content: @Composable () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(kuro.accentSubtle)
+                ) {
+                    Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                headerAction()
+                IconButton(onClick = onToggle, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Contraer" else "Desplegar",
+                        tint = kuro.textSecondary
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveOrEditWebPageDialog(
+    initialTitle: String,
+    initialUrl: String,
+    initialCategory: String,
+    initialNotes: String,
+    isEditing: Boolean,
+    onConfirm: (title: String, url: String, category: String, notes: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var title by remember { mutableStateOf(initialTitle) }
+    var url by remember { mutableStateOf(initialUrl) }
+    var category by remember { mutableStateOf(initialCategory.ifBlank { "General" }) }
+    var notes by remember { mutableStateOf(initialNotes) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = {
+            Text(
+                text = if (isEditing) "Editar página guardada" else "Guardar página web",
+                color = kuro.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Nombre / Título") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("Dirección URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    listOf("General", "Manga", "Novelas", "Guías").forEach { preset ->
+                        val sel = category.equals(preset, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                .clickable { category = preset }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(preset, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Categoría") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notas (opcional)") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = { onConfirm(title, url, category, notes) },
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = kuro.textMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun BookmarkEditDialog(
+    initialTitle: String,
+    initialUrl: String,
+    isEditing: Boolean,
+    onConfirm: (title: String, url: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var title by remember { mutableStateOf(initialTitle) }
+    var url by remember { mutableStateOf(initialUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = {
+            Text(
+                text = if (isEditing) "Editar marcador" else "Nuevo marcador",
+                color = kuro.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Nombre") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = { onConfirm(title, url) },
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = kuro.textMuted)
+            }
+        }
+    )
 }
 
 private fun resolveUrlOrSearch(rawInput: String, searchEngine: String): String? {

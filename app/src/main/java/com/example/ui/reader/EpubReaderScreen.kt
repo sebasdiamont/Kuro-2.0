@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -206,6 +207,7 @@ fun EpubReaderScreen(
             "dark" -> "#E4E4E7"
             else -> "#433422"
         }
+        val formattedLineHeight = String.format(java.util.Locale.US, "%.2f", activeSettings.epubLineHeight)
         val customFace = activeSettings.epubCustomFontPath?.let { path ->
             val f = File(path)
             if (f.exists()) {
@@ -215,14 +217,14 @@ fun EpubReaderScreen(
         }.orEmpty()
         val css = """
             $customFace
-            html, body, p, div, span, li, blockquote, h1, h2, h3, h4 {
+            html, body, p, div, span, li, blockquote, section, article, dd, dt, pre, td, h1, h2, h3, h4 {
                 font-family: ${activeSettings.epubFontFamily} !important;
+                line-height: $formattedLineHeight !important;
             }
             html, body {
                 background: $bg !important;
                 color: $fg !important;
                 font-size: ${activeSettings.epubFontSize}% !important;
-                line-height: ${activeSettings.epubLineHeight} !important;
                 padding: 16px 18px 48px 18px !important;
                 margin: 0 !important;
                 max-width: 100% !important;
@@ -237,7 +239,8 @@ fun EpubReaderScreen(
                 if (!style) {
                     style = document.createElement('style');
                     style.id = 'kuro-epub-style';
-                    document.head.appendChild(style);
+                    var target = document.head || document.documentElement || document.body;
+                    if (target) target.appendChild(style);
                 }
                 style.textContent = '$css';
             })();
@@ -531,12 +534,26 @@ fun EpubReaderScreen(
                 }
 
                 Column {
-                    Text("Interlineado (${String.format("%.1f", readerSettings.epubLineHeight)})", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                    var sliderLineHeight by remember(readerSettings.epubLineHeight) {
+                        mutableFloatStateOf(readerSettings.epubLineHeight)
+                    }
+                    Text(
+                        "Interlineado (${String.format(java.util.Locale.US, "%.1f", sliderLineHeight)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = kuro.textSecondary
+                    )
                     Slider(
-                        value = readerSettings.epubLineHeight,
-                        onValueChange = { onUpdateReaderSettings { s -> s.copy(epubLineHeight = it) } },
+                        value = sliderLineHeight,
+                        onValueChange = { newVal ->
+                            sliderLineHeight = newVal
+                            applyTypographyJs(webViewRef, latestSettings.copy(epubLineHeight = newVal))
+                        },
+                        onValueChangeFinished = {
+                            onUpdateReaderSettings { s -> s.copy(epubLineHeight = sliderLineHeight) }
+                        },
                         valueRange = 1.0f..2.5f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent),
+                        modifier = Modifier.testTag("epub_line_height_slider")
                     )
                 }
 

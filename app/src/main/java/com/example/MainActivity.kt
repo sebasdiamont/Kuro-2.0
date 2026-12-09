@@ -70,6 +70,7 @@ import com.example.ui.KuroViewModel
 import com.example.ui.NavTab
 import com.example.ui.components.HeaderAndFilters
 import com.example.ui.modals.AddToCollectionModal
+import com.example.ui.modals.AutoChapterCrawlerModal
 import com.example.ui.modals.ChapterManagerModal
 import com.example.ui.modals.DeleteMangaModal
 import com.example.ui.modals.EditMetadataModal
@@ -77,6 +78,7 @@ import com.example.ui.modals.ImportModal
 import com.example.ui.modals.MangaDetailsModal
 import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.modals.WebNovelCaptureModal
+import com.example.ui.modals.WebTextEditorModal
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
 import com.example.ui.screens.BackupProgressAndResultDialogs
@@ -273,6 +275,8 @@ fun KuroLibraryApp(
     }
 
     val shouldInterceptBack = uiState.activeReaderManga != null ||
+        uiState.autoCrawlDraft != null ||
+        uiState.webTextEditorPayload != null ||
         uiState.webNovelDraft != null ||
         uiState.webCaptureDraft != null ||
         uiState.selectedDetailsMangaId != null ||
@@ -518,10 +522,29 @@ fun KuroLibraryApp(
                                     onOpenUrl = viewModel::openWebUrl,
                                     onUpdateSettings = viewModel::updateSettings,
                                     onToggleBookmark = viewModel::toggleWebBookmark,
+                                    onEditBookmark = viewModel::editWebBookmark,
+                                    onRecordHistory = viewModel::recordWebHistory,
+                                    onDeleteHistoryItem = viewModel::deleteWebHistoryItem,
+                                    onClearHistory = viewModel::clearWebHistory,
+                                    onSaveOrUpdatePage = viewModel::saveOrUpdateWebPage,
+                                    onDeleteSavedPage = viewModel::deleteSavedWebPage,
+                                    onMoveSavedPage = viewModel::moveSavedWebPage,
                                     onIncrementBlocked = viewModel::incrementAdGuardBlocked,
                                     onResetBlocked = viewModel::resetAdGuardBlocked,
                                     onImagesCaptured = viewModel::openWebCaptureDraft,
                                     onNovelCaptured = viewModel::openWebNovelDraft,
+                                    onOpenNovelInTextEditor = { draft ->
+                                        viewModel.openWebTextEditorFromNovelDraft(
+                                            draft = draft,
+                                            title = draft.title,
+                                            author = draft.author,
+                                            summary = draft.summary,
+                                            seriesId = null,
+                                            chapters = draft.chapters
+                                        )
+                                    },
+                                    onTranslatePageToEditor = viewModel::translateAndOpenTextEditor,
+                                    onChaptersDiscovered = viewModel::openAutoChapterCrawler,
                                     onFinalizeStagedManga = viewModel::finalizeStagedWebManga,
                                     onDiscardStagedManga = viewModel::clearStagedWebChapters,
                                     onFinalizeStagedNovel = viewModel::finalizeStagedNovelEpub,
@@ -665,7 +688,16 @@ fun KuroLibraryApp(
                 initialSeriesId = uiState.stagedNovelSeriesId,
                 seriesList = seriesList,
                 isCreating = uiState.isCreatingWebManga,
+                isTranslating = uiState.isTranslatingWeb,
+                translationProgress = uiState.translationProgress,
                 onStageAndAddMore = viewModel::stageNovelChapterAndAddMore,
+                onOpenInTextEditor = { t, a, s, sid, ch ->
+                    viewModel.openWebTextEditorFromNovelDraft(novelDraft, t, a, s, sid, ch)
+                },
+                onTranslateDraft = { src, dst ->
+                    viewModel.translateNovelDraft(novelDraft, src, dst)
+                },
+                onCancelTranslate = viewModel::cancelWebTranslation,
                 onCreateEpub = viewModel::createNovelEpubFromWeb,
                 onDownloadAo3Official = { workId, title, sid, openAfter ->
                     viewModel.downloadAo3OfficialEpub(
@@ -681,6 +713,58 @@ fun KuroLibraryApp(
             )
         }
 
+        val editorPayload = uiState.webTextEditorPayload
+        if (editorPayload != null) {
+            WebTextEditorModal(
+                payload = editorPayload,
+                seriesList = seriesList,
+                isSaving = uiState.isCreatingWebManga,
+                isTranslating = uiState.isTranslatingWeb,
+                translationProgress = uiState.translationProgress,
+                onTranslateAll = viewModel::translateWebTextEditorChapters,
+                onCancelTranslate = viewModel::cancelWebTranslation,
+                onSave = viewModel::saveEditedWebTextBook,
+                onDismiss = viewModel::dismissWebTextEditor
+            )
+        }
+
+        val crawlDraft = uiState.autoCrawlDraft
+        if (crawlDraft != null) {
+            AutoChapterCrawlerModal(
+                draft = crawlDraft,
+                seriesList = seriesList,
+                defaultDirection = settings.defaultReadingDirection,
+                isRunning = uiState.isAutoCrawling,
+                progressText = uiState.autoCrawlProgressText,
+                onDownloadAo3Official = { workId, title, sid, openAfter ->
+                    viewModel.downloadAo3OfficialEpub(
+                        workId = workId,
+                        fallbackTitle = title,
+                        seriesId = sid,
+                        userAgent = "",
+                        cookies = "",
+                        openAfter = openAfter
+                    )
+                },
+                onStartCrawl = { title, author, links, type, dir, sid, translateLang, openEditor, openReader ->
+                    viewModel.startAutoChapterCrawl(
+                        draft = crawlDraft,
+                        title = title,
+                        author = author,
+                        selectedLinks = links,
+                        targetType = type,
+                        readingDirection = dir,
+                        seriesId = sid,
+                        translateTargetLang = translateLang,
+                        openEditorBeforeSave = openEditor,
+                        openReaderAfter = openReader
+                    )
+                },
+                onCancelCrawl = viewModel::cancelAutoChapterCrawl,
+                onDismiss = viewModel::dismissAutoChapterCrawler
+            )
+        }
+
         val detailsManga = mangas.firstOrNull { it.id == uiState.selectedDetailsMangaId }
         if (detailsManga != null) {
             val linkedSeries = seriesList.firstOrNull { it.id == detailsManga.seriesId }
@@ -692,6 +776,7 @@ fun KuroLibraryApp(
                 onToggleFavorite = { viewModel.toggleFavorite(detailsManga) },
                 onToggleRead = { viewModel.toggleReadStatus(detailsManga) },
                 onEdit = { viewModel.openEditModal(detailsManga.id) },
+                onEditBookText = { viewModel.openWebTextEditorForManga(detailsManga) },
                 onManageCollections = { viewModel.openCollectionAssignModal(detailsManga.id) },
                 onManageChapters = { viewModel.openChapterManager(detailsManga.id) },
                 onChangeCover = {
@@ -722,6 +807,10 @@ fun KuroLibraryApp(
                 isImporting = uiState.isImporting,
                 queue = uiState.importQueue,
                 targetSeriesTitle = targetSeriesTitle,
+                seriesList = seriesList,
+                defaultDirection = settings.defaultReadingDirection,
+                isCreating = uiState.isCreatingWebManga,
+                createProgress = uiState.webCreateProgress,
                 onPickFiles = { strategy ->
                     pendingImportStrategy = strategy
                     importFilesLauncher.launch(arrayOf("*/*"))
@@ -730,6 +819,8 @@ fun KuroLibraryApp(
                     pendingImportStrategy = strategy
                     importFolderLauncher.launch(null)
                 },
+                onCreateLocalManga = viewModel::createLocalMangaFromChapters,
+                onCreateLocalEpub = viewModel::createLocalEpubFromChapters,
                 onDismiss = viewModel::closeImportModal
             )
         }

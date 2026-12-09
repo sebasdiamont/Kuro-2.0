@@ -114,6 +114,72 @@ object EpubBuilder {
         )
     }
 
+    suspend fun updateNovelEpubMangaItem(
+        context: Context,
+        existing: MangaItem,
+        title: String,
+        author: String,
+        summary: String,
+        chapters: List<ExtractedNovelChapter>
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
+        if (selected.isEmpty()) {
+            throw IllegalArgumentException("Debe haber al menos un capítulo con texto.")
+        }
+        val cleanTitle = title.trim().ifBlank { existing.title.ifBlank { "Libro" } }
+        val cleanAuthor = author.trim().ifBlank { existing.author.ifBlank { "Autor desconocido" } }
+        val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_novel" }
+
+        val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
+        val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+        val epubFile = existing.internalFilePath?.let { File(it) }?.takeIf { it.parentFile?.exists() == true }
+            ?: File(filesDir, "${existing.id}_${safeBase}.epub")
+        val coverFile = existing.coverPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+            ?: File(coversDir, "${existing.id}_cover.jpg").also {
+                generateBookCoverJpeg(cleanTitle, cleanAuthor, it)
+            }
+
+        FileOutputStream(epubFile).use { fos ->
+            writeNovelEpubToStream(
+                output = fos,
+                bookId = existing.id,
+                title = cleanTitle,
+                author = cleanAuthor,
+                summary = summary,
+                coverJpegBytes = if (coverFile.exists()) coverFile.readBytes() else null,
+                chapters = selected
+            )
+        }
+
+        val domainChapters = selected.mapIndexed { idx, ch ->
+            MangaChapter(
+                id = "${existing.id}_ch${idx + 1}",
+                mangaId = existing.id,
+                title = ch.title.ifBlank { "Capítulo ${idx + 1}" },
+                chapterNumber = idx + 1,
+                pageCount = 1,
+                currentPage = idx + 1,
+                startPage = idx + 1,
+                endPage = idx + 1
+            )
+        }
+
+        existing.copy(
+            title = cleanTitle,
+            originalFilename = if (existing.originalFilename.endsWith(".epub", true)) existing.originalFilename else "${safeBase}.epub",
+            author = cleanAuthor,
+            description = summary.ifBlank { existing.description },
+            coverPath = if (coverFile.exists()) coverFile.absolutePath else existing.coverPath,
+            pageCount = selected.size,
+            currentPage = existing.currentPage.coerceIn(1, selected.size),
+            fileSize = epubFile.length(),
+            chapters = domainChapters,
+            storageType = StorageType.INTERNAL,
+            isAvailable = true,
+            internalFilePath = epubFile.absolutePath
+        )
+    }
+
     fun writeNovelEpubToStream(
         output: OutputStream,
         bookId: String,
@@ -152,88 +218,90 @@ object EpubBuilder {
                 val chTitle = ch.title.ifBlank { "Capítulo $chNum" }
                 val safeTitle = escapeXml(chTitle)
                 val safeBody = sanitizeHtmlForXhtml(ch.htmlBody)
-                val xhtml = """
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <!DOCTYPE html>
-                    <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="es">
-                    <head>
-                      <meta charset="utf-8"/>
-                      <title>$safeTitle</title>
-                      <link rel="stylesheet" type="text/css" href="style.css"/>
-                    </head>
-                    <body>
-                      <h1 class="chapter-title">$safeTitle</h1>
-                      <div class="chapter-body">
-                        $safeBody
-                      </div>
-                    </body>
-                    </html>
-                """.trimIndent()
+                val xhtml = buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                    append("<!DOCTYPE html>\n")
+                    append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"es\">\n")
+                    append("<head>\n")
+                    append("  <meta charset=\"utf-8\"/>\n")
+                    append("  <title>$safeTitle</title>\n")
+                    append("  <link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/>\n")
+                    append("</head>\n")
+                    append("<body>\n")
+                    append("  <h1 class=\"chapter-title\">$safeTitle</h1>\n")
+                    append("  <div class=\"chapter-body\">\n")
+                    append(safeBody).append('\n')
+                    append("  </div>\n")
+                    append("</body>\n")
+                    append("</html>\n")
+                }
 
                 writeTextEntry(zos, "OEBPS/$fileName", xhtml)
                 manifestItems.append("""    <item id="ch$chNum" href="$fileName" media-type="application/xhtml+xml"/>""").append('\n')
                 spineItems.append("""    <itemref idref="ch$chNum"/>""").append('\n')
                 navLinks.append("""      <li><a href="$fileName">$safeTitle</a></li>""").append('\n')
                 ncxNavPoints.append(
-                    """
-                    |    <navPoint id="navPoint-$chNum" playOrder="$chNum">
-                    |      <navLabel><text>$safeTitle</text></navLabel>
-                    |      <content src="$fileName"/>
-                    |    </navPoint>
-                    """.trimMargin()
-                ).append('\n')
+                    "    <navPoint id=\"navPoint-$chNum\" playOrder=\"$chNum\">\n" +
+                        "      <navLabel><text>$safeTitle</text></navLabel>\n" +
+                        "      <content src=\"$fileName\"/>\n" +
+                        "    </navPoint>\n"
+                )
             }
 
-            val navXhtml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE html>
-                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
-                <head><meta charset="utf-8"/><title>${escapeXml(title)}</title></head>
-                <body>
-                  <nav epub:type="toc" id="toc">
-                    <h1>Índice</h1>
-                    <ol>
-                $navLinks    </ol>
-                  </nav>
-                </body>
-                </html>
-            """.trimIndent()
+            val navXhtml = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                append("<!DOCTYPE html>\n")
+                append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n")
+                append("<head><meta charset=\"utf-8\"/><title>${escapeXml(title)}</title></head>\n")
+                append("<body>\n")
+                append("  <nav epub:type=\"toc\" id=\"toc\">\n")
+                append("    <h1>Índice</h1>\n")
+                append("    <ol>\n")
+                append(navLinks)
+                append("    </ol>\n")
+                append("  </nav>\n")
+                append("</body>\n")
+                append("</html>\n")
+            }
             writeTextEntry(zos, "OEBPS/nav.xhtml", navXhtml)
 
-            val ncx = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-                  <head>
-                    <meta name="dtb:uid" content="${escapeXml(bookId)}"/>
-                  </head>
-                  <docTitle><text>${escapeXml(title)}</text></docTitle>
-                  <navMap>
-                $ncxNavPoints  </navMap>
-                </ncx>
-            """.trimIndent()
+            val ncx = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                append("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n")
+                append("  <head>\n")
+                append("    <meta name=\"dtb:uid\" content=\"${escapeXml(bookId)}\"/>\n")
+                append("  </head>\n")
+                append("  <docTitle><text>${escapeXml(title)}</text></docTitle>\n")
+                append("  <navMap>\n")
+                append(ncxNavPoints)
+                append("  </navMap>\n")
+                append("</ncx>\n")
+            }
             writeTextEntry(zos, "OEBPS/toc.ncx", ncx)
 
             val coverMetaTag = if (coverJpegBytes != null && coverJpegBytes.isNotEmpty()) {
-                """    <meta name="cover" content="cover-image"/>"""
+                "    <meta name=\"cover\" content=\"cover-image\"/>\n"
             } else ""
 
-            val opf = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
-                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                    <dc:identifier id="BookId">${escapeXml(bookId)}</dc:identifier>
-                    <dc:title>${escapeXml(title)}</dc:title>
-                    <dc:creator>${escapeXml(author)}</dc:creator>
-                    <dc:language>es</dc:language>
-                    <dc:description>${escapeXml(summary)}</dc:description>
-                $coverMetaTag
-                  </metadata>
-                  <manifest>
-                $manifestItems  </manifest>
-                  <spine toc="ncx">
-                $spineItems  </spine>
-                </package>
-            """.trimIndent()
+            val opf = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                append("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"BookId\">\n")
+                append("  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n")
+                append("    <dc:identifier id=\"BookId\">${escapeXml(bookId)}</dc:identifier>\n")
+                append("    <dc:title>${escapeXml(title)}</dc:title>\n")
+                append("    <dc:creator>${escapeXml(author)}</dc:creator>\n")
+                append("    <dc:language>es</dc:language>\n")
+                append("    <dc:description>${escapeXml(summary)}</dc:description>\n")
+                append(coverMetaTag)
+                append("  </metadata>\n")
+                append("  <manifest>\n")
+                append(manifestItems)
+                append("  </manifest>\n")
+                append("  <spine toc=\"ncx\">\n")
+                append(spineItems)
+                append("  </spine>\n")
+                append("</package>\n")
+            }
             writeTextEntry(zos, "OEBPS/content.opf", opf)
         }
     }
@@ -300,22 +368,22 @@ object EpubBuilder {
                 zos.closeEntry()
 
                 val safeChTitle = escapeXml(page.chapterTitle.ifBlank { "Página $pageNum" })
-                val xhtml = """
-                    <?xml version="1.0" encoding="UTF-8"?>
-                    <!DOCTYPE html>
-                    <html xmlns="http://www.w3.org/1999/xhtml">
-                    <head>
-                      <meta charset="utf-8"/>
-                      <title>$safeChTitle - Pág. $pageNum</title>
-                      <link rel="stylesheet" type="text/css" href="../style.css"/>
-                    </head>
-                    <body>
-                      <div class="page-wrap">
-                        <img src="../$imgHref" alt="$safeChTitle - $pageNum"/>
-                      </div>
-                    </body>
-                    </html>
-                """.trimIndent()
+                val xhtml = buildString {
+                    append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                    append("<!DOCTYPE html>\n")
+                    append("<html xmlns=\"http://www.w3.org/1999/xhtml\">\n")
+                    append("<head>\n")
+                    append("  <meta charset=\"utf-8\"/>\n")
+                    append("  <title>$safeChTitle - Pág. $pageNum</title>\n")
+                    append("  <link rel=\"stylesheet\" type=\"text/css\" href=\"../style.css\"/>\n")
+                    append("</head>\n")
+                    append("<body>\n")
+                    append("  <div class=\"page-wrap\">\n")
+                    append("    <img src=\"../$imgHref\" alt=\"$safeChTitle - $pageNum\"/>\n")
+                    append("  </div>\n")
+                    append("</body>\n")
+                    append("</html>\n")
+                }
                 writeTextEntry(zos, "OEBPS/$xhtmlHref", xhtml)
 
                 manifestItems.append("""    <item id="img$pageNum" href="$imgHref" media-type="$mime"/>""").append('\n')
@@ -327,65 +395,67 @@ object EpubBuilder {
                     navCount++
                     navLinks.append("""      <li><a href="$xhtmlHref">$safeChTitle</a></li>""").append('\n')
                     ncxNavPoints.append(
-                        """
-                        |    <navPoint id="navPoint-$navCount" playOrder="$navCount">
-                        |      <navLabel><text>$safeChTitle</text></navLabel>
-                        |      <content src="$xhtmlHref"/>
-                        |    </navPoint>
-                        """.trimMargin()
-                    ).append('\n')
+                        "    <navPoint id=\"navPoint-$navCount\" playOrder=\"$navCount\">\n" +
+                            "      <navLabel><text>$safeChTitle</text></navLabel>\n" +
+                            "      <content src=\"$xhtmlHref\"/>\n" +
+                            "    </navPoint>\n"
+                    )
                 }
             }
 
-            val navXhtml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE html>
-                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
-                <head><meta charset="utf-8"/><title>${escapeXml(title)}</title></head>
-                <body>
-                  <nav epub:type="toc" id="toc">
-                    <h1>Capítulos</h1>
-                    <ol>
-                $navLinks    </ol>
-                  </nav>
-                </body>
-                </html>
-            """.trimIndent()
+            val navXhtml = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                append("<!DOCTYPE html>\n")
+                append("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\">\n")
+                append("<head><meta charset=\"utf-8\"/><title>${escapeXml(title)}</title></head>\n")
+                append("<body>\n")
+                append("  <nav epub:type=\"toc\" id=\"toc\">\n")
+                append("    <h1>Capítulos</h1>\n")
+                append("    <ol>\n")
+                append(navLinks)
+                append("    </ol>\n")
+                append("  </nav>\n")
+                append("</body>\n")
+                append("</html>\n")
+            }
             writeTextEntry(zos, "OEBPS/nav.xhtml", navXhtml)
 
-            val ncx = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
-                  <head><meta name="dtb:uid" content="${escapeXml(bookId)}"/></head>
-                  <docTitle><text>${escapeXml(title)}</text></docTitle>
-                  <navMap>
-                $ncxNavPoints  </navMap>
-                </ncx>
-            """.trimIndent()
+            val ncx = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                append("<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n")
+                append("  <head><meta name=\"dtb:uid\" content=\"${escapeXml(bookId)}\"/></head>\n")
+                append("  <docTitle><text>${escapeXml(title)}</text></docTitle>\n")
+                append("  <navMap>\n")
+                append(ncxNavPoints)
+                append("  </navMap>\n")
+                append("</ncx>\n")
+            }
             writeTextEntry(zos, "OEBPS/toc.ncx", ncx)
 
             val coverMetaTag = if (coverJpegBytes != null && coverJpegBytes.isNotEmpty()) {
-                """    <meta name="cover" content="cover-image"/>"""
+                "    <meta name=\"cover\" content=\"cover-image\"/>\n"
             } else ""
             val progressionAttr = if (isRtl) """ page-progression-direction="rtl"""" else """ page-progression-direction="ltr""""
 
-            val opf = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="BookId">
-                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-                    <dc:identifier id="BookId">${escapeXml(bookId)}</dc:identifier>
-                    <dc:title>${escapeXml(title)}</dc:title>
-                    <dc:creator>${escapeXml(author)}</dc:creator>
-                    <dc:language>es</dc:language>
-                    <dc:description>${escapeXml(description)}</dc:description>
-                $coverMetaTag
-                  </metadata>
-                  <manifest>
-                $manifestItems  </manifest>
-                  <spine toc="ncx"$progressionAttr>
-                $spineItems  </spine>
-                </package>
-            """.trimIndent()
+            val opf = buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+                append("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"BookId\">\n")
+                append("  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n")
+                append("    <dc:identifier id=\"BookId\">${escapeXml(bookId)}</dc:identifier>\n")
+                append("    <dc:title>${escapeXml(title)}</dc:title>\n")
+                append("    <dc:creator>${escapeXml(author)}</dc:creator>\n")
+                append("    <dc:language>es</dc:language>\n")
+                append("    <dc:description>${escapeXml(description)}</dc:description>\n")
+                append(coverMetaTag)
+                append("  </metadata>\n")
+                append("  <manifest>\n")
+                append(manifestItems)
+                append("  </manifest>\n")
+                append("  <spine toc=\"ncx\"$progressionAttr>\n")
+                append(spineItems)
+                append("  </spine>\n")
+                append("</package>\n")
+            }
             writeTextEntry(zos, "OEBPS/content.opf", opf)
         }
     }
@@ -410,14 +480,14 @@ object EpubBuilder {
         zos.closeEntry()
     }
 
-    private fun containerXml(): String = """
-        <?xml version="1.0" encoding="UTF-8"?>
-        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-          <rootfiles>
-            <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-          </rootfiles>
-        </container>
-    """.trimIndent()
+    private fun containerXml(): String = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        append("<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n")
+        append("  <rootfiles>\n")
+        append("    <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n")
+        append("  </rootfiles>\n")
+        append("</container>\n")
+    }
 
     private fun defaultNovelCss(): String = """
         body { font-family: Georgia, serif; line-height: 1.65; padding: 1em; margin: 0; }

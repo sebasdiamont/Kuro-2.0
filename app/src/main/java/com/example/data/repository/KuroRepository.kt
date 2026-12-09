@@ -207,6 +207,7 @@ class KuroRepository(
                 val cf = File(manga.coverPath)
                 if (cf.exists() && cf.parentFile?.name == "kuro_covers") cf.delete()
             }
+            com.example.data.web.WebTextStorage.deleteEditablePayload(context, mangaId)
             db.bookmarkDao().deleteForManga(mangaId)
             db.mangaDao().deleteById(mangaId)
         }
@@ -344,11 +345,133 @@ class KuroRepository(
             seriesId = seriesId,
             chapters = chapters
         )
+        val editable = com.example.data.model.EditableWebBookPayload(
+            mangaId = created.id,
+            title = created.title,
+            author = created.author,
+            summary = summary,
+            sourceUrl = sourceUrl,
+            seriesId = seriesId,
+            chapters = com.example.data.web.WebTextStorage.fromExtractedChapters(
+                chapters.filter { it.selected && it.htmlBody.isNotBlank() }
+            )
+        )
+        com.example.data.web.WebTextStorage.saveEditablePayload(context, editable)
         db.mangaDao().upsert(created.toEntity())
         if (seriesId != null) {
             addTomeToSeries(seriesId, created.id)
         }
         created
+    }
+
+    suspend fun loadEditableBookPayload(manga: MangaItem): com.example.data.model.EditableWebBookPayload? {
+        return com.example.data.web.WebTextStorage.loadEditableBookForManga(context, manga)
+    }
+
+    suspend fun saveEditedWebTextBook(
+        existingManga: MangaItem?,
+        title: String,
+        author: String,
+        summary: String,
+        sourceUrl: String,
+        seriesId: String?,
+        editableChapters: List<com.example.data.model.EditableTextChapter>
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val extracted = com.example.data.web.WebTextStorage.toExtractedChapters(editableChapters)
+        if (extracted.isEmpty()) {
+            throw IllegalArgumentException("Debe existir al menos un capítulo con texto.")
+        }
+        val savedManga = if (existingManga != null) {
+            val updated = EpubBuilder.updateNovelEpubMangaItem(
+                context = context,
+                existing = existingManga.copy(seriesId = seriesId),
+                title = title,
+                author = author,
+                summary = summary,
+                chapters = extracted
+            )
+            db.mangaDao().upsert(updated.toEntity())
+            updated
+        } else {
+            val created = EpubBuilder.createNovelEpubMangaItem(
+                context = context,
+                title = title,
+                author = author,
+                summary = summary,
+                sourceUrl = sourceUrl,
+                seriesId = seriesId,
+                chapters = extracted
+            )
+            db.mangaDao().upsert(created.toEntity())
+            if (seriesId != null) {
+                addTomeToSeries(seriesId, created.id)
+            }
+            created
+        }
+
+        com.example.data.web.WebTextStorage.saveEditablePayload(
+            context = context,
+            payload = com.example.data.model.EditableWebBookPayload(
+                mangaId = savedManga.id,
+                title = savedManga.title,
+                author = savedManga.author,
+                summary = summary,
+                sourceUrl = sourceUrl,
+                seriesId = seriesId,
+                chapters = editableChapters.mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
+            )
+        )
+        savedManga
+    }
+
+    suspend fun createLocalMangaFromChapters(
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapters: List<com.example.data.model.LocalMangaChapterDraft>,
+        onProgress: (Int, Int) -> Unit
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val created = WebMangaCreator.createLocalMangaFromChapters(
+            context = context,
+            title = title,
+            author = author,
+            readingDirection = readingDirection,
+            seriesId = seriesId,
+            chapters = chapters,
+            onProgress = onProgress
+        )
+        db.mangaDao().upsert(created.toEntity())
+        if (seriesId != null) {
+            addTomeToSeries(seriesId, created.id)
+        }
+        created
+    }
+
+    suspend fun createLocalEpubFromChapters(
+        title: String,
+        author: String,
+        summary: String,
+        seriesId: String?,
+        chapters: List<com.example.data.model.LocalBookChapterDraft>
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val editable = chapters.mapIndexed { idx, ch ->
+            com.example.data.model.EditableTextChapter(
+                id = ch.id,
+                chapterNumber = idx + 1,
+                title = ch.title.ifBlank { "Capítulo ${idx + 1}" },
+                bodyText = ch.bodyText
+            )
+        }
+        saveEditedWebTextBook(
+            existingManga = null,
+            title = title.ifBlank { "Libro Kuro" },
+            author = author.ifBlank { "Autor desconocido" },
+            summary = summary,
+            sourceUrl = "Creación local",
+            seriesId = seriesId,
+            editableChapters = editable
+        )
     }
 
     suspend fun downloadAo3OfficialEpub(
