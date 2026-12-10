@@ -54,6 +54,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.AlertDialog
@@ -119,6 +121,7 @@ import com.example.data.model.ScaleMode
 import com.example.data.model.SwipeSensitivity
 import com.example.data.parser.FileParserService
 import com.example.data.parser.ReaderDocumentSession
+import com.example.data.parser.ReaderPageDecodeResult
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -139,6 +142,7 @@ fun ReaderScreen(
     onAddBookmark: (Int, String?) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onRelinkFile: () -> Unit,
+    onMinimize: ((Int) -> Unit)? = null,
     onClose: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -658,6 +662,14 @@ fun ReaderScreen(
                             ) {
                                 Icon(Icons.Default.Settings, "Ajustes del lector", tint = Color.White)
                             }
+                            if (onMinimize != null) {
+                                IconButton(
+                                    onClick = { onMinimize(currentPage) },
+                                    modifier = Modifier.testTag("reader_minimize_button")
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowDown, "Minimizar lector", tint = Color.White)
+                                }
+                            }
                         }
                     }
                 }
@@ -1026,8 +1038,20 @@ private fun ReaderPageSlot(
     onTapRight: () -> Unit,
     onZoomChanged: (Boolean) -> Unit
 ) {
-    val bmp by produceState<Bitmap?>(initialValue = session.getCachedPage(pageNumber), key1 = session, key2 = pageNumber) {
-        if (value == null) value = session.loadPage(pageNumber)
+    var retryNonce by remember(pageNumber) { mutableIntStateOf(0) }
+    val pageState by produceState<ReaderPageDecodeResult?>(
+        initialValue = session.getCachedPage(pageNumber)?.let { ReaderPageDecodeResult.Loaded(it) },
+        key1 = session,
+        key2 = pageNumber,
+        key3 = retryNonce
+    ) {
+        if (retryNonce > 0) {
+            session.invalidatePage(pageNumber)
+            value = null
+        }
+        if (value == null) {
+            value = session.loadPageResult(pageNumber)
+        }
     }
 
     var scale by remember(pageNumber) { mutableFloatStateOf(1f) }
@@ -1053,19 +1077,94 @@ private fun ReaderPageSlot(
         ScaleMode.LARGE_SCREEN -> ContentScale.Crop
     }
 
-    if (bmp == null) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (isWebtoon) Modifier.height(480.dp) else Modifier.fillMaxSize())
-        ) {
-            CircularProgressIndicator(modifier = Modifier.size(28.dp), color = Color.Gray)
+    val kuro = LocalKuroColors.current
+    when (val state = pageState) {
+        null -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isWebtoon) Modifier.height(480.dp) else Modifier.fillMaxSize())
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp), color = kuro.accent)
+            }
+            return
         }
-        return
+
+        is ReaderPageDecodeResult.Failed -> {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isWebtoon) Modifier.height(340.dp) else Modifier.fillMaxSize())
+                    .then(
+                        if (!isWebtoon) {
+                            Modifier.pointerInput(pageNumber) {
+                                detectTapGestures(
+                                    onTap = { tapOffset ->
+                                        val w = size.width.toFloat()
+                                        when {
+                                            tapOffset.x < w * 0.25f -> onTapLeft()
+                                            tapOffset.x > w * 0.75f -> onTapRight()
+                                            else -> onToggleControls()
+                                        }
+                                    }
+                                )
+                            }
+                        } else Modifier
+                    )
+                    .padding(24.dp)
+            ) {
+                Surface(
+                    color = kuro.bgCard.copy(alpha = 0.92f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(18.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "Error de página",
+                            tint = kuro.danger,
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "No se pudo cargar la página $pageNumber",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = state.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = { retryNonce++ },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("retry_page_$pageNumber")
+                        ) {
+                            Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reintentar página")
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        is ReaderPageDecodeResult.Loaded -> Unit
     }
 
-    val bitmap = bmp!!
+    val bitmap = (pageState as ReaderPageDecodeResult.Loaded).bitmap
     val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0.35f, 2.5f)
 
     Box(

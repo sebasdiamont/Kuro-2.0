@@ -21,6 +21,7 @@ data class KuroColors(
     val accent: Color,
     val accentSecondary: Color,
     val accentSubtle: Color,
+    val infoAccent: Color = Color(0xFF38BDF8),
     val success: Color = Color(0xFF10B981),
     val warning: Color = Color(0xFFF59E0B),
     val danger: Color = Color(0xFFF43F5E),
@@ -28,53 +29,56 @@ data class KuroColors(
 )
 
 val DarkKuroColors = KuroColors(
-    bgBase = Color(0xFF0F1013),
-    bgSurface = Color(0xFF18191E),
-    bgCard = Color(0xFF18191E),
-    bgElevated = Color(0xFF222329),
-    bgInput = Color(0xFF121316),
-    border = Color(0xFF27272A),
-    borderSubtle = Color(0xFF3F3F46),
-    textPrimary = Color(0xFFF4F4F5),
-    textSecondary = Color(0xFFA1A1AA),
-    textMuted = Color(0xFF71717A),
+    bgBase = Color(0xFF0B0C10),
+    bgSurface = Color(0xFF13151C),
+    bgCard = Color(0xFF191B24),
+    bgElevated = Color(0xFF222532),
+    bgInput = Color(0xFF101218),
+    border = Color(0xFF282B38),
+    borderSubtle = Color(0xFF3B4054),
+    textPrimary = Color(0xFFF4F5F8),
+    textSecondary = Color(0xFFA6ACBE),
+    textMuted = Color(0xFF72788D),
     accent = Color(0xFF8B5CF6),
     accentSecondary = Color(0xFFA78BFA),
-    accentSubtle = Color(0x268B5CF6),
+    accentSubtle = Color(0x288B5CF6),
+    infoAccent = Color(0xFF38BDF8),
     isDark = true
 )
 
 val AmoledKuroColors = KuroColors(
     bgBase = Color(0xFF000000),
-    bgSurface = Color(0xFF0A0A0C),
-    bgCard = Color(0xFF0D0D10),
-    bgElevated = Color(0xFF16161A),
-    bgInput = Color(0xFF08080A),
-    border = Color(0xFF1F1F23),
-    borderSubtle = Color(0xFF27272A),
+    bgSurface = Color(0xFF08090D),
+    bgCard = Color(0xFF0E0F15),
+    bgElevated = Color(0xFF171923),
+    bgInput = Color(0xFF07080B),
+    border = Color(0xFF20222D),
+    borderSubtle = Color(0xFF2C2F3E),
     textPrimary = Color(0xFFFFFFFF),
-    textSecondary = Color(0xFFA1A1AA),
-    textMuted = Color(0xFF71717A),
+    textSecondary = Color(0xFFA6ACBE),
+    textMuted = Color(0xFF747A8F),
     accent = Color(0xFF8B5CF6),
     accentSecondary = Color(0xFFA78BFA),
     accentSubtle = Color(0x338B5CF6),
+    infoAccent = Color(0xFF38BDF8),
     isDark = true
 )
 
 val LightKuroColors = KuroColors(
-    bgBase = Color(0xFFF8FAFC),
+    bgBase = Color(0xFFF6F7FB),
     bgSurface = Color(0xFFFFFFFF),
     bgCard = Color(0xFFFFFFFF),
-    bgElevated = Color(0xFFF1F5F9),
-    bgInput = Color(0xFFFFFFFF),
-    border = Color(0xFFE2E8F0),
-    borderSubtle = Color(0xFFCBD5E1),
+    bgElevated = Color(0xFFEDEFF5),
+    bgInput = Color(0xFFF8F9FC),
+    border = Color(0xFFE0E4EE),
+    borderSubtle = Color(0xFFC9D0E0),
     textPrimary = Color(0xFF0F172A),
     textSecondary = Color(0xFF334155),
     textMuted = Color(0xFF64748B),
     accent = Color(0xFF7C3AED),
     accentSecondary = Color(0xFF6D28D9),
     accentSubtle = Color(0x1F7C3AED),
+    infoAccent = Color(0xFF0284C7),
     isDark = false
 )
 
@@ -128,6 +132,7 @@ fun resolveKuroColors(
             accent = primary,
             accentSecondary = secondary,
             accentSubtle = primary.copy(alpha = 0.16f),
+            infoAccent = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7),
             isDark = isDark
         )
     }

@@ -242,6 +242,15 @@ data class SavedWebPage(
 )
 
 @Serializable
+data class WebTabState(
+    val id: String,
+    val title: String = "Nueva pestaña",
+    val url: String? = null,
+    val scrollY: Int = 0,
+    val isTranslated: Boolean = false
+)
+
+@Serializable
 data class EditableTextChapter(
     val id: String,
     val chapterNumber: Int,
@@ -282,14 +291,26 @@ val SUPPORTED_TRANSLATION_LANGUAGES = listOf(
 
 enum class CrawlTargetType { NOVEL, MANGA }
 
+enum class DiscoveredChapterStatus {
+    DETECTED,
+    SELECTED,
+    IN_BATCH,
+    DOWNLOADED,
+    FAILED,
+    LOCKED
+}
+
 data class DiscoveredChapterLink(
     val id: String,
     val index: Int,
     val title: String,
     val url: String,
+    val canonicalUrl: String = url,
+    val discoveryOrder: Int = index,
     val isLocked: Boolean = false,
     val lockReason: String = "",
-    val selected: Boolean = !isLocked
+    val selected: Boolean = !isLocked,
+    val status: DiscoveredChapterStatus = if (isLocked) DiscoveredChapterStatus.LOCKED else if (selected) DiscoveredChapterStatus.SELECTED else DiscoveredChapterStatus.DETECTED
 )
 
 data class WebSeriesCrawlDraft(
@@ -366,10 +387,25 @@ data class ExtractedWebImage(
     val lastError: String? = null
 )
 
+data class CapturedImageDiagnostic(
+    val id: String,
+    val urlUsed: String,
+    val width: Int,
+    val height: Int,
+    val byteSize: Int,
+    val format: String,
+    val isThumbnailWarning: Boolean,
+    val candidatesTested: Int = 1,
+    val note: String = ""
+)
+
 data class WebCaptureBuildResult(
     val manga: MangaItem?,
     val savedCount: Int,
     val requestedCount: Int,
+    val originalResCount: Int = 0,
+    val smallOnlyCount: Int = 0,
+    val diagnostics: List<CapturedImageDiagnostic> = emptyList(),
     val failedImages: List<ExtractedWebImage> = emptyList()
 )
 

@@ -53,11 +53,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Refresh
 import com.example.data.model.MangaItem
 import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.repository.OfflineCompletenessRecord
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -78,7 +81,9 @@ fun MangaDetailsModal(
     onChangeCover: () -> Unit,
     onConvertToInternal: () -> Unit,
     onRelinkFile: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    offlineRecord: OfflineCompletenessRecord? = null,
+    onRetryMissingItems: (() -> Unit)? = null
 ) {
     val kuro = LocalKuroColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -214,6 +219,70 @@ fun MangaDetailsModal(
                             Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Localizar archivo")
+                        }
+                    }
+                }
+            }
+
+            if (offlineRecord != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                val complete = offlineRecord.isComplete && offlineRecord.failedItems.isEmpty()
+                val tone = if (complete) kuro.success else kuro.warning
+                Surface(
+                    color = tone.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, tone.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (complete) Icons.Default.CloudDone else Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = tone,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (complete) "Completa offline" else "Incompleta / Pendiente de reintento",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tone
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                append("Elementos locales: ${offlineRecord.downloadedCount}/${offlineRecord.expectedCount.coerceAtLeast(offlineRecord.downloadedCount)}")
+                                if (offlineRecord.originalResCount > 0 || offlineRecord.smallOnlyCount > 0) {
+                                    append(" · Alta res.: ${offlineRecord.originalResCount}")
+                                    if (offlineRecord.smallOnlyCount > 0) {
+                                        append(" · Baja res./miniatura: ${offlineRecord.smallOnlyCount}")
+                                    }
+                                }
+                                if (offlineRecord.failedItems.isNotEmpty()) {
+                                    append("\nPendientes por descargar: ${offlineRecord.failedItems.size}")
+                                }
+                                if (offlineRecord.lastError.isNotBlank() && !complete) {
+                                    append("\n${offlineRecord.lastError}")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary
+                        )
+                        if (!complete && offlineRecord.failedItems.isNotEmpty() && onRetryMissingItems != null) {
+                            Button(
+                                onClick = onRetryMissingItems,
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("details_retry_missing_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Reintentar faltantes (${offlineRecord.failedItems.size})")
+                            }
                         }
                     }
                 }

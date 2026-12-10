@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -103,6 +104,7 @@ fun EpubReaderScreen(
     onSaveChapterProgress: (Int) -> Unit,
     onUpdateReaderSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
     onRelinkFile: () -> Unit,
+    onMinimize: ((Int) -> Unit)? = null,
     onClose: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -315,6 +317,14 @@ fun EpubReaderScreen(
                     ) {
                         Icon(Icons.Default.Fullscreen, "Pantalla completa", tint = Color.White)
                     }
+                    if (onMinimize != null) {
+                        IconButton(
+                            onClick = { onMinimize(currentChapterIndex + 1) },
+                            modifier = Modifier.testTag("epub_minimize_button")
+                        ) {
+                            Icon(Icons.Default.KeyboardArrowDown, "Minimizar lector", tint = Color.White)
+                        }
+                    }
                 }
             }
         }
@@ -358,7 +368,9 @@ fun EpubReaderScreen(
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                         val reqUri = request?.url ?: return null
-                                        if (reqUri.host == "kuro-fonts.local") {
+                                        val host = reqUri.host?.lowercase()
+                                        val scheme = reqUri.scheme?.lowercase()
+                                        if (host == "kuro-fonts.local") {
                                             val fileName = reqUri.lastPathSegment ?: return null
                                             val fontFile = File(File(ctx.filesDir, "kuro_fonts"), fileName)
                                             if (fontFile.exists() && fontFile.isFile) {
@@ -367,11 +379,24 @@ fun EpubReaderScreen(
                                                 return WebResourceResponse(mime, null, 200, "OK", headers, fontFile.inputStream())
                                             }
                                         }
+                                        // Strict offline isolation: never perform remote network requests while reading offline EPUBs
+                                        if (scheme == "http" || scheme == "https") {
+                                            return WebResourceResponse(
+                                                "text/plain",
+                                                "utf-8",
+                                                204,
+                                                "Offline Isolated",
+                                                emptyMap(),
+                                                java.io.ByteArrayInputStream(ByteArray(0))
+                                            )
+                                        }
                                         return super.shouldInterceptRequest(view, request)
                                     }
 
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        return false
+                                        val scheme = request?.url?.scheme?.lowercase()
+                                        // Prevent leaving offline EPUB book via embedded external hyperlinks
+                                        return scheme == "http" || scheme == "https"
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
@@ -382,9 +407,10 @@ fun EpubReaderScreen(
                             }
                         },
                         update = { wv ->
-                            val targetUrl = "file://${chapter.filePath}"
-                            if (wv.url != targetUrl) {
-                                wv.loadUrl(targetUrl)
+                            val loadedPath = wv.tag as? String
+                            if (loadedPath != chapter.filePath) {
+                                wv.tag = chapter.filePath
+                                wv.loadUrl(Uri.fromFile(File(chapter.filePath)).toString())
                             } else {
                                 applyTypographyJs(wv, latestSettings)
                             }

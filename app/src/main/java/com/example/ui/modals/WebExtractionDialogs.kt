@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.CapturedImageDiagnostic
 import com.example.data.model.CrawlExtractionReport
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.MangaItem
@@ -226,11 +227,15 @@ fun WebCaptureRetryDialog(
     failedImages: List<ExtractedWebImage>,
     isRetrying: Boolean,
     progress: Pair<Int, Int>?,
+    diagnostics: List<CapturedImageDiagnostic> = emptyList(),
+    originalResCount: Int = 0,
+    smallOnlyCount: Int = 0,
     onRetryFailed: () -> Unit,
     onOpenPartial: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val hasFailed = failedImages.isNotEmpty()
     AlertDialog(
         onDismissRequest = { if (!isRetrying) onDismiss() },
         containerColor = kuro.bgCard,
@@ -241,7 +246,11 @@ fun WebCaptureRetryDialog(
             ) {
                 Icon(Icons.Default.WarningAmber, contentDescription = null, tint = kuro.warning)
                 Text(
-                    text = "${failedImages.size} imagen(es) fallaron al descargar",
+                    text = if (hasFailed) {
+                        "${failedImages.size} imagen(es) fallaron al descargar"
+                    } else {
+                        "Aviso de resolución en captura"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = kuro.textPrimary
@@ -251,10 +260,37 @@ fun WebCaptureRetryDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "\"${manga.title}\" se guardó con ${manga.pageCount} páginas. Algunas URLs devolvieron error o timeout:",
+                    text = "\"${manga.title}\" se guardó con ${manga.pageCount} páginas.",
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
                 )
+                if (originalResCount > 0 || smallOnlyCount > 0) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            ReportStatLine("Alta / resolución original", "$originalResCount", kuro.success)
+                            ReportStatLine("Solo miniatura / baja res.", "$smallOnlyCount", if (smallOnlyCount > 0) kuro.warning else kuro.textMuted)
+                            if (hasFailed) {
+                                ReportStatLine("Fallidas", "${failedImages.size}", kuro.danger)
+                            }
+                            if (smallOnlyCount > 0) {
+                                Text(
+                                    text = "La web solo entregó versiones pequeñas/miniatura para $smallOnlyCount página(s) verificadas.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.warning
+                                )
+                            }
+                        }
+                    }
+                }
                 if (isRetrying && progress != null) {
                     val frac = if (progress.second > 0) progress.first.toFloat() / progress.second else 0f
                     LinearProgressIndicator(
@@ -316,18 +352,20 @@ fun WebCaptureRetryDialog(
                 ) {
                     Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Abrir así", color = kuro.textPrimary)
+                    Text("Abrir manga", color = kuro.textPrimary)
                 }
-                Button(
-                    enabled = !isRetrying,
-                    onClick = onRetryFailed,
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("capture_retry_failed_button")
-                ) {
-                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Reintentar fallidas")
+                if (hasFailed) {
+                    Button(
+                        enabled = !isRetrying,
+                        onClick = onRetryFailed,
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("capture_retry_failed_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Reintentar fallidas")
+                    }
                 }
             }
         },

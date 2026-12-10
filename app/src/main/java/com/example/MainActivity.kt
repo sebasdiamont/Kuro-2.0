@@ -40,13 +40,30 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import android.view.View
 import android.webkit.CookieManager
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,11 +74,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -73,11 +94,14 @@ import com.example.data.model.BackupScope
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.web.BackgroundTaskStatus
 import com.example.ui.KuroViewModel
 import com.example.ui.NavTab
 import com.example.ui.components.HeaderAndFilters
 import com.example.ui.modals.AddToCollectionModal
 import com.example.ui.modals.AutoChapterCrawlerModal
+import com.example.ui.modals.BackgroundTaskMiniBanner
+import com.example.ui.modals.BackgroundTasksModal
 import com.example.ui.modals.ChapterManagerModal
 import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
@@ -106,6 +130,9 @@ import com.example.ui.theme.KuroTheme
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedLabel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -143,6 +170,12 @@ fun KuroLibraryApp(
     val seriesList by viewModel.seriesList.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val offlineStatuses by viewModel.offlineStatuses.collectAsStateWithLifecycle()
+    val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+    val systemDiagnostics by viewModel.systemDiagnostics.collectAsStateWithLifecycle()
+    val incompleteMangaIds = remember(offlineStatuses) {
+        offlineStatuses.filterValues { !it.isComplete }.keys
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -153,7 +186,9 @@ fun KuroLibraryApp(
     DisposableEffect(lifecycleOwner, webHolder) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                runCatching { CookieManager.getInstance().flush() }
+                webScope.launch(Dispatchers.IO) {
+                    runCatching { CookieManager.getInstance().flush() }
+                }
                 if (uiState.webCurrentUrl != null) {
                     viewModel.saveWebScrollY(webHolder.webView.scrollY)
                 }
@@ -167,10 +202,11 @@ fun KuroLibraryApp(
 
     DisposableEffect(webHolder) {
         onDispose {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching { CookieManager.getInstance().flush() }
+            }
             runCatching {
-                CookieManager.getInstance().flush()
-                webHolder.webView.stopLoading()
-                webHolder.webView.destroy()
+                webHolder.destroyAll()
             }
         }
     }
@@ -305,15 +341,24 @@ fun KuroLibraryApp(
         }
     }
 
-    LaunchedEffect(uiState.snackbarMessage) {
+    LaunchedEffect(uiState.snackbarMessage, uiState.snackbarActionLabel) {
         val msg = uiState.snackbarMessage
         if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
+            val actionLabel = uiState.snackbarActionLabel
+            val result = snackbarHostState.showSnackbar(
+                message = msg,
+                actionLabel = actionLabel,
+                duration = if (actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoLastAction()
+            }
             viewModel.consumeSnackbar()
         }
     }
 
-    val shouldInterceptBack = uiState.activeReaderManga != null ||
+    val shouldInterceptBack = (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
+        uiState.showBackgroundTasksModal ||
         uiState.crawlExtractionReport != null ||
         uiState.webCaptureRetryManga != null ||
         uiState.autoCrawlDraft != null ||
@@ -362,338 +407,464 @@ fun KuroLibraryApp(
             return@KuroTheme
         }
 
-        if (activeReader != null) {
-            if (activeReader.format == SupportedFormat.EPUB) {
-                EpubReaderScreen(
-                    manga = activeReader,
-                    startChapter = uiState.readerStartPage,
-                    readerSettings = settings.readerSettings,
-                    keepScreenAwake = settings.keepScreenAwake,
-                    onSaveChapterProgress = { ch -> viewModel.saveReaderPageProgress(activeReader.id, ch) },
-                    onUpdateReaderSettings = { tr -> viewModel.updateReaderSettings(tr) },
-                    onRelinkFile = {
-                        viewModel.setRelinkTarget(activeReader.id)
-                        relinkFileLauncher.launch(arrayOf("*/*"))
-                    },
-                    onClose = { lastCh -> viewModel.closeReader(lastCh) }
-                )
-            } else {
-                val bookmarks by viewModel.observeBookmarks(activeReader.id).collectAsStateWithLifecycle(emptyList())
-                ReaderScreen(
-                    manga = activeReader,
-                    startPage = uiState.readerStartPage,
-                    readerSettings = settings.readerSettings,
-                    keepScreenAwake = settings.keepScreenAwake,
-                    bookmarks = bookmarks,
-                    onSavePageProgress = { p -> viewModel.saveReaderPageProgress(activeReader.id, p) },
-                    onUpdateReaderSettings = { tr -> viewModel.updateReaderSettings(tr) },
-                    onAddBookmark = { p, note -> viewModel.addBookmark(activeReader.id, p, note) },
-                    onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
-                    onRelinkFile = {
-                        viewModel.setRelinkTarget(activeReader.id)
-                        relinkFileLauncher.launch(arrayOf("*/*"))
-                    },
-                    onClose = { lastPage -> viewModel.closeReader(lastPage) }
-                )
+        val useNavRail = widthSizeClass != WindowWidthSizeClass.Compact
+        var hasVisitedWebTab by remember { mutableStateOf(uiState.currentTab == NavTab.WEB) }
+        LaunchedEffect(uiState.currentTab) {
+            if (uiState.currentTab == NavTab.WEB) {
+                hasVisitedWebTab = true
             }
-            return@KuroTheme
+        }
+        val isWebVisible = uiState.currentTab == NavTab.WEB &&
+            (activeReader == null || uiState.isReaderMinimized)
+        LaunchedEffect(isWebVisible, uiState.activeWebTabId) {
+            webHolder.setPoolVisibility(isWebVisible)
         }
 
-        val useNavRail = widthSizeClass != WindowWidthSizeClass.Compact
-
-        Scaffold(
-            containerColor = kuro.bgBase,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = {
-                SnackbarHost(snackbarHostState) { data ->
-                    Snackbar(
-                        snackbarData = data,
-                        containerColor = kuro.bgElevated,
-                        contentColor = kuro.textPrimary
-                    )
-                }
-            },
-            bottomBar = {
-                if (!useNavRail) {
-                    NavigationBar(
-                        containerColor = kuro.bgSurface,
-                        tonalElevation = 0.dp
-                    ) {
-                        NavTab.entries.forEach { tab ->
-                            val selected = uiState.currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.navigateToTab(tab) },
-                                alwaysShowLabel = false,
-                                icon = { Icon(tab.icon(), contentDescription = tab.localizedLabel(kuroStrings)) },
-                                label = {
-                                    Text(
-                                        text = tab.localizedLabel(kuroStrings),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = kuro.accent,
-                                    selectedTextColor = kuro.accent,
-                                    indicatorColor = kuro.accentSubtle,
-                                    unselectedIconColor = kuro.textMuted,
-                                    unselectedTextColor = kuro.textMuted
-                                ),
-                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useNavRail) {
-                    NavigationRail(
-                        containerColor = kuro.bgSurface
-                    ) {
-                        NavTab.entries.forEach { tab ->
-                            val selected = uiState.currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { viewModel.navigateToTab(tab) },
-                                icon = { Icon(tab.icon(), contentDescription = tab.localizedLabel(kuroStrings)) },
-                                label = { Text(tab.localizedLabel(kuroStrings), maxLines = 1) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = kuro.accent,
-                                    selectedTextColor = kuro.accent,
-                                    indicatorColor = kuro.accentSubtle,
-                                    unselectedIconColor = kuro.textMuted,
-                                    unselectedTextColor = kuro.textMuted
-                                ),
-                                modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .background(kuro.bgBase)
-                ) {
-                    if (uiState.currentTab != NavTab.WEB) {
-                        HeaderAndFilters(
-                            currentTab = uiState.currentTab,
-                            totalCount = mangas.size,
-                            searchQuery = uiState.searchQuery,
-                            onSearchChange = viewModel::setSearchQuery,
-                            showFilters = uiState.showFilters,
-                            onToggleFilters = viewModel::toggleFiltersVisible,
-                            formatFilter = uiState.formatFilter,
-                            onFormatFilterChange = viewModel::setFormatFilter,
-                            statusFilter = uiState.statusFilter,
-                            onStatusFilterChange = viewModel::setStatusFilter,
-                            storageFilter = uiState.storageFilter,
-                            onStorageFilterChange = viewModel::setStorageFilter,
-                            sortBy = settings.sortBy,
-                            onSortChange = viewModel::setSortOption,
-                            viewMode = settings.libraryViewMode,
-                            onViewModeChange = viewModel::setViewMode,
-                            onOpenImport = { viewModel.openImportModal() },
-                            onClearFilters = viewModel::clearFilters
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = kuro.bgBase,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = kuro.bgElevated,
+                            contentColor = kuro.textPrimary,
+                            actionColor = kuro.accent
                         )
                     }
-
-                    if (uiState.isLoading) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            CircularProgressIndicator(color = kuro.accent)
-                        }
-                    } else {
-                        AnimatedContent(
-                            targetState = uiState.currentTab,
-                            transitionSpec = {
-                                fadeIn(tween(200)) togetherWith fadeOut(tween(150))
-                            },
-                            label = "main_tab_transition",
-                            modifier = Modifier.weight(1f)
-                        ) { activeTab ->
-                            when (activeTab) {
-                                NavTab.HOME -> HomeScreen(
-                                    mangas = mangas,
-                                    collections = collections,
-                                    onOpenDetails = { viewModel.openDetails(it.id) },
-                                    onRead = { viewModel.openMangaReader(it) },
-                                    onToggleFavorite = viewModel::toggleFavorite,
-                                    onToggleRead = viewModel::toggleReadStatus,
-                                    onEdit = { viewModel.openEditModal(it.id) },
-                                    onDelete = { viewModel.openDeleteModal(it.id) },
-                                    onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
-                                    onOpenImport = { viewModel.openImportModal() },
-                                    onNavigateTab = viewModel::navigateToTab,
-                                    onOpenCollection = viewModel::selectCollection
-                                )
-
-                                NavTab.LIBRARY -> LibraryScreen(
-                                    mangas = filteredMangas,
-                                    viewMode = settings.libraryViewMode,
-                                    hasActiveQueryOrFilter = uiState.searchQuery.isNotBlank() ||
-                                        uiState.formatFilter != "all" ||
-                                        uiState.statusFilter != "all" ||
-                                        uiState.storageFilter != "all",
-                                    onClearFilters = viewModel::clearFilters,
-                                    onOpenImport = { viewModel.openImportModal() },
-                                    onOpenDetails = { viewModel.openDetails(it.id) },
-                                    onRead = { viewModel.openMangaReader(it) },
-                                    onToggleFavorite = viewModel::toggleFavorite,
-                                    onToggleRead = viewModel::toggleReadStatus,
-                                    onEdit = { viewModel.openEditModal(it.id) },
-                                    onDelete = { viewModel.openDeleteModal(it.id) },
-                                    onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
-                                )
-
-                                NavTab.WEB -> WebBrowserScreen(
-                                    webHolder = webHolder,
-                                    currentUrl = uiState.webCurrentUrl,
-                                    pendingRestoreScrollY = uiState.pendingWebRestoreScrollY,
-                                    settings = settings,
-                                    adGuardBlockedCount = uiState.adGuardBlockedCount,
-                                    stagedWebChaptersCount = uiState.stagedWebChapters.size,
-                                    stagedMangaTitle = uiState.stagedMangaTitle,
-                                    stagedNovelChaptersCount = uiState.stagedNovelChapters.size,
-                                    stagedNovelTitle = uiState.stagedNovelTitle,
-                                    onOpenUrl = viewModel::openWebUrl,
-                                    onSyncActiveUrl = viewModel::syncActiveWebUrl,
-                                    onSaveWebScrollY = viewModel::saveWebScrollY,
-                                    onConsumeRestoreScrollY = viewModel::consumeWebRestoreScrollY,
-                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
-                                    onUpdateSettings = viewModel::updateSettings,
-                                    onToggleBookmark = viewModel::toggleWebBookmark,
-                                    onEditBookmark = viewModel::editWebBookmark,
-                                    onRecordHistory = viewModel::recordWebHistory,
-                                    onDeleteHistoryItem = viewModel::deleteWebHistoryItem,
-                                    onClearHistory = viewModel::clearWebHistory,
-                                    onSaveOrUpdatePage = viewModel::saveOrUpdateWebPage,
-                                    onDeleteSavedPage = viewModel::deleteSavedWebPage,
-                                    onMoveSavedPage = viewModel::moveSavedWebPage,
-                                    onIncrementBlocked = viewModel::incrementAdGuardBlocked,
-                                    onResetBlocked = viewModel::resetAdGuardBlocked,
-                                    onImagesCaptured = viewModel::openWebCaptureDraft,
-                                    onNovelCaptured = viewModel::openWebNovelDraft,
-                                    onOpenNovelInTextEditor = { draft ->
-                                        viewModel.openWebTextEditorFromNovelDraft(
-                                            draft = draft,
-                                            title = draft.title,
-                                            author = draft.author,
-                                            summary = draft.summary,
-                                            seriesId = null,
-                                            chapters = draft.chapters
+                },
+                bottomBar = {
+                    if (!useNavRail) {
+                        NavigationBar(
+                            containerColor = kuro.bgSurface,
+                            tonalElevation = 0.dp
+                        ) {
+                            NavTab.entries.forEach { tab ->
+                                val selected = uiState.currentTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.navigateToTab(tab) },
+                                    alwaysShowLabel = false,
+                                    icon = { Icon(tab.icon(), contentDescription = tab.localizedLabel(kuroStrings)) },
+                                    label = {
+                                        Text(
+                                            text = tab.localizedLabel(kuroStrings),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     },
-                                    onTranslatePageToEditor = viewModel::translateAndOpenTextEditor,
-                                    onChaptersDiscovered = viewModel::openAutoChapterCrawler,
-                                    onFinalizeStagedManga = viewModel::finalizeStagedWebManga,
-                                    onDiscardStagedManga = viewModel::clearStagedWebChapters,
-                                    onFinalizeStagedNovel = viewModel::finalizeStagedNovelEpub,
-                                    onDiscardStagedNovel = viewModel::clearStagedNovelChapters,
-                                    onShowMessage = viewModel::showSnackbar
-                                )
-
-                                NavTab.SERIES -> SeriesScreen(
-                                    seriesList = seriesList,
-                                    mangas = mangas,
-                                    selectedSeriesId = uiState.selectedSeriesId,
-                                    onSelectSeries = viewModel::selectSeries,
-                                    onSaveSeries = viewModel::saveSeries,
-                                    onDeleteSeries = viewModel::deleteSeries,
-                                    onAddTomeToSeries = viewModel::addTomeToSeries,
-                                    onRemoveTomeFromSeries = viewModel::removeTomeFromSeries,
-                                    onReorderTomes = viewModel::reorderSeriesTomes,
-                                    onUpdateTomeMeta = viewModel::updateTomeMetadata,
-                                    onOpenImportForSeries = { sid -> viewModel.openImportModal(sid) },
-                                    onOpenDetails = { viewModel.openDetails(it.id) },
-                                    onRead = { viewModel.openMangaReader(it) }
-                                )
-
-                                NavTab.COLLECTIONS -> CollectionsScreen(
-                                    collections = collections,
-                                    mangas = mangas,
-                                    selectedCollectionId = uiState.selectedCollectionId,
-                                    onSelectCollection = viewModel::selectCollection,
-                                    onSaveCollection = viewModel::saveCollection,
-                                    onDeleteCollection = viewModel::deleteCollection,
-                                    onOpenDetails = { viewModel.openDetails(it.id) },
-                                    onRead = { viewModel.openMangaReader(it) },
-                                    onToggleFavorite = viewModel::toggleFavorite,
-                                    onToggleRead = viewModel::toggleReadStatus,
-                                    onEdit = { viewModel.openEditModal(it.id) },
-                                    onDelete = { viewModel.openDeleteModal(it.id) },
-                                    onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
-                                )
-
-                                NavTab.HISTORY -> HistoryScreen(
-                                    mangas = mangas,
-                                    onRead = { viewModel.openMangaReader(it) },
-                                    onOpenDetails = { viewModel.openDetails(it.id) },
-                                    onResetProgress = viewModel::saveManga
-                                )
-
-                                NavTab.SETTINGS -> SettingsScreen(
-                                    settings = settings,
-                                    mangas = mangas,
-                                    storageStats = uiState.storageStats,
-                                    isDiagnosing = uiState.isDiagnosing,
-                                    onRefreshStorage = viewModel::refreshStorageStats,
-                                    onRunDiagnostics = viewModel::runDiagnostics,
-                                    onFreeInternalCopies = viewModel::freeInternalCopies,
-                                    onExportBackup = { scope, custom ->
-                                        pendingJsonBackupSpec = scope to custom
-                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                        exportJsonLauncher.launch("kuro_backup_${scope.name.lowercase()}_$stamp.json")
-                                    },
-                                    onExportFullZip = {
-                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                        exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
-                                    },
-                                    onExportSelective = { selectedIds, format ->
-                                        pendingSelectiveExport = selectedIds to format
-                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                        val singleTitle = if (selectedIds.size == 1) {
-                                            mangas.firstOrNull { it.id == selectedIds.first() }?.title
-                                                ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                                                ?.take(40)
-                                                ?.ifBlank { "KuroExport" } ?: "KuroExport"
-                                        } else {
-                                            "KuroLibrary_$stamp"
-                                        }
-                                        when (format) {
-                                            BackupExportFormat.KUROBACKUP -> exportKuroBackupLauncher.launch("${singleTitle}.kurobackup")
-                                            BackupExportFormat.ZIP -> exportSelectiveZipLauncher.launch("${singleTitle}.zip")
-                                            BackupExportFormat.PDF -> {
-                                                if (selectedIds.size == 1) {
-                                                    exportSinglePdfLauncher.launch("${singleTitle}.pdf")
-                                                } else {
-                                                    exportMultiTreeLauncher.launch(null)
-                                                }
-                                            }
-                                            BackupExportFormat.EPUB -> {
-                                                if (selectedIds.size == 1) {
-                                                    exportSingleEpubLauncher.launch("${singleTitle}.epub")
-                                                } else {
-                                                    exportMultiTreeLauncher.launch(null)
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onInspectRestore = {
-                                        inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
-                                    },
-                                    onUpdateSettings = viewModel::updateSettings,
-                                    onReplayOnboarding = viewModel::replayOnboarding,
-                                    onClearAllData = viewModel::clearAllData
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = kuro.accent,
+                                        selectedTextColor = kuro.accent,
+                                        indicatorColor = kuro.accentSubtle,
+                                        unselectedIconColor = kuro.textMuted,
+                                        unselectedTextColor = kuro.textMuted
+                                    ),
+                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
                                 )
                             }
                         }
+                    }
+                }
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useNavRail) {
+                        NavigationRail(
+                            containerColor = kuro.bgSurface
+                        ) {
+                            NavTab.entries.forEach { tab ->
+                                val selected = uiState.currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { viewModel.navigateToTab(tab) },
+                                    icon = { Icon(tab.icon(), contentDescription = tab.localizedLabel(kuroStrings)) },
+                                    label = { Text(tab.localizedLabel(kuroStrings), maxLines = 1) },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = kuro.accent,
+                                        selectedTextColor = kuro.accent,
+                                        indicatorColor = kuro.accentSubtle,
+                                        unselectedIconColor = kuro.textMuted,
+                                        unselectedTextColor = kuro.textMuted
+                                    ),
+                                    modifier = Modifier.testTag("rail_tab_${tab.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .background(kuro.bgBase)
+                    ) {
+                        if (uiState.currentTab != NavTab.WEB) {
+                            HeaderAndFilters(
+                                currentTab = uiState.currentTab,
+                                totalCount = mangas.size,
+                                searchQuery = uiState.searchQuery,
+                                onSearchChange = viewModel::setSearchQuery,
+                                showFilters = uiState.showFilters,
+                                onToggleFilters = viewModel::toggleFiltersVisible,
+                                formatFilter = uiState.formatFilter,
+                                onFormatFilterChange = viewModel::setFormatFilter,
+                                statusFilter = uiState.statusFilter,
+                                onStatusFilterChange = viewModel::setStatusFilter,
+                                storageFilter = uiState.storageFilter,
+                                onStorageFilterChange = viewModel::setStorageFilter,
+                                sortBy = settings.sortBy,
+                                onSortChange = viewModel::setSortOption,
+                                viewMode = settings.libraryViewMode,
+                                onViewModeChange = viewModel::setViewMode,
+                                onOpenImport = { viewModel.openImportModal() },
+                                onClearFilters = viewModel::clearFilters
+                            )
+                        }
+
+                        if (activeReader != null && uiState.isReaderMinimized) {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.restoreMinimizedReader() }
+                                    .testTag("minimized_reader_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = null,
+                                        tint = kuro.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = activeReader.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Pág. ${activeReader.currentPage}/${activeReader.pageCount.coerceAtLeast(1)} · Toca para reanudar",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.restoreMinimizedReader() },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("minimized_reader_resume")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, "Reanudar lectura", tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.closeReader(activeReader.currentPage) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("minimized_reader_close")
+                                    ) {
+                                        Icon(Icons.Default.Close, "Cerrar lector", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        BackgroundTaskMiniBanner(
+                            tasks = backgroundTasks,
+                            onOpenTasks = viewModel::openBackgroundTasksModal
+                        )
+
+                        if (uiState.isLoading) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                CircularProgressIndicator(color = kuro.accent)
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                            ) {
+                                if (hasVisitedWebTab) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(if (uiState.currentTab == NavTab.WEB) 1f else 0f)
+                                            .alpha(if (uiState.currentTab == NavTab.WEB) 1f else 0f)
+                                    ) {
+                                        WebBrowserScreen(
+                                            webHolder = webHolder,
+                                            currentUrl = uiState.webCurrentUrl,
+                                            pendingRestoreScrollY = uiState.pendingWebRestoreScrollY,
+                                            settings = settings,
+                                            adGuardBlockedCount = uiState.adGuardBlockedCount,
+                                            stagedWebChaptersCount = uiState.stagedWebChapters.size,
+                                            stagedMangaTitle = uiState.stagedMangaTitle,
+                                            stagedNovelChaptersCount = uiState.stagedNovelChapters.size,
+                                            stagedNovelTitle = uiState.stagedNovelTitle,
+                                            onOpenUrl = viewModel::openWebUrl,
+                                            onSyncActiveUrl = viewModel::syncActiveWebUrl,
+                                            onSaveWebScrollY = viewModel::saveWebScrollY,
+                                            onConsumeRestoreScrollY = viewModel::consumeWebRestoreScrollY,
+                                            onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
+                                            onUpdateSettings = viewModel::updateSettings,
+                                            onToggleBookmark = viewModel::toggleWebBookmark,
+                                            onEditBookmark = viewModel::editWebBookmark,
+                                            onDeleteBookmarkById = viewModel::deleteWebBookmark,
+                                            onRecordHistory = viewModel::recordWebHistory,
+                                            onDeleteHistoryItem = viewModel::deleteWebHistoryItem,
+                                            onClearHistory = viewModel::clearWebHistory,
+                                            onSaveOrUpdatePage = viewModel::saveOrUpdateWebPage,
+                                            onDeleteSavedPage = viewModel::deleteSavedWebPage,
+                                            onMoveSavedPage = viewModel::moveSavedWebPage,
+                                            onIncrementBlocked = viewModel::incrementAdGuardBlocked,
+                                            onResetBlocked = viewModel::resetAdGuardBlocked,
+                                            onImagesCaptured = viewModel::openWebCaptureDraft,
+                                            onNovelCaptured = viewModel::openWebNovelDraft,
+                                            onOpenNovelInTextEditor = { draft ->
+                                                viewModel.openWebTextEditorFromNovelDraft(
+                                                    draft = draft,
+                                                    title = draft.title,
+                                                    author = draft.author,
+                                                    summary = draft.summary,
+                                                    seriesId = null,
+                                                    chapters = draft.chapters
+                                                )
+                                            },
+                                            onTranslatePageToEditor = viewModel::translateAndOpenTextEditor,
+                                            onChaptersDiscovered = viewModel::openAutoChapterCrawler,
+                                            onFinalizeStagedManga = viewModel::finalizeStagedWebManga,
+                                            onDiscardStagedManga = viewModel::clearStagedWebChapters,
+                                            onFinalizeStagedNovel = viewModel::finalizeStagedNovelEpub,
+                                            onDiscardStagedNovel = viewModel::clearStagedNovelChapters,
+                                            onShowMessage = viewModel::showSnackbar,
+                                            webTabs = uiState.webTabs,
+                                            activeWebTabId = uiState.activeWebTabId,
+                                            onNewTab = viewModel::openNewWebTab,
+                                            onSwitchTab = viewModel::switchWebTab,
+                                            onCloseTab = viewModel::closeWebTab,
+                                            onUpdateTabMeta = viewModel::updateActiveWebTabMeta,
+                                            activeBackgroundTasksCount = backgroundTasks.count {
+                                                it.status == BackgroundTaskStatus.RUNNING ||
+                                                    it.status == BackgroundTaskStatus.QUEUED
+                                            },
+                                            onOpenBackgroundTasks = viewModel::openBackgroundTasksModal
+                                        )
+                                    }
+                                }
+
+                                if (uiState.currentTab != NavTab.WEB) {
+                                    AnimatedContent(
+                                        targetState = uiState.currentTab,
+                                        transitionSpec = {
+                                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                        },
+                                        label = "main_tab_transition",
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .zIndex(1f)
+                                            .background(kuro.bgBase)
+                                    ) { activeTab ->
+                                        when (activeTab) {
+                                            NavTab.HOME -> HomeScreen(
+                                                mangas = mangas,
+                                                collections = collections,
+                                                onOpenDetails = { viewModel.openDetails(it.id) },
+                                                onRead = { viewModel.openMangaReader(it) },
+                                                onToggleFavorite = viewModel::toggleFavorite,
+                                                onToggleRead = viewModel::toggleReadStatus,
+                                                onEdit = { viewModel.openEditModal(it.id) },
+                                                onDelete = { viewModel.openDeleteModal(it.id) },
+                                                onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
+                                                onOpenImport = { viewModel.openImportModal() },
+                                                onNavigateTab = viewModel::navigateToTab,
+                                                onOpenCollection = viewModel::selectCollection,
+                                                incompleteMangaIds = incompleteMangaIds
+                                            )
+
+                                            NavTab.LIBRARY -> LibraryScreen(
+                                                mangas = filteredMangas,
+                                                viewMode = settings.libraryViewMode,
+                                                hasActiveQueryOrFilter = uiState.searchQuery.isNotBlank() ||
+                                                    uiState.formatFilter != "all" ||
+                                                    uiState.statusFilter != "all" ||
+                                                    uiState.storageFilter != "all",
+                                                onClearFilters = viewModel::clearFilters,
+                                                onOpenImport = { viewModel.openImportModal() },
+                                                onOpenDetails = { viewModel.openDetails(it.id) },
+                                                onRead = { viewModel.openMangaReader(it) },
+                                                onToggleFavorite = viewModel::toggleFavorite,
+                                                onToggleRead = viewModel::toggleReadStatus,
+                                                onEdit = { viewModel.openEditModal(it.id) },
+                                                onDelete = { viewModel.openDeleteModal(it.id) },
+                                                onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
+                                                incompleteMangaIds = incompleteMangaIds
+                                            )
+
+                                            NavTab.WEB -> Unit
+
+                                            NavTab.SERIES -> SeriesScreen(
+                                                seriesList = seriesList,
+                                                mangas = mangas,
+                                                selectedSeriesId = uiState.selectedSeriesId,
+                                                onSelectSeries = viewModel::selectSeries,
+                                                onSaveSeries = viewModel::saveSeries,
+                                                onDeleteSeries = viewModel::deleteSeries,
+                                                onAddTomeToSeries = viewModel::addTomeToSeries,
+                                                onRemoveTomeFromSeries = viewModel::removeTomeFromSeries,
+                                                onReorderTomes = viewModel::reorderSeriesTomes,
+                                                onUpdateTomeMeta = viewModel::updateTomeMetadata,
+                                                onOpenImportForSeries = { sid -> viewModel.openImportModal(sid) },
+                                                onOpenDetails = { viewModel.openDetails(it.id) },
+                                                onRead = { viewModel.openMangaReader(it) }
+                                            )
+
+                                            NavTab.COLLECTIONS -> CollectionsScreen(
+                                                collections = collections,
+                                                mangas = mangas,
+                                                selectedCollectionId = uiState.selectedCollectionId,
+                                                onSelectCollection = viewModel::selectCollection,
+                                                onSaveCollection = viewModel::saveCollection,
+                                                onDeleteCollection = viewModel::deleteCollection,
+                                                onOpenDetails = { viewModel.openDetails(it.id) },
+                                                onRead = { viewModel.openMangaReader(it) },
+                                                onToggleFavorite = viewModel::toggleFavorite,
+                                                onToggleRead = viewModel::toggleReadStatus,
+                                                onEdit = { viewModel.openEditModal(it.id) },
+                                                onDelete = { viewModel.openDeleteModal(it.id) },
+                                                onAddToCollection = { viewModel.openCollectionAssignModal(it.id) }
+                                            )
+
+                                            NavTab.HISTORY -> HistoryScreen(
+                                                mangas = mangas,
+                                                onRead = { viewModel.openMangaReader(it) },
+                                                onOpenDetails = { viewModel.openDetails(it.id) },
+                                                onResetProgress = viewModel::saveManga
+                                            )
+
+                                            NavTab.SETTINGS -> SettingsScreen(
+                                                settings = settings,
+                                                mangas = mangas,
+                                                storageStats = uiState.storageStats,
+                                                isDiagnosing = uiState.isDiagnosing,
+                                                systemDiagnostics = systemDiagnostics,
+                                                onRefreshStorage = viewModel::refreshStorageStats,
+                                                onRunDiagnostics = viewModel::runDiagnostics,
+                                                onFreeInternalCopies = viewModel::freeInternalCopies,
+                                                onExportBackup = { scope, custom ->
+                                                    pendingJsonBackupSpec = scope to custom
+                                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                    exportJsonLauncher.launch("kuro_backup_${scope.name.lowercase()}_$stamp.json")
+                                                },
+                                                onExportFullZip = {
+                                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                    exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
+                                                },
+                                                onExportSelective = { selectedIds, format ->
+                                                    pendingSelectiveExport = selectedIds to format
+                                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                    val singleTitle = if (selectedIds.size == 1) {
+                                                        mangas.firstOrNull { it.id == selectedIds.first() }?.title
+                                                            ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                                            ?.take(40)
+                                                            ?.ifBlank { "KuroExport" } ?: "KuroExport"
+                                                    } else {
+                                                        "KuroLibrary_$stamp"
+                                                    }
+                                                    when (format) {
+                                                        BackupExportFormat.KUROBACKUP -> exportKuroBackupLauncher.launch("${singleTitle}.kurobackup")
+                                                        BackupExportFormat.ZIP -> exportSelectiveZipLauncher.launch("${singleTitle}.zip")
+                                                        BackupExportFormat.PDF -> {
+                                                            if (selectedIds.size == 1) {
+                                                                exportSinglePdfLauncher.launch("${singleTitle}.pdf")
+                                                            } else {
+                                                                exportMultiTreeLauncher.launch(null)
+                                                            }
+                                                        }
+                                                        BackupExportFormat.EPUB -> {
+                                                            if (selectedIds.size == 1) {
+                                                                exportSingleEpubLauncher.launch("${singleTitle}.epub")
+                                                            } else {
+                                                                exportMultiTreeLauncher.launch(null)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                onInspectRestore = {
+                                                    inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
+                                                },
+                                                onUpdateSettings = viewModel::updateSettings,
+                                                onReplayOnboarding = viewModel::replayOnboarding,
+                                                onClearAllData = viewModel::clearAllData,
+                                                onClearSystemDiagnostics = viewModel::clearSystemDiagnostics,
+                                                onShowMessage = viewModel::showSnackbar
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeReader != null && !uiState.isReaderMinimized) {
+                Surface(
+                    color = kuro.bgBase,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(5f)
+                ) {
+                    if (activeReader.format == SupportedFormat.EPUB) {
+                        EpubReaderScreen(
+                            manga = activeReader,
+                            startChapter = uiState.readerStartPage,
+                            readerSettings = settings.readerSettings,
+                            keepScreenAwake = settings.keepScreenAwake,
+                            onSaveChapterProgress = { ch -> viewModel.saveReaderPageProgress(activeReader.id, ch) },
+                            onUpdateReaderSettings = { tr -> viewModel.updateReaderSettings(tr) },
+                            onRelinkFile = {
+                                viewModel.setRelinkTarget(activeReader.id)
+                                relinkFileLauncher.launch(arrayOf("*/*"))
+                            },
+                            onMinimize = { lastCh -> viewModel.minimizeReader(lastCh) },
+                            onClose = { lastCh -> viewModel.closeReader(lastCh) }
+                        )
+                    } else {
+                        val bookmarks by viewModel.observeBookmarks(activeReader.id).collectAsStateWithLifecycle(emptyList())
+                        ReaderScreen(
+                            manga = activeReader,
+                            startPage = uiState.readerStartPage,
+                            readerSettings = settings.readerSettings,
+                            keepScreenAwake = settings.keepScreenAwake,
+                            bookmarks = bookmarks,
+                            onSavePageProgress = { p -> viewModel.saveReaderPageProgress(activeReader.id, p) },
+                            onUpdateReaderSettings = { tr -> viewModel.updateReaderSettings(tr) },
+                            onAddBookmark = { p, note -> viewModel.addBookmark(activeReader.id, p, note) },
+                            onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
+                            onRelinkFile = {
+                                viewModel.setRelinkTarget(activeReader.id)
+                                relinkFileLauncher.launch(arrayOf("*/*"))
+                            },
+                            onMinimize = { lastPage -> viewModel.minimizeReader(lastPage) },
+                            onClose = { lastPage -> viewModel.closeReader(lastPage) }
+                        )
                     }
                 }
             }
@@ -828,15 +999,30 @@ fun KuroLibraryApp(
         }
 
         val retryManga = uiState.webCaptureRetryManga
-        if (retryManga != null && uiState.webCaptureFailedImages.isNotEmpty()) {
+        if (retryManga != null && (uiState.webCaptureFailedImages.isNotEmpty() || uiState.webCaptureSmallOnlyCount > 0)) {
             WebCaptureRetryDialog(
                 manga = retryManga,
                 failedImages = uiState.webCaptureFailedImages,
                 isRetrying = uiState.isCreatingWebManga,
                 progress = uiState.webCreateProgress,
+                diagnostics = uiState.webCaptureDiagnostics,
+                originalResCount = uiState.webCaptureOriginalResCount,
+                smallOnlyCount = uiState.webCaptureSmallOnlyCount,
                 onRetryFailed = viewModel::retryFailedCapturedImages,
                 onOpenPartial = { viewModel.dismissWebCaptureRetry(openManga = true) },
                 onDismiss = { viewModel.dismissWebCaptureRetry(openManga = false) }
+            )
+        }
+
+        if (uiState.showBackgroundTasksModal) {
+            BackgroundTasksModal(
+                tasks = backgroundTasks,
+                onResumeTask = viewModel::resumeBackgroundTask,
+                onCancelTask = viewModel::cancelBackgroundTask,
+                onRemoveTask = viewModel::removeBackgroundTask,
+                onOpenCreatedBook = viewModel::openBookFromBackgroundTask,
+                onClearFinished = viewModel::clearFinishedBackgroundTasks,
+                onDismiss = viewModel::dismissBackgroundTasksModal
             )
         }
 
@@ -871,7 +1057,9 @@ fun KuroLibraryApp(
                     viewModel.setRelinkTarget(detailsManga.id)
                     relinkFileLauncher.launch(arrayOf("*/*"))
                 },
-                onDelete = { viewModel.openDeleteModal(detailsManga.id) }
+                onDelete = { viewModel.openDeleteModal(detailsManga.id) },
+                offlineRecord = offlineStatuses[detailsManga.id],
+                onRetryMissingItems = { viewModel.retryMissingOfflineItems(detailsManga.id) }
             )
         }
 

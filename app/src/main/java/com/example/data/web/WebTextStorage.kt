@@ -8,6 +8,7 @@ import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.MangaItem
 import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
+import com.example.data.system.AdaptiveResourceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -30,7 +31,7 @@ object WebTextStorage {
     suspend fun saveEditablePayload(context: Context, payload: EditableWebBookPayload) = withContext(Dispatchers.IO) {
         val id = payload.mangaId?.takeIf { it.isNotBlank() } ?: return@withContext
         val updated = payload.copy(updatedAt = System.currentTimeMillis())
-        payloadFile(context, id).writeText(json.encodeToString(updated), Charsets.UTF_8)
+        AdaptiveResourceManager.writeAtomicText(payloadFile(context, id), json.encodeToString(updated))
     }
 
     suspend fun deleteEditablePayload(context: Context, mangaId: String) = withContext(Dispatchers.IO) {

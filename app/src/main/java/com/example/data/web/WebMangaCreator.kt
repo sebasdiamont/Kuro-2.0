@@ -1,8 +1,12 @@
 package com.example.data.web
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
 import android.util.Base64
+import com.example.data.model.CapturedImageDiagnostic
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.MangaChapter
 import com.example.data.model.MangaItem
@@ -12,19 +16,45 @@ import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.model.WebCaptureBuildResult
 import com.example.data.parser.FileParserService
+import com.example.data.system.AdaptiveResourceManager
+import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 object WebMangaCreator {
+
+    private data class VerifiedImagePayload(
+        val bytes: ByteArray,
+        val ext: String,
+        val urlUsed: String,
+        val width: Int,
+        val height: Int,
+        val isThumbnailWarning: Boolean,
+        val candidatesTested: Int
+    )
+
+    private data class FetchAttemptResult(
+        val payload: VerifiedImagePayload? = null,
+        val error: String? = null
+    )
 
     suspend fun createMangaFromWebImages(
         context: Context,
@@ -106,80 +136,140 @@ object WebMangaCreator {
         }
         val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_manga" }
 
+        val diskCheck = AdaptiveResourceManager.ensureFreeSpace(context, totalToDownload * 650L * 1024L)
+        if (!diskCheck.hasEnoughSpace) {
+            throw IOException("Espacio insuficiente para guardar el manga (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
+        }
+        val concurrency = AdaptiveResourceManager.recommendProfile(context).mangaImageConcurrency
+
         val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
         val cbzFile = File(filesDir, "${id}_${safeBase}.cbz")
         val coverFile = File(coversDir, "${id}_cover.jpg")
 
         var totalSaved = 0
-        var processed = 0
+        val processedCounter = AtomicInteger(0)
+        var originalResCount = 0
+        var smallOnlyCount = 0
         var firstImageBytes: ByteArray? = null
         val builtChapters = mutableListOf<MangaChapter>()
         val failedImages = mutableListOf<ExtractedWebImage>()
+        val diagnostics = mutableListOf<CapturedImageDiagnostic>()
 
-        ZipOutputStream(FileOutputStream(cbzFile)).use { zos ->
-            normalizedChapters.forEachIndexed { chIdx, stagedCh ->
-                val chNum = chIdx + 1
-                val chStartPage = totalSaved + 1
-                var chPageCount = 0
-                val folderPrefix = String.format("ch_%03d", chNum)
+        val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
+        try {
+            ZipOutputStream(FileOutputStream(tempStagingCbz)).use { zos ->
+                normalizedChapters.forEachIndexed { chIdx, stagedCh ->
+                    val chNum = chIdx + 1
+                    val chStartPage = totalSaved + 1
+                    var chPageCount = 0
+                    val folderPrefix = String.format("ch_%03d", chNum)
 
-                stagedCh.images.forEach { img ->
-                    processed++
-                    onProgress(processed, totalToDownload)
-                    val outcome = fetchBestImageBytes(
-                        image = img,
-                        referer = stagedCh.pageUrl,
-                        userAgent = stagedCh.userAgent,
-                        cookies = stagedCh.cookies
-                    )
+                    val sem = Semaphore(concurrency)
+                    val chapterOutcomes = coroutineScope {
+                        stagedCh.images.mapIndexed { imgIdx, img ->
+                            async {
+                                sem.withPermit {
+                                    val out = fetchBestImageBytes(
+                                        image = img,
+                                        referer = stagedCh.pageUrl,
+                                        userAgent = stagedCh.userAgent,
+                                        cookies = stagedCh.cookies
+                                    )
+                                    val done = processedCounter.incrementAndGet()
+                                    onProgress(done, totalToDownload)
+                                    Triple(imgIdx, img, out)
+                                }
+                            }
+                        }.awaitAll()
+                    }.sortedBy { it.first }
 
-                    val downloaded = outcome.first
-                    if (downloaded != null && downloaded.first.isNotEmpty() && isValidImage(downloaded.first)) {
-                        totalSaved++
-                        chPageCount++
-                        if (firstImageBytes == null) {
-                            firstImageBytes = downloaded.first
-                        }
-                        val entryName = if (normalizedChapters.size > 1) {
-                            String.format("%s/%04d.%s", folderPrefix, chPageCount, downloaded.second)
+                    chapterOutcomes.forEach { (_, img, outcome) ->
+                        val downloaded = outcome.payload
+                        if (downloaded != null && downloaded.bytes.isNotEmpty()) {
+                            totalSaved++
+                            chPageCount++
+                            if (downloaded.isThumbnailWarning) smallOnlyCount++ else originalResCount++
+                            diagnostics.add(
+                                CapturedImageDiagnostic(
+                                    id = img.id,
+                                    urlUsed = downloaded.urlUsed,
+                                    width = downloaded.width,
+                                    height = downloaded.height,
+                                    byteSize = downloaded.bytes.size,
+                                    format = downloaded.ext.uppercase(),
+                                    isThumbnailWarning = downloaded.isThumbnailWarning,
+                                    candidatesTested = downloaded.candidatesTested,
+                                    note = if (downloaded.isThumbnailWarning) {
+                                        "Solo disponible en baja resolución (${downloaded.width}x${downloaded.height})"
+                                    } else {
+                                        "${downloaded.width}x${downloaded.height} px · ${downloaded.bytes.size / 1024} KB"
+                                    }
+                                )
+                            )
+                            if (firstImageBytes == null) {
+                                firstImageBytes = downloaded.bytes
+                            }
+                            val entryName = if (normalizedChapters.size > 1) {
+                                String.format("%s/%04d.%s", folderPrefix, chPageCount, downloaded.ext)
+                            } else {
+                                String.format("%04d.%s", chPageCount, downloaded.ext)
+                            }
+                            zos.putNextEntry(ZipEntry(entryName))
+                            zos.write(downloaded.bytes)
+                            zos.closeEntry()
                         } else {
-                            String.format("%04d.%s", chPageCount, downloaded.second)
+                            failedImages.add(
+                                img.copy(lastError = outcome.error ?: "No se pudo descargar o validar la imagen")
+                            )
                         }
-                        zos.putNextEntry(ZipEntry(entryName))
-                        zos.write(downloaded.first)
-                        zos.closeEntry()
-                    } else {
-                        failedImages.add(img.copy(lastError = outcome.second ?: "No se pudo descargar o validar la imagen"))
+                    }
+
+                    if (chPageCount > 0) {
+                        builtChapters.add(
+                            MangaChapter(
+                                id = "${id}_ch$chNum",
+                                mangaId = id,
+                                title = stagedCh.title.trim().ifBlank { "Capítulo $chNum" },
+                                chapterNumber = chNum,
+                                pageCount = chPageCount,
+                                currentPage = chStartPage,
+                                isRead = false,
+                                startPage = chStartPage,
+                                endPage = totalSaved
+                            )
+                        )
                     }
                 }
-
-                if (chPageCount > 0) {
-                    builtChapters.add(
-                        MangaChapter(
-                            id = "${id}_ch$chNum",
-                            mangaId = id,
-                            title = stagedCh.title.trim().ifBlank { "Capítulo $chNum" },
-                            chapterNumber = chNum,
-                            pageCount = chPageCount,
-                            currentPage = chStartPage,
-                            isRead = false,
-                            startPage = chStartPage,
-                            endPage = totalSaved
-                        )
-                    )
-                }
             }
-        }
 
-        if (totalSaved == 0) {
-            runCatching { cbzFile.delete() }
-            return@withContext WebCaptureBuildResult(
-                manga = null,
-                savedCount = 0,
-                requestedCount = totalToDownload,
-                failedImages = failedImages
+            if (totalSaved == 0) {
+                runCatching { tempStagingCbz.delete() }
+                return@withContext WebCaptureBuildResult(
+                    manga = null,
+                    savedCount = 0,
+                    requestedCount = totalToDownload,
+                    originalResCount = 0,
+                    smallOnlyCount = 0,
+                    diagnostics = diagnostics,
+                    failedImages = failedImages
+                )
+            }
+
+            val isValidZip = runCatching {
+                ZipFile(tempStagingCbz).use { zip -> zip.entries().hasMoreElements() }
+            }.getOrDefault(false)
+            if (!isValidZip || !tempStagingCbz.renameTo(cbzFile)) {
+                throw IOException("El archivo CBZ generado no superó la verificación final.")
+            }
+            KuroDiagnostics.record(
+                operation = "cbz_builder",
+                stage = "GUARDADO_CBZ",
+                message = "Manga CBZ guardado atómicamente ($totalSaved/$totalToDownload págs., conc=$concurrency)"
             )
+        } catch (t: Throwable) {
+            runCatching { if (tempStagingCbz.exists()) tempStagingCbz.delete() }
+            throw t
         }
 
         firstImageBytes?.let { bytes ->
@@ -195,7 +285,12 @@ object WebMangaCreator {
             title = cleanTitle,
             originalFilename = "${safeBase}.cbz",
             author = cleanAuthor,
-            description = "Capturado desde $firstUrl ($totalSaved páginas · ${builtChapters.size} capítulo(s)).",
+            description = buildString {
+                append("Capturado desde $firstUrl ($totalSaved páginas · ${builtChapters.size} capítulo(s)).")
+                if (smallOnlyCount > 0) {
+                    append(" Aviso: $smallOnlyCount imagen(es) solo estaban disponibles en resolución baja/miniatura.")
+                }
+            },
             format = SupportedFormat.CBZ,
             coverPath = if (coverFile.exists()) coverFile.absolutePath else "",
             pageCount = totalSaved,
@@ -220,6 +315,9 @@ object WebMangaCreator {
             manga = manga,
             savedCount = totalSaved,
             requestedCount = totalToDownload,
+            originalResCount = originalResCount,
+            smallOnlyCount = smallOnlyCount,
+            diagnostics = diagnostics,
             failedImages = failedImages
         )
     }
@@ -240,17 +338,33 @@ object WebMangaCreator {
             throw IllegalStateException("El archivo CBZ no fue encontrado en almacenamiento interno.")
         }
 
-        val recovered = mutableListOf<Pair<ByteArray, String>>()
+        val recovered = mutableListOf<VerifiedImagePayload>()
         val stillFailed = mutableListOf<ExtractedWebImage>()
+        val diagnostics = mutableListOf<CapturedImageDiagnostic>()
+        var originalResCount = 0
+        var smallOnlyCount = 0
 
         imagesToRetry.forEachIndexed { idx, img ->
             onProgress(idx + 1, imagesToRetry.size)
             val outcome = fetchBestImageBytes(img, referer, userAgent, cookies)
-            val data = outcome.first
-            if (data != null && data.first.isNotEmpty() && isValidImage(data.first)) {
+            val data = outcome.payload
+            if (data != null && data.bytes.isNotEmpty()) {
                 recovered.add(data)
+                if (data.isThumbnailWarning) smallOnlyCount++ else originalResCount++
+                diagnostics.add(
+                    CapturedImageDiagnostic(
+                        id = img.id,
+                        urlUsed = data.urlUsed,
+                        width = data.width,
+                        height = data.height,
+                        byteSize = data.bytes.size,
+                        format = data.ext.uppercase(),
+                        isThumbnailWarning = data.isThumbnailWarning,
+                        candidatesTested = data.candidatesTested
+                    )
+                )
             } else {
-                stillFailed.add(img.copy(lastError = outcome.second ?: "Error persistente al descargar"))
+                stillFailed.add(img.copy(lastError = outcome.error ?: "Error persistente al descargar"))
             }
         }
 
@@ -259,12 +373,15 @@ object WebMangaCreator {
                 manga = existingManga,
                 savedCount = 0,
                 requestedCount = imagesToRetry.size,
+                originalResCount = 0,
+                smallOnlyCount = 0,
+                diagnostics = diagnostics,
                 failedImages = stillFailed
             )
         }
 
         val tempOut = File(cbzFile.parentFile, "${cbzFile.nameWithoutExtension}_tmp_${System.currentTimeMillis()}.cbz")
-        var existingCount = existingManga.pageCount
+        val existingCount = existingManga.pageCount
         ZipFile(cbzFile).use { zf ->
             ZipOutputStream(FileOutputStream(tempOut)).use { zos ->
                 val entries = zf.entries()
@@ -275,10 +392,10 @@ object WebMangaCreator {
                     zf.getInputStream(entry).use { it.copyTo(zos) }
                     zos.closeEntry()
                 }
-                recovered.forEachIndexed { idx, (bytes, ext) ->
+                recovered.forEachIndexed { idx, item ->
                     val entryNum = existingCount + idx + 1
-                    zos.putNextEntry(ZipEntry(String.format("z_recovered/%04d.%s", entryNum, ext)))
-                    zos.write(bytes)
+                    zos.putNextEntry(ZipEntry(String.format("z_recovered/%04d.%s", entryNum, item.ext)))
+                    zos.write(item.bytes)
                     zos.closeEntry()
                 }
             }
@@ -324,6 +441,9 @@ object WebMangaCreator {
             manga = updated,
             savedCount = recovered.size,
             requestedCount = imagesToRetry.size,
+            originalResCount = originalResCount,
+            smallOnlyCount = smallOnlyCount,
+            diagnostics = diagnostics,
             failedImages = stillFailed
         )
     }
@@ -369,24 +489,30 @@ object WebMangaCreator {
                     processed++
                     onProgress(processed, totalImages)
                     val uri = android.net.Uri.parse(uriStr)
-                    val bytes = runCatching {
+                    val rawBytes = runCatching {
                         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     }.getOrNull()
 
-                    if (bytes != null && bytes.isNotEmpty() && isValidImage(bytes)) {
+                    val validated = rawBytes?.let {
+                        validateAndNormalizeImage(
+                            bytes = it,
+                            contentType = context.contentResolver.getType(uri).orEmpty(),
+                            url = uriStr
+                        )
+                    }
+                    if (validated != null) {
                         totalSaved++
                         chPageCount++
                         if (firstImageBytes == null) {
-                            firstImageBytes = bytes
+                            firstImageBytes = validated.first
                         }
-                        val ext = detectImageExtension(bytes, context.contentResolver.getType(uri).orEmpty(), uriStr)
                         val entryName = if (validChapters.size > 1) {
-                            String.format("%s/%04d.%s", folderPrefix, chPageCount, ext)
+                            String.format("%s/%04d.%s", folderPrefix, chPageCount, validated.second)
                         } else {
-                            String.format("%04d.%s", chPageCount, ext)
+                            String.format("%04d.%s", chPageCount, validated.second)
                         }
                         zos.putNextEntry(ZipEntry(entryName))
-                        zos.write(bytes)
+                        zos.write(validated.first)
                         zos.closeEntry()
                     }
                 }
@@ -454,23 +580,31 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String
-    ): Pair<Pair<ByteArray, String>?, String?> {
-        var lastErr: String? = null
+    ): FetchAttemptResult {
         val candidates = linkedSetOf<String>()
-        if (!image.highResUrl.isNullOrBlank()) {
-            candidates.add(image.highResUrl)
-        }
         if (!image.viewerPageUrl.isNullOrBlank()) {
             val resolvedFromViewer = runCatching {
                 resolveViewerPageImageUrl(image.viewerPageUrl, referer, userAgent, cookies)
             }.getOrNull()
             if (!resolvedFromViewer.isNullOrBlank()) {
                 candidates.add(resolvedFromViewer)
+                deriveFullResolutionCandidates(resolvedFromViewer).forEach { candidates.add(it) }
             }
         }
+        if (!image.highResUrl.isNullOrBlank()) {
+            candidates.add(image.highResUrl)
+            deriveFullResolutionCandidates(image.highResUrl).forEach { candidates.add(it) }
+        }
+        deriveFullResolutionCandidates(image.url).forEach { candidates.add(it) }
         candidates.add(image.url)
 
-        for (candidate in candidates) {
+        var bestPayload: VerifiedImagePayload? = null
+        var bestArea = -1L
+        var lastErr: String? = null
+        var testedCount = 0
+
+        for (candidate in candidates.take(5)) {
+            testedCount++
             val attempt = runCatching {
                 fetchImageBytesWithRetry(
                     rawUrl = candidate,
@@ -479,13 +613,101 @@ object WebMangaCreator {
                     cookies = cookies
                 )
             }
-            val data = attempt.getOrNull()
-            if (data != null && data.first.isNotEmpty() && isValidImage(data.first)) {
-                return data to null
+            val rawOutcome = attempt.getOrNull()
+            if (rawOutcome == null) {
+                lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
+                continue
             }
-            lastErr = attempt.exceptionOrNull()?.message ?: "Imagen vacía o formato no válido"
+            val (bytes, contentType, finalUrl) = rawOutcome
+            val normalized = validateAndNormalizeImage(bytes, contentType, finalUrl)
+            if (normalized == null) {
+                lastErr = detectRejectionReason(bytes, contentType)
+                continue
+            }
+            val (finalBytes, finalExt, dims) = normalized
+            val (w, h) = dims
+            // Skip obvious tracking pixels or tiny 1x1 beacons if other candidates exist
+            if ((w <= 4 || h <= 4) && candidates.size > 1) {
+                lastErr = "Pixel de seguimiento (${w}x${h})"
+                continue
+            }
+            val area = w.toLong() * h.toLong()
+            val maxDim = maxOf(w, h)
+            val minDim = minOf(w, h)
+            val isThumb = maxDim < 550 || minDim < 320
+            val candidatePayload = VerifiedImagePayload(
+                bytes = finalBytes,
+                ext = finalExt,
+                urlUsed = finalUrl,
+                width = w,
+                height = h,
+                isThumbnailWarning = isThumb,
+                candidatesTested = testedCount
+            )
+            if (area > bestArea || (area == bestArea && finalBytes.size > (bestPayload?.bytes?.size ?: 0))) {
+                bestArea = area
+                bestPayload = candidatePayload
+            }
+            // Stop testing lower-priority candidates once we verified genuine high resolution
+            if (!isThumb && maxDim >= 1000 && minDim >= 600) {
+                break
+            }
         }
-        return null to (lastErr ?: "No se pudo descargar la imagen")
+
+        return if (bestPayload != null) {
+            FetchAttemptResult(payload = bestPayload.copy(candidatesTested = testedCount))
+        } else {
+            FetchAttemptResult(error = lastErr ?: "No se pudo descargar ni decodificar la imagen")
+        }
+    }
+
+    /**
+     * Generates plausible original-resolution CDN candidates from thumbnail URLs while preserving
+     * the original URL in the caller's fallback list.
+     */
+    private fun deriveFullResolutionCandidates(rawUrl: String): List<String> {
+        if (rawUrl.isBlank() || rawUrl.startsWith("data:", ignoreCase = true)) return emptyList()
+        val out = linkedSetOf<String>()
+        runCatching {
+            val u = URL(rawUrl)
+            val q = u.query.orEmpty()
+            // 1. Strip or upgrade small width/resize/thumb query parameters (?w=300&resize=...)
+            if (q.isNotBlank()) {
+                val hasSmallSizing = Regex("(?:^|&)(?:w|width|h|height|resize|fit|thumb|size)=(\\d{2,3})(?:&|$)", RegexOption.IGNORE_CASE)
+                    .findAll(q)
+                    .any { (it.groupValues.getOrNull(1)?.toIntOrNull() ?: 9999) < 850 }
+                if (hasSmallSizing) {
+                    val filteredParams = q.split('&')
+                        .filterNot { p ->
+                            val k = p.substringBefore('=').lowercase()
+                            k in setOf("w", "width", "h", "height", "resize", "fit", "quality", "q", "thumb", "crop")
+                        }
+                    val base = "${u.protocol}://${u.authority}${u.path}"
+                    out.add(if (filteredParams.isEmpty()) base else "$base?${filteredParams.joinToString("&")}")
+                }
+            }
+            // 2. Common CMS/CDN thumbnail path segments
+            val fullPath = rawUrl
+            val wpThumb = Regex("""(-\d{2,4}x\d{2,4})(\.(?:jpe?g|png|webp|avif))""", RegexOption.IGNORE_CASE)
+            if (wpThumb.containsMatchIn(fullPath)) {
+                out.add(wpThumb.replace(fullPath) { m -> m.groupValues[2] })
+            }
+            val thumbSuffix = Regex("""([_-](?:thumb|small|medium|mini|preview|low))(\.(?:jpe?g|png|webp|avif))""", RegexOption.IGNORE_CASE)
+            if (thumbSuffix.containsMatchIn(fullPath)) {
+                out.add(thumbSuffix.replace(fullPath) { m -> m.groupValues[2] })
+            }
+            val googleSizeSeg = Regex("""/(?:s|w|h)\d{2,3}(?:-[a-z0-9]+)?/""", RegexOption.IGNORE_CASE)
+            if (googleSizeSeg.containsMatchIn(fullPath)) {
+                out.add(googleSizeSeg.replace(fullPath, "/s0/"))
+            }
+            val thumbDirSeg = Regex("""/(?:thumbs?|thumbnails?|small|preview)/""", RegexOption.IGNORE_CASE)
+            if (thumbDirSeg.containsMatchIn(fullPath)) {
+                out.add(thumbDirSeg.replace(fullPath, "/original/"))
+                out.add(thumbDirSeg.replace(fullPath, "/"))
+            }
+        }
+        out.remove(rawUrl)
+        return out.toList().take(3)
     }
 
     private fun resolveViewerPageImageUrl(
@@ -509,17 +731,17 @@ object WebMangaCreator {
             if (conn.responseCode !in 200..299) return null
             val ct = conn.contentType?.lowercase().orEmpty()
             if (ct.startsWith("image/")) return conn.url.toString()
-            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(160_000) }
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(200_000) }
         } finally {
             conn.disconnect()
         }
 
         val ogMatch = Regex(
-            """<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']""",
+            """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
             RegexOption.IGNORE_CASE
         ).find(html)?.groupValues?.getOrNull(1)
             ?: Regex(
-                """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:image["']""",
+                """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
                 RegexOption.IGNORE_CASE
             ).find(html)?.groupValues?.getOrNull(1)
         if (!ogMatch.isNullOrBlank()) {
@@ -542,6 +764,14 @@ object WebMangaCreator {
             return runCatching { URL(url, dlMatch).toString() }.getOrNull()
         }
 
+        val attrMatch = Regex(
+            """<img[^>]+(?:data-full|data-original|data-hires|data-src|src)=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)
+        if (!attrMatch.isNullOrBlank()) {
+            return runCatching { URL(url, attrMatch).toString() }.getOrNull()
+        }
+
         return null
     }
 
@@ -550,12 +780,16 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String
-    ): Pair<ByteArray, String>? {
+    ): Triple<ByteArray, String, String>? {
+        var lastError: Throwable? = null
         for (attempt in 0..1) {
-            val res = runCatching { fetchImageBytes(rawUrl, referer, userAgent, cookies) }.getOrNull()
-            if (res != null && res.first.isNotEmpty()) return res
+            val res = runCatching { fetchImageBytes(rawUrl, referer, userAgent, cookies) }
+            val value = res.getOrNull()
+            if (value != null && value.first.isNotEmpty()) return value
+            lastError = res.exceptionOrNull()
             if (attempt == 0) Thread.sleep(280L)
         }
+        if (lastError != null) throw lastError
         return null
     }
 
@@ -564,20 +798,14 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String
-    ): Pair<ByteArray, String>? {
+    ): Triple<ByteArray, String, String>? {
         if (rawUrl.startsWith("data:image/", ignoreCase = true)) {
             val commaIdx = rawUrl.indexOf(',')
             if (commaIdx <= 0) return null
             val header = rawUrl.substring(0, commaIdx).lowercase()
             val payload = rawUrl.substring(commaIdx + 1)
             val bytes = Base64.decode(payload, Base64.DEFAULT)
-            val ext = when {
-                header.contains("png") -> "png"
-                header.contains("webp") -> "webp"
-                header.contains("gif") -> "gif"
-                else -> "jpg"
-            }
-            return bytes to ext
+            return Triple(bytes, header, rawUrl)
         }
 
         var currentUrl = rawUrl
@@ -587,12 +815,12 @@ object WebMangaCreator {
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 12_000
-                readTimeout = 18_000
+                readTimeout = 20_000
                 requestMethod = "GET"
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
                 if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
             }
             try {
                 val code = conn.responseCode
@@ -602,11 +830,12 @@ object WebMangaCreator {
                     redirects++
                     continue
                 }
-                if (code !in 200..299) return null
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
                 val contentType = conn.contentType?.lowercase().orEmpty()
                 val bytes = conn.inputStream.use { it.readBytes() }
-                val ext = detectImageExtension(bytes, contentType, currentUrl)
-                return bytes to ext
+                return Triple(bytes, contentType, currentUrl)
             } finally {
                 conn.disconnect()
             }
@@ -614,13 +843,71 @@ object WebMangaCreator {
         return null
     }
 
-    private fun isValidImage(bytes: ByteArray): Boolean {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        return opts.outWidth > 0 && opts.outHeight > 0
+    private fun detectRejectionReason(bytes: ByteArray, contentType: String): String {
+        if (bytes.isEmpty()) return "Archivo vacío (0 bytes)"
+        val head = bytes.take(120).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        return when {
+            head.startsWith("<!doctype") || head.startsWith("<html") -> "El enlace devolvió HTML en lugar de imagen (protección o viewer)"
+            head.startsWith("<svg") -> "Imagen vectorial SVG no compatible con visor raster"
+            head.startsWith("{") -> "El servidor devolvió JSON en vez de imagen"
+            contentType.contains("html") -> "Content-Type text/html inesperado"
+            else -> "Formato de imagen no válido o corrupto (${bytes.size / 1024} KB)"
+        }
     }
 
-    private fun detectImageExtension(bytes: ByteArray, contentType: String, url: String): String {
+    /**
+     * Validates magic bytes + real pixel decoding (BitmapFactory or API 28+ ImageDecoder).
+     * Ensures file extension ALWAYS matches real bytes and converts exotic/AVIF/BMP images cleanly
+     * into JPEG/PNG when BitmapFactory doesn't decode them directly on older OS builds.
+     */
+    private fun validateAndNormalizeImage(
+        bytes: ByteArray,
+        contentType: String,
+        url: String
+    ): Triple<ByteArray, String, Pair<Int, Int>>? {
+        if (bytes.size < 16) return null
+        val head = bytes.take(96).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<svg") || head.startsWith("<?xml") || head.startsWith("{")) {
+            return null
+        }
+
+        val realExt = detectImageExtension(bytes, contentType, url) ?: return null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        if (opts.outWidth > 0 && opts.outHeight > 0) {
+            return Triple(bytes, realExt, opts.outWidth to opts.outHeight)
+        }
+
+        // Try Android P+ ImageDecoder (handles AVIF, HEIC, animated/extended WebP) and normalize to PNG/JPEG
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = runCatching {
+                val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }.getOrNull()
+            if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+                val baos = ByteArrayOutputStream()
+                val hasAlpha = decoded.hasAlpha()
+                if (hasAlpha) {
+                    decoded.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                    val out = baos.toByteArray()
+                    val dims = decoded.width to decoded.height
+                    decoded.recycle()
+                    return Triple(out, "png", dims)
+                } else {
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                    val out = baos.toByteArray()
+                    val dims = decoded.width to decoded.height
+                    decoded.recycle()
+                    return Triple(out, "jpg", dims)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun detectImageExtension(bytes: ByteArray, contentType: String, url: String): String? {
         if (bytes.size >= 12) {
             // PNG: 89 50 4E 47
             if (bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) {
@@ -631,21 +918,40 @@ object WebMangaCreator {
                 return "gif"
             }
             // WEBP: RIFF....WEBP
-            if (bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte()) {
+            if (bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+                bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            ) {
                 return "webp"
             }
             // JPEG: FF D8 FF
             if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
                 return "jpg"
             }
+            // BMP: 42 4D
+            if (bytes[0] == 0x42.toByte() && bytes[1] == 0x4D.toByte()) {
+                return "bmp"
+            }
+            // ISO BMFF (AVIF / HEIC): ....ftypavif / avis / heic
+            if (bytes[4] == 0x66.toByte() && bytes[5] == 0x74.toByte() && bytes[6] == 0x79.toByte() && bytes[7] == 0x70.toByte()) {
+                val brand = String(bytes, 8, 4, Charsets.US_ASCII).lowercase()
+                if (brand.startsWith("avi") || brand.startsWith("hei") || brand.startsWith("mif")) {
+                    return "avif"
+                }
+            }
         }
         return when {
             contentType.contains("png") -> "png"
             contentType.contains("webp") -> "webp"
+            contentType.contains("avif") -> "avif"
             contentType.contains("gif") -> "gif"
+            contentType.contains("bmp") -> "bmp"
+            contentType.contains("jpeg") || contentType.contains("jpg") -> "jpg"
             url.lowercase().contains(".png") -> "png"
             url.lowercase().contains(".webp") -> "webp"
+            url.lowercase().contains(".avif") -> "avif"
+            url.lowercase().contains(".gif") -> "gif"
             else -> "jpg"
         }
     }
 }
+

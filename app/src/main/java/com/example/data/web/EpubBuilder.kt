@@ -17,14 +17,18 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.ReadingStatus
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.system.AdaptiveResourceManager
+import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 data class MangaEpubPageSource(
@@ -55,6 +59,12 @@ object EpubBuilder {
         val cleanAuthor = author.trim().ifBlank { "Autor desconocido" }
         val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_novel" }
 
+        val estimatedBytes = selected.sumOf { it.htmlBody.length.toLong() * 2L } + 512L * 1024L
+        val diskCheck = AdaptiveResourceManager.ensureFreeSpace(context, estimatedBytes)
+        if (!diskCheck.hasEnoughSpace) {
+            throw IOException("Espacio insuficiente para guardar el EPUB (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
+        }
+
         val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
         val epubFile = File(filesDir, "${id}_${safeBase}.epub")
@@ -62,17 +72,27 @@ object EpubBuilder {
 
         generateBookCoverJpeg(cleanTitle, cleanAuthor, coverFile)
 
-        FileOutputStream(epubFile).use { fos ->
-            writeNovelEpubToStream(
-                output = fos,
-                bookId = id,
-                title = cleanTitle,
-                author = cleanAuthor,
-                summary = summary,
-                coverJpegBytes = if (coverFile.exists()) coverFile.readBytes() else null,
-                chapters = selected
-            )
+        AdaptiveResourceManager.writeFileAtomically(
+            targetFile = epubFile,
+            validateStaging = ::validateEpubZipArchive
+        ) { tmpFile ->
+            FileOutputStream(tmpFile).use { fos ->
+                writeNovelEpubToStream(
+                    output = fos,
+                    bookId = id,
+                    title = cleanTitle,
+                    author = cleanAuthor,
+                    summary = summary,
+                    coverJpegBytes = if (coverFile.exists()) coverFile.readBytes() else null,
+                    chapters = selected
+                )
+            }
         }
+        KuroDiagnostics.record(
+            operation = "epub_builder",
+            stage = "GUARDADO_EPUB",
+            message = "EPUB creado atómicamente (${selected.size} cap., ${epubFile.length() / 1024} KB)"
+        )
 
         val domainChapters = selected.mapIndexed { idx, ch ->
             MangaChapter(
@@ -130,6 +150,12 @@ object EpubBuilder {
         val cleanAuthor = author.trim().ifBlank { existing.author.ifBlank { "Autor desconocido" } }
         val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_novel" }
 
+        val estimatedBytes = selected.sumOf { it.htmlBody.length.toLong() * 2L } + 512L * 1024L
+        val diskCheck = AdaptiveResourceManager.ensureFreeSpace(context, estimatedBytes)
+        if (!diskCheck.hasEnoughSpace) {
+            throw IOException("Espacio insuficiente para actualizar el EPUB (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
+        }
+
         val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
         val epubFile = existing.internalFilePath?.let { File(it) }?.takeIf { it.parentFile?.exists() == true }
@@ -139,18 +165,28 @@ object EpubBuilder {
                 generateBookCoverJpeg(cleanTitle, cleanAuthor, it)
             }
 
-        FileOutputStream(epubFile).use { fos ->
-            writeNovelEpubToStream(
-                output = fos,
-                bookId = existing.id,
-                title = cleanTitle,
-                author = cleanAuthor,
-                summary = summary,
-                coverJpegBytes = if (coverFile.exists()) coverFile.readBytes() else null,
-                chapters = selected
-            )
+        AdaptiveResourceManager.writeFileAtomically(
+            targetFile = epubFile,
+            validateStaging = ::validateEpubZipArchive
+        ) { tmpFile ->
+            FileOutputStream(tmpFile).use { fos ->
+                writeNovelEpubToStream(
+                    output = fos,
+                    bookId = existing.id,
+                    title = cleanTitle,
+                    author = cleanAuthor,
+                    summary = summary,
+                    coverJpegBytes = if (coverFile.exists()) coverFile.readBytes() else null,
+                    chapters = selected
+                )
+            }
         }
         com.example.data.parser.FileParserService.invalidateEpubCache(context, existing.id)
+        KuroDiagnostics.record(
+            operation = "epub_builder",
+            stage = "ACTUALIZACION_EPUB",
+            message = "EPUB actualizado atómicamente (${selected.size} cap.)"
+        )
 
         val domainChapters = selected.mapIndexed { idx, ch ->
             MangaChapter(
@@ -180,6 +216,14 @@ object EpubBuilder {
             internalFilePath = epubFile.absolutePath
         )
     }
+
+    private fun validateEpubZipArchive(file: File): Boolean = runCatching {
+        ZipFile(file).use { zip ->
+            zip.getEntry("mimetype") != null &&
+                zip.getEntry("META-INF/container.xml") != null &&
+                zip.getEntry("OEBPS/content.opf") != null
+        }
+    }.getOrDefault(false)
 
     fun writeNovelEpubToStream(
         output: OutputStream,

@@ -6,8 +6,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.LruCache
@@ -29,6 +31,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -37,6 +40,11 @@ import javax.xml.parsers.DocumentBuilderFactory
 private val SUPPORTED_IMAGE_EXTS = setOf(
     ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".tif", ".tiff"
 )
+
+sealed class ReaderPageDecodeResult {
+    data class Loaded(val bitmap: Bitmap) : ReaderPageDecodeResult()
+    data class Failed(val reason: String) : ReaderPageDecodeResult()
+}
 
 data class ParsedFilenameMeta(
     val title: String,
@@ -96,15 +104,24 @@ class ReaderDocumentSession(
 
     fun getCachedPage(pageNumber: Int): Bitmap? = synchronized(cacheLock) { pageCache.get(pageNumber) }
 
-    suspend fun loadPage(pageNumber: Int): Bitmap? = withContext(Dispatchers.IO) {
+    fun invalidatePage(pageNumber: Int) {
+        synchronized(cacheLock) {
+            pageCache.remove(pageNumber)
+        }
+    }
+
+    suspend fun loadPage(pageNumber: Int): Bitmap? =
+        (loadPageResult(pageNumber) as? ReaderPageDecodeResult.Loaded)?.bitmap
+
+    suspend fun loadPageResult(pageNumber: Int): ReaderPageDecodeResult = withContext(Dispatchers.IO) {
         val clamped = pageNumber.coerceIn(1, totalPageCount)
         synchronized(cacheLock) {
-            pageCache.get(clamped)?.let { return@withContext it }
+            pageCache.get(clamped)?.let { return@withContext ReaderPageDecodeResult.Loaded(it) }
         }
 
-        val decoded: Bitmap? = decodeSemaphore.withPermit {
+        val result: ReaderPageDecodeResult = decodeSemaphore.withPermit {
             synchronized(cacheLock) {
-                pageCache.get(clamped)?.let { return@withPermit it }
+                pageCache.get(clamped)?.let { return@withPermit ReaderPageDecodeResult.Loaded(it) }
             }
             when {
                 pdfRenderer != null -> {
@@ -118,92 +135,130 @@ class ReaderDocumentSession(
                                 val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                                 bmp.eraseColor(Color.WHITE)
                                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bmp
+                                ReaderPageDecodeResult.Loaded(bmp)
                             }
-                        }.getOrNull()
+                        }.getOrElse { err ->
+                            ReaderPageDecodeResult.Failed(err.message ?: "Error al renderizar página PDF.")
+                        }
                     }
                 }
 
                 zipFile != null && zipEntries.isNotEmpty() -> {
-                    val entryName = zipEntries.getOrNull(clamped - 1) ?: return@withPermit null
+                    val entryName = zipEntries.getOrNull(clamped - 1)
+                        ?: return@withPermit ReaderPageDecodeResult.Failed("Página $clamped fuera de rango en el archivo.")
                     runCatching {
-                        val entry = zipFile.getEntry(entryName) ?: return@runCatching null
+                        val entry = zipFile.getEntry(entryName)
+                            ?: return@runCatching ReaderPageDecodeResult.Failed("No se encontró '$entryName' dentro del archivo.")
                         decodeSampledFromStreamPair { zipFile.getInputStream(entry) }
-                    }.getOrNull()
+                    }.getOrElse { err ->
+                        ReaderPageDecodeResult.Failed(err.message ?: "No se pudo leer '$entryName'.")
+                    }
                 }
 
                 folderImageFiles.isNotEmpty() -> {
-                    val file = folderImageFiles.getOrNull(clamped - 1) ?: return@withPermit null
+                    val file = folderImageFiles.getOrNull(clamped - 1)
+                        ?: return@withPermit ReaderPageDecodeResult.Failed("Archivo de página no encontrado.")
                     runCatching {
                         decodeSampledFromStreamPair { file.inputStream() }
-                    }.getOrNull()
+                    }.getOrElse { err ->
+                        ReaderPageDecodeResult.Failed(err.message ?: "Error leyendo '${file.name}'.")
+                    }
                 }
 
                 folderImageUris.isNotEmpty() -> {
-                    val uri = folderImageUris.getOrNull(clamped - 1) ?: return@withPermit null
+                    val uri = folderImageUris.getOrNull(clamped - 1)
+                        ?: return@withPermit ReaderPageDecodeResult.Failed("URI de página no disponible.")
                     runCatching {
                         decodeSampledFromStreamPair { context.contentResolver.openInputStream(uri) }
-                    }.getOrNull()
+                    }.getOrElse { err ->
+                        ReaderPageDecodeResult.Failed(err.message ?: "Error leyendo imagen de carpeta SAF.")
+                    }
                 }
 
                 manga.format == SupportedFormat.IMAGE -> {
                     val localFile = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() }
                     if (localFile != null) {
-                        runCatching { decodeSampledFromStreamPair { localFile.inputStream() } }.getOrNull()
+                        runCatching { decodeSampledFromStreamPair { localFile.inputStream() } }
+                            .getOrElse { ReaderPageDecodeResult.Failed(it.message ?: "Error al decodificar imagen.") }
                     } else {
                         manga.fileUri?.let { uriStr ->
                             runCatching {
                                 decodeSampledFromStreamPair { context.contentResolver.openInputStream(Uri.parse(uriStr)) }
-                            }.getOrNull()
-                        }
+                            }.getOrElse { ReaderPageDecodeResult.Failed(it.message ?: "No se pudo abrir URI de imagen.") }
+                        } ?: ReaderPageDecodeResult.Failed("Archivo de imagen no disponible.")
                     }
                 }
 
-                else -> null
+                else -> ReaderPageDecodeResult.Failed("Origen de página no compatible.")
             }
         }
 
-        if (decoded != null) {
+        if (result is ReaderPageDecodeResult.Loaded) {
             synchronized(cacheLock) {
-                pageCache.put(clamped, decoded)
+                pageCache.put(clamped, result.bitmap)
             }
         }
-        decoded
+        result
     }
 
-    private fun decodeSampledFromStreamPair(openStream: () -> InputStream?): Bitmap? {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        openStream()?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        } ?: return null
+    private fun decodeSampledFromStreamPair(openStream: () -> InputStream?): ReaderPageDecodeResult {
+        val rawBytes = openStream()?.use { it.readBytes() }
+            ?: return ReaderPageDecodeResult.Failed("No se pudo abrir el flujo de datos de la imagen.")
+        if (rawBytes.isEmpty()) {
+            return ReaderPageDecodeResult.Failed("La imagen descargada está vacía (0 bytes).")
+        }
+        val headText = rawBytes.take(120).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        if (headText.startsWith("<!doctype") || headText.startsWith("<html") || headText.startsWith("<svg") || headText.startsWith("{")) {
+            return ReaderPageDecodeResult.Failed("El recurso guardado es HTML/SVG/JSON en lugar de una imagen real.")
+        }
 
-        var inSampleSize = 1
         val maxDim = if (lowRam) 1600 else 2200
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+
         if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            var inSampleSize = 1
             while (boundsOpts.outWidth / inSampleSize > maxDim || boundsOpts.outHeight / inSampleSize > maxDim) {
                 inSampleSize *= 2
             }
+            val decodeOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = inSampleSize
+                inPreferredConfig = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+            }
+            val bmp = try {
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+            } catch (_: OutOfMemoryError) {
+                val fallbackOpts = BitmapFactory.Options().apply {
+                    this.inSampleSize = (inSampleSize * 2).coerceAtLeast(2)
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                runCatching { BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, fallbackOpts) }.getOrNull()
+            }
+            if (bmp != null) {
+                return ReaderPageDecodeResult.Loaded(bmp)
+            }
         }
 
-        val decodeOpts = BitmapFactory.Options().apply {
-            this.inSampleSize = inSampleSize
-            inPreferredConfig = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-        }
-        return try {
-            openStream()?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOpts)
-            }
-        } catch (_: OutOfMemoryError) {
-            val fallbackOpts = BitmapFactory.Options().apply {
-                this.inSampleSize = (inSampleSize * 2).coerceAtLeast(2)
-                inPreferredConfig = Bitmap.Config.RGB_565
-            }
-            runCatching {
-                openStream()?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, fallbackOpts)
+        // Fallback via Android P+ ImageDecoder (handles AVIF, HEIF, extended WebP, exotic profiles)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedP = runCatching {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    if (w > maxDim || h > maxDim) {
+                        val ratio = maxOf(w.toFloat() / maxDim, h.toFloat() / maxDim).coerceAtLeast(1f)
+                        decoder.setTargetSize((w / ratio).toInt().coerceAtLeast(1), (h / ratio).toInt().coerceAtLeast(1))
+                    }
                 }
             }.getOrNull()
+            if (decodedP != null) {
+                return ReaderPageDecodeResult.Loaded(decodedP)
+            }
         }
+
+        return ReaderPageDecodeResult.Failed("No se pudo decodificar el formato de imagen (${rawBytes.size / 1024} KB).")
     }
 
     fun close() {

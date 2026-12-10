@@ -196,7 +196,9 @@ fun HeaderAndFilters(
                                     }
                                     onViewModeChange(next)
                                 },
-                                modifier = Modifier.testTag("view_mode_button")
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("view_mode_button")
                             ) {
                                 Icon(
                                     imageVector = when (viewMode) {
@@ -212,7 +214,9 @@ fun HeaderAndFilters(
                             Box {
                                 IconButton(
                                     onClick = { showSortMenu = true },
-                                    modifier = Modifier.testTag("sort_button")
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .testTag("sort_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Sort,
@@ -246,7 +250,9 @@ fun HeaderAndFilters(
                             Box {
                                 IconButton(
                                     onClick = onToggleFilters,
-                                    modifier = Modifier.testTag("toggle_filters_button")
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .testTag("toggle_filters_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.FilterList,
@@ -274,7 +280,7 @@ fun HeaderAndFilters(
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(46.dp)
                                 .testTag("header_import_button")
                         ) {
                             Icon(

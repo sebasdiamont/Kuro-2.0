@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,10 +39,12 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -93,6 +98,10 @@ import com.example.data.model.StorageType
 import com.example.data.model.SwipeSensitivity
 import com.example.data.parser.FileParserService
 import com.example.data.repository.StorageUsageStats
+import com.example.data.system.AdaptiveResourceManager
+import com.example.data.system.DiagnosticEvent
+import com.example.data.system.DiagnosticSeverity
+import com.example.data.system.KuroDiagnostics
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -101,6 +110,9 @@ import com.example.ui.theme.localizedLabel
 import com.example.ui.theme.parseHexColor
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val ACCENT_SWATCHES = listOf("#8B5CF6", "#EC4899", "#3B82F6", "#10B981", "#F59E0B", "#E11D48")
 
@@ -110,6 +122,7 @@ fun SettingsScreen(
     mangas: List<MangaItem>,
     storageStats: StorageUsageStats,
     isDiagnosing: Boolean,
+    systemDiagnostics: List<DiagnosticEvent> = emptyList(),
     onRefreshStorage: () -> Unit,
     onRunDiagnostics: () -> Unit,
     onFreeInternalCopies: (Set<String>) -> Unit,
@@ -120,6 +133,8 @@ fun SettingsScreen(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onReplayOnboarding: () -> Unit,
     onClearAllData: () -> Unit,
+    onClearSystemDiagnostics: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -944,6 +959,190 @@ fun SettingsScreen(
                     }
 
                     item {
+                        SettingsSectionCard(title = "Diagnóstico interno y rendimiento", icon = Icons.Default.Memory) {
+                            val profile = remember(currentSubTab, systemDiagnostics.size) {
+                                AdaptiveResourceManager.recommendProfile(context)
+                            }
+                            val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+                            val errorCounts = remember(systemDiagnostics) {
+                                systemDiagnostics.mapNotNull { it.category }.groupingBy { it }.eachCount()
+                            }
+
+                            Text(
+                                text = "Perfil adaptativo en tiempo real según memoria y espacio libre del dispositivo (registro sanitizado sin enlaces privados ni cookies).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                StorageStatBox(
+                                    label = "RAM disp. / total",
+                                    value = "${profile.availableRamMb}/${profile.totalRamMb} MB",
+                                    color = if (profile.isLowRamDevice) kuro.warning else kuro.infoAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StorageStatBox(
+                                    label = "Hilos novela / manga",
+                                    value = "${profile.novelExtractConcurrency}x · ${profile.mangaImageConcurrency}x",
+                                    color = kuro.accent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                StorageStatBox(
+                                    label = "Lote traducción",
+                                    value = "${profile.translationBatchChars} car. · ${profile.translationConcurrency}x",
+                                    color = kuro.accentSecondary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StorageStatBox(
+                                    label = "Eventos guardados",
+                                    value = "${systemDiagnostics.size}",
+                                    color = if (errorCounts.isNotEmpty()) kuro.warning else kuro.success,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (errorCounts.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    errorCounts.entries.forEach { (cat, count) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(kuro.danger.copy(alpha = 0.14f))
+                                                .border(0.5.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${cat.labelEs}: $count",
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.danger
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (systemDiagnostics.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.bgElevated)
+                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                        .padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Sin eventos registrados todavía. Las descargas, validaciones y errores aparecerán aquí.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textMuted
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.bgBase)
+                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                ) {
+                                    systemDiagnostics.take(30).forEach { ev ->
+                                        val sevColor = when (ev.severity) {
+                                            DiagnosticSeverity.ERROR -> kuro.danger
+                                            DiagnosticSeverity.WARN -> kuro.warning
+                                            DiagnosticSeverity.INFO -> kuro.success
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(kuro.bgCard)
+                                                .padding(8.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "${ev.severity.name} · ${ev.operation} :: ${ev.stage}",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = sevColor,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        append(timeFmt.format(Date(ev.timestampMs)))
+                                                        ev.durationMs?.let { append(" · ${it}ms") }
+                                                    },
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textMuted
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = ev.message,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val report = KuroDiagnostics.formatExportReport()
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("Kuro Diagnostics", report))
+                                        onShowMessage("Reporte técnico sanitizado copiado al portapapeles")
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .testTag("settings_copy_diagnostics_button")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Copiar reporte", color = kuro.textPrimary)
+                                }
+                                OutlinedButton(
+                                    enabled = systemDiagnostics.isNotEmpty(),
+                                    onClick = onClearSystemDiagnostics,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .testTag("settings_clear_diagnostics_button")
+                                ) {
+                                    Icon(Icons.Default.CleaningServices, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Limpiar log", color = kuro.textPrimary)
+                                }
+                            }
+                        }
+                    }
+
+                    item {
                         SettingsSectionCard(title = s.settingsTabMaintenance, icon = Icons.Default.Build) {
                             Text(
                                 text = "Elimina toda tu biblioteca local, copias internas, series, colecciones personalizadas y progreso guardado.",
@@ -955,7 +1154,10 @@ fun SettingsScreen(
                                 onClick = { showResetConfirm = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("settings_reset_all_button")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_reset_all_button")
                             ) {
                                 Icon(Icons.Default.DeleteForever, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))

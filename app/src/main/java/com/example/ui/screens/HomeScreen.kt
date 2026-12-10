@@ -60,6 +60,7 @@ import com.example.R
 import com.example.data.model.Collection
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingStatus
+import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
 import com.example.ui.NavTab
 import com.example.ui.components.MangaCard
@@ -83,6 +84,7 @@ fun HomeScreen(
     onOpenImport: () -> Unit,
     onNavigateTab: (NavTab) -> Unit,
     onOpenCollection: (String) -> Unit,
+    incompleteMangaIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -99,6 +101,8 @@ fun HomeScreen(
 
     val readingCount = remember(mangas) { mangas.count { it.status == ReadingStatus.READING && !it.isFinished } }
     val completedCount = remember(mangas) { mangas.count { it.isFinished } }
+    val booksCount = remember(mangas) { mangas.count { it.format == SupportedFormat.EPUB } }
+    val comicsCount = remember(mangas) { mangas.count { it.format != SupportedFormat.EPUB } }
     val collectionCounts = remember(mangas, collections) {
         collections.associate { col ->
             col.id to mangas.count { it.collections.contains(col.id) || (col.id == "favorites" && it.isFavorite) }
@@ -193,7 +197,7 @@ fun HomeScreen(
         // Quick Library Pulse Strip
         item {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 OverviewPill(
@@ -204,17 +208,17 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f)
                 )
                 OverviewPill(
+                    label = "Manga / Libros",
+                    value = "$comicsCount / $booksCount",
+                    icon = Icons.Default.FolderSpecial,
+                    tint = kuro.infoAccent,
+                    modifier = Modifier.weight(1.15f)
+                )
+                OverviewPill(
                     label = s.completed,
                     value = "$completedCount",
                     icon = Icons.Default.CheckCircle,
                     tint = kuro.success,
-                    modifier = Modifier.weight(1f)
-                )
-                OverviewPill(
-                    label = s.libraryWord,
-                    value = "${mangas.size}",
-                    icon = Icons.Default.FolderSpecial,
-                    tint = kuro.accentSecondary,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -274,18 +278,20 @@ fun HomeScreen(
                                     .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
                             )
                             Spacer(modifier = Modifier.width(16.dp))
+                            val heroIsBook = heroManga.format == SupportedFormat.EPUB
+                            val heroAccent = if (heroIsBook) kuro.infoAccent else kuro.accent
                             Column(modifier = Modifier.weight(1f)) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(kuro.accent.copy(alpha = 0.2f))
+                                        .background(heroAccent.copy(alpha = 0.2f))
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Text(
-                                        text = "${heroManga.format.ext.uppercase()} · ${heroManga.genre}",
+                                        text = if (heroIsBook) "LIBRO EPUB · ${heroManga.genre}" else "${heroManga.format.ext.uppercase()} · ${heroManga.genre}",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent
+                                        color = heroAccent
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -307,7 +313,7 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
                                 LinearProgressIndicator(
                                     progress = { heroProgress },
-                                    color = if (heroManga.isFinished) kuro.success else kuro.accent,
+                                    color = if (heroManga.isFinished) kuro.success else heroAccent,
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -321,14 +327,14 @@ fun HomeScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Pág. ${heroManga.currentPage}/${heroManga.pageCount} (${heroManga.progressPercent}%)",
+                                        text = "${if (heroIsBook) "Cap." else "Pág."} ${heroManga.currentPage}/${heroManga.pageCount} (${heroManga.progressPercent}%)",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textMuted
                                     )
                                     Button(
                                         onClick = { onRead(heroManga) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                        colors = ButtonDefaults.buttonColors(containerColor = heroAccent),
                                         shape = RoundedCornerShape(12.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
                                         modifier = Modifier.testTag("hero_read_button")
@@ -367,6 +373,7 @@ fun HomeScreen(
                             onEdit = onEdit,
                             onDelete = onDelete,
                             onAddToCollection = onAddToCollection,
+                            isOfflineIncomplete = manga.id in incompleteMangaIds,
                             modifier = Modifier
                                 .width(146.dp)
                                 .animateItem()
@@ -396,6 +403,7 @@ fun HomeScreen(
                             onEdit = onEdit,
                             onDelete = onDelete,
                             onAddToCollection = onAddToCollection,
+                            isOfflineIncomplete = manga.id in incompleteMangaIds,
                             modifier = Modifier
                                 .width(146.dp)
                                 .animateItem()

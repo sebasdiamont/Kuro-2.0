@@ -1,0 +1,237 @@
+package com.example.data.system
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.StatFs
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+
+data class ResourceProfile(
+    val isLowRamDevice: Boolean,
+    val availableRamMb: Long,
+    val totalRamMb: Long,
+    val jvmMaxHeapMb: Long,
+    val freeStorageBytes: Long,
+    val novelExtractConcurrency: Int,
+    val mangaImageConcurrency: Int,
+    val translationConcurrency: Int,
+    val translationBatchChars: Int,
+    val imageDecodeMaxDim: Int,
+    val shouldAggressiveTrimCaches: Boolean
+)
+
+data class DiskCheckResult(
+    val hasEnoughSpace: Boolean,
+    val availableBytes: Long,
+    val requiredBytes: Long
+)
+
+data class CleanupSummary(
+    val deletedFiles: Int,
+    val freedBytes: Long
+)
+
+object AdaptiveResourceManager {
+
+    private const val ONE_MB = 1024L * 1024L
+
+    fun getAvailableStorageBytes(context: Context): Long {
+        return runCatching {
+            val stat = StatFs(context.filesDir.absolutePath)
+            stat.availableBytes
+        }.getOrDefault(0L)
+    }
+
+    fun recommendProfile(context: Context, activeHeavyOperations: Int = 1): ResourceProfile {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        val hasMemInfo = runCatching {
+            am?.getMemoryInfo(memInfo)
+            am != null
+        }.getOrDefault(false)
+
+        val isLowRam = runCatching { am?.isLowRamDevice == true }.getOrDefault(false) ||
+            (hasMemInfo && memInfo.lowMemory)
+        val availRamMb = if (hasMemInfo) (memInfo.availMem / ONE_MB).coerceAtLeast(64L) else 512L
+        val totalRamMb = if (hasMemInfo) (memInfo.totalMem / ONE_MB).coerceAtLeast(512L) else 2048L
+        val runtime = Runtime.getRuntime()
+        val jvmMaxHeapMb = (runtime.maxMemory() / ONE_MB).coerceAtLeast(128L)
+        val jvmFreeHeapMb = ((runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())) / ONE_MB)
+            .coerceAtLeast(16L)
+        val freeStorageBytes = getAvailableStorageBytes(context)
+
+        val loadDivisor = activeHeavyOperations.coerceIn(1, 3)
+
+        val baseNovelConc: Int
+        val baseMangaConc: Int
+        val baseTransConc: Int
+        val batchChars: Int
+        val maxImageDim: Int
+
+        when {
+            isLowRam || totalRamMb <= 2600L || availRamMb < 420L || jvmFreeHeapMb < 48L -> {
+                baseNovelConc = 2
+                baseMangaConc = 2
+                baseTransConc = 1
+                batchChars = 2800
+                maxImageDim = 1400
+            }
+            totalRamMb >= 5600L && availRamMb >= 1400L && jvmMaxHeapMb >= 256L -> {
+                baseNovelConc = 6
+                baseMangaConc = 6
+                baseTransConc = 2
+                batchChars = 4100
+                maxImageDim = 2200
+            }
+            else -> {
+                baseNovelConc = 4
+                baseMangaConc = 4
+                baseTransConc = 2
+                batchChars = 3600
+                maxImageDim = 1800
+            }
+        }
+
+        return ResourceProfile(
+            isLowRamDevice = isLowRam,
+            availableRamMb = availRamMb,
+            totalRamMb = totalRamMb,
+            jvmMaxHeapMb = jvmMaxHeapMb,
+            freeStorageBytes = freeStorageBytes,
+            novelExtractConcurrency = (baseNovelConc / loadDivisor).coerceAtLeast(1),
+            mangaImageConcurrency = (baseMangaConc / loadDivisor).coerceAtLeast(1),
+            translationConcurrency = if (loadDivisor > 1) 1 else baseTransConc,
+            translationBatchChars = batchChars,
+            imageDecodeMaxDim = maxImageDim,
+            shouldAggressiveTrimCaches = isLowRam || availRamMb < 480L || jvmFreeHeapMb < 56L
+        )
+    }
+
+    fun ensureFreeSpace(
+        context: Context,
+        estimatedBytes: Long,
+        safetyMarginBytes: Long = 16L * ONE_MB
+    ): DiskCheckResult {
+        val available = getAvailableStorageBytes(context)
+        val required = estimatedBytes.coerceAtLeast(0L) + safetyMarginBytes
+        return DiskCheckResult(
+            hasEnoughSpace = available <= 0L || available >= required,
+            availableBytes = available,
+            requiredBytes = required
+        )
+    }
+
+    /**
+     * Writes [targetFile] atomically using a staged `.tmp` sibling and `.bak` recovery backup
+     * so crashes or interruptions never corrupt previously valid files.
+     */
+    @Throws(IOException::class)
+    fun writeFileAtomically(
+        targetFile: File,
+        validateStaging: ((File) -> Boolean)? = null,
+        writer: (File) -> Unit
+    ) {
+        val parent = targetFile.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmpFile = File(parent, "${targetFile.name}.${System.nanoTime()}.tmp")
+        val backupFile = File(parent, "${targetFile.name}.bak")
+        try {
+            writer(tmpFile)
+            if (!tmpFile.exists() || tmpFile.length() == 0L) {
+                throw IOException("El archivo temporal generado quedó vacío: ${targetFile.name}")
+            }
+            if (validateStaging != null && !validateStaging(tmpFile)) {
+                throw IOException("La validación de integridad falló antes de guardar ${targetFile.name}")
+            }
+            if (backupFile.exists()) {
+                backupFile.delete()
+            }
+            val hadOriginal = targetFile.exists()
+            if (hadOriginal && !targetFile.renameTo(backupFile)) {
+                throw IOException("No se pudo respaldar el archivo previo ${targetFile.name}")
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                if (hadOriginal && backupFile.exists()) {
+                    backupFile.renameTo(targetFile)
+                }
+                throw IOException("No se pudo mover el archivo temporal al destino final ${targetFile.name}")
+            }
+            if (backupFile.exists()) {
+                backupFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { if (tmpFile.exists()) tmpFile.delete() }
+            if (!targetFile.exists() && backupFile.exists()) {
+                runCatching { backupFile.renameTo(targetFile) }
+            }
+            if (t is IOException) throw t
+            throw IOException(t.message ?: "Error de escritura atómica en ${targetFile.name}", t)
+        }
+    }
+
+    @Throws(IOException::class)
+    fun writeAtomicText(targetFile: File, content: String) {
+        writeFileAtomically(targetFile) { tmp ->
+            FileOutputStream(tmp).use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+        }
+    }
+
+    /**
+     * Cleans only orphaned temporary `.tmp` / `.bak` artifacts and expired cache staging dirs,
+     * never touching valid user EPUBs, CBZs, covers, fonts, or Room databases.
+     */
+    fun purgeOrphanedTempFiles(
+        context: Context,
+        maxAgeMs: Long = 35L * 60L * 1000L
+    ): CleanupSummary {
+        var deleted = 0
+        var freed = 0L
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+
+        fun sweepDir(dir: File?, recursive: Boolean) {
+            if (dir == null || !dir.exists() || !dir.isDirectory) return
+            val children = dir.listFiles() ?: return
+            for (entry in children) {
+                if (entry.isDirectory) {
+                    val isTempDir = entry.name.startsWith("kuro_tmp_") ||
+                        entry.name.startsWith("web_extract_") ||
+                        entry.name.startsWith("img_stage_")
+                    if (isTempDir && entry.lastModified() < cutoff) {
+                        val size = entry.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                        val count = entry.walkTopDown().filter { it.isFile }.count()
+                        if (entry.deleteRecursively()) {
+                            deleted += count
+                            freed += size
+                        }
+                    } else if (recursive) {
+                        sweepDir(entry, recursive = true)
+                    }
+                } else {
+                    val isOrphanTemp = entry.name.endsWith(".tmp") || entry.name.endsWith(".part")
+                    val isStaleBak = entry.name.endsWith(".bak") && entry.lastModified() < cutoff
+                    if ((isOrphanTemp && entry.lastModified() < cutoff) || isStaleBak) {
+                        val len = entry.length()
+                        if (entry.delete()) {
+                            deleted += 1
+                            freed += len
+                        }
+                    }
+                }
+            }
+        }
+
+        sweepDir(File(context.filesDir, "kuro_tasks"), recursive = false)
+        sweepDir(File(context.filesDir, "kuro_diagnostics"), recursive = false)
+        sweepDir(File(context.filesDir, "kuro_offline_status"), recursive = false)
+        sweepDir(File(context.filesDir, "mangas"), recursive = true)
+        sweepDir(context.cacheDir, recursive = true)
+
+        return CleanupSummary(deletedFiles = deleted, freedBytes = freed)
+    }
+}

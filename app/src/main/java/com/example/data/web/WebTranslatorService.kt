@@ -2,7 +2,13 @@ package com.example.data.web
 
 import com.example.data.model.EditableTextChapter
 import com.example.data.model.ExtractedNovelChapter
+import com.example.data.system.DiagnosticSeverity
+import com.example.data.system.KuroDiagnostics
+import com.example.data.system.KuroErrorCategory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
@@ -24,9 +30,18 @@ data class TranslationProgress(
     val chapterTitle: String
 )
 
+data class GroupedBatchCheckpointUpdate(
+    val batchIndex: Int,
+    val totalBatches: Int,
+    val translatedCountTotal: Int,
+    val totalChapters: Int,
+    val batchChapters: List<ExtractedNovelChapter>
+)
+
 object WebTranslatorService {
 
-    private const val MAX_CHUNK_CHARS = 1450
+    private const val MAX_CHUNK_CHARS = 3600
+    private const val IN_PAGE_CHUNK_CHARS = 1800
     private val inPageBatchSemaphore = Semaphore(2)
 
     suspend fun translateTextNodesBatch(
@@ -58,7 +73,7 @@ object WebTranslatorService {
             raw.replace(Regex("[\\r\\n]+"), " ").trim().ifEmpty { raw }
         }
         val joined = normalizedLines.joinToString("\n")
-        if (joined.length <= MAX_CHUNK_CHARS) {
+        if (joined.length <= IN_PAGE_CHUNK_CHARS) {
             val translatedJoined = runCatching {
                 translateChunkWithFallback(joined, sourceLang, targetLang)
             }.getOrNull()
@@ -77,7 +92,7 @@ object WebTranslatorService {
 
         val mid = items.size / 2
         val left = translateNodesRecursive(items.subList(0, mid), sourceLang, targetLang)
-        delay(120L)
+        delay(90L)
         val right = translateNodesRecursive(items.subList(mid, items.size), sourceLang, targetLang)
         return left + right
     }
@@ -86,6 +101,8 @@ object WebTranslatorService {
         text: String,
         sourceLang: String = "auto",
         targetLang: String = "es",
+        maxConcurrency: Int = 2,
+        chunkChars: Int = MAX_CHUNK_CHARS,
         onChunkProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): String = withContext(Dispatchers.IO) {
         val trimmed = text.trim()
@@ -94,21 +111,255 @@ object WebTranslatorService {
             return@withContext text
         }
 
-        val chunks = splitIntoChunks(trimmed, MAX_CHUNK_CHARS)
-        val result = StringBuilder()
+        val chunks = splitIntoChunks(trimmed, chunkChars.coerceIn(1200, 4200))
+        if (chunks.size == 1) {
+            onChunkProgress(1, 1)
+            return@withContext translateChunkWithFallback(chunks.first(), sourceLang, targetLang)
+        }
 
-        chunks.forEachIndexed { idx, chunk ->
-            coroutineContext.ensureActive()
-            onChunkProgress(idx + 1, chunks.size)
+        val sem = Semaphore(maxConcurrency.coerceIn(1, 3))
+        var completedCount = 0
+        val translatedChunks = coroutineScope {
+            chunks.mapIndexed { idx, chunk ->
+                async {
+                    sem.withPermit {
+                        coroutineContext.ensureActive()
+                        val res = translateChunkWithFallback(chunk, sourceLang, targetLang)
+                        completedCount++
+                        onChunkProgress(completedCount.coerceAtMost(chunks.size), chunks.size)
+                        if (idx < chunks.lastIndex) delay(80L)
+                        idx to res
+                    }
+                }
+            }.awaitAll()
+        }.sortedBy { it.first }.joinToString("") { it.second }
 
-            val translated = translateChunkWithFallback(chunk, sourceLang, targetLang)
-            result.append(translated)
+        translatedChunks
+    }
 
-            if (idx < chunks.lastIndex) {
-                delay(180L)
+    /**
+     * Unified grouped-document translator:
+     * Merges consecutive chapters into delimited document batches (~3,600-4,100 chars),
+     * verifies delimiter integrity and exact chapter alignment, and automatically isolates/splits
+     * only mismatched batches. Persists progress per batch via [onBatchComplete].
+     */
+    suspend fun translateChaptersAsGroupedDocument(
+        chapters: List<ExtractedNovelChapter>,
+        sourceLang: String = "auto",
+        targetLang: String = "es",
+        batchCharLimit: Int = MAX_CHUNK_CHARS,
+        maxConcurrency: Int = 2,
+        onProgress: (TranslationProgress) -> Unit = {},
+        onBatchComplete: suspend (GroupedBatchCheckpointUpdate) -> Unit = {}
+    ): List<ExtractedNovelChapter> = withContext(Dispatchers.IO) {
+        if (chapters.isEmpty()) return@withContext emptyList()
+        if (sourceLang != "auto" && sourceLang.equals(targetLang, ignoreCase = true)) {
+            return@withContext chapters
+        }
+
+        val effectiveLimit = batchCharLimit.coerceIn(1800, 4200)
+        val selectedIndexed = chapters.mapIndexedNotNull { idx, ch ->
+            if (ch.selected) idx to ch else null
+        }
+        if (selectedIndexed.isEmpty()) return@withContext chapters
+
+        data class PreparedChapter(
+            val originalIndex: Int,
+            val sourceChapter: ExtractedNovelChapter,
+            val plainBody: String,
+            val estimatedChars: Int
+        )
+
+        val prepared = selectedIndexed.map { (origIdx, ch) ->
+            val plain = WebTextStorage.htmlToEditablePlainText(ch.htmlBody)
+            val est = ch.title.length + plain.length + 72
+            PreparedChapter(origIdx, ch, plain, est)
+        }
+
+        // Pack into grouped document batches
+        val batches = mutableListOf<List<PreparedChapter>>()
+        var currentBatch = mutableListOf<PreparedChapter>()
+        var currentChars = 0
+        for (item in prepared) {
+            if (currentBatch.isNotEmpty() && currentChars + item.estimatedChars > effectiveLimit) {
+                batches.add(currentBatch)
+                currentBatch = mutableListOf()
+                currentChars = 0
+            }
+            currentBatch.add(item)
+            currentChars += item.estimatedChars
+            if (item.estimatedChars >= effectiveLimit) {
+                batches.add(currentBatch)
+                currentBatch = mutableListOf()
+                currentChars = 0
             }
         }
-        result.toString()
+        if (currentBatch.isNotEmpty()) {
+            batches.add(currentBatch)
+        }
+
+        val translatedByOrigIndex = HashMap<Int, ExtractedNovelChapter>(prepared.size)
+        var cumulativeDone = 0
+
+        suspend fun translateSinglePreparedChapter(
+            prep: PreparedChapter,
+            batchIdx: Int
+        ): ExtractedNovelChapter {
+            coroutineContext.ensureActive()
+            val newTitle = if (prep.sourceChapter.title.isNotBlank()) {
+                runCatching { translateChunkWithFallback(prep.sourceChapter.title, sourceLang, targetLang) }
+                    .getOrDefault(prep.sourceChapter.title)
+            } else prep.sourceChapter.title
+
+            val newBodyPlain = translateText(
+                text = prep.plainBody,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                maxConcurrency = maxConcurrency,
+                chunkChars = effectiveLimit,
+                onChunkProgress = { chunkDone, chunkTot ->
+                    onProgress(
+                        TranslationProgress(
+                            currentChapter = (cumulativeDone + 1).coerceAtMost(prepared.size),
+                            totalChapters = prepared.size,
+                            currentChunk = chunkDone,
+                            totalChunks = chunkTot,
+                            chapterTitle = prep.sourceChapter.title
+                        )
+                    )
+                }
+            )
+            val newHtml = WebTextStorage.plainTextToHtmlBody(newBodyPlain)
+            val words = newBodyPlain.split(Regex("\\s+")).count { it.isNotBlank() }
+            return prep.sourceChapter.copy(
+                title = newTitle,
+                htmlBody = newHtml,
+                plainPreview = newBodyPlain.take(260),
+                wordCount = words
+            )
+        }
+
+        suspend fun translateSubGroup(
+            group: List<PreparedChapter>,
+            batchIdx: Int
+        ): List<ExtractedNovelChapter> {
+            coroutineContext.ensureActive()
+            if (group.isEmpty()) return emptyList()
+            if (group.size == 1) {
+                return listOf(translateSinglePreparedChapter(group.first(), batchIdx))
+            }
+
+            // Build unified temporary grouped document with unique structural markers
+            val groupedDoc = buildString {
+                group.forEachIndexed { localIdx, prep ->
+                    append("[[[KCH_${localIdx}_S]]]\n")
+                    append("[[[KT_${localIdx}]]]\n")
+                    append(prep.sourceChapter.title.ifBlank { "Capítulo ${prep.sourceChapter.chapterNumber}" }).append('\n')
+                    append("[[[KB_${localIdx}]]]\n")
+                    append(prep.plainBody).append('\n')
+                    append("[[[KCH_${localIdx}_E]]]\n")
+                }
+            }
+
+            val translatedGrouped = runCatching {
+                translateChunkWithFallback(groupedDoc, sourceLang, targetLang)
+            }.getOrNull()
+
+            if (translatedGrouped != null) {
+                val parsed = parseGroupedTranslatedDocument(translatedGrouped, group.size)
+                if (parsed != null && parsed.size == group.size) {
+                    return group.mapIndexed { localIdx, prep ->
+                        val (tTitle, tBody) = parsed[localIdx]
+                        val cleanBody = tBody.trim().ifBlank { prep.plainBody }
+                        val cleanTitle = tTitle.trim().ifBlank { prep.sourceChapter.title }
+                        val html = WebTextStorage.plainTextToHtmlBody(cleanBody)
+                        val words = cleanBody.split(Regex("\\s+")).count { it.isNotBlank() }
+                        prep.sourceChapter.copy(
+                            title = cleanTitle,
+                            htmlBody = html,
+                            plainPreview = cleanBody.take(260),
+                            wordCount = words
+                        )
+                    }
+                }
+            }
+
+            // Verification failed or markers altered: log & bisect only this batch cleanly
+            KuroDiagnostics.record(
+                operation = "grouped_translate",
+                stage = "REINTENTO_DIVIDIDO",
+                message = "Lote ${batchIdx + 1} (${group.size} cap.) requirió subdivisión para preservar delimitadores.",
+                severity = DiagnosticSeverity.WARN,
+                category = KuroErrorCategory.TRANSLATION
+            )
+            val mid = group.size / 2
+            val left = translateSubGroup(group.subList(0, mid), batchIdx)
+            delay(80L)
+            val right = translateSubGroup(group.subList(mid, group.size), batchIdx)
+            return left + right
+        }
+
+        batches.forEachIndexed { bIdx, batch ->
+            coroutineContext.ensureActive()
+            onProgress(
+                TranslationProgress(
+                    currentChapter = (cumulativeDone + 1).coerceAtMost(prepared.size),
+                    totalChapters = prepared.size,
+                    currentChunk = bIdx + 1,
+                    totalChunks = batches.size,
+                    chapterTitle = if (batch.size == 1) {
+                        batch.first().sourceChapter.title
+                    } else {
+                        "Lote ${bIdx + 1}/${batches.size} (${batch.size} cap. agrupados)"
+                    }
+                )
+            )
+            val batchTranslated = translateSubGroup(batch, bIdx)
+            batch.forEachIndexed { localIdx, prep ->
+                translatedByOrigIndex[prep.originalIndex] = batchTranslated[localIdx]
+            }
+            cumulativeDone += batch.size
+            onBatchComplete(
+                GroupedBatchCheckpointUpdate(
+                    batchIndex = bIdx + 1,
+                    totalBatches = batches.size,
+                    translatedCountTotal = cumulativeDone,
+                    totalChapters = prepared.size,
+                    batchChapters = batchTranslated
+                )
+            )
+            if (bIdx < batches.lastIndex) {
+                delay(90L)
+            }
+        }
+
+        chapters.mapIndexed { idx, orig ->
+            translatedByOrigIndex[idx] ?: orig
+        }
+    }
+
+    private fun parseGroupedTranslatedDocument(
+        raw: String,
+        expectedCount: Int
+    ): List<Pair<String, String>>? {
+        val out = ArrayList<Pair<String, String>>(expectedCount)
+        for (i in 0 until expectedCount) {
+            val startRegex = Regex("""\[\s*\[\s*\[\s*KCH_${i}_S\s*\]\s*\]\s*\]""", RegexOption.IGNORE_CASE)
+            val titleRegex = Regex("""\[\s*\[\s*\[\s*KT_${i}\s*\]\s*\]\s*\]""", RegexOption.IGNORE_CASE)
+            val bodyRegex = Regex("""\[\s*\[\s*\[\s*KB_${i}\s*\]\s*\]\s*\]""", RegexOption.IGNORE_CASE)
+            val endRegex = Regex("""\[\s*\[\s*\[\s*KCH_${i}_E\s*\]\s*\]\s*\]""", RegexOption.IGNORE_CASE)
+
+            val mStart = startRegex.find(raw) ?: return null
+            val mTitle = titleRegex.find(raw, mStart.range.last + 1) ?: return null
+            val mBody = bodyRegex.find(raw, mTitle.range.last + 1) ?: return null
+            val mEnd = endRegex.find(raw, mBody.range.last + 1) ?: return null
+
+            val titlePart = raw.substring(mTitle.range.last + 1, mBody.range.first).trim()
+            val bodyPart = raw.substring(mBody.range.last + 1, mEnd.range.first).trim()
+            if (bodyPart.isBlank()) return null
+            out.add(titlePart to bodyPart)
+        }
+        return out
     }
 
     suspend fun translateEditableChapters(
@@ -118,37 +369,32 @@ object WebTranslatorService {
         translateTitles: Boolean = true,
         onProgress: (TranslationProgress) -> Unit = {}
     ): List<EditableTextChapter> = withContext(Dispatchers.IO) {
-        val out = mutableListOf<EditableTextChapter>()
-        chapters.forEachIndexed { chIdx, ch ->
-            coroutineContext.ensureActive()
-            val newTitle = if (translateTitles && ch.title.isNotBlank()) {
-                runCatching { translateChunkWithFallback(ch.title, sourceLang, targetLang) }
-                    .getOrDefault(ch.title)
-            } else {
-                ch.title
-            }
-            val newBody = translateText(
-                text = ch.bodyText,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                onChunkProgress = { chunkDone, chunkTot ->
-                    onProgress(
-                        TranslationProgress(
-                            currentChapter = chIdx + 1,
-                            totalChapters = chapters.size,
-                            currentChunk = chunkDone,
-                            totalChunks = chunkTot,
-                            chapterTitle = ch.title
-                        )
-                    )
-                }
+        val asNovel = chapters.mapIndexed { idx, ch ->
+            ExtractedNovelChapter(
+                id = ch.id,
+                chapterNumber = ch.chapterNumber.takeIf { it > 0 } ?: (idx + 1),
+                title = ch.title,
+                htmlBody = WebTextStorage.plainTextToHtmlBody(ch.bodyText),
+                plainPreview = ch.bodyText.take(260),
+                wordCount = ch.bodyText.split(Regex("\\s+")).count { it.isNotBlank() },
+                selected = true
             )
-            out.add(ch.copy(title = newTitle, bodyText = newBody))
-            if (chIdx < chapters.lastIndex) {
-                delay(240L)
-            }
         }
-        out
+        val translated = translateChaptersAsGroupedDocument(
+            chapters = asNovel,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            onProgress = onProgress
+        )
+        translated.mapIndexed { idx, tch ->
+            val orig = chapters[idx]
+            EditableTextChapter(
+                id = orig.id,
+                chapterNumber = orig.chapterNumber,
+                title = if (translateTitles) tch.title else orig.title,
+                bodyText = WebTextStorage.htmlToEditablePlainText(tch.htmlBody)
+            )
+        }
     }
 
     suspend fun translateNovelChapters(
@@ -156,49 +402,12 @@ object WebTranslatorService {
         sourceLang: String = "auto",
         targetLang: String = "es",
         onProgress: (TranslationProgress) -> Unit = {}
-    ): List<ExtractedNovelChapter> = withContext(Dispatchers.IO) {
-        val out = mutableListOf<ExtractedNovelChapter>()
-        chapters.forEachIndexed { idx, ch ->
-            coroutineContext.ensureActive()
-            if (!ch.selected) {
-                out.add(ch)
-                return@forEachIndexed
-            }
-            val plain = WebTextStorage.htmlToEditablePlainText(ch.htmlBody)
-            val newTitle = if (ch.title.isNotBlank()) {
-                runCatching { translateChunkWithFallback(ch.title, sourceLang, targetLang) }
-                    .getOrDefault(ch.title)
-            } else ch.title
-            val translatedPlain = translateText(
-                text = plain,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                onChunkProgress = { chunkDone, chunkTot ->
-                    onProgress(
-                        TranslationProgress(
-                            currentChapter = idx + 1,
-                            totalChapters = chapters.size,
-                            currentChunk = chunkDone,
-                            totalChunks = chunkTot,
-                            chapterTitle = ch.title
-                        )
-                    )
-                }
-            )
-            val newHtml = WebTextStorage.plainTextToHtmlBody(translatedPlain)
-            val words = translatedPlain.split(Regex("\\s+")).count { it.isNotBlank() }
-            out.add(
-                ch.copy(
-                    title = newTitle,
-                    htmlBody = newHtml,
-                    plainPreview = translatedPlain.take(260),
-                    wordCount = words
-                )
-            )
-            if (idx < chapters.lastIndex) delay(240L)
-        }
-        out
-    }
+    ): List<ExtractedNovelChapter> = translateChaptersAsGroupedDocument(
+        chapters = chapters,
+        sourceLang = sourceLang,
+        targetLang = targetLang,
+        onProgress = onProgress
+    )
 
     private suspend fun translateChunkWithFallback(
         chunk: String,
@@ -211,14 +420,12 @@ object WebTranslatorService {
             return gtxResult.getOrThrow()
         }
 
-        // Brief backoff retry on GTX before falling back to MyMemory
-        delay(500L)
+        delay(420L)
         val retryGtx = runCatching { callGoogleGtxTranslate(chunk, sourceLang, targetLang) }
         if (retryGtx.isSuccess && !retryGtx.getOrNull().isNullOrBlank()) {
             return retryGtx.getOrThrow()
         }
 
-        // Secondary fallback: MyMemory (requires explicit source lang; default to 'en' when source is 'auto' and target != 'en')
         val effectiveSrc = if (sourceLang == "auto") {
             if (targetLang.equals("en", true)) "es" else "en"
         } else sourceLang
@@ -240,7 +447,7 @@ object WebTranslatorService {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 10_000
-            readTimeout = 15_000
+            readTimeout = 16_000
             setRequestProperty("User-Agent", "Mozilla/5.0 (Android) KuroLibrary/2.5")
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
         }
@@ -274,7 +481,6 @@ object WebTranslatorService {
     }
 
     private fun callMyMemoryTranslate(text: String, sourceLang: String, targetLang: String): String {
-        // MyMemory caps GET query around 500 chars reliably, so sub-chunk if needed
         val subChunks = splitIntoChunks(text, 460)
         val out = StringBuilder()
         for (sub in subChunks) {
@@ -328,7 +534,6 @@ object WebTranslatorService {
                 current.append(lineWithNewline)
             } else {
                 flushCurrent()
-                // Split very long paragraph by sentences or spaces
                 var start = 0
                 while (start < lineWithNewline.length) {
                     val end = (start + maxChars).coerceAtMost(lineWithNewline.length)
