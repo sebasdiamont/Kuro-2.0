@@ -31,6 +31,7 @@ import com.example.data.model.BackupExportFormat
 import com.example.data.model.DuplicateConflictResolution
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.StagedWebChapter
+import com.example.data.model.WebCaptureBuildResult
 import com.example.data.parser.FileParserService
 import com.example.data.web.EpubBuilder
 import com.example.data.web.WebMangaCreator
@@ -208,6 +209,7 @@ class KuroRepository(
                 if (cf.exists() && cf.parentFile?.name == "kuro_covers") cf.delete()
             }
             com.example.data.web.WebTextStorage.deleteEditablePayload(context, mangaId)
+            FileParserService.invalidateEpubCache(context, mangaId)
             db.bookmarkDao().deleteForManga(mangaId)
             db.mangaDao().deleteById(mangaId)
         }
@@ -304,15 +306,15 @@ class KuroRepository(
         created
     }
 
-    suspend fun createMultiChapterMangaFromWeb(
+    suspend fun createMultiChapterMangaFromWebWithReport(
         title: String,
         author: String,
         readingDirection: ReadingDirection,
         seriesId: String?,
         chapters: List<StagedWebChapter>,
         onProgress: (Int, Int) -> Unit
-    ): MangaItem = withContext(Dispatchers.IO) {
-        val created = WebMangaCreator.createMultiChapterMangaFromWeb(
+    ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
+        val result = WebMangaCreator.createMultiChapterMangaWithReport(
             context = context,
             title = title,
             author = author,
@@ -321,11 +323,56 @@ class KuroRepository(
             chapters = chapters,
             onProgress = onProgress
         )
-        db.mangaDao().upsert(created.toEntity())
-        if (seriesId != null) {
-            addTomeToSeries(seriesId, created.id)
+        result.manga?.let { created ->
+            db.mangaDao().upsert(created.toEntity())
+            if (seriesId != null) {
+                addTomeToSeries(seriesId, created.id)
+            }
         }
-        created
+        result
+    }
+
+    suspend fun appendRecoveredImagesToManga(
+        existingManga: MangaItem,
+        imagesToRetry: List<ExtractedWebImage>,
+        referer: String,
+        userAgent: String,
+        cookies: String,
+        onProgress: (Int, Int) -> Unit
+    ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
+        val result = WebMangaCreator.appendRecoveredImagesToCbz(
+            context = context,
+            existingManga = existingManga,
+            imagesToRetry = imagesToRetry,
+            referer = referer,
+            userAgent = userAgent,
+            cookies = cookies,
+            onProgress = onProgress
+        )
+        result.manga?.let { updated ->
+            db.mangaDao().upsert(updated.toEntity())
+        }
+        result
+    }
+
+    suspend fun createMultiChapterMangaFromWeb(
+        title: String,
+        author: String,
+        readingDirection: ReadingDirection,
+        seriesId: String?,
+        chapters: List<StagedWebChapter>,
+        onProgress: (Int, Int) -> Unit
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val result = createMultiChapterMangaFromWebWithReport(
+            title = title,
+            author = author,
+            readingDirection = readingDirection,
+            seriesId = seriesId,
+            chapters = chapters,
+            onProgress = onProgress
+        )
+        result.manga
+            ?: throw IllegalStateException("No se pudo descargar ninguna de las imágenes seleccionadas.")
     }
 
     suspend fun createNovelEpubFromWeb(
@@ -739,6 +786,7 @@ class KuroRepository(
         val mangas = db.mangaDao().getAll().map { it.toDomain() }
         mangas.forEach { m ->
             m.internalFilePath?.let { File(it).deleteRecursively() }
+            FileParserService.invalidateEpubCache(context, m.id)
         }
         File(context.filesDir, "kuro_files").deleteRecursively()
         File(context.filesDir, "kuro_folders").deleteRecursively()
@@ -1070,6 +1118,7 @@ class KuroRepository(
                         }
                         DuplicateConflictResolution.OVERWRITE_EXISTING -> {
                             match.internalFilePath?.let { runCatching { File(it).delete() } }
+                            FileParserService.invalidateEpubCache(context, match.id)
                             db.mangaDao().upsert(item.copy(id = match.id).toEntity())
                             restored++
                         }

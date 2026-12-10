@@ -150,6 +150,7 @@ object EpubBuilder {
                 chapters = selected
             )
         }
+        com.example.data.parser.FileParserService.invalidateEpubCache(context, existing.id)
 
         val domainChapters = selected.mapIndexed { idx, ch ->
             MangaChapter(

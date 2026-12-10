@@ -257,7 +257,7 @@ object BackupExportManager {
 
         when (manga.format) {
             SupportedFormat.EPUB -> {
-                val epubSession = runCatching { FileParserService.openEpubSession(context, manga) }.getOrNull()
+                val epubSession = runCatching { FileParserService.openEpubSession(context, manga, isolatedTemp = true) }.getOrNull()
                 if (epubSession != null) {
                     try {
                         epubSession.chapters.forEachIndexed { chIdx, ch ->
@@ -408,7 +408,7 @@ object BackupExportManager {
 
             SupportedFormat.EPUB -> {
                 onProgress("Paginando libro EPUB a PDF...")
-                val epubSession = FileParserService.openEpubSession(context, manga)
+                val epubSession = FileParserService.openEpubSession(context, manga, isolatedTemp = true)
                 val pdf = PdfDocument()
                 try {
                     val pageW = 595

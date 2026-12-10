@@ -219,6 +219,25 @@ object WebSeriesCrawler {
               }
             }
 
+            // 5. Detect next TOC pagination link if index spans multiple pages
+            var nextPageUrl = '';
+            var nextSelectors = 'a[rel="next"], link[rel="next"], .pagination a.next, a.next_page, li.next > a, a[aria-label*="Next" i], a[aria-label*="Siguiente" i]';
+            var nextEl = document.querySelector(nextSelectors);
+            if (nextEl) {
+              var candNext = absUrl(nextEl.getAttribute('href'));
+              if (candNext && candNext !== curUrl) nextPageUrl = candNext;
+            }
+            if (!nextPageUrl) {
+              var allNextLinks = document.querySelectorAll('.pagination a[href], .pager a[href], nav a[href]');
+              for (var nl = 0; nl < allNextLinks.length; nl++) {
+                var nt = (allNextLinks[nl].innerText || allNextLinks[nl].textContent || '').replace(/\s+/g, ' ').trim();
+                if (/^(next|siguiente|›|»|>|siguiente página|next page)$/i.test(nt)) {
+                  var nu = absUrl(allNextLinks[nl].getAttribute('href'));
+                  if (nu && nu !== curUrl) { nextPageUrl = nu; break; }
+                }
+              }
+            }
+
             if (items.length === 0) {
               warning = 'No se detectó un índice de capítulos en esta URL. Navega a la ficha/índice de la obra o a una página con selector de capítulos.';
             }
@@ -232,6 +251,7 @@ object WebSeriesCrawler {
               ao3WorkId: ao3WorkId,
               suggestedType: suggestedType,
               warning: warning,
+              nextPageUrl: nextPageUrl,
               chapters: items.slice(0, 400)
             });
           } catch (e) {
@@ -244,6 +264,7 @@ object WebSeriesCrawler {
               ao3WorkId: '',
               suggestedType: 'NOVEL',
               warning: 'No se pudo analizar la estructura de capítulos de esta página.',
+              nextPageUrl: '',
               chapters: []
             });
           }
@@ -272,6 +293,7 @@ object WebSeriesCrawler {
             val typeStr = obj.optString("suggestedType", "NOVEL")
             val suggestedType = if (typeStr.equals("MANGA", true)) CrawlTargetType.MANGA else CrawlTargetType.NOVEL
             val warning = obj.optString("warning", "").takeIf { it.isNotBlank() }
+            val nextPageUrl = obj.optString("nextPageUrl", "").takeIf { it.isNotBlank() }
 
             val arr = obj.optJSONArray("chapters")
             val list = buildList {
@@ -305,7 +327,8 @@ object WebSeriesCrawler {
                 ao3WorkId = ao3WorkId,
                 suggestedType = suggestedType,
                 warningMessage = warning,
-                chapters = list
+                chapters = list,
+                nextPageUrl = nextPageUrl
             )
         }.getOrNull()
     }
@@ -322,18 +345,80 @@ object WebSeriesCrawler {
               if (u.indexOf('data:image/') === 0) return u;
               try { return new URL(u, window.location.href).href; } catch (e) { return u; }
             }
+            function pickFromSrcset(ss) {
+              if (!ss) return '';
+              var parts = ss.split(',');
+              var best = '';
+              var bestW = -1;
+              for (var i = 0; i < parts.length; i++) {
+                var seg = parts[i].trim().split(/\s+/);
+                if (!seg[0]) continue;
+                var w = 0;
+                if (seg[1]) w = parseFloat(seg[1]) || 0;
+                if (w >= bestW) { bestW = w; best = seg[0]; }
+              }
+              return best;
+            }
+            function isDirectImageHref(h) {
+              return /\.(jpe?g|png|webp|avif|gif|bmp)(\?|#|$)/i.test(h) || /\/(original|raw|full|download)\//i.test(h);
+            }
             var imgs = document.querySelectorAll('img');
             for (var i = 0; i < imgs.length; i++) {
               var el = imgs[i];
               var rect = el.getBoundingClientRect();
               var w = el.naturalWidth || rect.width || 0;
               var h = el.naturalHeight || rect.height || 0;
-              var chosen = el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.currentSrc || el.getAttribute('src') || '';
-              var u = absUrl(chosen);
+              var picSource = '';
+              var picParent = el.parentElement && el.parentElement.tagName === 'PICTURE' ? el.parentElement : null;
+              if (picParent) {
+                var sources = picParent.querySelectorAll('source[srcset], source[data-srcset]');
+                for (var s = 0; s < sources.length; s++) {
+                  var ssCand = pickFromSrcset(sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset'));
+                  if (ssCand) { picSource = ssCand; break; }
+                }
+              }
+              var hiResCand =
+                el.getAttribute('data-full') ||
+                el.getAttribute('data-hires') ||
+                el.getAttribute('data-original') ||
+                el.getAttribute('data-zoom-image') ||
+                el.getAttribute('data-large') ||
+                picSource ||
+                pickFromSrcset(el.getAttribute('data-srcset')) ||
+                pickFromSrcset(el.getAttribute('srcset')) ||
+                '';
+              var chosen =
+                el.getAttribute('data-src') ||
+                el.getAttribute('data-original') ||
+                el.getAttribute('data-lazy-src') ||
+                el.getAttribute('data-url') ||
+                el.currentSrc ||
+                el.getAttribute('src') ||
+                '';
+              var anchor = el.closest ? el.closest('a[href]') : null;
+              var aHref = anchor ? absUrl(anchor.getAttribute('href')) : '';
+              var viewerUrl = '';
+              var highUrl = absUrl(hiResCand);
+              if (aHref) {
+                if (isDirectImageHref(aHref)) {
+                  highUrl = aHref;
+                } else if (aHref.indexOf(window.location.origin) === 0 && aHref !== window.location.href) {
+                  viewerUrl = aHref;
+                }
+              }
+              var u = absUrl(chosen || highUrl);
               if (!u || seen[u] || u.indexOf('data:image/svg') === 0 || u.toLowerCase().indexOf('.svg') !== -1) continue;
-              if (w > 0 && h > 0 && (w < 180 || h < 180)) continue;
+              var hasLinkedGallery = !!(highUrl || viewerUrl);
+              if (w > 0 && h > 0 && (w < 160 || h < 160) && !(hasLinkedGallery && w >= 60 && h >= 60)) continue;
               seen[u] = true;
-              results.push({ url: u, w: Math.round(w), h: Math.round(h), top: Math.round(rect.top + window.scrollY) });
+              results.push({
+                url: u,
+                highResUrl: (highUrl && highUrl !== u) ? highUrl : '',
+                viewerPageUrl: viewerUrl,
+                w: Math.round(w),
+                h: Math.round(h),
+                top: Math.round(rect.top + window.scrollY)
+              });
             }
             results.sort(function(a, b) { return a.top - b.top; });
             return JSON.stringify({ ua: navigator.userAgent || '', images: results.slice(0, 180) });
@@ -353,6 +438,20 @@ object WebSeriesCrawler {
         val skippedReason: String? = null
     )
 
+    suspend fun discoverChaptersFromUrlOffscreen(
+        context: Context,
+        url: String,
+        adGuardEnabled: Boolean
+    ): WebSeriesCrawlDraft? {
+        val raw = runOffscreenScriptWithRetry(
+            context = context,
+            targetUrl = url,
+            script = CHAPTER_DISCOVERY_JS,
+            adGuardEnabled = adGuardEnabled
+        ) ?: return null
+        return parseDiscoveredChaptersJson(raw, url, "")
+    }
+
     suspend fun extractSingleNovelChapterOffscreen(
         context: Context,
         chapterLink: DiscoveredChapterLink,
@@ -361,12 +460,12 @@ object WebSeriesCrawler {
         if (chapterLink.isLocked) {
             return CrawledChapterNovelResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
         }
-        val raw = runOffscreenScript(
+        val raw = runOffscreenScriptWithRetry(
             context = context,
             targetUrl = chapterLink.url,
             script = WebNovelExtractor.NOVEL_PAGE_SCANNER_JS,
             adGuardEnabled = adGuardEnabled
-        ) ?: return CrawledChapterNovelResult(null, "Tiempo de espera agotado")
+        ) ?: return CrawledChapterNovelResult(null, "Tiempo de espera agotado o error de carga")
 
         val draft = WebNovelExtractor.parseScannedNovelJson(raw, chapterLink.url, chapterLink.title)
             ?: return CrawledChapterNovelResult(null, "No se pudo leer el contenido HTML")
@@ -395,12 +494,12 @@ object WebSeriesCrawler {
         if (chapterLink.isLocked) {
             return CrawledChapterMangaResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
         }
-        val raw = runOffscreenScript(
+        val raw = runOffscreenScriptWithRetry(
             context = context,
             targetUrl = chapterLink.url,
             script = OFF_SCREEN_IMAGE_SCANNER_JS,
             adGuardEnabled = adGuardEnabled
-        ) ?: return CrawledChapterMangaResult(null, "Tiempo de espera agotado")
+        ) ?: return CrawledChapterMangaResult(null, "Tiempo de espera agotado o error de carga")
 
         val parsed = runCatching {
             val unwrapped = when (val tok = JSONTokener(raw).nextValue()) {
@@ -423,7 +522,9 @@ object WebSeriesCrawler {
                                 url = imgUrl,
                                 width = item.optInt("w", 0),
                                 height = item.optInt("h", 0),
-                                selected = true
+                                selected = true,
+                                highResUrl = item.optString("highResUrl", "").takeIf { it.isNotBlank() },
+                                viewerPageUrl = item.optString("viewerPageUrl", "").takeIf { it.isNotBlank() }
                             )
                         )
                     }
@@ -453,18 +554,37 @@ object WebSeriesCrawler {
         )
     }
 
+    private suspend fun runOffscreenScriptWithRetry(
+        context: Context,
+        targetUrl: String,
+        script: String,
+        adGuardEnabled: Boolean
+    ): String? {
+        for (attempt in 0..1) {
+            val res = runOffscreenScript(context, targetUrl, script, adGuardEnabled)
+            if (!res.isNullOrBlank() && res != "null") return res
+            if (attempt == 0) {
+                kotlinx.coroutines.delay(450L)
+            }
+        }
+        return null
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun runOffscreenScript(
         context: Context,
         targetUrl: String,
         script: String,
         adGuardEnabled: Boolean
-    ): String? = withTimeoutOrNull(22_000L) {
+    ): String? = withTimeoutOrNull(26_000L) {
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont: CancellableContinuation<String?> ->
                 val webView = WebView(context)
                 var finished = false
+                var destroyed = false
                 fun cleanup() {
+                    if (destroyed) return
+                    destroyed = true
                     runCatching {
                         webView.stopLoading()
                         webView.destroy()
@@ -475,12 +595,56 @@ object WebSeriesCrawler {
                     webView.post { cleanup() }
                 }
 
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(webView, true)
+                }
+
                 webView.settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     loadsImagesAutomatically = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     userAgentString = settingsUserAgentFallback(this.userAgentString)
+                }
+
+                val readinessProbeJs = """
+                    (function() {
+                      var ready = document.readyState === 'complete';
+                      var txtLen = document.body ? (document.body.innerText || '').trim().length : 0;
+                      var imgLen = document.images ? document.images.length : 0;
+                      var pLen = document.querySelectorAll('p, article, main, a[href]').length;
+                      return (ready && (txtLen >= 90 || imgLen >= 2 || pLen >= 5)) ? 'READY' : 'WAIT';
+                    })();
+                """.trimIndent()
+
+                fun pollReadinessAndExtract(attempt: Int) {
+                    if (!cont.isActive || destroyed) {
+                        cleanup()
+                        return
+                    }
+                    webView.evaluateJavascript(readinessProbeJs) { probeResult ->
+                        if (!cont.isActive || destroyed) {
+                            cleanup()
+                            return@evaluateJavascript
+                        }
+                        val isReady = probeResult?.contains("READY") == true
+                        if (isReady || attempt >= 22) {
+                            webView.postDelayed({
+                                if (!cont.isActive || destroyed) {
+                                    cleanup()
+                                    return@postDelayed
+                                }
+                                webView.evaluateJavascript(script) { value ->
+                                    cleanup()
+                                    if (cont.isActive) cont.resume(value)
+                                }
+                            }, 280L)
+                        } else {
+                            webView.postDelayed({ pollReadinessAndExtract(attempt + 1) }, 350L)
+                        }
+                    }
                 }
 
                 webView.webViewClient = object : WebViewClient() {
@@ -498,16 +662,7 @@ object WebSeriesCrawler {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         if (finished) return
                         finished = true
-                        view?.postDelayed({
-                            if (!cont.isActive) {
-                                cleanup()
-                                return@postDelayed
-                            }
-                            view.evaluateJavascript(script) { value ->
-                                cleanup()
-                                if (cont.isActive) cont.resume(value)
-                            }
-                        }, 900L)
+                        view?.postDelayed({ pollReadinessAndExtract(0) }, 350L)
                     }
 
                     override fun onReceivedError(

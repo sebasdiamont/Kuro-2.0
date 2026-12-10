@@ -301,7 +301,30 @@ data class WebSeriesCrawlDraft(
     val ao3WorkId: String? = null,
     val suggestedType: CrawlTargetType = CrawlTargetType.NOVEL,
     val warningMessage: String? = null,
-    val chapters: List<DiscoveredChapterLink> = emptyList()
+    val chapters: List<DiscoveredChapterLink> = emptyList(),
+    val nextPageUrl: String? = null
+)
+
+data class CrawlFailedChapter(
+    val link: DiscoveredChapterLink,
+    val reason: String
+)
+
+data class CrawlExtractionReport(
+    val draft: WebSeriesCrawlDraft,
+    val targetType: CrawlTargetType,
+    val title: String,
+    val author: String,
+    val readingDirection: ReadingDirection,
+    val seriesId: String?,
+    val translateTargetLang: String?,
+    val totalDetected: Int,
+    val totalSelected: Int,
+    val succeededCount: Int,
+    val lockedSkipped: List<CrawlFailedChapter> = emptyList(),
+    val failedChapters: List<CrawlFailedChapter> = emptyList(),
+    val createdMangaId: String? = null,
+    val isPartialSuccess: Boolean = false
 )
 
 data class LocalMangaChapterDraft(
@@ -337,7 +360,17 @@ data class ExtractedWebImage(
     val height: Int = 0,
     val alt: String = "",
     val isCanvasDataUri: Boolean = false,
-    val selected: Boolean = true
+    val selected: Boolean = true,
+    val highResUrl: String? = null,
+    val viewerPageUrl: String? = null,
+    val lastError: String? = null
+)
+
+data class WebCaptureBuildResult(
+    val manga: MangaItem?,
+    val savedCount: Int,
+    val requestedCount: Int,
+    val failedImages: List<ExtractedWebImage> = emptyList()
 )
 
 data class WebCaptureDraft(
@@ -415,7 +448,11 @@ data class AppSettings(
     val webSearchEngine: String = "duckduckgo",
     val webBookmarks: List<WebBookmark> = DEFAULT_WEB_BOOKMARKS,
     val webHistory: List<WebHistoryItem> = emptyList(),
-    val savedWebPages: List<SavedWebPage> = emptyList()
+    val savedWebPages: List<SavedWebPage> = emptyList(),
+    val lastWebUrl: String? = null,
+    val lastWebScrollY: Int = 0,
+    val webTranslationEnabled: Boolean = false,
+    val webTranslationTargetLang: String = "es"
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

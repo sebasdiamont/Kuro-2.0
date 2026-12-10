@@ -24,12 +24,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NavigateNext
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.SwapVert
@@ -38,6 +40,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -50,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +86,12 @@ fun AutoChapterCrawlerModal(
     defaultDirection: ReadingDirection,
     isRunning: Boolean,
     progressText: String?,
+    batchQueue: List<DiscoveredChapterLink> = emptyList(),
+    isLoadingNextPage: Boolean = false,
+    onAddSelectionToBatch: (List<DiscoveredChapterLink>) -> Unit = {},
+    onRemoveFromBatch: (String) -> Unit = {},
+    onClearBatch: () -> Unit = {},
+    onLoadNextPage: (String) -> Unit = {},
     onDownloadAo3Official: (workId: String, title: String, seriesId: String?, openAfter: Boolean) -> Unit,
     onStartCrawl: (
         title: String,
@@ -100,12 +110,12 @@ fun AutoChapterCrawlerModal(
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
 
-    var title by remember(draft.sourceUrl) { mutableStateOf(draft.seriesTitle) }
-    var author by remember(draft.sourceUrl) { mutableStateOf(draft.author) }
-    var targetType by remember(draft.sourceUrl) { mutableStateOf(draft.suggestedType) }
+    var title by remember { mutableStateOf(draft.seriesTitle) }
+    var author by remember { mutableStateOf(draft.author) }
+    var targetType by remember { mutableStateOf(draft.suggestedType) }
     var direction by remember { mutableStateOf(defaultDirection) }
     var selectedSeriesId by remember { mutableStateOf<String?>(null) }
-    var chapters by remember(draft.sourceUrl) { mutableStateOf(draft.chapters) }
+    var chapters by remember(draft.sourceUrl, draft.chapters) { mutableStateOf(draft.chapters) }
 
     var translateEnabled by remember { mutableStateOf(false) }
     var translateTargetLang by remember { mutableStateOf(if (s.isEnglish) "en" else "es") }
@@ -114,6 +124,9 @@ fun AutoChapterCrawlerModal(
 
     val selectedCount = remember(chapters) { chapters.count { it.selected && !it.isLocked } }
     val lockedCount = remember(chapters) { chapters.count { it.isLocked } }
+    val combinedCount = remember(batchQueue, chapters) {
+        (batchQueue + chapters.filter { it.selected && !it.isLocked }).distinctBy { it.url }.size
+    }
 
     Dialog(
         onDismissRequest = { if (!isRunning) onDismiss() },
@@ -153,7 +166,8 @@ fun AutoChapterCrawlerModal(
                                 color = kuro.textPrimary
                             )
                             Text(
-                                text = "${draft.siteName} · ${chapters.size} detectados · $selectedCount selecc.",
+                                text = "${draft.siteName} · ${chapters.size} detectados · $selectedCount selecc." +
+                                    if (batchQueue.isNotEmpty()) " · ${batchQueue.size} en lote" else "",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.accent
@@ -167,6 +181,71 @@ fun AutoChapterCrawlerModal(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
+                    if (batchQueue.isNotEmpty()) {
+                        item {
+                            Surface(
+                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Lote acumulado (${batchQueue.size} cap.)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.accent
+                                        )
+                                        TextButton(
+                                            enabled = !isRunning && !isLoadingNextPage,
+                                            onClick = onClearBatch,
+                                            modifier = Modifier.testTag("crawler_clear_batch_button")
+                                        ) {
+                                            Text("Vaciar lote", color = kuro.danger)
+                                        }
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        batchQueue.forEach { item ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(kuro.bgCard)
+                                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                    .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "#${item.index} ${item.title}",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                IconButton(
+                                                    enabled = !isRunning,
+                                                    onClick = { onRemoveFromBatch(item.url) },
+                                                    modifier = Modifier.size(22.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Close, "Quitar del lote", tint = kuro.textMuted, modifier = Modifier.size(13.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (!draft.warningMessage.isNullOrBlank()) {
                         item {
                             Surface(
@@ -419,38 +498,93 @@ fun AutoChapterCrawlerModal(
 
                     if (chapters.isNotEmpty()) {
                         item {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.horizontalScroll(rememberScrollState())
-                            ) {
-                                OutlinedButton(
-                                    enabled = !isRunning,
-                                    onClick = { chapters = chapters.map { if (it.isLocked) it else it.copy(selected = true) } },
-                                    shape = RoundedCornerShape(10.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
                                 ) {
-                                    Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Todos", color = kuro.textPrimary)
+                                    OutlinedButton(
+                                        enabled = !isRunning && !isLoadingNextPage,
+                                        onClick = { chapters = chapters.map { if (it.isLocked) it else it.copy(selected = true) } },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Todos", color = kuro.textPrimary)
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isRunning && !isLoadingNextPage,
+                                        onClick = { chapters = chapters.map { it.copy(selected = false) } },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Ninguno", color = kuro.textPrimary)
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isRunning && !isLoadingNextPage,
+                                        onClick = {
+                                            chapters = chapters.reversed().mapIndexed { idx, c -> c.copy(index = idx + 1) }
+                                        },
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Icon(Icons.Default.SwapVert, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Invertir orden", color = kuro.textPrimary)
+                                    }
                                 }
-                                OutlinedButton(
-                                    enabled = !isRunning,
-                                    onClick = { chapters = chapters.map { it.copy(selected = false) } },
-                                    shape = RoundedCornerShape(10.dp)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Ninguno", color = kuro.textPrimary)
-                                }
-                                OutlinedButton(
-                                    enabled = !isRunning,
-                                    onClick = {
-                                        chapters = chapters.reversed().mapIndexed { idx, c -> c.copy(index = idx + 1) }
-                                    },
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Icon(Icons.Default.SwapVert, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Invertir orden", color = kuro.textPrimary)
+                                    OutlinedButton(
+                                        enabled = !isRunning && !isLoadingNextPage && selectedCount > 0,
+                                        onClick = {
+                                            val curSel = chapters.filter { it.selected && !it.isLocked }
+                                            onAddSelectionToBatch(curSel)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("crawler_add_to_batch_button")
+                                    ) {
+                                        Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Añadir al lote (+$selectedCount)",
+                                            color = kuro.accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    val nextTocUrl = draft.nextPageUrl
+                                    if (!nextTocUrl.isNullOrBlank()) {
+                                        OutlinedButton(
+                                            enabled = !isRunning && !isLoadingNextPage,
+                                            onClick = { onLoadNextPage(nextTocUrl) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("crawler_next_page_button")
+                                        ) {
+                                            if (isLoadingNextPage) {
+                                                CircularProgressIndicator(
+                                                    color = kuro.accent,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.NavigateNext, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (isLoadingNextPage) "Cargando..." else "Siguiente pág.",
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -559,7 +693,7 @@ fun AutoChapterCrawlerModal(
                         } else {
                             val selectedLinks = chapters.filter { it.selected && !it.isLocked }
                             Button(
-                                enabled = selectedLinks.isNotEmpty(),
+                                enabled = combinedCount > 0 && !isLoadingNextPage,
                                 onClick = {
                                     onStartCrawl(
                                         title,
@@ -584,9 +718,9 @@ fun AutoChapterCrawlerModal(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (targetType == CrawlTargetType.NOVEL && openEditorBeforeSave) {
-                                        "Extraer ${selectedLinks.size} cap. al Editor"
+                                        "Extraer $combinedCount cap. al Editor"
                                     } else {
-                                        "Descargar ${selectedLinks.size} cap. y abrir"
+                                        "Descargar $combinedCount cap. y abrir"
                                     }
                                 )
                             }

@@ -46,18 +46,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import android.webkit.CookieManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.BackupCustomOptions
@@ -72,10 +79,12 @@ import com.example.ui.components.HeaderAndFilters
 import com.example.ui.modals.AddToCollectionModal
 import com.example.ui.modals.AutoChapterCrawlerModal
 import com.example.ui.modals.ChapterManagerModal
+import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
 import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.MangaDetailsModal
+import com.example.ui.modals.WebCaptureRetryDialog
 import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.modals.WebTextEditorModal
@@ -92,6 +101,7 @@ import com.example.ui.screens.RestorePreviewModal
 import com.example.ui.screens.SeriesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WebBrowserScreen
+import com.example.ui.screens.createPersistentKuroWebHolder
 import com.example.ui.theme.KuroTheme
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -135,6 +145,35 @@ fun KuroLibraryApp(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+    val webScope = rememberCoroutineScope()
+    val webHolder = remember(context) { createPersistentKuroWebHolder(context, webScope) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, webHolder) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                runCatching { CookieManager.getInstance().flush() }
+                if (uiState.webCurrentUrl != null) {
+                    viewModel.saveWebScrollY(webHolder.webView.scrollY)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(webHolder) {
+        onDispose {
+            runCatching {
+                CookieManager.getInstance().flush()
+                webHolder.webView.stopLoading()
+                webHolder.webView.destroy()
+            }
+        }
+    }
 
     // Pending SAF action parameters
     var pendingImportStrategy by remember { mutableStateOf(StorageType.INTERNAL) }
@@ -275,6 +314,8 @@ fun KuroLibraryApp(
     }
 
     val shouldInterceptBack = uiState.activeReaderManga != null ||
+        uiState.crawlExtractionReport != null ||
+        uiState.webCaptureRetryManga != null ||
         uiState.autoCrawlDraft != null ||
         uiState.webTextEditorPayload != null ||
         uiState.webNovelDraft != null ||
@@ -512,7 +553,9 @@ fun KuroLibraryApp(
                                 )
 
                                 NavTab.WEB -> WebBrowserScreen(
+                                    webHolder = webHolder,
                                     currentUrl = uiState.webCurrentUrl,
+                                    pendingRestoreScrollY = uiState.pendingWebRestoreScrollY,
                                     settings = settings,
                                     adGuardBlockedCount = uiState.adGuardBlockedCount,
                                     stagedWebChaptersCount = uiState.stagedWebChapters.size,
@@ -520,6 +563,10 @@ fun KuroLibraryApp(
                                     stagedNovelChaptersCount = uiState.stagedNovelChapters.size,
                                     stagedNovelTitle = uiState.stagedNovelTitle,
                                     onOpenUrl = viewModel::openWebUrl,
+                                    onSyncActiveUrl = viewModel::syncActiveWebUrl,
+                                    onSaveWebScrollY = viewModel::saveWebScrollY,
+                                    onConsumeRestoreScrollY = viewModel::consumeWebRestoreScrollY,
+                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
                                     onUpdateSettings = viewModel::updateSettings,
                                     onToggleBookmark = viewModel::toggleWebBookmark,
                                     onEditBookmark = viewModel::editWebBookmark,
@@ -736,6 +783,12 @@ fun KuroLibraryApp(
                 defaultDirection = settings.defaultReadingDirection,
                 isRunning = uiState.isAutoCrawling,
                 progressText = uiState.autoCrawlProgressText,
+                batchQueue = uiState.crawlBatchQueue,
+                isLoadingNextPage = uiState.isLoadingNextCrawlPage,
+                onAddSelectionToBatch = viewModel::addSelectionToCrawlBatch,
+                onRemoveFromBatch = viewModel::removeFromCrawlBatch,
+                onClearBatch = viewModel::clearCrawlBatch,
+                onLoadNextPage = viewModel::loadNextCrawlTocPage,
                 onDownloadAo3Official = { workId, title, sid, openAfter ->
                     viewModel.downloadAo3OfficialEpub(
                         workId = workId,
@@ -762,6 +815,28 @@ fun KuroLibraryApp(
                 },
                 onCancelCrawl = viewModel::cancelAutoChapterCrawl,
                 onDismiss = viewModel::dismissAutoChapterCrawler
+            )
+        }
+
+        uiState.crawlExtractionReport?.let { report ->
+            CrawlExtractionReportDialog(
+                report = report,
+                onRetryFailed = { viewModel.retryFailedCrawlChapters(report) },
+                onOpenPartial = { viewModel.dismissCrawlReport(openCreatedManga = true) },
+                onDismiss = { viewModel.dismissCrawlReport(openCreatedManga = false) }
+            )
+        }
+
+        val retryManga = uiState.webCaptureRetryManga
+        if (retryManga != null && uiState.webCaptureFailedImages.isNotEmpty()) {
+            WebCaptureRetryDialog(
+                manga = retryManga,
+                failedImages = uiState.webCaptureFailedImages,
+                isRetrying = uiState.isCreatingWebManga,
+                progress = uiState.webCreateProgress,
+                onRetryFailed = viewModel::retryFailedCapturedImages,
+                onOpenPartial = { viewModel.dismissWebCaptureRetry(openManga = true) },
+                onDismiss = { viewModel.dismissWebCaptureRetry(openManga = false) }
             )
         }
 

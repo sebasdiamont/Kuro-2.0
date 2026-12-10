@@ -99,6 +99,11 @@ fun HomeScreen(
 
     val readingCount = remember(mangas) { mangas.count { it.status == ReadingStatus.READING && !it.isFinished } }
     val completedCount = remember(mangas) { mangas.count { it.isFinished } }
+    val collectionCounts = remember(mangas, collections) {
+        collections.associate { col ->
+            col.id to mangas.count { it.collections.contains(col.id) || (col.id == "favorites" && it.isFavorite) }
+        }
+    }
 
     if (mangas.isEmpty()) {
         Box(
@@ -413,9 +418,7 @@ fun HomeScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(collections, key = { it.id }) { col ->
                         val colColor = parseHexColor(col.color, kuro.accent)
-                        val count = mangas.count {
-                            it.collections.contains(col.id) || (col.id == "favorites" && it.isFavorite)
-                        }
+                        val count = collectionCounts[col.id] ?: 0
                         Surface(
                             color = kuro.bgCard,
                             shape = RoundedCornerShape(18.dp),

@@ -41,8 +41,28 @@ object WebNovelExtractor {
             function cleanParasFromEl(el) {
               if (!el) return { html: '', plain: '', words: 0 };
               var clone = el.cloneNode(true);
-              var bad = clone.querySelectorAll('script, style, noscript, iframe, .landmark, .hidden, [hidden], .chapter-comment, .comments');
+              var bad = clone.querySelectorAll(
+                'script, style, noscript, iframe, button, [role="button"], input, select, textarea, svg, ' +
+                '.sr-only, [aria-hidden="true"], .landmark, .hidden, [hidden], ' +
+                '.chapter-comment, .comments, .comment-marker, .comment-marker-container, .comment-count, .num-comment, ' +
+                '[class*="comment-marker"], [class*="inline-comment"], [data-testid*="comment"], ' +
+                '.part-footer, .recommendation, .component-wrapper, ' +
+                '.para-comment, .comment-num, .j_para_comment, .cha-bts, .author-words, .lock-tip, ' +
+                '.actions, ul.actions, .module h3.heading, .ad, [class*="ad-"], [class*="promo"]'
+              );
               for (var b = 0; b < bad.length; b++) { bad[b].remove(); }
+
+              // Strip inline numeric comment badges attached inside paragraphs (e.g. Wattpad comment bubbles)
+              var badgeNodes = clone.querySelectorAll('p span, p a, p sup, div span, div a');
+              for (var bn = 0; bn < badgeNodes.length; bn++) {
+                var badge = badgeNodes[bn];
+                var bTxt = (badge.innerText || badge.textContent || '').trim();
+                var bCls = ((badge.className || '') + ' ' + (badge.getAttribute('aria-label') || '') + ' ' + (badge.getAttribute('data-testid') || '')).toLowerCase();
+                if (/^\d{1,5}$/.test(bTxt) && (/comment|badge|count|num|marker|bubble|reply|replies/.test(bCls) || badge.tagName === 'SUP')) {
+                  badge.remove();
+                }
+              }
+
               var pNodes = clone.querySelectorAll('p, h2, h3, blockquote');
               var lines = [];
               if (pNodes.length > 0) {

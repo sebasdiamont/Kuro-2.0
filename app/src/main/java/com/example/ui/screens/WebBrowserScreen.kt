@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.ViewGroup
@@ -9,6 +10,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -131,11 +133,15 @@ import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebNovelDraft
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.web.AdGuardDnsBlocker
+import com.example.data.web.InPageWebTranslator
+import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.WebNovelExtractor
 import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
@@ -144,6 +150,68 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+class PersistentKuroWebHolder(
+    val webView: WebView
+) {
+    val activeTranslationCount = mutableIntStateOf(0)
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+fun createPersistentKuroWebHolder(
+    context: Context,
+    scope: CoroutineScope
+): PersistentKuroWebHolder {
+    val webView = WebView(context)
+    val holder = PersistentKuroWebHolder(webView)
+
+    runCatching {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+    }
+
+    webView.layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT
+    )
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        loadsImagesAutomatically = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        builtInZoomControls = true
+        displayZoomControls = false
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        allowFileAccess = false
+        allowContentAccess = true
+        javaScriptCanOpenWindowsAutomatically = false
+        setSupportMultipleWindows(false)
+        val defaultUa = userAgentString.orEmpty()
+        if (defaultUa.isNotBlank()) {
+            userAgentString = defaultUa.replace("; wv)", ")").replace("; wv", "")
+        }
+    }
+
+    val bridge = KuroWebTranslatorBridge { reqId, targetLang, payloadJson ->
+        scope.launch {
+            holder.activeTranslationCount.intValue++
+            val resultJson = runCatching {
+                InPageWebTranslator.translateBatchPayload(payloadJson, targetLang)
+            }.getOrDefault("{}")
+            holder.webView.post {
+                val js = "window.__kuroTranslator && window.__kuroTranslator.applyBatch(${JSONObject.quote(reqId)}, ${JSONObject.quote(targetLang)}, ${JSONObject.quote(resultJson)});"
+                holder.webView.evaluateJavascript(js) {
+                    holder.activeTranslationCount.intValue = (holder.activeTranslationCount.intValue - 1).coerceAtLeast(0)
+                }
+            }
+        }
+    }
+    webView.addJavascriptInterface(bridge, InPageWebTranslator.JS_BRIDGE_NAME)
+    return holder
+}
 
 private val PAGE_IMAGE_SCANNER_JS = """
 (function() {
@@ -166,18 +234,25 @@ private val PAGE_IMAGE_SCANNER_JS = """
         var seg = parts[i].trim().split(/\s+/);
         if (!seg[0]) continue;
         var w = 0;
-        if (seg[1]) w = parseInt(seg[1], 10) || 0;
+        if (seg[1]) w = parseFloat(seg[1]) || 0;
         if (w >= bestW) { bestW = w; best = seg[0]; }
       }
       return best;
     }
-    function addItem(url, w, h, alt, top, isCanvas) {
+    function isDirectImageHref(h) {
+      return /\.(jpe?g|png|webp|avif|gif|bmp)(\?|#|$)/i.test(h) || /\/(original|raw|full|download)\//i.test(h);
+    }
+    function addItem(url, highResUrl, viewerPageUrl, w, h, alt, top, isCanvas) {
       var u = absUrl(url);
       if (!u || seen[u]) return;
       if (u.indexOf('data:image/svg') === 0 || u.toLowerCase().indexOf('.svg') !== -1) return;
+      var hr = absUrl(highResUrl);
+      var vp = absUrl(viewerPageUrl);
       seen[u] = true;
       results.push({
         url: u,
+        highResUrl: (hr && hr !== u) ? hr : '',
+        viewerPageUrl: vp,
         w: Math.round(w || 0),
         h: Math.round(h || 0),
         alt: (alt || '').slice(0, 80),
@@ -190,14 +265,32 @@ private val PAGE_IMAGE_SCANNER_JS = """
       var el = imgs[i];
       var rect = el.getBoundingClientRect();
       var top = rect.top + window.scrollY;
+      var picSource = '';
+      var picParent = el.parentElement && el.parentElement.tagName === 'PICTURE' ? el.parentElement : null;
+      if (picParent) {
+        var sources = picParent.querySelectorAll('source[srcset], source[data-srcset]');
+        for (var s = 0; s < sources.length; s++) {
+          var ssCand = pickFromSrcset(sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset'));
+          if (ssCand) { picSource = ssCand; break; }
+        }
+      }
+      var hiResCand =
+        el.getAttribute('data-full') ||
+        el.getAttribute('data-hires') ||
+        el.getAttribute('data-original') ||
+        el.getAttribute('data-zoom-image') ||
+        el.getAttribute('data-large') ||
+        picSource ||
+        pickFromSrcset(el.getAttribute('data-srcset')) ||
+        pickFromSrcset(el.getAttribute('srcset')) ||
+        '';
       var candidates = [
         el.getAttribute('data-src'),
         el.getAttribute('data-original'),
         el.getAttribute('data-lazy-src'),
         el.getAttribute('data-url'),
         el.getAttribute('data-echo'),
-        pickFromSrcset(el.getAttribute('data-srcset')),
-        pickFromSrcset(el.getAttribute('srcset')),
+        hiResCand,
         el.currentSrc,
         el.getAttribute('src')
       ];
@@ -208,10 +301,21 @@ private val PAGE_IMAGE_SCANNER_JS = """
           break;
         }
       }
+      var anchor = el.closest ? el.closest('a[href]') : null;
+      var aHref = anchor ? absUrl(anchor.getAttribute('href')) : '';
+      var viewerUrl = '';
+      var highUrl = absUrl(hiResCand);
+      if (aHref) {
+        if (isDirectImageHref(aHref)) {
+          highUrl = aHref;
+        } else if (aHref.indexOf(window.location.origin) === 0 && aHref !== window.location.href) {
+          viewerUrl = aHref;
+        }
+      }
       var w = el.naturalWidth || rect.width || 0;
       var h = el.naturalHeight || rect.height || 0;
-      if (chosen) {
-        addItem(chosen, w, h, el.alt || el.title || '', top, false);
+      if (chosen || highUrl) {
+        addItem(chosen || highUrl, highUrl, viewerUrl, w, h, el.alt || el.title || '', top, false);
       }
     }
     var canvases = document.querySelectorAll('canvas');
@@ -221,7 +325,7 @@ private val PAGE_IMAGE_SCANNER_JS = """
       if (cv.width >= 200 && cv.height >= 200) {
         try {
           var dataUrl = cv.toDataURL('image/jpeg', 0.92);
-          addItem(dataUrl, cv.width, cv.height, 'Canvas page', crect.top + window.scrollY, true);
+          addItem(dataUrl, '', '', cv.width, cv.height, 'Canvas page', crect.top + window.scrollY, true);
         } catch (err) {}
       }
     }
@@ -234,7 +338,7 @@ private val PAGE_IMAGE_SCANNER_JS = """
       if (bg && bg.indexOf('url(') !== -1) {
         var m = bg.match(/url\(["']?(.*?)["']?\)/);
         if (m && m[1]) {
-          addItem(m[1], srect.width, srect.height, '', srect.top + window.scrollY, false);
+          addItem(m[1], '', '', srect.width, srect.height, '', srect.top + window.scrollY, false);
         }
       }
     }
@@ -254,7 +358,9 @@ private val PAGE_IMAGE_SCANNER_JS = """
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebBrowserScreen(
+    webHolder: PersistentKuroWebHolder,
     currentUrl: String?,
+    pendingRestoreScrollY: Int = 0,
     settings: AppSettings,
     adGuardBlockedCount: Int,
     stagedWebChaptersCount: Int = 0,
@@ -262,6 +368,10 @@ fun WebBrowserScreen(
     stagedNovelChaptersCount: Int = 0,
     stagedNovelTitle: String = "",
     onOpenUrl: (String?) -> Unit,
+    onSyncActiveUrl: (String?) -> Unit = {},
+    onSaveWebScrollY: (Int) -> Unit = {},
+    onConsumeRestoreScrollY: () -> Unit = {},
+    onClearWebCookies: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
     onEditBookmark: (id: String, title: String, url: String) -> Unit = { _, _, _ -> },
@@ -287,19 +397,20 @@ fun WebBrowserScreen(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
-    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val webView = webHolder.webView
 
-    var omniboxText by remember(currentUrl) { mutableStateOf(currentUrl.orEmpty()) }
-    var pageTitle by remember { mutableStateOf("") }
-    var activeLoadedUrl by remember { mutableStateOf(currentUrl.orEmpty()) }
-    var loadProgress by remember { mutableIntStateOf(0) }
-    var isPageLoading by remember { mutableStateOf(false) }
-    var canGoBack by remember { mutableStateOf(false) }
-    var canGoForward by remember { mutableStateOf(false) }
+    var omniboxText by remember(currentUrl) { mutableStateOf(webView.url ?: currentUrl.orEmpty()) }
+    var pageTitle by remember { mutableStateOf(webView.title.orEmpty()) }
+    var activeLoadedUrl by remember { mutableStateOf(webView.url ?: currentUrl.orEmpty()) }
+    var loadProgress by remember { mutableIntStateOf(if (webView.progress in 1..99) webView.progress else 0) }
+    var isPageLoading by remember { mutableStateOf(webView.progress in 1..99) }
+    var canGoBack by remember { mutableStateOf(webView.canGoBack()) }
+    var canGoForward by remember { mutableStateOf(webView.canGoForward()) }
     var isScanning by remember { mutableStateOf(false) }
     var showCaptureModeMenu by remember { mutableStateOf(false) }
     var showTranslateLangPicker by remember { mutableStateOf(false) }
+    var showInPageLangDropdown by remember { mutableStateOf(false) }
     var showSavePageDialog by remember { mutableStateOf(false) }
     var showAdGuardMenu by remember { mutableStateOf(false) }
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
@@ -309,28 +420,25 @@ fun WebBrowserScreen(
     val blockPopupsState by rememberUpdatedState(settings.adGuardBlockPopups)
     val allowOnceHostState by rememberUpdatedState(allowOnceHost)
     val recordHistoryState by rememberUpdatedState(onRecordHistory)
+    val syncActiveUrlState by rememberUpdatedState(onSyncActiveUrl)
+    val saveWebScrollYState by rememberUpdatedState(onSaveWebScrollY)
+    val pendingRestoreScrollState by rememberUpdatedState(pendingRestoreScrollY)
+    val consumeRestoreScrollState by rememberUpdatedState(onConsumeRestoreScrollY)
+    val webTranslationEnabledState by rememberUpdatedState(settings.webTranslationEnabled)
+    val webTranslationTargetLangState by rememberUpdatedState(settings.webTranslationTargetLang)
 
-    val webView = remember(context) {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            this.settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                loadsImagesAutomatically = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                builtInZoomControls = true
-                displayZoomControls = false
-                useWideViewPort = true
-                loadWithOverviewMode = true
-                setSupportMultipleWindows(false)
+    fun applyInPageTranslationState(enabled: Boolean, targetLang: String) {
+        if (enabled) {
+            val safeLang = JSONObject.quote(targetLang.ifBlank { "es" })
+            webView.evaluateJavascript(InPageWebTranslator.TRANSLATOR_RUNTIME_JS) {
+                webView.evaluateJavascript("window.__kuroTranslator && window.__kuroTranslator.enable($safeLang);", null)
             }
+        } else {
+            webView.evaluateJavascript("window.__kuroTranslator && window.__kuroTranslator.restoreOriginal();", null)
         }
     }
 
-    DisposableEffect(webView) {
+    DisposableEffect(webHolder) {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val reqUrl = request?.url?.toString().orEmpty()
@@ -380,9 +488,13 @@ fun WebBrowserScreen(
             override fun onPageFinished(view: WebView?, url: String?) {
                 isPageLoading = false
                 loadProgress = 100
+                runCatching { CookieManager.getInstance().flush() }
                 if (!url.isNullOrBlank()) {
                     activeLoadedUrl = url
                     omniboxText = url
+                    if (url != "about:blank") {
+                        syncActiveUrlState(url)
+                    }
                 }
                 val resolvedTitle = view?.title.orEmpty()
                 pageTitle = resolvedTitle
@@ -390,6 +502,20 @@ fun WebBrowserScreen(
                 canGoForward = view?.canGoForward() == true
                 if (!url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
                     recordHistoryState(resolvedTitle, url)
+                }
+
+                val scrollToRestore = pendingRestoreScrollState
+                if (scrollToRestore > 0 && view != null) {
+                    consumeRestoreScrollState()
+                    view.postDelayed({ view.scrollTo(0, scrollToRestore) }, 260L)
+                }
+
+                if (webTranslationEnabledState && url != null && url != "about:blank" && blockedMainHost == null) {
+                    view?.postDelayed({
+                        if (webTranslationEnabledState) {
+                            applyInPageTranslationState(true, webTranslationTargetLangState)
+                        }
+                    }, 300L)
                 }
             }
         }
@@ -419,10 +545,9 @@ fun WebBrowserScreen(
         }
 
         onDispose {
-            runCatching {
-                webView.stopLoading()
-                webView.destroy()
-            }
+            saveWebScrollYState(webView.scrollY)
+            runCatching { CookieManager.getInstance().flush() }
+            (webView.parent as? ViewGroup)?.removeView(webView)
         }
     }
 
@@ -440,8 +565,17 @@ fun WebBrowserScreen(
     }
 
     LaunchedEffect(currentUrl) {
-        if (!currentUrl.isNullOrBlank() && webView.url != currentUrl) {
-            webView.loadUrl(currentUrl)
+        if (!currentUrl.isNullOrBlank()) {
+            val liveUrl = webView.url
+            if (liveUrl.isNullOrBlank() || (liveUrl != currentUrl && activeLoadedUrl != currentUrl)) {
+                webView.loadUrl(currentUrl)
+            } else {
+                activeLoadedUrl = liveUrl
+                omniboxText = liveUrl
+                pageTitle = webView.title.orEmpty()
+                canGoBack = webView.canGoBack()
+                canGoForward = webView.canGoForward()
+            }
         }
     }
 
@@ -702,6 +836,31 @@ fun WebBrowserScreen(
                                         modifier = Modifier.clickable { onResetBlocked() }
                                     )
                                 }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        showAdGuardMenu = false
+                                        runCatching {
+                                            CookieManager.getInstance().removeAllCookies(null)
+                                            CookieManager.getInstance().flush()
+                                            WebStorage.getInstance().deleteAllData()
+                                        }
+                                        onClearWebCookies()
+                                        if (currentUrl != null) webView.reload()
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("web_clear_cookies_button")
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (s.isEnglish) "Clear cookies & web session" else "Borrar cookies y sesión web",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.danger
+                                    )
+                                }
                             }
                         }
                     }
@@ -718,6 +877,138 @@ fun WebBrowserScreen(
                             .height(3.dp)
                             .clip(RoundedCornerShape(99.dp))
                     )
+                }
+            }
+        }
+
+        // Chrome-style Live In-Page Translator Bar (modifies DOM text nodes in place)
+        if (currentUrl != null) {
+            val langOption = SUPPORTED_TRANSLATION_LANGUAGES.firstOrNull {
+                it.code.equals(settings.webTranslationTargetLang, ignoreCase = true)
+            } ?: SUPPORTED_TRANSLATION_LANGUAGES.first { it.code == "es" }
+            val isTranslatingNow = webHolder.activeTranslationCount.intValue > 0
+
+            Surface(
+                color = if (settings.webTranslationEnabled) kuro.accentSubtle.copy(alpha = 0.7f) else kuro.bgCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, if (settings.webTranslationEnabled) kuro.accent.copy(alpha = 0.45f) else kuro.border)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    if (isTranslatingNow) {
+                        CircularProgressIndicator(
+                            color = kuro.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Translate,
+                            contentDescription = null,
+                            tint = if (settings.webTranslationEnabled) kuro.accent else kuro.textMuted,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Text(
+                        text = if (settings.webTranslationEnabled) {
+                            if (s.isEnglish) "Translated (${langOption.labelEn})" else "Traducido (${langOption.labelEs})"
+                        } else {
+                            if (s.isEnglish) "Original page" else "Idioma original"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (settings.webTranslationEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (settings.webTranslationEnabled) kuro.accent else kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Box {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(kuro.bgElevated)
+                                .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                .clickable { showInPageLangDropdown = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("web_inpage_lang_picker")
+                        ) {
+                            Text(
+                                text = langOption.code.uppercase(),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Icon(Icons.Default.ExpandMore, null, tint = kuro.textMuted, modifier = Modifier.size(14.dp))
+                        }
+                        DropdownMenu(
+                            expanded = showInPageLangDropdown,
+                            onDismissRequest = { showInPageLangDropdown = false },
+                            containerColor = kuro.bgCard
+                        ) {
+                            SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (s.isEnglish) opt.labelEn else opt.labelEs,
+                                            color = if (opt.code == langOption.code) kuro.accent else kuro.textPrimary,
+                                            fontWeight = if (opt.code == langOption.code) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        showInPageLangDropdown = false
+                                        onUpdateSettings {
+                                            it.copy(
+                                                webTranslationTargetLang = opt.code,
+                                                webTranslationEnabled = true
+                                            )
+                                        }
+                                        applyInPageTranslationState(true, opt.code)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (settings.webTranslationEnabled) kuro.bgElevated else kuro.accent)
+                            .border(
+                                1.dp,
+                                if (settings.webTranslationEnabled) kuro.border else kuro.accent,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable {
+                                val nextEnabled = !settings.webTranslationEnabled
+                                onUpdateSettings { it.copy(webTranslationEnabled = nextEnabled) }
+                                applyInPageTranslationState(nextEnabled, langOption.code)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("web_inpage_translate_toggle")
+                    ) {
+                        Text(
+                            text = if (settings.webTranslationEnabled) {
+                                if (s.isEnglish) "Original" else "Ver original"
+                            } else {
+                                if (s.isEnglish) "Translate" else "Traducir"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (settings.webTranslationEnabled) kuro.textPrimary else Color.White
+                        )
+                    }
                 }
             }
         }
@@ -837,7 +1128,10 @@ fun WebBrowserScreen(
                 var fabOffsetY by remember { mutableFloatStateOf(0f) }
 
                 AndroidView(
-                    factory = { webView },
+                    factory = {
+                        (webView.parent as? ViewGroup)?.removeView(webView)
+                        webView
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -1936,7 +2230,9 @@ private fun parseScannedImagesJson(
                 val w = item.optInt("w", 0)
                 val h = item.optInt("h", 0)
                 val isCanvas = item.optBoolean("canvas", false)
-                val looksLikePage = isCanvas || w >= 220 || h >= 220 || (w == 0 && h == 0)
+                val highResUrl = item.optString("highResUrl", "").takeIf { it.isNotBlank() }
+                val viewerPageUrl = item.optString("viewerPageUrl", "").takeIf { it.isNotBlank() }
+                val looksLikePage = isCanvas || w >= 220 || h >= 220 || (w == 0 && h == 0) || highResUrl != null || viewerPageUrl != null
                 add(
                     ExtractedWebImage(
                         id = "webimg_${i}_${imgUrl.hashCode()}",
@@ -1945,7 +2241,9 @@ private fun parseScannedImagesJson(
                         height = h,
                         alt = item.optString("alt", ""),
                         isCanvasDataUri = isCanvas,
-                        selected = looksLikePage
+                        selected = looksLikePage,
+                        highResUrl = highResUrl,
+                        viewerPageUrl = viewerPageUrl
                     )
                 )
             }

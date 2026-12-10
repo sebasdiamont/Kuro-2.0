@@ -222,11 +222,12 @@ fun ReaderScreen(
         onDispose { session?.close() }
     }
 
-    // Prefetch adjacent pages around currentPage
-    LaunchedEffect(session, currentPage, readerSettings.preloadPages) {
+    // Prefetch adjacent pages around currentPage (scaled for low-RAM devices)
+    val isLowRamDevice = remember(context) { FileParserService.isLowRamDevice(context) }
+    LaunchedEffect(session, currentPage, readerSettings.preloadPages, isLowRamDevice) {
         val activeSession = session ?: return@LaunchedEffect
         val total = activeSession.totalPageCount
-        val radius = readerSettings.preloadPages.coerceIn(2, 8)
+        val radius = if (isLowRamDevice) 1 else readerSettings.preloadPages.coerceIn(2, 4)
         for (offset in 0..radius) {
             val forward = currentPage + offset
             if (forward in 1..total) launch { activeSession.loadPage(forward) }

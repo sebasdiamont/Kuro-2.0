@@ -5,6 +5,8 @@ import com.example.data.model.ExtractedNovelChapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,60 @@ data class TranslationProgress(
 object WebTranslatorService {
 
     private const val MAX_CHUNK_CHARS = 1450
+    private val inPageBatchSemaphore = Semaphore(2)
+
+    suspend fun translateTextNodesBatch(
+        items: List<Pair<Int, String>>,
+        sourceLang: String = "auto",
+        targetLang: String = "es"
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext emptyMap()
+        inPageBatchSemaphore.withPermit {
+            translateNodesRecursive(items, sourceLang, targetLang)
+        }
+    }
+
+    private suspend fun translateNodesRecursive(
+        items: List<Pair<Int, String>>,
+        sourceLang: String,
+        targetLang: String
+    ): Map<Int, String> {
+        if (items.isEmpty()) return emptyMap()
+        if (items.size == 1) {
+            val (id, text) = items.first()
+            val translated = runCatching {
+                translateChunkWithFallback(text, sourceLang, targetLang)
+            }.getOrDefault(text)
+            return mapOf(id to translated)
+        }
+
+        val normalizedLines = items.map { (_, raw) ->
+            raw.replace(Regex("[\\r\\n]+"), " ").trim().ifEmpty { raw }
+        }
+        val joined = normalizedLines.joinToString("\n")
+        if (joined.length <= MAX_CHUNK_CHARS) {
+            val translatedJoined = runCatching {
+                translateChunkWithFallback(joined, sourceLang, targetLang)
+            }.getOrNull()
+
+            if (translatedJoined != null) {
+                val lines = translatedJoined.split('\n')
+                if (lines.size == items.size) {
+                    val result = LinkedHashMap<Int, String>(items.size)
+                    items.forEachIndexed { idx, (id, orig) ->
+                        result[id] = lines[idx].trim().ifEmpty { orig }
+                    }
+                    return result
+                }
+            }
+        }
+
+        val mid = items.size / 2
+        val left = translateNodesRecursive(items.subList(0, mid), sourceLang, targetLang)
+        delay(120L)
+        val right = translateNodesRecursive(items.subList(mid, items.size), sourceLang, targetLang)
+        return left + right
+    }
 
     suspend fun translateText(
         text: String,

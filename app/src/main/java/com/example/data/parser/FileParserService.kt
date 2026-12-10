@@ -1,5 +1,6 @@
 package com.example.data.parser
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -19,7 +20,9 @@ import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
@@ -72,11 +75,20 @@ class ReaderDocumentSession(
         else -> manga.pageCount.coerceAtLeast(1)
     }
 
+    private val lowRam = FileParserService.isLowRamDevice(context)
     private val pdfMutex = Mutex()
+    private val decodeSemaphore = Semaphore(if (lowRam) 1 else 2)
     private val cacheLock = Any()
 
-    // Memory-bounded LRU cache (~20 pages max) so 500+ page volumes never OOM
-    private val pageCache = object : LruCache<Int, Bitmap>(24) {
+    // Byte-bounded LRU cache (~10-16% of app heap) so high-res pages never OOM older devices
+    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) * (if (lowRam) 0.10 else 0.16))
+        .toInt()
+        .coerceIn(8 * 1024, 96 * 1024)
+
+    private val pageCache = object : LruCache<Int, Bitmap>(maxCacheKb) {
+        override fun sizeOf(key: Int, value: Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+
         override fun entryRemoved(evicted: Boolean, key: Int?, oldValue: Bitmap?, newValue: Bitmap?) {
             // Do not forcefully recycle if Compose might still be drawing it on screen
         }
@@ -90,60 +102,65 @@ class ReaderDocumentSession(
             pageCache.get(clamped)?.let { return@withContext it }
         }
 
-        val decoded: Bitmap? = when {
-            pdfRenderer != null -> {
-                pdfMutex.withLock {
-                    runCatching {
-                        pdfRenderer.openPage(clamped - 1).use { page ->
-                            val targetW = (page.width * 1.6f).toInt().coerceIn(720, 1800)
-                            val targetH = ((targetW.toFloat() / page.width) * page.height).toInt().coerceAtLeast(1)
-                            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            bmp
-                        }
-                    }.getOrNull()
-                }
+        val decoded: Bitmap? = decodeSemaphore.withPermit {
+            synchronized(cacheLock) {
+                pageCache.get(clamped)?.let { return@withPermit it }
             }
-
-            zipFile != null && zipEntries.isNotEmpty() -> {
-                val entryName = zipEntries.getOrNull(clamped - 1) ?: return@withContext null
-                runCatching {
-                    val entry = zipFile.getEntry(entryName) ?: return@runCatching null
-                    zipFile.getInputStream(entry).use { stream ->
-                        decodeSampledBitmap(stream)
-                    }
-                }.getOrNull()
-            }
-
-            folderImageFiles.isNotEmpty() -> {
-                val file = folderImageFiles.getOrNull(clamped - 1) ?: return@withContext null
-                runCatching {
-                    file.inputStream().use { decodeSampledBitmap(it) }
-                }.getOrNull()
-            }
-
-            folderImageUris.isNotEmpty() -> {
-                val uri = folderImageUris.getOrNull(clamped - 1) ?: return@withContext null
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { decodeSampledBitmap(it) }
-                }.getOrNull()
-            }
-
-            manga.format == SupportedFormat.IMAGE -> {
-                val localFile = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() }
-                if (localFile != null) {
-                    runCatching { localFile.inputStream().use { decodeSampledBitmap(it) } }.getOrNull()
-                } else {
-                    manga.fileUri?.let { uriStr ->
+            when {
+                pdfRenderer != null -> {
+                    pdfMutex.withLock {
                         runCatching {
-                            context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { decodeSampledBitmap(it) }
+                            pdfRenderer.openPage(clamped - 1).use { page ->
+                                val scale = if (lowRam) 1.25f else 1.55f
+                                val maxW = if (lowRam) 1280 else 1750
+                                val targetW = (page.width * scale).toInt().coerceIn(640, maxW)
+                                val targetH = ((targetW.toFloat() / page.width) * page.height).toInt().coerceAtLeast(1)
+                                val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bmp
+                            }
                         }.getOrNull()
                     }
                 }
-            }
 
-            else -> null
+                zipFile != null && zipEntries.isNotEmpty() -> {
+                    val entryName = zipEntries.getOrNull(clamped - 1) ?: return@withPermit null
+                    runCatching {
+                        val entry = zipFile.getEntry(entryName) ?: return@runCatching null
+                        decodeSampledFromStreamPair { zipFile.getInputStream(entry) }
+                    }.getOrNull()
+                }
+
+                folderImageFiles.isNotEmpty() -> {
+                    val file = folderImageFiles.getOrNull(clamped - 1) ?: return@withPermit null
+                    runCatching {
+                        decodeSampledFromStreamPair { file.inputStream() }
+                    }.getOrNull()
+                }
+
+                folderImageUris.isNotEmpty() -> {
+                    val uri = folderImageUris.getOrNull(clamped - 1) ?: return@withPermit null
+                    runCatching {
+                        decodeSampledFromStreamPair { context.contentResolver.openInputStream(uri) }
+                    }.getOrNull()
+                }
+
+                manga.format == SupportedFormat.IMAGE -> {
+                    val localFile = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() }
+                    if (localFile != null) {
+                        runCatching { decodeSampledFromStreamPair { localFile.inputStream() } }.getOrNull()
+                    } else {
+                        manga.fileUri?.let { uriStr ->
+                            runCatching {
+                                decodeSampledFromStreamPair { context.contentResolver.openInputStream(Uri.parse(uriStr)) }
+                            }.getOrNull()
+                        }
+                    }
+                }
+
+                else -> null
+            }
         }
 
         if (decoded != null) {
@@ -154,20 +171,39 @@ class ReaderDocumentSession(
         decoded
     }
 
-    private fun decodeSampledBitmap(stream: InputStream): Bitmap? {
-        val bytes = stream.readBytes()
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    private fun decodeSampledFromStreamPair(openStream: () -> InputStream?): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        openStream()?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        } ?: return null
+
         var inSampleSize = 1
-        val maxDim = 2200
-        while (opts.outWidth / inSampleSize > maxDim || opts.outHeight / inSampleSize > maxDim) {
-            inSampleSize *= 2
+        val maxDim = if (lowRam) 1600 else 2200
+        if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            while (boundsOpts.outWidth / inSampleSize > maxDim || boundsOpts.outHeight / inSampleSize > maxDim) {
+                inSampleSize *= 2
+            }
         }
+
         val decodeOpts = BitmapFactory.Options().apply {
             this.inSampleSize = inSampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+        return try {
+            openStream()?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
+        } catch (_: OutOfMemoryError) {
+            val fallbackOpts = BitmapFactory.Options().apply {
+                this.inSampleSize = (inSampleSize * 2).coerceAtLeast(2)
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            runCatching {
+                openStream()?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, fallbackOpts)
+                }
+            }.getOrNull()
+        }
     }
 
     fun close() {
@@ -184,6 +220,19 @@ class ReaderDocumentSession(
 object FileParserService {
 
     private val naturalSegmentRegex = Regex("(\\d+)|(\\D+)")
+
+    fun isLowRamDevice(context: Context): Boolean {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val sysLowRam = am?.isLowRamDevice == true
+        val heapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+        return sysLowRam || heapMb <= 200L
+    }
+
+    fun invalidateEpubCache(context: Context, mangaId: String) {
+        runCatching {
+            File(context.cacheDir, "epub_$mangaId").deleteRecursively()
+        }
+    }
 
     fun naturalCompare(a: String, b: String): Int {
         val chunksA = naturalSegmentRegex.findAll(a.lowercase()).map { it.value }.toList()
@@ -813,41 +862,63 @@ object FileParserService {
         }
     }
 
-    suspend fun openEpubSession(context: Context, manga: MangaItem): EpubBookSession = withContext(Dispatchers.IO) {
-        val extractDir = File(context.cacheDir, "epub_${manga.id}").apply {
-            if (exists()) deleteRecursively()
-            mkdirs()
+    suspend fun openEpubSession(
+        context: Context,
+        manga: MangaItem,
+        isolatedTemp: Boolean = false
+    ): EpubBookSession = withContext(Dispatchers.IO) {
+        val extractDir = if (isolatedTemp) {
+            File(context.cacheDir, "epub_tmp_${manga.id}_${System.currentTimeMillis()}").apply { mkdirs() }
+        } else {
+            File(context.cacheDir, "epub_${manga.id}")
         }
 
         val internalFile = manga.internalFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-        val sourceStream = internalFile?.inputStream()
-            ?: manga.fileUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
-                runCatching { context.contentResolver.openInputStream(Uri.parse(uriStr)) }.getOrNull()
-            }
-            ?: throw IllegalStateException("No se encontró el archivo EPUB. Vuelve a importarlo o localiza el archivo original.")
+        val cacheSig = "${internalFile?.length() ?: 0}:${internalFile?.lastModified() ?: 0}:${manga.internalFilePath ?: manga.fileUri.orEmpty()}"
+        val markerFile = File(extractDir, ".kuro_epub_ok")
+        val containerFile = File(extractDir, "META-INF/container.xml")
 
-        sourceStream.use { raw ->
-            ZipInputStream(raw).use { zis ->
-                val canonicalRoot = extractDir.canonicalPath + File.separator
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val outFile = File(extractDir, entry.name)
-                    if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
-                        throw SecurityException("Entrada ZIP inválida: ${entry.name}")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
+        val canReuseCache = !isolatedTemp &&
+            extractDir.exists() &&
+            containerFile.exists() &&
+            markerFile.exists() &&
+            runCatching { markerFile.readText() == cacheSig }.getOrDefault(false)
+
+        if (!canReuseCache) {
+            if (extractDir.exists()) extractDir.deleteRecursively()
+            extractDir.mkdirs()
+
+            val sourceStream = internalFile?.inputStream()
+                ?: manga.fileUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                    runCatching { context.contentResolver.openInputStream(Uri.parse(uriStr)) }.getOrNull()
                 }
+                ?: throw IllegalStateException("No se encontró el archivo EPUB. Vuelve a importarlo o localiza el archivo original.")
+
+            sourceStream.use { raw ->
+                ZipInputStream(raw).use { zis ->
+                    val canonicalRoot = extractDir.canonicalPath + File.separator
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val outFile = File(extractDir, entry.name)
+                        if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
+                            throw SecurityException("Entrada ZIP inválida: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            if (!isolatedTemp && containerFile.exists()) {
+                runCatching { markerFile.writeText(cacheSig) }
             }
         }
 
-        val containerFile = File(extractDir, "META-INF/container.xml")
         if (!containerFile.exists()) throw IllegalStateException("EPUB inválido: falta META-INF/container.xml")
         val containerDoc = parseXmlSafely(containerFile.readBytes())
         val opfPath = (containerDoc.getElementsByTagNameNS("*", "rootfile").item(0) as? Element)

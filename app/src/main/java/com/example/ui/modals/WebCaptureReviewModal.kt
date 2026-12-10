@@ -490,13 +490,33 @@ fun WebCaptureReviewModal(
                                     } else {
                                         "Imagen Web"
                                     }
-                                    Text(
-                                        text = dimLabel,
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (img.selected) kuro.accent else kuro.textMuted
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = dimLabel,
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (img.selected) kuro.accent else kuro.textMuted
+                                        )
+                                        if (!img.highResUrl.isNullOrBlank() || !img.viewerPageUrl.isNullOrBlank()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(kuro.accentSubtle)
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (!img.highResUrl.isNullOrBlank()) "HD" else "Original",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.accent
+                                                )
+                                            }
+                                        }
+                                    }
                                     if (img.alt.isNotBlank()) {
                                         Text(
                                             text = img.alt,
@@ -507,12 +527,21 @@ fun WebCaptureReviewModal(
                                         )
                                     }
                                     Text(
-                                        text = if (img.isCanvasDataUri) "data:image/..." else img.url,
+                                        text = if (img.isCanvasDataUri) "data:image/..." else (img.highResUrl ?: img.url),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textMuted,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (!img.lastError.isNullOrBlank()) {
+                                        Text(
+                                            text = img.lastError,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.danger,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
 
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {

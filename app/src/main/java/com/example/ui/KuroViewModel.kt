@@ -2,37 +2,42 @@ package com.example.ui
 
 import android.app.Application
 import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebStorage
+import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.KuroDatabase
 import com.example.data.local.SettingsDataStore
 import com.example.data.model.AppSettings
 import com.example.data.model.BackupCustomOptions
+import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.Bookmark
 import com.example.data.model.Collection
-import com.example.data.model.ExtractedWebImage
-import com.example.data.model.ImportItemStatus
-import com.example.data.model.ImportQueueItem
-import com.example.data.model.MangaItem
-import com.example.data.model.ReadingDirection
-import com.example.data.model.ReaderSettings
-import com.example.data.model.Series
-import com.example.data.model.SortOption
-import com.example.data.model.StorageType
-import com.example.data.model.SupportedFormat
-import com.example.data.model.ViewMode
-import com.example.data.model.BackupExportFormat
+import com.example.data.model.CrawlExtractionReport
+import com.example.data.model.CrawlFailedChapter
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.DuplicateConflictResolution
 import com.example.data.model.EditableTextChapter
 import com.example.data.model.EditableWebBookPayload
 import com.example.data.model.ExtractedNovelChapter
+import com.example.data.model.ExtractedWebImage
+import com.example.data.model.ImportItemStatus
+import com.example.data.model.ImportQueueItem
 import com.example.data.model.LocalBookChapterDraft
 import com.example.data.model.LocalMangaChapterDraft
+import com.example.data.model.MangaItem
+import com.example.data.model.ReadingDirection
+import com.example.data.model.ReaderSettings
 import com.example.data.model.SavedWebPage
+import com.example.data.model.Series
+import com.example.data.model.SortOption
 import com.example.data.model.StagedWebChapter
+import com.example.data.model.StorageType
+import com.example.data.model.SupportedFormat
+import com.example.data.model.ViewMode
 import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebHistoryItem
@@ -81,12 +86,18 @@ data class KuroUiState(
     val readerStartPage: Int = 1,
     // Web Browser & Capture
     val webCurrentUrl: String? = null,
+    val pendingWebRestoreScrollY: Int = 0,
     val webCaptureDraft: WebCaptureDraft? = null,
     val stagedWebChapters: List<StagedWebChapter> = emptyList(),
     val stagedMangaTitle: String = "",
     val stagedMangaAuthor: String = "",
     val stagedMangaDirection: ReadingDirection? = null,
     val stagedMangaSeriesId: String? = null,
+    val webCaptureRetryManga: MangaItem? = null,
+    val webCaptureFailedImages: List<ExtractedWebImage> = emptyList(),
+    val webCaptureRetryReferer: String = "",
+    val webCaptureRetryUserAgent: String = "",
+    val webCaptureRetryCookies: String = "",
     val webNovelDraft: WebNovelDraft? = null,
     val stagedNovelChapters: List<ExtractedNovelChapter> = emptyList(),
     val stagedNovelTitle: String = "",
@@ -96,6 +107,9 @@ data class KuroUiState(
     val stagedNovelSeriesId: String? = null,
     val webTextEditorPayload: EditableWebBookPayload? = null,
     val autoCrawlDraft: WebSeriesCrawlDraft? = null,
+    val crawlBatchQueue: List<DiscoveredChapterLink> = emptyList(),
+    val isLoadingNextCrawlPage: Boolean = false,
+    val crawlExtractionReport: CrawlExtractionReport? = null,
     val isAutoCrawling: Boolean = false,
     val autoCrawlProgressText: String? = null,
     val isTranslatingWeb: Boolean = false,
@@ -205,8 +219,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.initializeIfFresh()
             val onboardingDone = settingsStore.isOnboardingCompleted()
+            val initSettings = settingsStore.getSettings()
             refreshStorageStats()
-            _uiState.update { it.copy(isLoading = false, showOnboarding = !onboardingDone) }
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    showOnboarding = !onboardingDone,
+                    webCurrentUrl = initSettings.lastWebUrl,
+                    pendingWebRestoreScrollY = initSettings.lastWebScrollY
+                )
+            }
         }
     }
 
@@ -241,6 +263,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             closeReader(st.activeReaderManga.currentPage)
             return true
         }
+        if (st.crawlExtractionReport != null) {
+            _uiState.update { it.copy(crawlExtractionReport = null) }
+            return true
+        }
+        if (st.webCaptureRetryManga != null) {
+            _uiState.update { it.copy(webCaptureRetryManga = null, webCaptureFailedImages = emptyList()) }
+            return true
+        }
         if (st.webTextEditorPayload != null) {
             if (!st.isCreatingWebManga && !st.isTranslatingWeb) {
                 _uiState.update { it.copy(webTextEditorPayload = null) }
@@ -249,7 +279,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (st.autoCrawlDraft != null) {
             if (!st.isAutoCrawling) {
-                _uiState.update { it.copy(autoCrawlDraft = null) }
+                _uiState.update { it.copy(autoCrawlDraft = null, crawlBatchQueue = emptyList()) }
             }
             return true
         }
@@ -846,7 +876,58 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissRestoreSummary() = _uiState.update { it.copy(restoreSummary = null) }
 
     // Web Browser & Multi-Chapter Image Capture
-    fun openWebUrl(url: String?) = _uiState.update { it.copy(webCurrentUrl = url) }
+    fun openWebUrl(url: String?) {
+        _uiState.update { it.copy(webCurrentUrl = url, pendingWebRestoreScrollY = 0) }
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(lastWebUrl = url, lastWebScrollY = 0) }
+        }
+    }
+
+    fun syncActiveWebUrl(url: String?) {
+        _uiState.update { it.copy(webCurrentUrl = url) }
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(lastWebUrl = url) }
+        }
+    }
+
+    fun saveWebScrollY(scrollY: Int) {
+        val safe = scrollY.coerceAtLeast(0)
+        viewModelScope.launch {
+            repository.updateSettings { it.copy(lastWebScrollY = safe) }
+        }
+    }
+
+    fun consumeWebRestoreScrollY() {
+        _uiState.update { it.copy(pendingWebRestoreScrollY = 0) }
+    }
+
+    fun clearWebCookiesAndSession(webView: WebView?) {
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+            WebStorage.getInstance().deleteAllData()
+            webView?.stopLoading()
+            webView?.clearCache(true)
+            webView?.clearHistory()
+        }
+        _uiState.update {
+            it.copy(
+                webCurrentUrl = null,
+                pendingWebRestoreScrollY = 0,
+                snackbarMessage = "Cookies, caché y sesión web eliminadas"
+            )
+        }
+        viewModelScope.launch {
+            repository.updateSettings {
+                it.copy(
+                    lastWebUrl = null,
+                    lastWebScrollY = 0,
+                    webTranslationEnabled = false
+                )
+            }
+        }
+    }
 
     fun incrementAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = it.adGuardBlockedCount + 1) }
 
@@ -925,10 +1006,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         if (st.stagedWebChapters.isEmpty() || st.isCreatingWebManga) return
         val total = st.stagedWebChapters.sumOf { ch -> ch.images.count { it.selected } }
+        val firstCh = st.stagedWebChapters.first()
         viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
             runCatching {
-                repository.createMultiChapterMangaFromWeb(
+                repository.createMultiChapterMangaFromWebWithReport(
                     title = st.stagedMangaTitle.ifBlank { "Manga Web" },
                     author = st.stagedMangaAuthor.ifBlank { "Web" },
                     readingDirection = st.stagedMangaDirection ?: settings.value.defaultReadingDirection,
@@ -936,8 +1018,20 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     chapters = st.stagedWebChapters,
                     onProgress = { done, tot -> _uiState.update { s -> s.copy(webCreateProgress = done to tot) } }
                 )
-            }.onSuccess { created ->
+            }.onSuccess { result ->
+                val created = result.manga
+                if (created == null) {
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            webCreateProgress = null,
+                            snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
+                        )
+                    }
+                    return@onSuccess
+                }
                 refreshStorageStats()
+                val hasFailures = result.failedImages.isNotEmpty()
                 _uiState.update {
                     it.copy(
                         isCreatingWebManga = false,
@@ -948,9 +1042,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         stagedMangaAuthor = "",
                         stagedMangaDirection = null,
                         stagedMangaSeriesId = null,
-                        snackbarMessage = "\"${created.title}\" guardado (${created.chapters.size} caps. · ${created.pageCount} págs.)",
-                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
-                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                        webCaptureRetryManga = if (hasFailures) created else null,
+                        webCaptureFailedImages = result.failedImages,
+                        webCaptureRetryReferer = firstCh.pageUrl,
+                        webCaptureRetryUserAgent = firstCh.userAgent,
+                        webCaptureRetryCookies = firstCh.cookies,
+                        snackbarMessage = if (hasFailures) {
+                            "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
+                        } else {
+                            "\"${created.title}\" guardado (${created.chapters.size} caps. · ${created.pageCount} págs.)"
+                        },
+                        activeReaderManga = if (openAfter && !hasFailures) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter && !hasFailures) 1 else it.readerStartPage
                     )
                 }
             }.onFailure { err ->
@@ -1009,10 +1112,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val totalImages = chaptersToBuild.sumOf { it.images.size }
+        val firstCh = chaptersToBuild.first()
         viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
             runCatching {
-                repository.createMultiChapterMangaFromWeb(
+                repository.createMultiChapterMangaFromWebWithReport(
                     title = title.ifBlank { st.stagedMangaTitle.ifBlank { "Manga Web" } },
                     author = author.ifBlank { st.stagedMangaAuthor },
                     readingDirection = readingDirection,
@@ -1022,8 +1126,20 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update { cur -> cur.copy(webCreateProgress = done to total) }
                     }
                 )
-            }.onSuccess { created ->
+            }.onSuccess { result ->
+                val created = result.manga
+                if (created == null) {
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            webCreateProgress = null,
+                            snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
+                        )
+                    }
+                    return@onSuccess
+                }
                 refreshStorageStats()
+                val hasFailures = result.failedImages.isNotEmpty()
                 _uiState.update {
                     it.copy(
                         isCreatingWebManga = false,
@@ -1034,9 +1150,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         stagedMangaAuthor = "",
                         stagedMangaDirection = null,
                         stagedMangaSeriesId = null,
-                        snackbarMessage = "\"${created.title}\" guardado (${created.chapters.size} cap. · ${created.pageCount} págs.)",
-                        activeReaderManga = if (openAfter) created else it.activeReaderManga,
-                        readerStartPage = if (openAfter) 1 else it.readerStartPage
+                        webCaptureRetryManga = if (hasFailures) created else null,
+                        webCaptureFailedImages = result.failedImages,
+                        webCaptureRetryReferer = firstCh.pageUrl,
+                        webCaptureRetryUserAgent = firstCh.userAgent,
+                        webCaptureRetryCookies = firstCh.cookies,
+                        snackbarMessage = if (hasFailures) {
+                            "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
+                        } else {
+                            "\"${created.title}\" guardado (${created.chapters.size} cap. · ${created.pageCount} págs.)"
+                        },
+                        activeReaderManga = if (openAfter && !hasFailures) created else it.activeReaderManga,
+                        readerStartPage = if (openAfter && !hasFailures) 1 else it.readerStartPage
                     )
                 }
             }.onFailure { err ->
@@ -1048,6 +1173,65 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    fun retryFailedCapturedImages() {
+        val st = _uiState.value
+        val target = st.webCaptureRetryManga ?: return
+        val failed = st.webCaptureFailedImages
+        if (failed.isEmpty() || st.isCreatingWebManga) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to failed.size) }
+            runCatching {
+                repository.appendRecoveredImagesToManga(
+                    existingManga = target,
+                    imagesToRetry = failed,
+                    referer = st.webCaptureRetryReferer,
+                    userAgent = st.webCaptureRetryUserAgent,
+                    cookies = st.webCaptureRetryCookies,
+                    onProgress = { done, tot ->
+                        _uiState.update { cur -> cur.copy(webCreateProgress = done to tot) }
+                    }
+                )
+            }.onSuccess { result ->
+                refreshStorageStats()
+                val updated = result.manga ?: target
+                val remaining = result.failedImages
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        webCaptureRetryManga = if (remaining.isNotEmpty()) updated else null,
+                        webCaptureFailedImages = remaining,
+                        snackbarMessage = if (remaining.isEmpty()) {
+                            "Recuperadas todas las imágenes (${result.savedCount}) en \"${updated.title}\"."
+                        } else {
+                            "Recuperadas ${result.savedCount}; ${remaining.size} aún fallan."
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        webCreateProgress = null,
+                        snackbarMessage = err.message ?: "Error al reintentar imágenes fallidas"
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissWebCaptureRetry(openManga: Boolean = false) {
+        val target = _uiState.value.webCaptureRetryManga
+        _uiState.update {
+            it.copy(
+                webCaptureRetryManga = null,
+                webCaptureFailedImages = emptyList(),
+                activeReaderManga = if (openManga && target != null) target else it.activeReaderManga,
+                readerStartPage = if (openManga && target != null) 1 else it.readerStartPage
+            )
         }
     }
 
@@ -1586,12 +1770,107 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     // Automatic Multi-Chapter URL Crawler (Novels & Mangas)
     fun openAutoChapterCrawler(draft: WebSeriesCrawlDraft) {
-        _uiState.update { it.copy(autoCrawlDraft = draft) }
+        _uiState.update {
+            it.copy(
+                autoCrawlDraft = draft,
+                crawlBatchQueue = emptyList(),
+                crawlExtractionReport = null
+            )
+        }
     }
 
     fun dismissAutoChapterCrawler() {
-        if (!_uiState.value.isAutoCrawling) {
-            _uiState.update { it.copy(autoCrawlDraft = null, autoCrawlProgressText = null) }
+        if (!_uiState.value.isAutoCrawling && !_uiState.value.isLoadingNextCrawlPage) {
+            _uiState.update {
+                it.copy(
+                    autoCrawlDraft = null,
+                    autoCrawlProgressText = null,
+                    crawlBatchQueue = emptyList()
+                )
+            }
+        }
+    }
+
+    fun addSelectionToCrawlBatch(selectedLinks: List<DiscoveredChapterLink>) {
+        val clean = selectedLinks.filter { !it.isLocked }
+        if (clean.isEmpty()) {
+            showSnackbar("Selecciona al menos un capítulo válido para añadir al lote")
+            return
+        }
+        _uiState.update { st ->
+            val merged = (st.crawlBatchQueue + clean)
+                .distinctBy { it.url }
+                .mapIndexed { idx, link -> link.copy(index = idx + 1, selected = true) }
+            val addedCount = merged.size - st.crawlBatchQueue.size
+            st.copy(
+                crawlBatchQueue = merged,
+                snackbarMessage = if (addedCount > 0) {
+                    "$addedCount capítulo(s) añadidos al lote (Total: ${merged.size})"
+                } else {
+                    "Los capítulos seleccionados ya estaban en el lote (Total: ${merged.size})"
+                }
+            )
+        }
+    }
+
+    fun removeFromCrawlBatch(url: String) {
+        _uiState.update { st ->
+            val updated = st.crawlBatchQueue
+                .filterNot { it.url == url }
+                .mapIndexed { idx, link -> link.copy(index = idx + 1) }
+            st.copy(crawlBatchQueue = updated)
+        }
+    }
+
+    fun clearCrawlBatch() {
+        _uiState.update { it.copy(crawlBatchQueue = emptyList()) }
+    }
+
+    fun loadNextCrawlTocPage(nextUrl: String) {
+        val currentDraft = _uiState.value.autoCrawlDraft ?: return
+        if (_uiState.value.isLoadingNextCrawlPage || _uiState.value.isAutoCrawling) return
+        val ctx = getApplication<Application>()
+        val adGuard = settings.value.adGuardDnsEnabled
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingNextCrawlPage = true) }
+            runCatching {
+                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, nextUrl, adGuard)
+            }.onSuccess { nextDraft ->
+                if (nextDraft == null || nextDraft.chapters.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingNextCrawlPage = false,
+                            snackbarMessage = "No se encontraron más capítulos en la siguiente página del índice."
+                        )
+                    }
+                } else {
+                    _uiState.update { st ->
+                        val existingUrls = st.crawlBatchQueue.map { it.url }.toSet()
+                        val preservedChapters = nextDraft.chapters.map { ch ->
+                            if (ch.url in existingUrls) ch.copy(selected = false) else ch
+                        }
+                        st.copy(
+                            isLoadingNextCrawlPage = false,
+                            autoCrawlDraft = nextDraft.copy(
+                                seriesTitle = currentDraft.seriesTitle.ifBlank { nextDraft.seriesTitle },
+                                author = currentDraft.author.ifBlank { nextDraft.author },
+                                summary = currentDraft.summary.ifBlank { nextDraft.summary },
+                                ao3WorkId = currentDraft.ao3WorkId ?: nextDraft.ao3WorkId,
+                                suggestedType = currentDraft.suggestedType,
+                                chapters = preservedChapters
+                            ),
+                            snackbarMessage = "Cargada página siguiente (${preservedChapters.size} capítulos)"
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingNextCrawlPage = false,
+                        snackbarMessage = err.message ?: "No se pudo cargar la página siguiente del índice"
+                    )
+                }
+            }
         }
     }
 
@@ -1607,6 +1886,41 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun dismissCrawlReport(openCreatedManga: Boolean = false) {
+        val report = _uiState.value.crawlExtractionReport
+        val targetManga = if (openCreatedManga && report?.createdMangaId != null) {
+            mangas.value.firstOrNull { it.id == report.createdMangaId }
+        } else null
+        _uiState.update {
+            it.copy(
+                crawlExtractionReport = null,
+                activeReaderManga = targetManga ?: it.activeReaderManga,
+                readerStartPage = if (targetManga != null) 1 else it.readerStartPage
+            )
+        }
+    }
+
+    fun retryFailedCrawlChapters(report: CrawlExtractionReport) {
+        if (report.failedChapters.isEmpty() || _uiState.value.isAutoCrawling) return
+        val retryLinks = report.failedChapters.mapIndexed { idx, fc ->
+            fc.link.copy(index = idx + 1, selected = true, isLocked = false)
+        }
+        _uiState.update { it.copy(crawlExtractionReport = null, crawlBatchQueue = emptyList()) }
+        startAutoChapterCrawl(
+            draft = report.draft,
+            title = report.title,
+            author = report.author,
+            selectedLinks = retryLinks,
+            targetType = report.targetType,
+            readingDirection = report.readingDirection,
+            seriesId = report.seriesId,
+            translateTargetLang = report.translateTargetLang,
+            openEditorBeforeSave = false,
+            openReaderAfter = true,
+            appendToExistingMangaId = report.createdMangaId
+        )
+    }
+
     fun startAutoChapterCrawl(
         draft: WebSeriesCrawlDraft,
         title: String,
@@ -1617,38 +1931,81 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         seriesId: String?,
         translateTargetLang: String?,
         openEditorBeforeSave: Boolean,
-        openReaderAfter: Boolean
+        openReaderAfter: Boolean,
+        appendToExistingMangaId: String? = null
     ) {
-        if (_uiState.value.isAutoCrawling || selectedLinks.isEmpty()) return
+        val combinedQueue = (_uiState.value.crawlBatchQueue + selectedLinks)
+            .distinctBy { it.url }
+            .mapIndexed { idx, link -> link.copy(index = idx + 1) }
+        if (_uiState.value.isAutoCrawling || combinedQueue.isEmpty()) return
+
         val ctx = getApplication<Application>()
         val adGuard = settings.value.adGuardDnsEnabled
+        val workTitle = title.ifBlank { draft.seriesTitle }
+        val workAuthor = author.ifBlank { draft.author }
 
         autoCrawlJob?.cancel()
         autoCrawlJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isAutoCrawling = true,
-                    autoCrawlProgressText = "Preparando ${selectedLinks.size} capítulos..."
+                    autoCrawlProgressText = "Preparando ${combinedQueue.size} capítulos..."
                 )
             }
             runCatching {
+                val lockedSkipped = mutableListOf<CrawlFailedChapter>()
+                val failedChapters = mutableListOf<CrawlFailedChapter>()
+
                 if (targetType == CrawlTargetType.NOVEL) {
                     val extracted = mutableListOf<ExtractedNovelChapter>()
-                    var skippedCount = 0
-                    selectedLinks.forEachIndexed { idx, link ->
+                    combinedQueue.forEachIndexed { idx, link ->
                         _uiState.update {
-                            it.copy(autoCrawlProgressText = "Extrayendo texto ${idx + 1}/${selectedLinks.size}: ${link.title}")
+                            it.copy(autoCrawlProgressText = "Extrayendo texto ${idx + 1}/${combinedQueue.size}: ${link.title}")
                         }
-                        val res = WebSeriesCrawler.extractSingleNovelChapterOffscreen(ctx, link, adGuard)
-                        if (res.chapter != null) {
-                            extracted.add(res.chapter.copy(chapterNumber = extracted.size + 1))
+                        if (link.isLocked) {
+                            lockedSkipped.add(
+                                CrawlFailedChapter(link, link.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
+                            )
                         } else {
-                            skippedCount++
+                            val res = WebSeriesCrawler.extractSingleNovelChapterOffscreen(ctx, link, adGuard)
+                            if (res.chapter != null) {
+                                extracted.add(res.chapter.copy(chapterNumber = extracted.size + 1))
+                            } else {
+                                failedChapters.add(
+                                    CrawlFailedChapter(link, res.skippedReason ?: "Error al extraer HTML")
+                                )
+                            }
                         }
                     }
 
                     if (extracted.isEmpty()) {
-                        throw IllegalStateException("No se pudo extraer texto legible (es posible que los capítulos requieran sesión, pago o verificación web).")
+                        val failReport = CrawlExtractionReport(
+                            draft = draft,
+                            targetType = targetType,
+                            title = workTitle,
+                            author = workAuthor,
+                            readingDirection = readingDirection,
+                            seriesId = seriesId,
+                            translateTargetLang = translateTargetLang,
+                            totalDetected = draft.chapters.size,
+                            totalSelected = combinedQueue.size,
+                            succeededCount = 0,
+                            lockedSkipped = lockedSkipped,
+                            failedChapters = failedChapters,
+                            createdMangaId = appendToExistingMangaId,
+                            isPartialSuccess = false
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isAutoCrawling = false,
+                                autoCrawlProgressText = null,
+                                autoCrawlDraft = null,
+                                crawlBatchQueue = emptyList(),
+                                crawlExtractionReport = failReport,
+                                snackbarMessage = "0/${combinedQueue.size} capítulos extraídos."
+                            )
+                        }
+                        return@launch
                     }
 
                     val finalChapters = if (!translateTargetLang.isNullOrBlank()) {
@@ -1669,70 +2026,167 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     if (openEditorBeforeSave) {
                         val payload = EditableWebBookPayload(
                             mangaId = null,
-                            title = title.ifBlank { draft.seriesTitle },
-                            author = author.ifBlank { draft.author },
+                            title = workTitle,
+                            author = workAuthor,
                             summary = draft.summary,
                             sourceUrl = draft.sourceUrl,
                             seriesId = seriesId,
                             chapters = WebTextStorage.fromExtractedChapters(finalChapters)
                         )
+                        val hasIssues = failedChapters.isNotEmpty() || lockedSkipped.isNotEmpty()
                         _uiState.update {
                             it.copy(
                                 isAutoCrawling = false,
                                 autoCrawlProgressText = null,
                                 autoCrawlDraft = null,
+                                crawlBatchQueue = emptyList(),
                                 webTextEditorPayload = payload,
-                                snackbarMessage = "${finalChapters.size} cap. listos en el editor" +
-                                    if (skippedCount > 0) " ($skippedCount omitidos)" else ""
+                                crawlExtractionReport = if (hasIssues) {
+                                    CrawlExtractionReport(
+                                        draft = draft,
+                                        targetType = targetType,
+                                        title = workTitle,
+                                        author = workAuthor,
+                                        readingDirection = readingDirection,
+                                        seriesId = seriesId,
+                                        translateTargetLang = translateTargetLang,
+                                        totalDetected = draft.chapters.size,
+                                        totalSelected = combinedQueue.size,
+                                        succeededCount = finalChapters.size,
+                                        lockedSkipped = lockedSkipped,
+                                        failedChapters = failedChapters,
+                                        createdMangaId = null,
+                                        isPartialSuccess = true
+                                    )
+                                } else null,
+                                snackbarMessage = "${finalChapters.size}/${combinedQueue.size} cap. listos en el editor"
                             )
                         }
                         return@launch
                     }
 
                     _uiState.update { it.copy(autoCrawlProgressText = "Construyendo EPUB...") }
-                    val created = repository.createNovelEpubFromWeb(
-                        title = title.ifBlank { draft.seriesTitle },
-                        author = author.ifBlank { draft.author },
-                        summary = draft.summary,
-                        sourceUrl = draft.sourceUrl,
-                        seriesId = seriesId,
-                        chapters = finalChapters
-                    )
+                    val existingPartial = appendToExistingMangaId?.let { eid ->
+                        mangas.value.firstOrNull { it.id == eid }
+                    }
+                    val existingEditable = existingPartial?.let { repository.loadEditableBookPayload(it) }
+                    val created = if (existingPartial != null && existingEditable != null) {
+                        val appendedEditable = existingEditable.chapters + WebTextStorage.fromExtractedChapters(finalChapters)
+                        val renumbered = appendedEditable.mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) }
+                        repository.saveEditedWebTextBook(
+                            existingManga = existingPartial,
+                            title = existingPartial.title,
+                            author = existingPartial.author,
+                            summary = existingEditable.summary,
+                            sourceUrl = existingEditable.sourceUrl,
+                            seriesId = existingPartial.seriesId,
+                            editableChapters = renumbered
+                        )
+                    } else {
+                        repository.createNovelEpubFromWeb(
+                            title = workTitle,
+                            author = workAuthor,
+                            summary = draft.summary,
+                            sourceUrl = draft.sourceUrl,
+                            seriesId = seriesId,
+                            chapters = finalChapters
+                        )
+                    }
                     refreshStorageStats()
+                    val hasIssues = failedChapters.isNotEmpty() || lockedSkipped.isNotEmpty()
+                    val report = if (hasIssues) {
+                        CrawlExtractionReport(
+                            draft = draft,
+                            targetType = targetType,
+                            title = created.title,
+                            author = created.author,
+                            readingDirection = readingDirection,
+                            seriesId = seriesId,
+                            translateTargetLang = translateTargetLang,
+                            totalDetected = draft.chapters.size,
+                            totalSelected = combinedQueue.size,
+                            succeededCount = finalChapters.size,
+                            lockedSkipped = lockedSkipped,
+                            failedChapters = failedChapters,
+                            createdMangaId = created.id,
+                            isPartialSuccess = true
+                        )
+                    } else null
                     _uiState.update {
                         it.copy(
                             isAutoCrawling = false,
                             autoCrawlProgressText = null,
                             autoCrawlDraft = null,
-                            snackbarMessage = "EPUB guardado: \"${created.title}\" (${created.pageCount} cap.)" +
-                                if (skippedCount > 0) " · $skippedCount bloqueados/omitidos" else "",
-                            activeReaderManga = if (openReaderAfter) created else it.activeReaderManga,
-                            readerStartPage = if (openReaderAfter) 1 else it.readerStartPage
+                            crawlBatchQueue = emptyList(),
+                            crawlExtractionReport = report,
+                            snackbarMessage = if (hasIssues) {
+                                "EPUB parcial: ${finalChapters.size}/${combinedQueue.size} cap. guardados (${failedChapters.size} fallidos, ${lockedSkipped.size} VIP)."
+                            } else {
+                                "EPUB completo: \"${created.title}\" (${created.pageCount} cap.)"
+                            },
+                            activeReaderManga = if (openReaderAfter && !hasIssues) created else it.activeReaderManga,
+                            readerStartPage = if (openReaderAfter && !hasIssues) 1 else it.readerStartPage
                         )
                     }
                 } else {
                     val stagedList = mutableListOf<StagedWebChapter>()
-                    var skippedCount = 0
-                    selectedLinks.forEachIndexed { idx, link ->
+                    combinedQueue.forEachIndexed { idx, link ->
                         _uiState.update {
-                            it.copy(autoCrawlProgressText = "Escaneando imágenes ${idx + 1}/${selectedLinks.size}: ${link.title}")
+                            it.copy(autoCrawlProgressText = "Escaneando imágenes ${idx + 1}/${combinedQueue.size}: ${link.title}")
                         }
-                        val res = WebSeriesCrawler.extractSingleMangaChapterOffscreen(ctx, link, adGuard)
-                        if (res.stagedChapter != null) {
-                            stagedList.add(res.stagedChapter.copy(chapterNumber = stagedList.size + 1))
+                        if (link.isLocked) {
+                            lockedSkipped.add(
+                                CrawlFailedChapter(link, link.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
+                            )
                         } else {
-                            skippedCount++
+                            val res = WebSeriesCrawler.extractSingleMangaChapterOffscreen(ctx, link, adGuard)
+                            if (res.stagedChapter != null) {
+                                stagedList.add(res.stagedChapter.copy(chapterNumber = stagedList.size + 1))
+                            } else {
+                                failedChapters.add(
+                                    CrawlFailedChapter(link, res.skippedReason ?: "Sin imágenes descargables")
+                                )
+                            }
                         }
                     }
 
                     if (stagedList.isEmpty()) {
-                        throw IllegalStateException("No se encontraron imágenes descargables en los capítulos seleccionados.")
+                        val failReport = CrawlExtractionReport(
+                            draft = draft,
+                            targetType = targetType,
+                            title = workTitle,
+                            author = workAuthor,
+                            readingDirection = readingDirection,
+                            seriesId = seriesId,
+                            translateTargetLang = translateTargetLang,
+                            totalDetected = draft.chapters.size,
+                            totalSelected = combinedQueue.size,
+                            succeededCount = 0,
+                            lockedSkipped = lockedSkipped,
+                            failedChapters = failedChapters,
+                            createdMangaId = null,
+                            isPartialSuccess = false
+                        )
+                        _uiState.update {
+                            it.copy(
+                                isAutoCrawling = false,
+                                autoCrawlProgressText = null,
+                                autoCrawlDraft = null,
+                                crawlBatchQueue = emptyList(),
+                                crawlExtractionReport = failReport,
+                                snackbarMessage = "0/${combinedQueue.size} capítulos de manga extraídos."
+                            )
+                        }
+                        return@launch
                     }
 
                     val totalImgs = stagedList.sumOf { it.images.size }
-                    val created = repository.createMultiChapterMangaFromWeb(
-                        title = title.ifBlank { draft.seriesTitle },
-                        author = author.ifBlank { draft.author },
+                    val finalTitle = if (appendToExistingMangaId != null) {
+                        "$workTitle (Recuperados)"
+                    } else workTitle
+                    val buildResult = repository.createMultiChapterMangaFromWebWithReport(
+                        title = finalTitle,
+                        author = workAuthor,
                         readingDirection = readingDirection,
                         seriesId = seriesId,
                         chapters = stagedList,
@@ -1742,16 +2196,49 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     )
+                    val created = buildResult.manga
+                        ?: throw IllegalStateException("No se pudo descargar ninguna imagen de los capítulos.")
                     refreshStorageStats()
+                    val hasChapterIssues = failedChapters.isNotEmpty() || lockedSkipped.isNotEmpty()
+                    val hasImageIssues = buildResult.failedImages.isNotEmpty()
+                    val report = if (hasChapterIssues) {
+                        CrawlExtractionReport(
+                            draft = draft,
+                            targetType = targetType,
+                            title = created.title,
+                            author = created.author,
+                            readingDirection = readingDirection,
+                            seriesId = seriesId,
+                            translateTargetLang = translateTargetLang,
+                            totalDetected = draft.chapters.size,
+                            totalSelected = combinedQueue.size,
+                            succeededCount = stagedList.size,
+                            lockedSkipped = lockedSkipped,
+                            failedChapters = failedChapters,
+                            createdMangaId = created.id,
+                            isPartialSuccess = true
+                        )
+                    } else null
+                    val firstCh = stagedList.first()
                     _uiState.update {
                         it.copy(
                             isAutoCrawling = false,
                             autoCrawlProgressText = null,
                             autoCrawlDraft = null,
-                            snackbarMessage = "Manga guardado: \"${created.title}\" (${created.chapters.size} cap.)" +
-                                if (skippedCount > 0) " · $skippedCount omitidos" else "",
-                            activeReaderManga = if (openReaderAfter) created else it.activeReaderManga,
-                            readerStartPage = if (openReaderAfter) 1 else it.readerStartPage
+                            crawlBatchQueue = emptyList(),
+                            crawlExtractionReport = report,
+                            webCaptureRetryManga = if (!hasChapterIssues && hasImageIssues) created else it.webCaptureRetryManga,
+                            webCaptureFailedImages = if (!hasChapterIssues && hasImageIssues) buildResult.failedImages else it.webCaptureFailedImages,
+                            webCaptureRetryReferer = if (!hasChapterIssues && hasImageIssues) firstCh.pageUrl else it.webCaptureRetryReferer,
+                            webCaptureRetryUserAgent = if (!hasChapterIssues && hasImageIssues) firstCh.userAgent else it.webCaptureRetryUserAgent,
+                            webCaptureRetryCookies = if (!hasChapterIssues && hasImageIssues) firstCh.cookies else it.webCaptureRetryCookies,
+                            snackbarMessage = if (hasChapterIssues || hasImageIssues) {
+                                "Manga parcial: ${stagedList.size}/${combinedQueue.size} cap. · ${buildResult.savedCount}/${buildResult.requestedCount} imágenes."
+                            } else {
+                                "Manga completo: \"${created.title}\" (${created.chapters.size} cap.)"
+                            },
+                            activeReaderManga = if (openReaderAfter && !hasChapterIssues && !hasImageIssues) created else it.activeReaderManga,
+                            readerStartPage = if (openReaderAfter && !hasChapterIssues && !hasImageIssues) 1 else it.readerStartPage
                         )
                     }
                 }

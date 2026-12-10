@@ -52,12 +52,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.ViewMode
@@ -72,10 +74,18 @@ fun MangaCoverImage(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
+    val context = LocalContext.current
     val file = remember(coverPath) { coverPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() } }
     if (file != null) {
+        val request = remember(file.absolutePath) {
+            ImageRequest.Builder(context)
+                .data(file)
+                .size(360, 520)
+                .crossfade(true)
+                .build()
+        }
         AsyncImage(
-            model = file,
+            model = request,
             contentDescription = "Portada de $title",
             contentScale = ContentScale.Crop,
             modifier = modifier
@@ -407,8 +417,8 @@ fun MangaCard(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .size(36.dp)
+                        .padding(6.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
@@ -420,7 +430,7 @@ fun MangaCard(
                         imageVector = Icons.AutoMirrored.Filled.MenuBook,
                         contentDescription = "Leer ${manga.title}",
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 
@@ -473,14 +483,14 @@ fun MangaCard(
                         IconButton(
                             onClick = { showMenu = true },
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(40.dp)
                                 .testTag("menu_button_${manga.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = "Opciones de ${manga.title}",
                                 tint = kuro.textMuted,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         MangaCardDropdown(
