@@ -1,109 +1,91 @@
 Kuro Library 2.0
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/sebasdiamont/Kuro-2.0/main/app/src/main/res/drawable/ic_launcher.png" width="120" alt="Kuro Library icon">
-</p><p align="center">
-  **Tu biblioteca digital, en un solo lugar.**
+  <strong>Una biblioteca digital para Android.</strong>
   <br>
-  Lee, organiza, descarga y gestiona tus libros y mangas desde Android.
+  Lee, organiza y administra tus libros y mangas desde una sola aplicación.
 </p><p align="center">
   <a href="https://github.com/sebasdiamont/Kuro-2.0/releases/latest">
-    <img src="https://img.shields.io/github/v/release/sebasdiamont/Kuro-2.0?style=for-the-badge&label=Última%20versión" alt="Última versión">
+    <img src="https://img.shields.io/github/v/release/sebasdiamont/Kuro-2.0?style=flat-square&color=8b5cf6" alt="Latest Release">
   </a>
   <a href="https://github.com/sebasdiamont/Kuro-2.0">
-    <img src="https://img.shields.io/github/stars/sebasdiamont/Kuro-2.0?style=for-the-badge" alt="Estrellas">
+    <img src="https://img.shields.io/github/stars/sebasdiamont/Kuro-2.0?style=flat-square" alt="Stars">
   </a>
   <a href="https://github.com/sebasdiamont/Kuro-2.0">
-    <img src="https://img.shields.io/github/last-commit/sebasdiamont/Kuro-2.0?style=for-the-badge" alt="Último commit">
+    <img src="https://img.shields.io/github/last-commit/sebasdiamont/Kuro-2.0?style=flat-square" alt="Last Commit">
   </a>
+  <img src="https://img.shields.io/badge/Platform-Android-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android">
+  <img src="https://img.shields.io/badge/Language-Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin">
 </p>---
 
-¿Qué es Kuro Library?
-
-Kuro Library es una aplicación para Android diseñada para reunir tu biblioteca digital en un solo lugar.
-
-Su objetivo es ofrecer una experiencia cómoda para leer, organizar y administrar libros y mangas, con herramientas de navegación web, descarga de contenido y gestión de archivos.
-
-Características
-
-- Biblioteca personal: organiza tus libros y mangas.
-- Lector de libros: disfruta de tus EPUB y otros formatos compatibles.
-- Navegador integrado: navega por páginas web desde la aplicación.
-- Marcadores: guarda tus páginas favoritas y administra tus enlaces.
-- Descargas: gestiona el contenido descargado.
-- Lectura sin conexión: accede a tus archivos locales sin necesitar Internet.
-- Traducción de documentos: herramientas para facilitar la traducción de libros.
-- Tareas en segundo plano: seguimiento de procesos de descarga y traducción.
-- Interfaz oscura: diseño pensado para una lectura cómoda.
-
-Las funciones disponibles pueden variar según la versión publicada.
-
-Descarga
+Download
 
 <p align="center">
   <a href="https://github.com/sebasdiamont/Kuro-2.0/releases/latest">
-    <img src="https://img.shields.io/badge/DESCARGAR%20APK-GitHub%20Releases-8A2BE2?style=for-the-badge&logo=android" alt="Descargar APK">
+    <img src="https://img.shields.io/badge/Download-APK-8b5cf6?style=for-the-badge&logo=android&logoColor=white" alt="Download APK">
   </a>
-</p>Instrucciones:
+  <a href="https://github.com/sebasdiamont/Kuro-2.0/releases">
+    <img src="https://img.shields.io/badge/All-Releases-24292f?style=for-the-badge&logo=github" alt="All Releases">
+  </a>
+</p>Download the latest APK from the "Releases" (https://github.com/sebasdiamont/Kuro-2.0/releases/latest) page.
 
-1. Entra en la sección de versiones.
-2. Abre la versión más reciente.
-3. Busca el archivo APK en los archivos adjuntos (Assets).
-4. Descárgalo en tu dispositivo Android.
-5. Abre el archivo e instala la aplicación.
+Features
 
-"Ver todas las versiones disponibles" (https://github.com/sebasdiamont/Kuro-2.0/releases)
+- Personal library management.
+- EPUB reading and local file support.
+- Integrated web browser.
+- Bookmark management.
+- Manga and book organization.
+- Background download tasks.
+- Document translation tools.
+- Offline reading.
+- Dark interface.
 
-«Si Android solicita autorización para instalar aplicaciones de esta fuente, habilítala únicamente para el navegador o gestor de archivos desde el que realizaste la descarga.»
+Screenshots
 
-Compilar desde GitHub Actions
+<!-- Add screenshots here -->Tech Stack
 
-También puedes consultar las compilaciones automáticas del proyecto:
+Component| Technology
+Language| Kotlin
+UI| Jetpack Compose
+Design| Material 3
+Platform| Android
+CI/CD| GitHub Actions
 
-""Build Kuro Library 2.0" (https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml/badge.svg)" (https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml)
+Build
 
-Para obtener una APK de una compilación:
+APK builds are automated using GitHub Actions.
 
-1. Abre la sección Actions.
-2. Selecciona el workflow "Build Kuro Library 2.0".
-3. Entra en una ejecución que haya terminado correctamente.
-4. Busca la sección Artifacts.
-5. Descarga el artefacto "Kuro-Library-2.0".
+""Build APK" (https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml/badge.svg)" (https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml)
 
-"Ver compilaciones" (https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml)
+To download a build:
 
-Tecnología
+1. Open "Actions" (https://github.com/sebasdiamont/Kuro-2.0/actions/workflows/build-apk.yml).
+2. Select a successful workflow run.
+3. Download the "Kuro-Library-2.0" artifact.
 
-- Kotlin
-- Jetpack Compose
-- Material 3
-- Android SDK
-- GitHub Actions
+Installation
 
-Compatibilidad
+1. Download the APK.
+2. Open the downloaded file.
+3. Allow installation from the selected source if Android requests permission.
+4. Complete the installation.
 
-- Plataforma: Android.
-- Distribución: APK.
-- Se recomienda utilizar una versión reciente de Android.
+Repository
 
-Avisos
+- Source code: "GitHub Repository" (https://github.com/sebasdiamont/Kuro-2.0)
+- Releases: "Download" (https://github.com/sebasdiamont/Kuro-2.0/releases)
+- Issues: "Report a bug" (https://github.com/sebasdiamont/Kuro-2.0/issues)
+- Builds: "GitHub Actions" (https://github.com/sebasdiamont/Kuro-2.0/actions)
 
-Kuro Library es un proyecto independiente. No está afiliado, respaldado ni patrocinado por Wattpad, Webnovel, Google u otras plataformas externas.
+Disclaimer
 
-El usuario es responsable de respetar los derechos de autor, las condiciones de uso de cada plataforma y las restricciones aplicables al contenido que descarga o utiliza.
+Kuro Library is an independent project and is not affiliated with or endorsed by Wattpad, Webnovel, Google, or any other third-party platform.
 
-Contribuciones y errores
-
-¿Encontraste un error o tienes alguna sugerencia?
-
-- "Reportar un problema" (https://github.com/sebasdiamont/Kuro-2.0/issues)
-- "Consultar el código fuente" (https://github.com/sebasdiamont/Kuro-2.0)
-- "Enviar sugerencias" (https://github.com/sebasdiamont/Kuro-2.0/issues)
+Users are responsible for complying with applicable copyright laws and the terms of service of external platforms.
 
 ---
 
 <p align="center">
-  **Kuro Library 2.0**
-  <br>
-  Tu biblioteca. Tu espacio. Tu lectura.
+  <sub>Kuro Library 2.0 · Independent Android Project</sub>
 </p>
