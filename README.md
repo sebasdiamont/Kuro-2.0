@@ -1,9 +1,9 @@
 Kuro Library 2.0
 
 <p align="center">
-  <strong>Una biblioteca digital para Android.</strong>
+  <strong>A digital library for Android.</strong>
   <br>
-  Lee, organiza y administra tus libros y mangas desde una sola aplicación.
+  Read, organize and manage your books and manga in one place.
 </p><p align="center">
   <a href="https://github.com/sebasdiamont/Kuro-2.0/releases/latest">
     <img src="https://img.shields.io/github/v/release/sebasdiamont/Kuro-2.0?style=flat-square&color=8b5cf6" alt="Latest Release">
@@ -28,6 +28,11 @@ Download
     <img src="https://img.shields.io/badge/All-Releases-24292f?style=for-the-badge&logo=github" alt="All Releases">
   </a>
 </p>Download the latest APK from the "Releases" (https://github.com/sebasdiamont/Kuro-2.0/releases/latest) page.
+
+«[!IMPORTANT]
+Update notice: Currently, you must uninstall the previous version of Kuro Library before installing a newer APK update.
+
+Uninstalling the application may delete locally stored books, settings and other application data. Back up important files before uninstalling.»
 
 Features
 
@@ -66,10 +71,11 @@ To download a build:
 
 Installation
 
-1. Download the APK.
-2. Open the downloaded file.
-3. Allow installation from the selected source if Android requests permission.
-4. Complete the installation.
+1. Download the APK from the "Releases" (https://github.com/sebasdiamont/Kuro-2.0/releases) page.
+2. If updating, back up your important files and uninstall the previous version.
+3. Open the downloaded APK.
+4. Allow installation from the selected source if Android requests permission.
+5. Complete the installation.
 
 Repository
 
