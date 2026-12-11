@@ -1126,6 +1126,41 @@ object WebMangaCreator {
     }
 
     private class HttpRateLimitedException(val retryAfterMs: Long, msg: String) : IOException(msg)
+    private class HttpStatusException(val code: Int, msg: String) : IOException(msg)
+
+    private fun extractOriginReferer(referer: String): String {
+        if (referer.isBlank()) return ""
+        return runCatching {
+            val u = URL(referer)
+            "${u.protocol}://${u.authority}/"
+        }.getOrDefault("")
+    }
+
+    private fun mergeCookies(baseCookieHeader: String, setCookieHeaders: List<String>?): String {
+        if (setCookieHeaders.isNullOrEmpty()) return baseCookieHeader
+        val jar = linkedMapOf<String, String>()
+        baseCookieHeader.split(';').forEach { part ->
+            val trimmed = part.trim()
+            val eq = trimmed.indexOf('=')
+            if (eq > 0) jar[trimmed.substring(0, eq).trim()] = trimmed.substring(eq + 1).trim()
+        }
+        setCookieHeaders.forEach { header ->
+            val firstSeg = header.substringBefore(';').trim()
+            val eq = firstSeg.indexOf('=')
+            if (eq > 0) jar[firstSeg.substring(0, eq).trim()] = firstSeg.substring(eq + 1).trim()
+        }
+        return jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun sleepInterruptibly(totalMs: Long, isCancelledOrPaused: () -> Boolean) {
+        val step = 100L
+        var waited = 0L
+        while (waited < totalMs) {
+            if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+            Thread.sleep(minOf(step, totalMs - waited))
+            waited += step
+        }
+    }
 
     private fun fetchImageBytesWithRetry(
         rawUrl: String,
@@ -1134,11 +1169,23 @@ object WebMangaCreator {
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false }
     ): Triple<ByteArray, String, String>? {
+        val refererCandidates = buildList {
+            if (referer.isNotBlank()) add(referer)
+            val originRef = extractOriginReferer(referer)
+            if (originRef.isNotBlank() && originRef != referer) add(originRef)
+            add("")
+        }.distinct()
+
         var lastError: Throwable? = null
-        for (attempt in 0..1) {
+        var refererIdx = 0
+
+        for (attempt in 0..2) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+            val activeReferer = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = android.os.SystemClock.elapsedRealtime()
-            val res = runCatching { fetchImageBytes(rawUrl, referer, userAgent, cookies, isCancelledOrPaused) }
+            val res = runCatching {
+                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused)
+            }
             val elapsed = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
             if (value != null && value.first.isNotEmpty()) {
@@ -1147,16 +1194,36 @@ object WebMangaCreator {
             }
             lastError = res.exceptionOrNull()
             if (lastError is InterruptedException) throw lastError
+
+            val statusCode = (lastError as? HttpStatusException)?.code
             val isRateLimited = lastError is HttpRateLimitedException
             AdaptiveResourceManager.recordNetworkOutcome(elapsed, isRateLimited = isRateLimited, isSuccess = false)
-            if (attempt == 0 && isRateLimited) {
-                val waitMs = (lastError as HttpRateLimitedException).retryAfterMs.coerceIn(400L, 4_000L)
-                val step = 100L
-                var waited = 0L
-                while (waited < waitMs && !isCancelledOrPaused()) {
-                    Thread.sleep(minOf(step, waitMs - waited))
-                    waited += step
+
+            // If CDN rejected specific chapter Referer with 403/401, fall back to origin or empty Referer on next attempt
+            if ((statusCode == 403 || statusCode == 401) && refererIdx + 1 < refererCandidates.size) {
+                refererIdx++
+                continue
+            }
+            if (statusCode == 404 || statusCode == 410) {
+                break
+            }
+
+            val isTransient = isRateLimited ||
+                statusCode in setOf(408, 500, 502, 503, 504) ||
+                lastError is java.net.SocketTimeoutException ||
+                lastError is java.io.EOFException ||
+                lastError is java.net.ProtocolException ||
+                lastError is java.net.ConnectException
+
+            if (attempt < 2 && isTransient) {
+                val backoffMs = if (isRateLimited) {
+                    (lastError as HttpRateLimitedException).retryAfterMs.coerceIn(500L, 5_000L)
+                } else {
+                    450L * (attempt + 1)
                 }
+                sleepInterruptibly(backoffMs, isCancelledOrPaused)
+            } else if (!isTransient && statusCode != null) {
+                break
             }
         }
         if (lastError != null) throw lastError
@@ -1180,23 +1247,32 @@ object WebMangaCreator {
         }
 
         var currentUrl = rawUrl
+        var effectiveCookies = cookies
         var redirects = 0
-        while (redirects < 5) {
+        while (redirects < 6) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val url = URL(currentUrl)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 10_000
-                readTimeout = 20_000
+                connectTimeout = 12_000
+                readTimeout = 24_000
                 requestMethod = "GET"
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
-                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                if (effectiveCookies.isNotBlank()) setRequestProperty("Cookie", effectiveCookies)
                 setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
+                setRequestProperty("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                setRequestProperty("Accept-Encoding", "gzip, deflate")
+                setRequestProperty("Sec-Fetch-Dest", "image")
+                setRequestProperty("Sec-Fetch-Mode", "no-cors")
                 setRequestProperty("Connection", "keep-alive")
             }
             try {
                 val code = conn.responseCode
+                val setCookies = conn.headerFields["Set-Cookie"]
+                if (!setCookies.isNullOrEmpty()) {
+                    effectiveCookies = mergeCookies(effectiveCookies, setCookies)
+                }
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: return null
                     currentUrl = URL(url, loc).toString()
@@ -1208,11 +1284,23 @@ object WebMangaCreator {
                     throw HttpRateLimitedException(retryAfter * 1000L, "Límite temporal del servidor (HTTP $code)")
                 }
                 if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
+                    val reason = when (code) {
+                        403 -> "HTTP 403 Acceso denegado"
+                        404 -> "HTTP 404 Imagen no encontrada"
+                        410 -> "HTTP 410 Recurso expirado"
+                        else -> "HTTP $code"
+                    }
+                    throw HttpStatusException(code, reason)
                 }
                 val contentType = conn.contentType?.lowercase().orEmpty()
-                val expectedLen = conn.contentLengthLong.takeIf { it in 1024L..16_777_216L }?.toInt() ?: (64 * 1024)
-                val bytes = BufferedInputStream(conn.inputStream, 64 * 1024).use { bis ->
+                val encoding = conn.contentEncoding?.lowercase().orEmpty()
+                val expectedLen = conn.contentLengthLong.takeIf { it in 1024L..24_000_000L }?.toInt() ?: (64 * 1024)
+                val rawInput: InputStream = when {
+                    encoding.contains("gzip") -> java.util.zip.GZIPInputStream(conn.inputStream)
+                    encoding.contains("deflate") -> java.util.zip.InflaterInputStream(conn.inputStream)
+                    else -> conn.inputStream
+                }
+                val bytes = BufferedInputStream(rawInput, 64 * 1024).use { bis ->
                     val out = ByteArrayOutputStream(expectedLen)
                     val buf = ByteArray(64 * 1024)
                     var n = bis.read(buf)
@@ -1244,9 +1332,9 @@ object WebMangaCreator {
     }
 
     /**
-     * Validates magic bytes + real pixel decoding (BitmapFactory or API 28+ ImageDecoder).
-     * Ensures file extension ALWAYS matches real bytes and converts exotic/AVIF/BMP images cleanly
-     * into JPEG/PNG when BitmapFactory doesn't decode them directly on older OS builds.
+     * Validates magic bytes + real pixel dimensions via BitmapFactory or API 28+ ImageDecoder.
+     * NEVER recompresses or resizes downloaded chapter images so 100% original quality and format
+     * (JPEG, PNG, WebP, AVIF, HEIC, GIF, BMP) are preserved untouched on disk.
      */
     private fun validateAndNormalizeImage(
         bytes: ByteArray,
@@ -1266,30 +1354,25 @@ object WebMangaCreator {
             return Triple(bytes, realExt, opts.outWidth to opts.outHeight)
         }
 
-        // Try Android P+ ImageDecoder (handles AVIF, HEIC, animated/extended WebP) and normalize to PNG/JPEG
+        // Validate AVIF, HEIC, extended WebP via Android P+ ImageDecoder WITHOUT recompressing bytes
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val decoded = runCatching {
+            val verifiedDims = runCatching {
                 val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
-                ImageDecoder.decodeBitmap(src) { decoder, _, _ ->
+                var w = 0
+                var h = 0
+                val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    w = info.size.width
+                    h = info.size.height
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    if (w > 256 && h > 256) {
+                        decoder.setTargetSize(64, (h * 64f / w).toInt().coerceAtLeast(1))
+                    }
                 }
+                bmp.recycle()
+                if (w > 0 && h > 0) w to h else null
             }.getOrNull()
-            if (decoded != null && decoded.width > 0 && decoded.height > 0) {
-                val baos = ByteArrayOutputStream()
-                val hasAlpha = decoded.hasAlpha()
-                if (hasAlpha) {
-                    decoded.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                    val out = baos.toByteArray()
-                    val dims = decoded.width to decoded.height
-                    decoded.recycle()
-                    return Triple(out, "png", dims)
-                } else {
-                    decoded.compress(Bitmap.CompressFormat.JPEG, 92, baos)
-                    val out = baos.toByteArray()
-                    val dims = decoded.width to decoded.height
-                    decoded.recycle()
-                    return Triple(out, "jpg", dims)
-                }
+            if (verifiedDims != null) {
+                return Triple(bytes, realExt, verifiedDims)
             }
         }
         return null

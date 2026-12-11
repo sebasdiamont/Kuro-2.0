@@ -116,6 +116,7 @@ import com.example.ui.modals.ChapterDownloadMonitorSheet
 import com.example.ui.modals.ChapterManagerModal
 import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
+import com.example.ui.modals.DirectMangaUrlDialog
 import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.LibraryTranslateModal
@@ -718,7 +719,8 @@ fun KuroLibraryApp(
                                                     it.status == BackgroundTaskStatus.QUEUED
                                             },
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
-                                            onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) }
+                                            onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
+                                            onOpenDirectMangaUrl = { url -> viewModel.openDirectMangaUrlModal(url) }
                                         )
                                     }
                                 }
@@ -817,6 +819,7 @@ fun KuroLibraryApp(
                                                 onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
                                                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
+                                                onOpenDirectMangaUrl = { viewModel.openDirectMangaUrlModal() },
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
@@ -1276,6 +1279,22 @@ fun KuroLibraryApp(
                 },
                 onCancelCrawl = viewModel::cancelAutoChapterCrawl,
                 onDismiss = viewModel::dismissAutoChapterCrawler
+            )
+        }
+
+        if (uiState.showDirectMangaUrlModal) {
+            DirectMangaUrlDialog(
+                initialUrl = uiState.directMangaInitialUrl,
+                isDiscovering = uiState.isDiscoveringMangaUrl,
+                errorMessage = uiState.directMangaUrlError,
+                onDetectChapters = viewModel::discoverMangaChaptersFromDirectUrl,
+                onOpenInWebBrowser = { url ->
+                    viewModel.dismissDirectMangaUrlModal()
+                    viewModel.openWebUrl(url)
+                    viewModel.navigateToTab(NavTab.WEB)
+                },
+                onCancelDiscovery = viewModel::cancelDirectMangaUrlDiscovery,
+                onDismiss = viewModel::dismissDirectMangaUrlModal
             )
         }
 

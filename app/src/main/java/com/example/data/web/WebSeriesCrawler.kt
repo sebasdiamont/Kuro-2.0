@@ -67,9 +67,10 @@ object WebSeriesCrawler {
         (function() {
           try {
             var curUrl = window.location.href || '';
+            var curPath = (window.location.pathname || '/').replace(/\/+$/, '');
             var host = (window.location.hostname || '').toLowerCase();
             var siteName = host.replace(/^www\./, '');
-            var title = (document.title || '').trim();
+            var title = '';
             var author = '';
             var summary = '';
             var ao3WorkId = '';
@@ -90,9 +91,18 @@ object WebSeriesCrawler {
               return el ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : '';
             }
 
+            function metaOf(prop) {
+              var m = document.querySelector('meta[property="' + prop + '"], meta[name="' + prop + '"]');
+              return m ? (m.getAttribute('content') || '').trim() : '';
+            }
+
+            title = textOf('.post-title h1, .manga-title h1, h1.entry-title, h1') || metaOf('og:title') || (document.title || '').trim();
+            author = textOf('.author-content a, [rel="author"], .info-item .author a') || '';
+            summary = textOf('.summary__content, .description-summary, .manga-excerpt, [itemprop="description"]') || metaOf('description') || metaOf('og:description') || '';
+
             function addChapter(cTitle, cUrl, locked, lockReason) {
               var u = absUrl(cUrl);
-              if (!u || seenUrl[u]) return;
+              if (!u || seenUrl[u] || u === curUrl.split('#')[0]) return;
               seenUrl[u] = true;
               items.push({
                 title: (cTitle || '').replace(/\s+/g, ' ').trim().slice(0, 120),
@@ -110,7 +120,7 @@ object WebSeriesCrawler {
               if (wm) ao3WorkId = wm[1];
               title = textOf('.preface h2.title') || textOf('h2.title') || title;
               author = textOf('.preface h3.byline a[rel="author"]') || textOf('.byline a') || 'AO3';
-              summary = textOf('.summary .userstuff') || '';
+              summary = textOf('.summary .userstuff') || summary;
               var selOpts = document.querySelectorAll('#chapter_index select option, select#selected_id option');
               if (selOpts.length > 0 && ao3WorkId) {
                 for (var i = 0; i < selOpts.length; i++) {
@@ -137,14 +147,13 @@ object WebSeriesCrawler {
               suggestedType = 'NOVEL';
               title = textOf('.story-info__title, .story-title h1, h1') || title;
               author = textOf('.author-info__username a, a[href*="/user/"]') || 'Wattpad';
-              summary = textOf('.description-text, pre.description') || '';
+              summary = textOf('.description-text, pre.description') || summary;
               var isPaidStory = !!document.querySelector('.paid-story-badge, [data-testid="paid-story"]');
               var wpLinks = document.querySelectorAll('.table-of-contents a[href], .story-parts a[href], ul.table-of-contents li a[href], a[href*="wattpad.com/"]');
               for (var w = 0; w < wpLinks.length; w++) {
                 var a = wpLinks[w];
                 var h = absUrl(a.getAttribute('href'));
                 if (!h) continue;
-                // Wattpad part URLs have numeric part ID right after domain: wattpad.com/123456789-slug
                 if (/wattpad\.com\/\d{5,}/.test(h)) {
                   var locked = isPaidStory || !!a.querySelector('.icon-lock, .paid-icon, [data-testid="lock-icon"]') || a.className.indexOf('locked') !== -1;
                   addChapter(a.innerText || a.textContent || ('Parte ' + (items.length + 1)), h, locked, locked ? 'Capítulo de pago en Wattpad' : '');
@@ -179,19 +188,39 @@ object WebSeriesCrawler {
               }
             }
 
-            // 4. Generic chapter <select> or chapter link cluster (Works for Novels & Manga readers!)
+            // 4. Dedicated Manga / Webtoon DOM chapter containers + <select> + smart clustering
             if (items.length < 2) {
               var bigImgs = 0;
               var allImgs = document.querySelectorAll('img');
               for (var ig = 0; ig < allImgs.length; ig++) {
                 var r = allImgs[ig].getBoundingClientRect();
-                if (r.width >= 300 || r.height >= 300) bigImgs++;
+                if (r.width >= 280 || r.height >= 280) bigImgs++;
               }
-              if (/manga|comic|webtoon|manhwa|manhua|scan|lectormanga|mangadex|webtoons/i.test(host + ' ' + curUrl) || bigImgs >= 3) {
+              var hasMangaContainer = !!document.querySelector('.wp-manga-chapter, .listing-chapters_wrap, #chapterlist, .eplister, .chapter-list, #_listUl, [class*="manga-chapter"], [data-chapter-id]');
+              if (hasMangaContainer || /manga|comic|webtoon|manhwa|manhua|scan|lectormanga|mangadex|webtoons|bato|mangapill|asura|tmo|olympus|leercapitulo/i.test(host + ' ' + curUrl) || bigImgs >= 2) {
                 suggestedType = 'MANGA';
               }
 
-              // Check <select> chapter dropdowns
+              // 4a. Dedicated Manga/Webtoon chapter list containers
+              var containerLinks = document.querySelectorAll(
+                '.wp-manga-chapter a[href], .listing-chapters_wrap a[href], ul.main.version-chap li a[href], ' +
+                '#chapterlist a[href], .eplister ul li a[href], .chapter-list a[href], .chapters-list a[href], ' +
+                '.list-chapters a[href], #_listUl a[href], [data-test*="chapter"] a[href], [class*="chapter-item"] a[href]'
+              );
+              for (var cl = 0; cl < containerLinks.length; cl++) {
+                var ca = containerLinks[cl];
+                var chHref = absUrl(ca.getAttribute('href'));
+                if (!chHref) continue;
+                var chLabel = (ca.innerText || ca.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!chLabel || chLabel.length > 120) continue;
+                if (/^(siguiente|anterior|next|prev|leer primero|first|last)$/i.test(chLabel)) continue;
+                var chLocked = !!ca.querySelector('[class*="lock"], svg[class*="lock"]') || /lock|vip|premium|coin/i.test(ca.className);
+                addChapter(chLabel, chHref, chLocked, chLocked ? 'Bloqueado' : '');
+              }
+            }
+
+            // 4b. Check <select> chapter dropdowns
+            if (items.length < 2) {
               var selects = document.querySelectorAll('select');
               for (var s = 0; s < selects.length; s++) {
                 var selEl = selects[s];
@@ -216,21 +245,25 @@ object WebSeriesCrawler {
               }
             }
 
+            // 4c. Cluster same-origin <a> links that look like chapter lists or numeric child routes
             if (items.length < 2) {
-              // Cluster same-origin <a> links that look like chapter lists
               var curOrigin = window.location.origin;
               var anchors = document.querySelectorAll('a[href]');
-              var chapPattern = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|reader|read)/i;
+              var chapPattern = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|reader|read|leer|ver)/i;
+              var numTailRe = /\/(?:c|ch|cap)?\d+(?:[._-]\d+)?\/?$/i;
               var candidates = [];
               var candSeen = {};
               for (var aIdx = 0; aIdx < anchors.length; aIdx++) {
                 var anc = anchors[aIdx];
                 var href2 = absUrl(anc.getAttribute('href'));
-                if (!href2 || candSeen[href2]) continue;
+                if (!href2 || candSeen[href2] || href2 === curUrl.split('#')[0]) continue;
                 if (href2.indexOf(curOrigin) !== 0) continue;
                 var label = (anc.innerText || anc.textContent || '').replace(/\s+/g, ' ').trim();
                 if (!label || label.length > 100) continue;
-                if (chapPattern.test(href2) || /^(cap|ch|ep|#|capitulo|chapter|parte|\d+)/i.test(label)) {
+                var hPath = '';
+                try { hPath = new URL(href2).pathname; } catch (ep) {}
+                var isChildSlug = curPath.length > 1 && hPath.indexOf(curPath + '/') === 0 && numTailRe.test(hPath);
+                if (chapPattern.test(href2) || isChildSlug || /^(cap|ch|ep|#|capitulo|chapter|parte|tomo|\d+)/i.test(label)) {
                   candSeen[href2] = true;
                   var isLk = !!anc.querySelector('[class*="lock"], svg[class*="lock"]') || /lock|vip|premium/i.test(anc.className);
                   candidates.push({ title: label, url: href2, locked: isLk });
@@ -243,14 +276,38 @@ object WebSeriesCrawler {
               }
             }
 
-            // Detect if list appears to be newest-first (descending chapter numbers) and preserve or let user toggle
+            // 4d. Embedded script JSON fallback for SPAs if DOM yielded < 2 chapters
+            if (items.length < 2) {
+              var scripts = document.querySelectorAll('script');
+              var chapJsonRe = /https?:(?:\\\/\\\/|\/\/)[^\s"'<>]+\/(?:chapter|capitulo|cap|ch|read|leer)[^\s"'<>]*/gi;
+              for (var si = 0; si < scripts.length && items.length < 2; si++) {
+                var stxt = (scripts[si].textContent || '').replace(/\\u002F/gi, '/').replace(/\\\//g, '/');
+                if (stxt.length < 40 || stxt.length > 400000) continue;
+                var sm = stxt.match(chapJsonRe);
+                if (sm && sm.length >= 2) {
+                  for (var sj = 0; sj < sm.length && items.length < 400; sj++) {
+                    addChapter('Capítulo ' + (items.length + 1), sm[sj], false, '');
+                  }
+                }
+              }
+            }
+
+            // Monotonic descending check across sampled numeric chapters
             if (items.length >= 2) {
-              var firstNumMatch = items[0].title.match(/(\d+)/);
-              var lastNumMatch = items[items.length - 1].title.match(/(\d+)/);
-              if (firstNumMatch && lastNumMatch) {
-                var n1 = parseInt(firstNumMatch[1], 10);
-                var n2 = parseInt(lastNumMatch[1], 10);
-                if (n1 > n2 && n1 - n2 >= 1) {
+              var nums = [];
+              var step = Math.max(1, Math.floor(items.length / 10));
+              for (var ni = 0; ni < items.length; ni += step) {
+                var nm = items[ni].title.match(/(?:cap[ií]tulo|chapter|cap\.?|ch\.?|ep\.?|#)?\s*(\d+(?:\.\d+)?)/i) || items[ni].url.match(/(\d+(?:\.\d+)?)\/?$/);
+                if (nm) nums.push(parseFloat(nm[1]));
+              }
+              if (nums.length >= 2) {
+                var descPairs = 0;
+                var ascPairs = 0;
+                for (var pi = 1; pi < nums.length; pi++) {
+                  if (nums[pi] < nums[pi - 1]) descPairs++;
+                  else if (nums[pi] > nums[pi - 1]) ascPairs++;
+                }
+                if (descPairs > ascPairs && descPairs >= 1) {
                   items.reverse();
                 }
               }
@@ -731,6 +788,11 @@ object WebSeriesCrawler {
         return result
     }
 
+    private data class OffscreenScriptOutcome(
+        val rawJson: String?,
+        val errorReason: String? = null
+    )
+
     suspend fun extractSingleMangaChapterOffscreen(
         context: Context,
         chapterLink: DiscoveredChapterLink,
@@ -744,13 +806,20 @@ object WebSeriesCrawler {
             stage = "WEBVIEW_UNIFIED_SCAN",
             message = "Escaneando capítulo ${chapterLink.index} con motor WebPageImageScanner: ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
         )
-        val raw = runOffscreenScriptWithRetry(
+        val outcome = runOffscreenScriptWithRetryOutcome(
             context = context,
             targetUrl = chapterLink.url,
             script = WebPageImageScanner.PAGE_IMAGE_SCANNER_JS,
             adGuardEnabled = adGuardEnabled,
             allowImagesAndLazyScroll = true
-        ) ?: return CrawledChapterMangaResult(null, "Tiempo de espera agotado o error de carga")
+        )
+        val raw = outcome.rawJson
+        if (raw.isNullOrBlank() || raw == "null") {
+            return CrawledChapterMangaResult(
+                null,
+                outcome.errorReason ?: "Tiempo de espera agotado o error de carga"
+            )
+        }
 
         val cookies = runCatching {
             CookieManager.getInstance().getCookie(chapterLink.url).orEmpty()
@@ -774,7 +843,10 @@ object WebSeriesCrawler {
             .orEmpty()
 
         if (draft == null || capturedImages.isEmpty()) {
-            return CrawledChapterMangaResult(null, "No se detectaron imágenes válidas en el capítulo")
+            return CrawledChapterMangaResult(
+                null,
+                outcome.errorReason ?: "No se detectaron imágenes válidas en el capítulo"
+            )
         }
 
         return CrawledChapterMangaResult(
@@ -797,6 +869,23 @@ object WebSeriesCrawler {
         adGuardEnabled: Boolean,
         allowImagesAndLazyScroll: Boolean = false
     ): String? {
+        return runOffscreenScriptWithRetryOutcome(
+            context = context,
+            targetUrl = targetUrl,
+            script = script,
+            adGuardEnabled = adGuardEnabled,
+            allowImagesAndLazyScroll = allowImagesAndLazyScroll
+        ).rawJson
+    }
+
+    private suspend fun runOffscreenScriptWithRetryOutcome(
+        context: Context,
+        targetUrl: String,
+        script: String,
+        adGuardEnabled: Boolean,
+        allowImagesAndLazyScroll: Boolean = false
+    ): OffscreenScriptOutcome {
+        var lastOutcome = OffscreenScriptOutcome(null, "Error de carga")
         for (attempt in 0..1) {
             val res = runOffscreenScript(
                 context = context,
@@ -805,9 +894,12 @@ object WebSeriesCrawler {
                 adGuardEnabled = adGuardEnabled,
                 allowImagesAndLazyScroll = allowImagesAndLazyScroll
             )
-            if (!res.isNullOrBlank() && res != "null") return res
+            if (!res.rawJson.isNullOrBlank() && res.rawJson != "null") return res
+            lastOutcome = res
+            // Avoid redundant second attempt on hard 404 or explicit challenge if already tried once after waiting
+            if (res.errorReason?.contains("404") == true) break
         }
-        return null
+        return lastOutcome
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -817,19 +909,45 @@ object WebSeriesCrawler {
         script: String,
         adGuardEnabled: Boolean,
         allowImagesAndLazyScroll: Boolean = false
-    ): String? = withTimeoutOrNull(26_000L) {
+    ): OffscreenScriptOutcome = withTimeoutOrNull(42_000L) {
         withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont: CancellableContinuation<String?> ->
+            suspendCancellableCoroutine { cont: CancellableContinuation<OffscreenScriptOutcome> ->
                 val webView = WebView(context)
-                var finished = false
+                // Give offscreen WebView a real mobile viewport so IntersectionObserver,
+                // getBoundingClientRect() and lazy-loading scripts trigger accurately.
+                val vw = 1080
+                val vh = 1920
+                runCatching {
+                    webView.measure(
+                        android.view.View.MeasureSpec.makeMeasureSpec(vw, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(vh, android.view.View.MeasureSpec.EXACTLY)
+                    )
+                    webView.layout(0, 0, vw, vh)
+                }
+
                 var destroyed = false
+                var hasCompletedExtraction = false
+                var pendingPollRunnable: Runnable? = null
+                var generation = 0
+                var lastMainHttpErrorCode: Int? = null
+                var lastMainNetworkError: String? = null
+
                 fun cleanup() {
                     if (destroyed) return
                     destroyed = true
+                    pendingPollRunnable?.let { webView.removeCallbacks(it) }
+                    pendingPollRunnable = null
                     runCatching {
                         webView.stopLoading()
                         webView.destroy()
                     }
+                }
+
+                fun finishWith(outcome: OffscreenScriptOutcome) {
+                    if (hasCompletedExtraction) return
+                    hasCompletedExtraction = true
+                    cleanup()
+                    if (cont.isActive) cont.resume(outcome)
                 }
 
                 cont.invokeOnCancellation {
@@ -846,61 +964,165 @@ object WebSeriesCrawler {
                     javaScriptEnabled = true
                     domStorageEnabled = true
                     loadsImagesAutomatically = allowImagesAndLazyScroll
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     userAgentString = settingsUserAgentFallback(this.userAgentString)
                 }
+                runCatching { webView.setInitialScale(100) }
 
-                val readinessProbeJs = """
+                val readinessProbeJs = if (allowImagesAndLazyScroll) {
+                    """
                     (function() {
+                      var bodyText = document.body ? (document.body.innerText || '').trim() : '';
+                      var lower = bodyText.toLowerCase();
+                      var htmlLower = document.documentElement ? (document.documentElement.innerHTML || '').slice(0, 4000).toLowerCase() : '';
+                      if ((lower.indexOf('just a moment') !== -1 || lower.indexOf('checking your browser') !== -1 ||
+                           htmlLower.indexOf('cf-browser-verification') !== -1 || htmlLower.indexOf('challenge-platform') !== -1) &&
+                          (document.images ? document.images.length : 0) < 3) {
+                        return 'CHALLENGE';
+                      }
                       var ready = document.readyState === 'complete';
-                      var txtLen = document.body ? (document.body.innerText || '').trim().length : 0;
                       var imgLen = document.images ? document.images.length : 0;
-                      var pLen = document.querySelectorAll('p, article, main, a[href]').length;
+                      var canvasLen = document.querySelectorAll('canvas').length;
+                      var bigContainers = document.querySelectorAll('img, canvas, [data-src], [data-original]').length;
+                      var scriptsHaveMedia = /(ts_reader|chapterImages|chapter_data|pageList|imageList|"images"\s*:)/i.test(document.documentElement ? document.documentElement.innerHTML : '');
+                      return (ready && (imgLen >= 1 || canvasLen >= 1 || bigContainers >= 1 || scriptsHaveMedia || bodyText.length >= 250)) ? 'READY' : 'WAIT';
+                    })();
+                    """.trimIndent()
+                } else {
+                    """
+                    (function() {
+                      var bodyText = document.body ? (document.body.innerText || '').trim() : '';
+                      var lower = bodyText.toLowerCase();
+                      if ((lower.indexOf('just a moment') !== -1 || lower.indexOf('checking your browser') !== -1) &&
+                          document.querySelectorAll('a[href]').length < 4) {
+                        return 'CHALLENGE';
+                      }
+                      var ready = document.readyState === 'complete';
+                      var txtLen = bodyText.length;
+                      var imgLen = document.images ? document.images.length : 0;
+                      var pLen = document.querySelectorAll('p, article, main, a[href], option').length;
                       return (ready && (txtLen >= 90 || imgLen >= 2 || pLen >= 5)) ? 'READY' : 'WAIT';
                     })();
-                """.trimIndent()
+                    """.trimIndent()
+                }
 
-                val scrollNudgeJs = """
-                    (function() {
+                val scrollStepJs = """
+                    (function(stepIdx) {
                       try {
-                        var sh = document.body ? document.body.scrollHeight : 0;
-                        if (sh > 400) {
-                          window.scrollTo(0, Math.round(sh * 0.4));
-                          window.scrollTo(0, Math.round(sh * 0.8));
-                          window.scrollTo(0, 0);
+                        var docEl = document.documentElement;
+                        var body = document.body;
+                        var maxH = Math.max(body ? body.scrollHeight : 0, docEl ? docEl.scrollHeight : 0, 1920);
+                        var targetY = stepIdx === 0 ? 0 : Math.min(maxH, stepIdx * 1350);
+                        window.scrollTo(0, targetY);
+                        try { window.dispatchEvent(new Event('scroll')); } catch (e1) {}
+                        try { document.dispatchEvent(new Event('scroll')); } catch (e2) {}
+                        var scrollers = document.querySelectorAll('div, main, section');
+                        for (var i = 0; i < scrollers.length && i < 20; i++) {
+                          var s = scrollers[i];
+                          if (s.scrollHeight > s.clientHeight + 250 && s.clientHeight > 300) {
+                            s.scrollTop = Math.min(s.scrollHeight, Math.round((s.scrollHeight / 12) * stepIdx));
+                          }
                         }
-                      } catch (e) {}
-                    })();
+                        var imgs = document.querySelectorAll('img, [data-src], [data-original], canvas');
+                        return JSON.stringify({
+                          y: Math.round(window.scrollY || window.pageYOffset || targetY),
+                          maxH: Math.round(maxH),
+                          count: imgs.length
+                        });
+                      } catch (e) {
+                        return JSON.stringify({ y: 0, maxH: 1920, count: 0 });
+                      }
+                    })
                 """.trimIndent()
 
-                fun pollReadinessAndExtract(attempt: Int) {
-                    if (!cont.isActive || destroyed) {
-                        cleanup()
-                        return
+                fun runFinalExtraction(challengeStuck: Boolean) {
+                    if (!cont.isActive || destroyed || hasCompletedExtraction) return
+                    webView.evaluateJavascript(script) { value ->
+                        if (hasCompletedExtraction) return@evaluateJavascript
+                        val err = when {
+                            challengeStuck -> "Protección Cloudflare / anti-bot bloqueó la carga automática"
+                            lastMainHttpErrorCode == 403 -> "Acceso denegado (HTTP 403) en el capítulo"
+                            lastMainHttpErrorCode == 404 -> "Capítulo no encontrado (HTTP 404)"
+                            lastMainHttpErrorCode == 429 -> "Límite temporal de peticiones (HTTP 429)"
+                            lastMainHttpErrorCode != null && lastMainHttpErrorCode!! >= 500 -> "Error del servidor remoto (HTTP $lastMainHttpErrorCode)"
+                            !lastMainNetworkError.isNullOrBlank() -> lastMainNetworkError
+                            else -> null
+                        }
+                        finishWith(OffscreenScriptOutcome(value, err))
                     }
+                }
+
+                fun performProgressiveLazyScroll(
+                    activeGen: Int,
+                    stepIdx: Int,
+                    lastImgCount: Int,
+                    unchangedAtBottomCount: Int
+                ) {
+                    if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return
+                    webView.evaluateJavascript("$scrollStepJs($stepIdx);") { rawState ->
+                        if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                        val obj = runCatching {
+                            val tok = JSONTokener(rawState ?: "").nextValue()
+                            val jsonStr = if (tok is String) tok else rawState
+                            JSONObject(jsonStr ?: "{}")
+                        }.getOrNull()
+                        val curY = obj?.optInt("y", 0) ?: 0
+                        val maxH = obj?.optInt("maxH", 1920) ?: 1920
+                        val imgCount = obj?.optInt("count", lastImgCount) ?: lastImgCount
+                        val reachedBottom = (curY + vh) >= (maxH - 40)
+                        val stableCount = if (reachedBottom && imgCount <= lastImgCount) {
+                            unchangedAtBottomCount + 1
+                        } else 0
+
+                        if ((reachedBottom && stableCount >= 2) || stepIdx >= 18) {
+                            webView.evaluateJavascript("try{window.scrollTo(0,0);}catch(e){}", null)
+                            webView.postDelayed({
+                                if (activeGen == generation) runFinalExtraction(challengeStuck = false)
+                            }, 520L)
+                        } else {
+                            webView.postDelayed({
+                                performProgressiveLazyScroll(
+                                    activeGen = activeGen,
+                                    stepIdx = stepIdx + 1,
+                                    lastImgCount = maxOf(lastImgCount, imgCount),
+                                    unchangedAtBottomCount = stableCount
+                                )
+                            }, 220L)
+                        }
+                    }
+                }
+
+                fun pollReadinessAndExtract(activeGen: Int, attempt: Int) {
+                    if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return
                     webView.evaluateJavascript(readinessProbeJs) { probeResult ->
-                        if (!cont.isActive || destroyed) {
-                            cleanup()
+                        if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                        val isChallenge = probeResult?.contains("CHALLENGE") == true
+                        val isReady = probeResult?.contains("READY") == true
+                        if (isChallenge) {
+                            if (attempt >= 28) {
+                                runFinalExtraction(challengeStuck = true)
+                            } else {
+                                webView.postDelayed({ pollReadinessAndExtract(activeGen, attempt + 1) }, 350L)
+                            }
                             return@evaluateJavascript
                         }
-                        val isReady = probeResult?.contains("READY") == true
-                        if (isReady || attempt >= 18) {
+                        if (isReady || attempt >= 24) {
                             if (allowImagesAndLazyScroll) {
-                                webView.evaluateJavascript(scrollNudgeJs, null)
+                                performProgressiveLazyScroll(
+                                    activeGen = activeGen,
+                                    stepIdx = 0,
+                                    lastImgCount = 0,
+                                    unchangedAtBottomCount = 0
+                                )
+                            } else {
+                                webView.postDelayed({
+                                    if (activeGen == generation) runFinalExtraction(challengeStuck = false)
+                                }, 200L)
                             }
-                            val extractDelay = if (allowImagesAndLazyScroll) 520L else 180L
-                            webView.postDelayed({
-                                if (!cont.isActive || destroyed) {
-                                    cleanup()
-                                    return@postDelayed
-                                }
-                                webView.evaluateJavascript(script) { value ->
-                                    cleanup()
-                                    if (cont.isActive) cont.resume(value)
-                                }
-                            }, extractDelay)
                         } else {
-                            webView.postDelayed({ pollReadinessAndExtract(attempt + 1) }, 240L)
+                            webView.postDelayed({ pollReadinessAndExtract(activeGen, attempt + 1) }, 260L)
                         }
                     }
                 }
@@ -918,9 +1140,23 @@ object WebSeriesCrawler {
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        if (finished) return
-                        finished = true
-                        view?.postDelayed({ pollReadinessAndExtract(0) }, 350L)
+                        if (destroyed || hasCompletedExtraction) return
+                        generation++
+                        val activeGen = generation
+                        pendingPollRunnable?.let { view?.removeCallbacks(it) }
+                        val runnable = Runnable { pollReadinessAndExtract(activeGen, 0) }
+                        pendingPollRunnable = runnable
+                        view?.postDelayed(runnable, 350L)
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?
+                    ) {
+                        if (request?.isForMainFrame == true && errorResponse != null) {
+                            lastMainHttpErrorCode = errorResponse.statusCode
+                        }
                     }
 
                     override fun onReceivedError(
@@ -928,17 +1164,19 @@ object WebSeriesCrawler {
                         request: WebResourceRequest?,
                         error: android.webkit.WebResourceError?
                     ) {
-                        if (request?.isForMainFrame == true && !finished) {
-                            finished = true
-                            cleanup()
-                            if (cont.isActive) cont.resume(null)
+                        if (request?.isForMainFrame == true && !hasCompletedExtraction) {
+                            val desc = error?.description?.toString().orEmpty().ifBlank { "Error de red al cargar la página" }
+                            lastMainNetworkError = desc
+                            if (error?.errorCode != android.webkit.WebViewClient.ERROR_UNKNOWN) {
+                                finishWith(OffscreenScriptOutcome(null, desc))
+                            }
                         }
                     }
                 }
                 webView.loadUrl(targetUrl)
             }
         }
-    }
+    } ?: OffscreenScriptOutcome(null, "Tiempo de espera agotado al cargar el capítulo")
 
     private fun settingsUserAgentFallback(current: String?): String =
         current?.takeIf { it.isNotBlank() }

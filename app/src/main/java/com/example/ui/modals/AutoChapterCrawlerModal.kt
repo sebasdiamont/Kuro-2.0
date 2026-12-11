@@ -1148,3 +1148,136 @@ fun AutoChapterCrawlerModal(
     }
 }
 
+@Composable
+fun DirectMangaUrlDialog(
+    initialUrl: String,
+    isDiscovering: Boolean,
+    errorMessage: String?,
+    onDetectChapters: (String) -> Unit,
+    onOpenInWebBrowser: (String) -> Unit,
+    onCancelDiscovery: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isDiscovering) onDismiss()
+        },
+        containerColor = kuro.bgCard,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Default.Collections, null, tint = kuro.accent)
+                Text(
+                    text = "Descargar manga por URL",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Pega la URL de la página índice del manga. Kuro detectará todos sus capítulos y usará el motor unificado «Capturar Imágenes» automáticamente en cada uno.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("URL del índice del manga") },
+                    placeholder = { Text("https://sitio.com/manga/titulo/") },
+                    enabled = !isDiscovering,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("direct_manga_url_input")
+                )
+                if (isDiscovering) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CircularProgressIndicator(
+                            color = kuro.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Analizando índice y extrayendo enlaces de capítulos...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.accent
+                        )
+                    }
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = kuro.danger.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.danger.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Text(
+                                text = errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.danger
+                            )
+                            val trimmed = urlInput.trim()
+                            if (trimmed.isNotBlank() && !isDiscovering) {
+                                TextButton(
+                                    onClick = { onOpenInWebBrowser(trimmed) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("direct_manga_open_browser_btn")
+                                ) {
+                                    Text(
+                                        text = "Abrir en Navegador Web (si requiere Cloudflare/sesión)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onDetectChapters(urlInput.trim()) },
+                enabled = !isDiscovering && urlInput.trim().isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("direct_manga_detect_btn")
+            ) {
+                Text("Detectar capítulos", maxLines = 1, softWrap = false)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    if (isDiscovering) onCancelDiscovery() else onDismiss()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(
+                    text = if (isDiscovering) "Cancelar detección" else "Cerrar",
+                    color = kuro.textMuted
+                )
+            }
+        }
+    )
+}
+
+

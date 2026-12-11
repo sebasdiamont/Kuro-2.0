@@ -120,7 +120,7 @@ fun ChapterDownloadMonitorSheet(
             it.status == ChapterDownloadStatus.QUEUED
     }
     val pausedCount = chapters.count { it.status == ChapterDownloadStatus.PAUSED }
-    val failedCount = chapters.count { it.status == ChapterDownloadStatus.FAILED }
+    val failedCount = chapters.count { it.status == ChapterDownloadStatus.FAILED || it.status == ChapterDownloadStatus.CANCELLED }
 
     val filteredChapters = remember(chapters, filterTab) {
         when (filterTab) {
@@ -342,7 +342,7 @@ fun ChapterDownloadMonitorSheet(
                         1 to "En curso ($activeCount)",
                         2 to "Completos ($completedCount)",
                         3 to "Pausados ($pausedCount)",
-                        4 to "Errores ($failedCount)"
+                        4 to "Error/Canc. ($failedCount)"
                     ).forEach { (idx, label) ->
                         FilterChip(
                             selected = filterTab == idx,

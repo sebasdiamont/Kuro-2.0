@@ -368,7 +368,8 @@ fun WebBrowserScreen(
     onUpdateTabMeta: (title: String?, url: String?, scrollY: Int?, isTranslated: Boolean?) -> Unit = { _, _, _, _ -> },
     activeBackgroundTasksCount: Int = 0,
     onOpenBackgroundTasks: () -> Unit = {},
-    onOpenAutoNovelPipeline: (String) -> Unit = {}
+    onOpenAutoNovelPipeline: (String) -> Unit = {},
+    onOpenDirectMangaUrl: (String) -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -969,6 +970,7 @@ fun WebBrowserScreen(
                 onDeleteSavedPage = onDeleteSavedPage,
                 onMoveSavedPage = onMoveSavedPage,
                 onOpenAutoNovelPipeline = onOpenAutoNovelPipeline,
+                onOpenDirectMangaUrl = onOpenDirectMangaUrl,
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -1860,6 +1862,7 @@ private fun WebStartPortal(
     onDeleteSavedPage: (String) -> Unit,
     onMoveSavedPage: (String, Int) -> Unit,
     onOpenAutoNovelPipeline: (String) -> Unit = {},
+    onOpenDirectMangaUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -2052,8 +2055,27 @@ private fun WebStartPortal(
                         }
 
                         Spacer(modifier = Modifier.height(10.dp))
+                        val prefillUrl = query.trim().takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()
+                        Button(
+                            onClick = { onOpenDirectMangaUrl(prefillUrl) },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("portal_direct_manga_url_button")
+                        ) {
+                            Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Manga por URL (Detectar capítulos)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
-                            onClick = { onOpenAutoNovelPipeline(query.trim().takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()) },
+                            onClick = { onOpenAutoNovelPipeline(prefillUrl) },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()

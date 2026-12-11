@@ -178,6 +178,10 @@ data class KuroUiState(
     val crawlExtractionReport: CrawlExtractionReport? = null,
     val isAutoCrawling: Boolean = false,
     val autoCrawlProgressText: String? = null,
+    val showDirectMangaUrlModal: Boolean = false,
+    val directMangaInitialUrl: String = "",
+    val isDiscoveringMangaUrl: Boolean = false,
+    val directMangaUrlError: String? = null,
     val showBackgroundTasksModal: Boolean = false,
     val activeChapterMonitorTaskId: String? = null,
     val isTranslatingWeb: Boolean = false,
@@ -262,6 +266,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val tabHistory = ArrayDeque<NavTab>()
     private var translationJob: Job? = null
     private var autoCrawlJob: Job? = null
+    private var directMangaDiscoverJob: Job? = null
     private var pendingUndoAction: (() -> Unit)? = null
 
     val mangas: StateFlow<List<MangaItem>> = repository.mangasFlow
@@ -2591,6 +2596,96 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Automatic Multi-Chapter URL Crawler (Novels & Mangas)
+    fun openDirectMangaUrlModal(initialUrl: String = "") {
+        _uiState.update {
+            it.copy(
+                showDirectMangaUrlModal = true,
+                directMangaInitialUrl = initialUrl.ifBlank { it.webCurrentUrl.orEmpty() },
+                directMangaUrlError = null
+            )
+        }
+    }
+
+    fun dismissDirectMangaUrlModal() {
+        directMangaDiscoverJob?.cancel()
+        directMangaDiscoverJob = null
+        _uiState.update {
+            it.copy(
+                showDirectMangaUrlModal = false,
+                isDiscoveringMangaUrl = false,
+                directMangaUrlError = null
+            )
+        }
+    }
+
+    fun cancelDirectMangaUrlDiscovery() {
+        directMangaDiscoverJob?.cancel()
+        directMangaDiscoverJob = null
+        _uiState.update {
+            it.copy(
+                isDiscoveringMangaUrl = false,
+                directMangaUrlError = null
+            )
+        }
+    }
+
+    fun discoverMangaChaptersFromDirectUrl(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(directMangaUrlError = "Introduce una URL válida del índice del manga.") }
+            return
+        }
+        val normalizedUrl = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val ctx = getApplication<Application>()
+        val adGuard = settings.value.adGuardDnsEnabled
+        directMangaDiscoverJob?.cancel()
+        directMangaDiscoverJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDiscoveringMangaUrl = true,
+                    directMangaUrlError = null,
+                    directMangaInitialUrl = normalizedUrl
+                )
+            }
+            runCatching {
+                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, normalizedUrl, adGuard)
+            }.onSuccess { draft ->
+                if (draft == null || draft.chapters.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isDiscoveringMangaUrl = false,
+                            directMangaUrlError = "No se detectaron enlaces de capítulos en esta URL. Si el sitio usa Cloudflare o requiere sesión, ábrelo primero en el navegador web de Kuro y pulsa «URL de capítulos de manga»."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            showDirectMangaUrlModal = false,
+                            isDiscoveringMangaUrl = false,
+                            directMangaUrlError = null,
+                            autoCrawlDraft = draft.copy(suggestedType = CrawlTargetType.MANGA),
+                            crawlBatchQueue = emptyList(),
+                            crawlExtractionReport = null
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) return@onFailure
+                _uiState.update {
+                    it.copy(
+                        isDiscoveringMangaUrl = false,
+                        directMangaUrlError = err.message?.takeIf { msg -> msg.isNotBlank() }
+                            ?: "No se pudo analizar la página del índice."
+                    )
+                }
+            }
+        }
+    }
+
     fun openAutoChapterCrawler(draft: WebSeriesCrawlDraft) {
         _uiState.update {
             it.copy(
@@ -3134,24 +3229,40 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 } else {
-                    val stagedList = mutableListOf<StagedWebChapter>()
-                    combinedQueue.forEachIndexed { idx, link ->
-                        _uiState.update {
-                            it.copy(autoCrawlProgressText = "Escaneando imágenes ${idx + 1}/${combinedQueue.size}: ${link.title}")
-                        }
-                        if (link.isLocked) {
-                            lockedSkipped.add(
-                                CrawlFailedChapter(link, link.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
-                            )
-                        } else {
-                            val res = WebSeriesCrawler.extractSingleMangaChapterOffscreen(ctx, link, adGuard)
-                            if (res.stagedChapter != null) {
-                                stagedList.add(res.stagedChapter.copy(chapterNumber = stagedList.size + 1))
-                            } else {
-                                failedChapters.add(
-                                    CrawlFailedChapter(link, res.skippedReason ?: "Sin imágenes descargables")
-                                )
+                    val netConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(ctx, 1).coerceIn(2, 3)
+                    val sem = Semaphore(netConc)
+                    val doneCounter = AtomicInteger(0)
+                    val outcomes = coroutineScope {
+                        combinedQueue.mapIndexed { idx, link ->
+                            async {
+                                if (link.isLocked) {
+                                    Triple(idx, link, WebSeriesCrawler.CrawledChapterMangaResult(null, link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }))
+                                } else {
+                                    sem.withPermit {
+                                        val res = WebSeriesCrawler.extractSingleMangaChapterFast(ctx, link, adGuard)
+                                        val done = doneCounter.incrementAndGet()
+                                        _uiState.update {
+                                            it.copy(autoCrawlProgressText = "Escaneando imágenes $done/${combinedQueue.size}: ${link.title}")
+                                        }
+                                        Triple(idx, link, res)
+                                    }
+                                }
                             }
+                        }.awaitAll()
+                    }.sortedBy { it.first }
+
+                    val stagedList = mutableListOf<StagedWebChapter>()
+                    outcomes.forEach { (_, link, res) ->
+                        if (link.isLocked || res.skippedReason?.startsWith("LOCKED:") == true) {
+                            lockedSkipped.add(
+                                CrawlFailedChapter(link, res.skippedReason?.removePrefix("LOCKED:") ?: link.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
+                            )
+                        } else if (res.stagedChapter != null) {
+                            stagedList.add(res.stagedChapter.copy(chapterNumber = stagedList.size + 1))
+                        } else {
+                            failedChapters.add(
+                                CrawlFailedChapter(link, res.skippedReason ?: "Sin imágenes descargables")
+                            )
                         }
                     }
 

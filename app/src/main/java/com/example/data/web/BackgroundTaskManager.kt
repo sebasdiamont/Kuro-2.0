@@ -303,10 +303,12 @@ data class BackgroundBookTask(
                 val active = chapterStates.filter { it.status != ChapterDownloadStatus.CANCELLED }
                 if (active.isEmpty()) return 0f
                 val totalFrac = active.sumOf { ch ->
-                    when (ch.status) {
-                        ChapterDownloadStatus.COMPLETED -> 1.0
-                        ChapterDownloadStatus.DOWNLOADING -> (ch.downloadedCount.toDouble() / ch.detectedCount.coerceAtLeast(1).toDouble()).coerceIn(0.05, 0.99)
-                        ChapterDownloadStatus.DETECTING_IMAGES -> 0.03
+                    when {
+                        ch.status == ChapterDownloadStatus.COMPLETED -> 1.0
+                        ch.detectedCount > 0 && ch.downloadedCount > 0 ->
+                            (ch.downloadedCount.toDouble() / ch.detectedCount.toDouble()).coerceIn(0.05, 0.99)
+                        ch.status == ChapterDownloadStatus.DOWNLOADING -> 0.05
+                        ch.status == ChapterDownloadStatus.DETECTING_IMAGES -> 0.03
                         else -> 0.0
                     }
                 }
@@ -385,6 +387,8 @@ class BackgroundTaskManager(
     private val pausingTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val chapterControlOverrides = ConcurrentHashMap<String, ConcurrentHashMap<Int, ChapterDownloadStatus>>()
     private val activeChapterResumes = ConcurrentHashMap<String, Channel<Int>>()
+    private val finalizingTaskIds = ConcurrentHashMap.newKeySet<String>()
+    private val pendingChapterRestarts = ConcurrentHashMap<String, Pair<Boolean, (String) -> MangaItem?>>()
     private val taskListeners = ConcurrentHashMap<String, (BackgroundBookTask) -> Unit>()
     private val speedTrackers = ConcurrentHashMap<String, Pair<Long, Long>>() // lastMonoMs to lastBytes
     private val lastPersistMonoMs = AtomicLong(0L)
@@ -810,20 +814,43 @@ class BackgroundTaskManager(
         return initialTask
     }
 
-    fun resumeOrRetryTask(taskId: String, adGuardEnabled: Boolean, existingMangaLookup: (String) -> MangaItem?) {
+    fun resumeOrRetryTask(
+        taskId: String,
+        adGuardEnabled: Boolean,
+        unpauseAllPausedChapters: Boolean = true,
+        existingMangaLookup: (String) -> MangaItem?
+    ) {
         val current = _tasks.value.firstOrNull { it.id == taskId } ?: return
         if (current.status == BackgroundTaskStatus.RUNNING || current.status == BackgroundTaskStatus.QUEUED) return
         pausingTaskIds.remove(taskId)
         activateToken(taskId)
+        if (unpauseAllPausedChapters) {
+            val map = chapterControlOverrides[taskId]
+            if (map != null) {
+                map.entries.forEach { entry ->
+                    if (entry.value == ChapterDownloadStatus.PAUSED) {
+                        entry.setValue(ChapterDownloadStatus.QUEUED)
+                    }
+                }
+            }
+        }
         val existingManga = current.existingMangaId?.let(existingMangaLookup)
         _tasks.update { list ->
             list.map {
                 if (it.id == taskId) {
+                    val nextChapters = if (unpauseAllPausedChapters && it.chapterStates.isNotEmpty()) {
+                        it.chapterStates.map { ch ->
+                            if (ch.status == ChapterDownloadStatus.PAUSED || ch.status == ChapterDownloadStatus.FAILED) {
+                                ch.copy(status = ChapterDownloadStatus.QUEUED, errorMessage = null, speedBytesPerSec = 0L)
+                            } else ch
+                        }
+                    } else it.chapterStates
                     it.copy(
                         status = BackgroundTaskStatus.QUEUED,
                         errorMessage = null,
                         currentSpeedBytesPerSec = 0L,
                         statusDetail = "Reanudando desde: ${it.resumeFromStage.labelEs}...",
+                        chapterStates = nextChapters,
                         startedAtMs = System.currentTimeMillis() - it.elapsedMs
                     ).also { next -> taskListeners[taskId]?.invoke(next) }
                 } else it
@@ -849,10 +876,20 @@ class BackgroundTaskManager(
                     task.status != BackgroundTaskStatus.COMPLETED &&
                     task.status != BackgroundTaskStatus.CANCELLED
                 ) {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.status == ChapterDownloadStatus.DETECTING_IMAGES ||
+                            ch.status == ChapterDownloadStatus.DOWNLOADING ||
+                            ch.status == ChapterDownloadStatus.QUEUED
+                        ) {
+                            val elapsed = ch.startedAtMs?.let { (now - it).coerceAtLeast(ch.elapsedMs) } ?: ch.elapsedMs
+                            ch.copy(status = ChapterDownloadStatus.PAUSED, speedBytesPerSec = 0L, elapsedMs = elapsed)
+                        } else ch
+                    }
                     task.copy(
                         status = BackgroundTaskStatus.PAUSED,
                         currentSpeedBytesPerSec = 0L,
                         statusDetail = "Pausada · Reanudará desde ${task.resumeFromStage.labelEs}",
+                        chapterStates = nextChapters,
                         updatedAtMs = now,
                         elapsedMs = (now - task.startedAtMs).coerceAtLeast(task.elapsedMs)
                     ).also { updatedSnapshot = it }
@@ -880,10 +917,20 @@ class BackgroundTaskManager(
         _tasks.update { list ->
             list.map { task ->
                 if (task.id in idSet) {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.status == ChapterDownloadStatus.DETECTING_IMAGES ||
+                            ch.status == ChapterDownloadStatus.DOWNLOADING ||
+                            ch.status == ChapterDownloadStatus.QUEUED
+                        ) {
+                            val elapsed = ch.startedAtMs?.let { (now - it).coerceAtLeast(ch.elapsedMs) } ?: ch.elapsedMs
+                            ch.copy(status = ChapterDownloadStatus.PAUSED, speedBytesPerSec = 0L, elapsedMs = elapsed)
+                        } else ch
+                    }
                     task.copy(
                         status = BackgroundTaskStatus.PAUSED,
                         currentSpeedBytesPerSec = 0L,
                         statusDetail = "Pausada · Reanudará desde ${task.resumeFromStage.labelEs}",
+                        chapterStates = nextChapters,
                         updatedAtMs = now,
                         elapsedMs = (now - task.startedAtMs).coerceAtLeast(task.elapsedMs)
                     ).also { next -> taskListeners[task.id]?.invoke(next) }
@@ -907,16 +954,27 @@ class BackgroundTaskManager(
         candidates.forEach { task ->
             pausingTaskIds.remove(task.id)
             activateToken(task.id)
+            chapterControlOverrides[task.id]?.entries?.forEach { entry ->
+                if (entry.value == ChapterDownloadStatus.PAUSED) {
+                    entry.setValue(ChapterDownloadStatus.QUEUED)
+                }
+            }
         }
         val now = System.currentTimeMillis()
         _tasks.update { list ->
             list.map { task ->
                 if (task.id in idSet) {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.status == ChapterDownloadStatus.PAUSED || ch.status == ChapterDownloadStatus.FAILED) {
+                            ch.copy(status = ChapterDownloadStatus.QUEUED, errorMessage = null, speedBytesPerSec = 0L)
+                        } else ch
+                    }
                     task.copy(
                         status = BackgroundTaskStatus.QUEUED,
                         errorMessage = null,
                         currentSpeedBytesPerSec = 0L,
                         statusDetail = "En cola · Reanudando desde ${task.resumeFromStage.labelEs}...",
+                        chapterStates = nextChapters,
                         startedAtMs = now - task.elapsedMs
                     ).also { next -> taskListeners[task.id]?.invoke(next) }
                 } else task
@@ -989,40 +1047,53 @@ class BackgroundTaskManager(
     fun pauseChapter(taskId: String, chapterIndex: Int) {
         chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.PAUSED
         val now = System.currentTimeMillis()
-        scope.launch {
-            updateTask(taskId, forcePersist = true) { task ->
-                val nextChapters = task.chapterStates.map { ch ->
-                    if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED && ch.status != ChapterDownloadStatus.CANCELLED) {
-                        val elapsed = ch.startedAtMs?.let { (now - it).coerceAtLeast(ch.elapsedMs) } ?: ch.elapsedMs
-                        ch.copy(
-                            status = ChapterDownloadStatus.PAUSED,
-                            speedBytesPerSec = 0L,
-                            elapsedMs = elapsed
-                        )
-                    } else ch
+        var updatedSnapshot: BackgroundBookTask? = null
+        _tasks.update { list ->
+            list.map { task ->
+                if (task.id != taskId) task else {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.chapterIndex == chapterIndex &&
+                            ch.status != ChapterDownloadStatus.COMPLETED &&
+                            ch.status != ChapterDownloadStatus.CANCELLED
+                        ) {
+                            val elapsed = ch.startedAtMs?.let { (now - it).coerceAtLeast(ch.elapsedMs) } ?: ch.elapsedMs
+                            ch.copy(
+                                status = ChapterDownloadStatus.PAUSED,
+                                speedBytesPerSec = 0L,
+                                elapsedMs = elapsed
+                            )
+                        } else ch
+                    }
+                    task.copy(chapterStates = nextChapters, updatedAtMs = now).also { updatedSnapshot = it }
                 }
-                task.copy(chapterStates = nextChapters, updatedAtMs = now)
             }
         }
+        updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
+        scope.launch { persistTasks(force = true) }
     }
 
     fun cancelChapter(taskId: String, chapterIndex: Int) {
         chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.CANCELLED
         val now = System.currentTimeMillis()
-        scope.launch {
-            updateTask(taskId, forcePersist = true) { task ->
-                val nextChapters = task.chapterStates.map { ch ->
-                    if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED) {
-                        ch.copy(
-                            status = ChapterDownloadStatus.CANCELLED,
-                            speedBytesPerSec = 0L,
-                            errorMessage = "Cancelado por el usuario"
-                        )
-                    } else ch
+        var updatedSnapshot: BackgroundBookTask? = null
+        _tasks.update { list ->
+            list.map { task ->
+                if (task.id != taskId) task else {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED) {
+                            ch.copy(
+                                status = ChapterDownloadStatus.CANCELLED,
+                                speedBytesPerSec = 0L,
+                                errorMessage = "Cancelado por el usuario"
+                            )
+                        } else ch
+                    }
+                    task.copy(chapterStates = nextChapters, updatedAtMs = now).also { updatedSnapshot = it }
                 }
-                task.copy(chapterStates = nextChapters, updatedAtMs = now)
             }
         }
+        updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
+        scope.launch { persistTasks(force = true) }
     }
 
     fun resumeChapter(
@@ -1032,23 +1103,43 @@ class BackgroundTaskManager(
         existingMangaLookup: (String) -> MangaItem?
     ) {
         chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.QUEUED
-        scope.launch {
-            updateTask(taskId, forcePersist = true) { task ->
-                val nextChapters = task.chapterStates.map { ch ->
-                    if (ch.chapterIndex == chapterIndex &&
-                        (ch.status == ChapterDownloadStatus.PAUSED || ch.status == ChapterDownloadStatus.FAILED || ch.status == ChapterDownloadStatus.CANCELLED)
-                    ) {
-                        ch.copy(status = ChapterDownloadStatus.QUEUED, errorMessage = null, speedBytesPerSec = 0L)
-                    } else ch
+        val now = System.currentTimeMillis()
+        var updatedSnapshot: BackgroundBookTask? = null
+        _tasks.update { list ->
+            list.map { task ->
+                if (task.id != taskId) task else {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.chapterIndex == chapterIndex &&
+                            (ch.status == ChapterDownloadStatus.PAUSED ||
+                                ch.status == ChapterDownloadStatus.FAILED ||
+                                ch.status == ChapterDownloadStatus.CANCELLED)
+                        ) {
+                            ch.copy(status = ChapterDownloadStatus.QUEUED, errorMessage = null, speedBytesPerSec = 0L)
+                        } else ch
+                    }
+                    task.copy(chapterStates = nextChapters, updatedAtMs = now).also { updatedSnapshot = it }
                 }
-                task.copy(chapterStates = nextChapters, updatedAtMs = System.currentTimeMillis())
-            }
-            activeChapterResumes[taskId]?.trySend(chapterIndex)
-            val snap = _tasks.value.firstOrNull { it.id == taskId }
-            if (snap != null && snap.status != BackgroundTaskStatus.RUNNING && snap.status != BackgroundTaskStatus.QUEUED) {
-                resumeOrRetryTask(taskId, adGuardEnabled, existingMangaLookup)
             }
         }
+        updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
+
+        val sentToActive = if (!finalizingTaskIds.contains(taskId)) {
+            activeChapterResumes[taskId]?.trySend(chapterIndex)?.isSuccess == true
+        } else false
+
+        if (!sentToActive) {
+            if (finalizingTaskIds.contains(taskId)) {
+                pendingChapterRestarts[taskId] = adGuardEnabled to existingMangaLookup
+            } else {
+                val snap = _tasks.value.firstOrNull { it.id == taskId }
+                if (snap != null && snap.status != BackgroundTaskStatus.RUNNING && snap.status != BackgroundTaskStatus.QUEUED) {
+                    resumeOrRetryTask(taskId, adGuardEnabled, unpauseAllPausedChapters = false, existingMangaLookup = existingMangaLookup)
+                } else if (snap != null) {
+                    pendingChapterRestarts[taskId] = adGuardEnabled to existingMangaLookup
+                }
+            }
+        }
+        scope.launch { persistTasks(force = true) }
     }
 
     fun retryChapter(
@@ -1058,6 +1149,30 @@ class BackgroundTaskManager(
         existingMangaLookup: (String) -> MangaItem?
     ) {
         chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.QUEUED
+        val now = System.currentTimeMillis()
+        var updatedSnapshot: BackgroundBookTask? = null
+        _tasks.update { list ->
+            list.map { task ->
+                if (task.id != taskId) task else {
+                    val nextChapters = task.chapterStates.map { ch ->
+                        if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED) {
+                            ch.copy(
+                                status = ChapterDownloadStatus.QUEUED,
+                                errorMessage = null,
+                                failedCount = 0,
+                                speedBytesPerSec = 0L,
+                                images = ch.images.map { img ->
+                                    if (img.completed) img else img.copy(error = null)
+                                }
+                            )
+                        } else ch
+                    }
+                    task.copy(chapterStates = nextChapters, updatedAtMs = now).also { updatedSnapshot = it }
+                }
+            }
+        }
+        updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
+
         scope.launch {
             checkpointMutex.withLock {
                 val file = File(File(tasksDir, taskId), "checkpoint.json")
@@ -1073,26 +1188,21 @@ class BackgroundTaskManager(
                     }
                 }
             }
-            updateTask(taskId, forcePersist = true) { task ->
-                val nextChapters = task.chapterStates.map { ch ->
-                    if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED) {
-                        ch.copy(
-                            status = ChapterDownloadStatus.QUEUED,
-                            errorMessage = null,
-                            failedCount = 0,
-                            speedBytesPerSec = 0L,
-                            images = ch.images.map { img ->
-                                if (img.completed) img else img.copy(error = null)
-                            }
-                        )
-                    } else ch
+            persistTasks(force = true)
+            val sentToActive = if (!finalizingTaskIds.contains(taskId)) {
+                activeChapterResumes[taskId]?.trySend(chapterIndex)?.isSuccess == true
+            } else false
+            if (!sentToActive) {
+                if (finalizingTaskIds.contains(taskId)) {
+                    pendingChapterRestarts[taskId] = adGuardEnabled to existingMangaLookup
+                } else {
+                    val snap = _tasks.value.firstOrNull { it.id == taskId }
+                    if (snap != null && snap.status != BackgroundTaskStatus.RUNNING && snap.status != BackgroundTaskStatus.QUEUED) {
+                        resumeOrRetryTask(taskId, adGuardEnabled, unpauseAllPausedChapters = false, existingMangaLookup = existingMangaLookup)
+                    } else if (snap != null) {
+                        pendingChapterRestarts[taskId] = adGuardEnabled to existingMangaLookup
+                    }
                 }
-                task.copy(chapterStates = nextChapters, updatedAtMs = System.currentTimeMillis())
-            }
-            activeChapterResumes[taskId]?.trySend(chapterIndex)
-            val snap = _tasks.value.firstOrNull { it.id == taskId }
-            if (snap != null && snap.status != BackgroundTaskStatus.RUNNING && snap.status != BackgroundTaskStatus.QUEUED) {
-                resumeOrRetryTask(taskId, adGuardEnabled, existingMangaLookup)
             }
         }
     }
@@ -1104,7 +1214,7 @@ class BackgroundTaskManager(
     ) {
         val current = _tasks.value.firstOrNull { it.id == taskId } ?: return
         if (current.taskKind != BackgroundTaskKind.DOCUMENT_TRANSLATION) return
-        resumeOrRetryTask(taskId, adGuardEnabled, existingMangaLookup)
+        resumeOrRetryTask(taskId, adGuardEnabled, true, existingMangaLookup)
     }
 
     fun removeTask(taskId: String) {
@@ -1804,6 +1914,7 @@ class BackgroundTaskManager(
         data class QueuedPageTask(
             val chapterIdx: Int,
             val imageIdx: Int,
+            val generation: Long,
             val totalChapterImages: Int,
             val referer: String,
             val userAgent: String,
@@ -1833,7 +1944,9 @@ class BackgroundTaskManager(
         val chapterSpeedTrackers = ConcurrentHashMap<Int, Pair<Long, Long>>()
         val chapterBytesDownloaded = ConcurrentHashMap<Int, AtomicLong>()
         val inFlightChapters = ConcurrentHashMap.newKeySet<Int>()
-        val remainingPagesByChapter = ConcurrentHashMap<Int, AtomicInteger>()
+        val pendingResumeSet = ConcurrentHashMap.newKeySet<Int>()
+        val chapterGenerations = ConcurrentHashMap<Int, AtomicLong>()
+        val remainingPagesByChapter = ConcurrentHashMap<Int, Pair<Long, AtomicInteger>>()
         val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<WebMangaCreator.DiskStagedImageResult>>()
 
         val overrides = chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }
@@ -1910,8 +2023,25 @@ class BackgroundTaskManager(
             return st == ChapterDownloadStatus.PAUSED || st == ChapterDownloadStatus.CANCELLED
         }
 
+        fun applyOverrideToState(state: ChapterTaskState): ChapterTaskState {
+            val ov = overrides[state.chapterIndex]
+            return when {
+                state.status == ChapterDownloadStatus.COMPLETED -> state
+                ov == ChapterDownloadStatus.CANCELLED -> state.copy(
+                    status = ChapterDownloadStatus.CANCELLED,
+                    speedBytesPerSec = 0L,
+                    errorMessage = "Cancelado por el usuario"
+                )
+                ov == ChapterDownloadStatus.PAUSED -> state.copy(
+                    status = ChapterDownloadStatus.PAUSED,
+                    speedBytesPerSec = 0L
+                )
+                else -> state
+            }
+        }
+
         fun snapshotOrderedChapterStates(): List<ChapterTaskState> =
-            chapterStatesMap.keys.sorted().mapNotNull { chapterStatesMap[it] }
+            chapterStatesMap.keys.sorted().mapNotNull { chapterStatesMap[it]?.let(::applyOverrideToState) }
 
         suspend fun flushTaskChapterProgress(forcePersist: Boolean = false) {
             val ordered = snapshotOrderedChapterStates()
@@ -1956,7 +2086,13 @@ class BackgroundTaskManager(
             val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
             val coverFile = File(coversDir, "${targetMangaId}_cover.jpg")
             if (!coverFile.exists() || coverFile.length() == 0L) {
-                runCatching { orderedFiles.first().copyTo(coverFile, overwrite = true) }
+                runCatching {
+                    orderedFiles.first().inputStream().buffered().use { stream ->
+                        FileParserService.saveBitmapStreamAsJpeg(stream, coverFile)
+                    }
+                }.onFailure {
+                    runCatching { orderedFiles.first().copyTo(coverFile, overwrite = true) }
+                }
             }
 
             var pageCursor = 0
@@ -2126,6 +2262,32 @@ class BackgroundTaskManager(
             }
         }
 
+        fun finishChapterInFlight(chIdx: Int, watcher: Job?) {
+            synchronized(closeLock) {
+                if (pendingResumeSet.remove(chIdx)) {
+                    scanChannel.trySend(chIdx)
+                } else {
+                    inFlightChapters.remove(chIdx)
+                    if (inFlightChapters.isEmpty()) {
+                        scanChannel.close()
+                        pageChannel.close()
+                        watcher?.cancel()
+                    }
+                }
+            }
+        }
+
+        suspend fun markChapterWorkUnitDone(chIdx: Int, expectedGen: Long, watcher: Job?) {
+            val tracker = remainingPagesByChapter[chIdx] ?: return
+            if (tracker.first != expectedGen) return
+            if (chapterGenerations[chIdx]?.get() != expectedGen) return
+            if (tracker.second.decrementAndGet() == 0) {
+                remainingPagesByChapter.remove(chIdx, tracker)
+                finalizeSingleChapter(chIdx)
+                finishChapterInFlight(chIdx, watcher)
+            }
+        }
+
         try {
             // Queue chapters that aren't completed, cancelled, or paused
             val initialToProcess = chapterStatesMap.keys.sorted().filter { idx ->
@@ -2161,17 +2323,25 @@ class BackgroundTaskManager(
                             chapterStatesMap[resumedIdx] = cur.copy(
                                 status = ChapterDownloadStatus.QUEUED,
                                 errorMessage = null,
-                                speedBytesPerSec = 0L
+                                failedCount = 0,
+                                speedBytesPerSec = 0L,
+                                images = cur.images.map { img -> if (img.completed) img else img.copy(error = null) }
                             )
-                            if (inFlightChapters.add(resumedIdx)) {
-                                scanChannel.trySend(resumedIdx)
+                            synchronized(closeLock) {
+                                if (inFlightChapters.add(resumedIdx)) {
+                                    scanChannel.trySend(resumedIdx)
+                                } else {
+                                    pendingResumeSet.add(resumedIdx)
+                                }
                             }
                         }
                     }
 
-                    initialToProcess.forEach { idx ->
-                        if (inFlightChapters.add(idx)) {
-                            scanChannel.trySend(idx)
+                    synchronized(closeLock) {
+                        initialToProcess.forEach { idx ->
+                            if (inFlightChapters.add(idx)) {
+                                scanChannel.trySend(idx)
+                            }
                         }
                     }
                     maybeCloseChannels(resumeWatcherJob)
@@ -2181,8 +2351,11 @@ class BackgroundTaskManager(
                             for (idx in scanChannel) {
                                 ensureTaskRunningOrThrow(taskId)
                                 if (isChapterPausedOrCancelled(idx)) {
-                                    inFlightChapters.remove(idx)
-                                    maybeCloseChannels(resumeWatcherJob)
+                                    chapterStatesMap[idx]?.let { prev ->
+                                        chapterStatesMap[idx] = applyOverrideToState(prev)
+                                    }
+                                    flushTaskChapterProgress(forcePersist = false)
+                                    finishChapterInFlight(idx, resumeWatcherJob)
                                     continue
                                 }
 
@@ -2207,47 +2380,56 @@ class BackgroundTaskManager(
                                 val preStaged = preSuppliedChapters?.getOrNull(idx)
                                 val link = task.links.getOrNull(idx)
 
-                                val stagedChapter: StagedWebChapter?
+                                var stagedChapter: StagedWebChapter? = null
                                 var failReason: String? = null
 
-                                when {
-                                    preStaged != null -> {
-                                        stagedChapter = preStaged
-                                    }
-                                    scannedMap[idx] != null -> {
-                                        stagedChapter = scannedMap[idx]!!.toDomain()
-                                    }
-                                    link?.isLocked == true -> {
-                                        stagedChapter = null
-                                        failReason = link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }
-                                    }
-                                    else -> {
-                                        val domainLink = DiscoveredChapterLink(
-                                            id = link?.canonicalUrl ?: "${task.sourceUrl}#$idx",
-                                            index = link?.index ?: (idx + 1),
-                                            title = prevState.title,
-                                            url = prevState.chapterUrl,
-                                            canonicalUrl = link?.canonicalUrl ?: prevState.chapterUrl,
-                                            discoveryOrder = link?.discoveryOrder ?: idx,
-                                            isLocked = false
-                                        )
-                                        val res = WebSeriesCrawler.extractSingleMangaChapterFast(context, domainLink, adGuardEnabled)
-                                        ensureTaskRunningOrThrow(taskId)
-                                        stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
-                                        if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
-                                            scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
-                                            flushCheckpointNow()
-                                        } else {
-                                            failReason = res.skippedReason ?: "Sin imágenes descargables"
-                                            failedChaptersMap[idx] = failReason
-                                            flushCheckpointNow()
+                                try {
+                                    when {
+                                        preStaged != null -> {
+                                            stagedChapter = preStaged
+                                        }
+                                        scannedMap[idx] != null -> {
+                                            stagedChapter = scannedMap[idx]!!.toDomain()
+                                        }
+                                        link?.isLocked == true -> {
+                                            failReason = link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }
+                                        }
+                                        else -> {
+                                            val domainLink = DiscoveredChapterLink(
+                                                id = link?.canonicalUrl ?: "${task.sourceUrl}#$idx",
+                                                index = link?.index ?: (idx + 1),
+                                                title = prevState.title,
+                                                url = prevState.chapterUrl,
+                                                canonicalUrl = link?.canonicalUrl ?: prevState.chapterUrl,
+                                                discoveryOrder = link?.discoveryOrder ?: idx,
+                                                isLocked = false
+                                            )
+                                            val res = WebSeriesCrawler.extractSingleMangaChapterFast(context, domainLink, adGuardEnabled)
+                                            ensureTaskRunningOrThrow(taskId)
+                                            stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
+                                            if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
+                                                scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
+                                                flushCheckpointNow()
+                                            } else {
+                                                failReason = res.skippedReason ?: "Sin imágenes descargables"
+                                                failedChaptersMap[idx] = failReason
+                                                flushCheckpointNow()
+                                            }
                                         }
                                     }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    failReason = t.message?.takeIf { it.isNotBlank() } ?: "Error inesperado al detectar imágenes"
+                                    failedChaptersMap[idx] = failReason
                                 }
 
                                 if (isChapterPausedOrCancelled(idx)) {
-                                    inFlightChapters.remove(idx)
-                                    maybeCloseChannels(resumeWatcherJob)
+                                    chapterStatesMap[idx]?.let { prev ->
+                                        chapterStatesMap[idx] = applyOverrideToState(prev)
+                                    }
+                                    flushTaskChapterProgress(forcePersist = false)
+                                    finishChapterInFlight(idx, resumeWatcherJob)
                                     continue
                                 }
 
@@ -2260,8 +2442,7 @@ class BackgroundTaskManager(
                                         elapsedMs = (System.currentTimeMillis() - (prevState.startedAtMs ?: nowMs)).coerceAtLeast(0L)
                                     )
                                     flushTaskChapterProgress(forcePersist = true)
-                                    inFlightChapters.remove(idx)
-                                    maybeCloseChannels(resumeWatcherJob)
+                                    finishChapterInFlight(idx, resumeWatcherJob)
                                     continue
                                 }
 
@@ -2326,32 +2507,36 @@ class BackgroundTaskManager(
 
                                 if (pendingIndices.isEmpty()) {
                                     finalizeSingleChapter(idx)
-                                    inFlightChapters.remove(idx)
-                                    maybeCloseChannels(resumeWatcherJob)
+                                    finishChapterInFlight(idx, resumeWatcherJob)
                                 } else {
-                                    remainingPagesByChapter[idx] = AtomicInteger(pendingIndices.size)
+                                    val gen = chapterGenerations.computeIfAbsent(idx) { AtomicLong(0L) }.incrementAndGet()
+                                    // +1 producer guard ensures chapter cannot finalize mid-enqueue even if fast consumers finish earlier items
+                                    remainingPagesByChapter[idx] = gen to AtomicInteger(pendingIndices.size + 1)
                                     flushTaskChapterProgress(forcePersist = false)
-                                    for (imgIdx in pendingIndices) {
-                                        ensureTaskRunningOrThrow(taskId)
-                                        if (isChapterPausedOrCancelled(idx)) {
-                                            if (remainingPagesByChapter[idx]?.decrementAndGet() == 0) {
-                                                finalizeSingleChapter(idx)
-                                                inFlightChapters.remove(idx)
-                                                maybeCloseChannels(resumeWatcherJob)
+                                    try {
+                                        for (imgIdx in pendingIndices) {
+                                            ensureTaskRunningOrThrow(taskId)
+                                            if (isChapterPausedOrCancelled(idx)) {
+                                                markChapterWorkUnitDone(idx, gen, resumeWatcherJob)
+                                                continue
                                             }
-                                            continue
-                                        }
-                                        pageChannel.send(
-                                            QueuedPageTask(
-                                                chapterIdx = idx,
-                                                imageIdx = imgIdx,
-                                                totalChapterImages = selectedImages.size,
-                                                referer = stagedChapter.pageUrl,
-                                                userAgent = stagedChapter.userAgent,
-                                                cookies = stagedChapter.cookies,
-                                                image = selectedImages[imgIdx]
+                                            pageChannel.send(
+                                                QueuedPageTask(
+                                                    chapterIdx = idx,
+                                                    imageIdx = imgIdx,
+                                                    generation = gen,
+                                                    totalChapterImages = selectedImages.size,
+                                                    referer = stagedChapter.pageUrl,
+                                                    userAgent = stagedChapter.userAgent,
+                                                    cookies = stagedChapter.cookies,
+                                                    image = selectedImages[imgIdx]
+                                                )
                                             )
-                                        )
+                                        }
+                                    } finally {
+                                        if (isTokenActive(taskId)) {
+                                            markChapterWorkUnitDone(idx, gen, resumeWatcherJob)
+                                        }
                                     }
                                 }
                             }
@@ -2363,6 +2548,9 @@ class BackgroundTaskManager(
                             for (item in pageChannel) {
                                 try {
                                     ensureTaskRunningOrThrow(taskId)
+                                    if (chapterGenerations[item.chapterIdx]?.get() != item.generation) {
+                                        continue
+                                    }
                                     if (isChapterPausedOrCancelled(item.chapterIdx)) {
                                         continue
                                     }
@@ -2375,6 +2563,24 @@ class BackgroundTaskManager(
                                         ?: findExistingChapterImageFile(chDir, item.imageIdx)
 
                                     if (existingFile != null) {
+                                        chapterStatesMap.compute(item.chapterIdx) { _, old ->
+                                            val base = old ?: return@compute null
+                                            val updatedImgs = base.images.map { det ->
+                                                if (det.imageIndex == item.imageIdx && !det.completed) {
+                                                    det.copy(
+                                                        fileName = existingFile.name,
+                                                        localPath = existingFile.absolutePath,
+                                                        byteSize = existingFile.length(),
+                                                        completed = true,
+                                                        error = null
+                                                    )
+                                                } else det
+                                            }
+                                            base.copy(
+                                                downloadedCount = updatedImgs.count { it.completed },
+                                                images = updatedImgs
+                                            )
+                                        }
                                         continue
                                     }
 
@@ -2383,52 +2589,57 @@ class BackgroundTaskManager(
                                         String.format(Locale.US, "Imagen %03d", item.imageIdx + 1)
                                     )
                                     val dedupeUrl = (item.image.highResUrl ?: item.image.url).trim()
+
+                                    fun safeDownloadImage(): WebMangaCreator.DiskStagedImageResult {
+                                        return runCatching {
+                                            WebMangaCreator.downloadImageToDiskStaged(
+                                                image = item.image,
+                                                baseFileWithoutExt = pageBaseFile,
+                                                referer = item.referer,
+                                                userAgent = item.userAgent,
+                                                cookies = item.cookies,
+                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                            )
+                                        }.getOrElse { err ->
+                                            if (err is CancellationException) throw err
+                                            WebMangaCreator.DiskStagedImageResult(
+                                                error = err.message?.takeIf { it.isNotBlank() } ?: "Error de escritura o red"
+                                            )
+                                        }
+                                    }
+
                                     val outcome: WebMangaCreator.DiskStagedImageResult = if (dedupeUrl.isNotBlank() && !item.image.isCanvasDataUri) {
                                         val newDeferred = CompletableDeferred<WebMangaCreator.DiskStagedImageResult>()
                                         val prev = inFlightByUrl.putIfAbsent(dedupeUrl, newDeferred)
                                         if (prev != null) {
-                                            val firstRes = prev.await()
-                                            val firstFile = firstRes.file
-                                            if (firstFile != null && firstFile.exists() && firstFile.length() > 0L) {
+                                            val firstRes = runCatching { prev.await() }.getOrNull()
+                                            val firstFile = firstRes?.file
+                                            val copied = if (firstFile != null && firstFile.exists() && firstFile.length() > 0L) {
                                                 val copyDest = File(chDir, "${pageBaseFile.name}.${firstRes.ext}")
-                                                firstFile.copyTo(copyDest, overwrite = true)
-                                                firstRes.copy(file = copyDest)
-                                            } else {
-                                                WebMangaCreator.downloadImageToDiskStaged(
-                                                    image = item.image,
-                                                    baseFileWithoutExt = pageBaseFile,
-                                                    referer = item.referer,
-                                                    userAgent = item.userAgent,
-                                                    cookies = item.cookies,
-                                                    isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
-                                                )
-                                            }
+                                                runCatching {
+                                                    firstFile.copyTo(copyDest, overwrite = true)
+                                                    firstRes.copy(file = copyDest)
+                                                }.getOrNull()
+                                            } else null
+                                            copied ?: safeDownloadImage()
                                         } else {
                                             try {
-                                                val dl = WebMangaCreator.downloadImageToDiskStaged(
-                                                    image = item.image,
-                                                    baseFileWithoutExt = pageBaseFile,
-                                                    referer = item.referer,
-                                                    userAgent = item.userAgent,
-                                                    cookies = item.cookies,
-                                                    isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
-                                                )
+                                                val dl = safeDownloadImage()
                                                 newDeferred.complete(dl)
                                                 dl
                                             } catch (t: Throwable) {
-                                                newDeferred.completeExceptionally(t)
-                                                throw t
+                                                val errResult = WebMangaCreator.DiskStagedImageResult(
+                                                    error = t.message ?: "Error al descargar imagen"
+                                                )
+                                                newDeferred.complete(errResult)
+                                                if (t is CancellationException) throw t
+                                                errResult
+                                            } finally {
+                                                inFlightByUrl.remove(dedupeUrl, newDeferred)
                                             }
                                         }
                                     } else {
-                                        WebMangaCreator.downloadImageToDiskStaged(
-                                            image = item.image,
-                                            baseFileWithoutExt = pageBaseFile,
-                                            referer = item.referer,
-                                            userAgent = item.userAgent,
-                                            cookies = item.cookies,
-                                            isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
-                                        )
+                                        safeDownloadImage()
                                     }
 
                                     ensureTaskRunningOrThrow(taskId)
@@ -2485,12 +2696,13 @@ class BackgroundTaskManager(
                                                 } else det
                                             }
                                             val now = System.currentTimeMillis()
-                                            base.copy(
-                                                status = if (isChapterPausedOrCancelled(item.chapterIdx)) base.status else ChapterDownloadStatus.DOWNLOADING,
+                                            val curBase = applyOverrideToState(base)
+                                            curBase.copy(
+                                                status = if (isChapterPausedOrCancelled(item.chapterIdx)) curBase.status else ChapterDownloadStatus.DOWNLOADING,
                                                 downloadedCount = updatedImgs.count { it.completed },
                                                 failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
                                                 bytesDownloaded = chTotalBytes,
-                                                speedBytesPerSec = chSpeed,
+                                                speedBytesPerSec = if (isChapterPausedOrCancelled(item.chapterIdx)) 0L else chSpeed,
                                                 elapsedMs = base.startedAtMs?.let { (now - it).coerceAtLeast(base.elapsedMs) } ?: base.elapsedMs,
                                                 images = updatedImgs
                                             )
@@ -2520,11 +2732,27 @@ class BackgroundTaskManager(
                                     if (nowMono - lastUi >= 350L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
                                         flushTaskChapterProgress(forcePersist = false)
                                     }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (t: Throwable) {
+                                    if (!isChapterPausedOrCancelled(item.chapterIdx)) {
+                                        val errReason = t.message?.takeIf { it.isNotBlank() } ?: "Error al procesar imagen"
+                                        chapterStatesMap.compute(item.chapterIdx) { _, old ->
+                                            val base = old ?: return@compute null
+                                            val updatedImgs = base.images.map { det ->
+                                                if (det.imageIndex == item.imageIdx) {
+                                                    det.copy(completed = false, error = errReason)
+                                                } else det
+                                            }
+                                            base.copy(
+                                                failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
+                                                images = updatedImgs
+                                            )
+                                        }
+                                    }
                                 } finally {
-                                    if (remainingPagesByChapter[item.chapterIdx]?.decrementAndGet() == 0) {
-                                        finalizeSingleChapter(item.chapterIdx)
-                                        inFlightChapters.remove(item.chapterIdx)
-                                        maybeCloseChannels(resumeWatcherJob)
+                                    if (isTokenActive(taskId)) {
+                                        markChapterWorkUnitDone(item.chapterIdx, item.generation, resumeWatcherJob)
                                     }
                                 }
                             }
@@ -2538,6 +2766,7 @@ class BackgroundTaskManager(
             }
 
             ensureTaskRunningOrThrow(taskId)
+            finalizingTaskIds.add(taskId)
             flushCheckpointNow()
             stageTimers[BackgroundTaskStage.DOWNLOADING_CONTENT.name] = SystemClock.elapsedRealtime() - dlStartMono
 
@@ -2620,8 +2849,19 @@ class BackgroundTaskManager(
                 onNotifyMessage("Descarga con errores en \"${task.title}\": $failedCount cap. fallidos.")
             }
         } finally {
+            finalizingTaskIds.remove(taskId)
             activeChapterResumes.remove(taskId)
             resumeChannel.close()
+            pendingChapterRestarts.remove(taskId)?.let { (adGuard, lookup) ->
+                val latest = _tasks.value.firstOrNull { it.id == taskId }
+                if (latest != null &&
+                    latest.status != BackgroundTaskStatus.RUNNING &&
+                    latest.status != BackgroundTaskStatus.QUEUED &&
+                    latest.chapterStates.any { it.status == ChapterDownloadStatus.QUEUED }
+                ) {
+                    resumeOrRetryTask(taskId, adGuard, unpauseAllPausedChapters = false, existingMangaLookup = lookup)
+                }
+            }
         }
     }
 

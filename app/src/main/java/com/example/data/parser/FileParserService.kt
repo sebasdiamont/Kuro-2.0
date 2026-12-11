@@ -38,7 +38,7 @@ import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
 private val SUPPORTED_IMAGE_EXTS = setOf(
-    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".bmp", ".tif", ".tiff"
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic", ".bmp", ".tif", ".tiff"
 )
 
 sealed class ReaderPageDecodeResult {
@@ -1086,17 +1086,35 @@ object FileParserService {
         val bytes = stream.readBytes()
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        var sample = 1
-        while (opts.outWidth / sample > 900 || opts.outHeight / sample > 1200) {
-            sample *= 2
+        var bmp: Bitmap? = null
+        if (opts.outWidth > 0 && opts.outHeight > 0) {
+            var sample = 1
+            while (opts.outWidth / sample > 900 || opts.outHeight / sample > 1200) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
         }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-            ?: throw IllegalArgumentException("No se pudo decodificar la imagen de portada.")
+        if (bmp == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            bmp = runCatching {
+                val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    if (info.size.width > 900 || info.size.height > 1200) {
+                        val ratio = maxOf(info.size.width / 900f, info.size.height / 1200f).coerceAtLeast(1f)
+                        decoder.setTargetSize(
+                            (info.size.width / ratio).toInt().coerceAtLeast(1),
+                            (info.size.height / ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+        }
+        val finalBmp = bmp ?: throw IllegalArgumentException("No se pudo decodificar la imagen de portada.")
         FileOutputStream(dest).use { out ->
-            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
         }
-        bmp.recycle()
+        finalBmp.recycle()
     }
 
     fun copyCoverImageUri(context: Context, id: String, uri: Uri): String {

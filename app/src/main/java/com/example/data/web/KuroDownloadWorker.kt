@@ -16,6 +16,8 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.MainActivity
 import com.example.R
+import com.example.data.model.ChapterDownloadStatus
+import com.example.data.model.CrawlTargetType
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -138,10 +140,20 @@ class KuroDownloadWorker(
 
         val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
         val speedStr = formatSpeedBytesPerSec(task.currentSpeedBytesPerSec)
-        val subLine = buildString {
-            append("Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs}")
-            if (speedStr.isNotBlank()) {
-                append(" · $speedStr")
+        val subLine = if (task.targetType == CrawlTargetType.MANGA && task.chapterStates.isNotEmpty()) {
+            val doneCh = task.chapterStates.count { it.status == ChapterDownloadStatus.COMPLETED }
+            buildString {
+                append("Cap. $doneCh/${task.chapterStates.size} · $pct%")
+                if (speedStr.isNotBlank()) {
+                    append(" · $speedStr")
+                }
+            }
+        } else {
+            buildString {
+                append("Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs}")
+                if (speedStr.isNotBlank()) {
+                    append(" · $speedStr")
+                }
             }
         }
 
