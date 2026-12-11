@@ -98,6 +98,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.web.DeviceDownloadExporter
+import com.example.data.web.ExternalDownloadDestination
+import com.example.data.web.WebBlobChunkAssembler
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.AppSettings
@@ -972,6 +975,7 @@ private fun InAppTranslationPortalDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val chunkAssembler = remember(pkg) { WebBlobChunkAssembler(context.cacheDir) }
 
     var activePartIndex by remember(pkg) { mutableIntStateOf(0) }
     val latestPartIndex by rememberUpdatedState(activePartIndex)
@@ -981,48 +985,212 @@ private fun InAppTranslationPortalDialog(
     var statusBanner by remember(pkg) {
         mutableStateOf("Listo: al pulsar «Examinar / Agregar archivo» se insertará ${activeFile.name}")
     }
+    var destinationMode by remember(pkg) { mutableStateOf(ExternalDownloadDestination.APP_ONLY) }
+    val latestDestinationMode by rememberUpdatedState(destinationMode)
     var isProcessingDownload by remember { mutableStateOf(false) }
     val latestProcessing by rememberUpdatedState(isProcessingDownload)
     var downloadError by remember { mutableStateOf<String?>(null) }
     var savedBookId by remember { mutableStateOf<String?>(null) }
     val latestSavedBookId by rememberUpdatedState(savedBookId)
     var savedFilePath by remember { mutableStateOf<String?>(null) }
+    var rawFallbackFile by remember { mutableStateOf<File?>(null) }
+    var rawFallbackName by remember { mutableStateOf<String?>(null) }
+    var deviceSavedNotice by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val safExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri ->
+        val path = savedFilePath ?: rawFallbackFile?.absolutePath
+        if (destUri != null && !path.isNullOrBlank()) {
+            scope.launch {
+                runCatching {
+                    DeviceDownloadExporter.saveFileToSafUri(context, File(path), destUri)
+                }.onSuccess {
+                    deviceSavedNotice = "Archivo guardado en la ubicación elegida del dispositivo."
+                }.onFailure { err ->
+                    downloadError = "Error guardando en dispositivo: ${err.message}"
+                }
+            }
+        }
+    }
 
     LaunchedEffect(activePartIndex) {
         val f = pkg.uploadFiles.getOrNull(activePartIndex) ?: return@LaunchedEffect
         statusBanner = "Archivo activo listo: ${f.name}"
     }
 
-    fun handleCapturedBytes(bytes: ByteArray, fileName: String) {
-        if (isProcessingDownload) return
+    fun exportToDeviceNow(file: File, filename: String, mime: String?) {
+        scope.launch {
+            runCatching {
+                DeviceDownloadExporter.saveFileToDeviceDownloads(context, file, filename, mime)
+            }.onSuccess { res ->
+                deviceSavedNotice = "Guardado en dispositivo: ${res.displayLocation}"
+            }.onFailure { err ->
+                downloadError = "No se pudo guardar en Descargas: ${err.message}"
+            }
+        }
+    }
+
+    fun handleCapturedBytes(bytes: ByteArray, fileName: String, mimeType: String? = null) {
+        if (latestProcessing) return
         isProcessingDownload = true
         downloadError = null
-        statusBanner = "Guardando traducción en Kuro (${fileName})..."
+        deviceSavedNotice = null
+        statusBanner = "Procesando descarga (${fileName})..."
         scope.launch {
+            val rawDir = File(context.cacheDir, "portal_raw_captures").apply { mkdirs() }
+            val resolvedRawName = DeviceDownloadExporter.sanitizeFilename(
+                fileName.ifBlank { "documento_traducido" }
+            )
+            val rawFile = File(rawDir, "${System.currentTimeMillis()}_$resolvedRawName")
+            withContext(Dispatchers.IO) {
+                rawFile.writeBytes(bytes)
+            }
+            val finalRawName = DeviceDownloadExporter.resolveFilenameWithExtension(resolvedRawName, mimeType, rawFile)
+            rawFallbackFile = rawFile
+            rawFallbackName = finalRawName
+
+            val mode = latestDestinationMode
+            val resolvedTitle = if (pkg.uploadFiles.size > 1) {
+                "$outputTitle (Parte ${latestPartIndex + 1})"
+            } else {
+                outputTitle
+            }
+
+            if (mode == ExternalDownloadDestination.DEVICE_ONLY) {
+                val finalized = runCatching {
+                    DocumentWebTranslatorEngine.finalizeInteractivePortalDownload(
+                        context = context,
+                        bytes = bytes,
+                        downloadedFileName = finalRawName,
+                        pkg = pkg,
+                        outputTitle = resolvedTitle,
+                        targetLang = targetLang
+                    )
+                }.getOrNull()
+                val fileToExport = finalized?.file ?: rawFile
+                val exportName = finalized?.file?.name ?: finalRawName
+                val exportMime = DeviceDownloadExporter.guessMimeType(exportName, mimeType)
+                savedFilePath = fileToExport.absolutePath
+                runCatching {
+                    DeviceDownloadExporter.saveFileToDeviceDownloads(context, fileToExport, exportName, exportMime)
+                }.onSuccess { res ->
+                    isProcessingDownload = false
+                    deviceSavedNotice = "Guardado en dispositivo: ${res.displayLocation}"
+                    statusBanner = "¡Documento guardado en tu dispositivo!"
+                }.onFailure { err ->
+                    isProcessingDownload = false
+                    downloadError = err.message ?: "No se pudo guardar en el dispositivo."
+                }
+                return@launch
+            }
+
             runCatching {
                 val finalized = DocumentWebTranslatorEngine.finalizeInteractivePortalDownload(
                     context = context,
                     bytes = bytes,
-                    downloadedFileName = fileName,
+                    downloadedFileName = finalRawName,
                     pkg = pkg,
-                    outputTitle = if (pkg.uploadFiles.size > 1) {
-                        "$outputTitle (Parte ${activePartIndex + 1})"
-                    } else {
-                        outputTitle
-                    },
+                    outputTitle = resolvedTitle,
                     targetLang = targetLang
                 )
                 savedFilePath = finalized.file.absolutePath
                 val createdId = onImportFinalized(finalized)
+                if (mode == ExternalDownloadDestination.APP_AND_DEVICE) {
+                    val exportMime = if (finalized.isPdf) "application/pdf" else "application/epub+zip"
+                    val expRes = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                        context = context,
+                        sourceFile = finalized.file,
+                        desiredFilename = finalized.file.name,
+                        mimeType = exportMime
+                    )
+                    deviceSavedNotice = "También guardado en: ${expRes.displayLocation}"
+                }
                 createdId
             }.onSuccess { createdId ->
                 isProcessingDownload = false
                 savedBookId = createdId
-                statusBanner = "¡Documento traducido guardado dentro de Kuro!"
+                statusBanner = if (mode == ExternalDownloadDestination.APP_AND_DEVICE) {
+                    "¡Guardado en Kuro y en tu dispositivo!"
+                } else {
+                    "¡Documento traducido guardado dentro de Kuro!"
+                }
             }.onFailure { err ->
                 isProcessingDownload = false
-                downloadError = err.message ?: "No se pudo procesar el archivo descargado."
+                savedFilePath = rawFile.absolutePath
+                downloadError = "${err.message ?: "No se pudo convertir para Kuro."} Puedes guardarlo directo en tu dispositivo abajo."
+            }
+        }
+    }
+
+    fun startHttpDownloadCapture(url: String, dlName: String, userAgent: String, mimeType: String?) {
+        if (latestProcessing) return
+        val wv = webViewRef
+        val referer = wv?.url ?: pkg.initialUrl
+        val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        statusBanner = "Descargando documento traducido ($dlName)..."
+        downloadError = null
+
+        val completedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        if (wv != null) {
+            val httpJs = """
+                (async function() {
+                  try {
+                    var resp = await fetch(${JSONObject.quote(url)}, { credentials: 'include' });
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    var blob = await resp.blob();
+                    if (window.__kuroSendBlobToBridge) {
+                      await window.__kuroSendBlobToBridge(blob, ${JSONObject.quote(dlName)}, blob.type || ${JSONObject.quote(mimeType ?: "")});
+                    }
+                  } catch (e) {}
+                })();
+            """.trimIndent()
+            wv.evaluateJavascript(httpJs, null)
+        }
+
+        scope.launch(Dispatchers.IO) {
+            delay(700L)
+            if (!completedFlag.get() && !latestProcessing) {
+                val destTmp = File(context.cacheDir, "portal_http_${System.currentTimeMillis()}.tmp")
+                val res = runCatching {
+                    DeviceDownloadExporter.streamHttpDownloadToFile(
+                        urlStr = url,
+                        destFile = destTmp,
+                        initialCookies = cookies,
+                        userAgent = userAgent,
+                        referer = referer
+                    )
+                }
+                val streamed = res.getOrNull()
+                if (streamed != null && streamed.byteCount >= 64L) {
+                    val bytes = runCatching { streamed.file.readBytes() }.getOrNull()
+                    runCatching { streamed.file.delete() }
+                    if (bytes != null && bytes.size >= 64) {
+                        val headStr = bytes.take(128).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase(Locale.ROOT)
+                        if (!headStr.startsWith("<!doctype") && !headStr.startsWith("<html")) {
+                            if (completedFlag.compareAndSet(false, true)) {
+                                withContext(Dispatchers.Main) {
+                                    handleCapturedBytes(bytes, streamed.filename.ifBlank { dlName }, streamed.mimeType ?: mimeType)
+                                }
+                            }
+                            return@launch
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                downloadError = "El servidor devolvió una página web en lugar del archivo traducido. Intenta pulsar descargar nuevamente cuando termine de cargar."
+                            }
+                        }
+                    }
+                } else {
+                    runCatching { destTmp.delete() }
+                    withContext(Dispatchers.Main) {
+                        if (!latestProcessing && savedBookId == null && deviceSavedNotice == null) {
+                            downloadError = res.exceptionOrNull()?.message
+                                ?: "No se pudo descargar el documento desde el servidor."
+                        }
+                    }
+                }
             }
         }
     }
@@ -1038,6 +1206,7 @@ private fun InAppTranslationPortalDialog(
 
     DisposableEffect(pkg) {
         onDispose {
+            runCatching { chunkAssembler.cleanupAll() }
             runCatching {
                 webViewRef?.stopLoading()
                 webViewRef?.destroy()
@@ -1120,7 +1289,7 @@ private fun InAppTranslationPortalDialog(
                     )
                 }
 
-                // Active auto-attach status & multi-part selector
+                // Active auto-attach status, destination selector & multi-part selector
                 Surface(
                     color = kuro.bgCard,
                     modifier = Modifier.fillMaxWidth()
@@ -1137,11 +1306,30 @@ private fun InAppTranslationPortalDialog(
                             Text(
                                 text = statusBanner,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (savedBookId != null) kuro.success else kuro.textSecondary,
+                                color = if (savedBookId != null || deviceSavedNotice != null) kuro.success else kuro.textSecondary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            Text("Guardar en:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                            ExternalDownloadDestination.entries.forEach { dest ->
+                                FilterChip(
+                                    selected = destinationMode == dest,
+                                    onClick = { destinationMode = dest },
+                                    label = { Text(dest.label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier
+                                        .heightIn(min = 36.dp)
+                                        .testTag("portal_dest_${dest.id}")
+                                )
+                            }
                         }
                         if (pkg.uploadFiles.size > 1) {
                             Row(
@@ -1150,7 +1338,7 @@ private fun InAppTranslationPortalDialog(
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
                             ) {
-                                pkg.uploadFiles.forEachIndexed { idx, partFile ->
+                                pkg.uploadFiles.forEachIndexed { idx, _ ->
                                     FilterChip(
                                         selected = activePartIndex == idx,
                                         onClick = { activePartIndex = idx },
@@ -1161,6 +1349,13 @@ private fun InAppTranslationPortalDialog(
                                     )
                                 }
                             }
+                        }
+                        if (!deviceSavedNotice.isNullOrBlank()) {
+                            Text(
+                                text = deviceSavedNotice!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.success
+                            )
                         }
                         if (!downloadError.isNullOrBlank()) {
                             Text(
@@ -1195,6 +1390,8 @@ private fun InAppTranslationPortalDialog(
                                     setSupportZoom(true)
                                     builtInZoomControls = true
                                     displayZoomControls = false
+                                    setSupportMultipleWindows(true)
+                                    javaScriptCanOpenWindowsAutomatically = true
                                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                     userAgentString = HiddenWebViewHost.resolveBrowserUserAgent(ctx)
                                 }
@@ -1205,17 +1402,115 @@ private fun InAppTranslationPortalDialog(
                                         runCatching {
                                             val pure = dataUrlOrBase64.substringAfter("base64,", dataUrlOrBase64).trim()
                                             val decoded = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
-                                            if (decoded.size >= 64) {
+                                            if (decoded.size >= 32) {
                                                 mainHandler.post {
-                                                    handleCapturedBytes(decoded, fileName.ifBlank { "translated_document" })
+                                                    handleCapturedBytes(decoded, fileName.ifBlank { "translated_document" }, mimeType)
                                                 }
                                             }
+                                        }.onFailure { err ->
+                                            mainHandler.post {
+                                                downloadError = "Error leyendo archivo capturado: ${err.message}"
+                                            }
+                                        }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onDownloadChunkStart(transferId: String, fileName: String, mimeType: String) {
+                                        chunkAssembler.start(transferId, fileName, mimeType)
+                                        mainHandler.post {
+                                            statusBanner = "Recibiendo archivo traducido ($fileName)..."
+                                        }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onDownloadChunk(transferId: String, base64Chunk: String) {
+                                        chunkAssembler.appendChunk(transferId, base64Chunk)
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onDownloadChunkEnd(transferId: String) {
+                                        val res = chunkAssembler.finish(transferId) ?: return
+                                        val (tmpFile, fName, fMime) = res
+                                        scope.launch(Dispatchers.IO) {
+                                            val bytes = runCatching { tmpFile.readBytes() }.getOrNull()
+                                            runCatching { tmpFile.delete() }
+                                            if (bytes != null && bytes.size >= 32) {
+                                                withContext(Dispatchers.Main) {
+                                                    handleCapturedBytes(bytes, fName.ifBlank { "translated_document" }, fMime)
+                                                }
+                                            } else {
+                                                withContext(Dispatchers.Main) {
+                                                    downloadError = "El archivo descargado está vacío o incompleto."
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onHttpUrlTriggered(urlStr: String, suggestedName: String) {
+                                        if (urlStr.startsWith("http", ignoreCase = true)) {
+                                            mainHandler.post {
+                                                startHttpDownloadCapture(
+                                                    url = urlStr,
+                                                    dlName = suggestedName.ifBlank { "translated_document" },
+                                                    userAgent = wv.settings.userAgentString.orEmpty(),
+                                                    mimeType = null
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onDownloadError(msg: String) {
+                                        mainHandler.post {
+                                            downloadError = msg.ifBlank { "Error al capturar la descarga en la página." }
                                         }
                                     }
                                 }
                                 addJavascriptInterface(portalBridge, "__kuroInteractive")
 
                                 webChromeClient = object : WebChromeClient() {
+                                    override fun onCreateWindow(
+                                        view: WebView?,
+                                        isDialog: Boolean,
+                                        isUserGesture: Boolean,
+                                        resultMsg: android.os.Message?
+                                    ): Boolean {
+                                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                        val popup = WebView(ctx).apply {
+                                            settings.javaScriptEnabled = true
+                                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                            webViewClient = object : WebViewClient() {
+                                                override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                                    val targetUrl = req?.url?.toString().orEmpty()
+                                                    if (targetUrl.startsWith("http", ignoreCase = true)) {
+                                                        mainHandler.post {
+                                                            startHttpDownloadCapture(
+                                                                url = targetUrl,
+                                                                dlName = targetUrl.substringAfterLast('/').substringBefore('?').ifBlank { "translated_document" },
+                                                                userAgent = wv.settings.userAgentString.orEmpty(),
+                                                                mimeType = null
+                                                            )
+                                                        }
+                                                    }
+                                                    mainHandler.post { runCatching { destroy() } }
+                                                    return true
+                                                }
+                                            }
+                                            setDownloadListener { dlUrl, ua, disp, mime, _ ->
+                                                val fn = DocumentWebTranslatorEngine.extractDispositionFilename(disp)
+                                                    ?: dlUrl.substringAfterLast('/').substringBefore('?').ifBlank { "translated_document" }
+                                                if (dlUrl.startsWith("http", ignoreCase = true)) {
+                                                    mainHandler.post { startHttpDownloadCapture(dlUrl, fn, ua.orEmpty(), mime) }
+                                                }
+                                                mainHandler.post { runCatching { destroy() } }
+                                            }
+                                        }
+                                        transport.webView = popup
+                                        resultMsg.sendToTarget()
+                                        return true
+                                    }
+
                                     override fun onShowFileChooser(
                                         webView: WebView?,
                                         filePathCallback: ValueCallback<Array<Uri>>?,
@@ -1256,56 +1551,21 @@ private fun InAppTranslationPortalDialog(
                                                     var bUrl = ${JSONObject.quote(url)};
                                                     var cached = window.__kuroBlobMap && window.__kuroBlobMap[bUrl];
                                                     var blob = cached || await (await fetch(bUrl)).blob();
-                                                    var reader = new FileReader();
-                                                    reader.onloadend = function() {
-                                                      if (reader.result && window.__kuroInteractive) {
-                                                        window.__kuroInteractive.onDownloadCaptured(String(reader.result), ${JSONObject.quote(dlName)}, blob.type || ${JSONObject.quote(mimeType)});
-                                                      }
-                                                    };
-                                                    reader.readAsDataURL(blob);
-                                                  } catch (e) {}
+                                                    if (window.__kuroSendBlobToBridge) {
+                                                      await window.__kuroSendBlobToBridge(blob, ${JSONObject.quote(dlName)}, blob.type || ${JSONObject.quote(mimeType ?: "")});
+                                                    } else if (window.__kuroInteractive) {
+                                                      window.__kuroInteractive.onDownloadError('Bridge no disponible para leer blob.');
+                                                    }
+                                                  } catch (e) {
+                                                    if (window.__kuroInteractive) window.__kuroInteractive.onDownloadError('No se pudo leer el archivo descargado (blob): ' + String(e));
+                                                  }
                                                 })();
                                             """.trimIndent()
                                             wv.evaluateJavascript(js, null)
                                         }
 
                                         url.startsWith("http", ignoreCase = true) -> {
-                                            val httpJs = """
-                                                (async function() {
-                                                  try {
-                                                    var resp = await fetch(${JSONObject.quote(url)}, { credentials: 'include' });
-                                                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-                                                    var blob = await resp.blob();
-                                                    var reader = new FileReader();
-                                                    reader.onloadend = function() {
-                                                      if (reader.result && window.__kuroInteractive) {
-                                                        window.__kuroInteractive.onDownloadCaptured(String(reader.result), ${JSONObject.quote(dlName)}, blob.type || ${JSONObject.quote(mimeType)});
-                                                      }
-                                                    };
-                                                    reader.readAsDataURL(blob);
-                                                  } catch (e) {}
-                                                })();
-                                            """.trimIndent()
-                                            wv.evaluateJavascript(httpJs, null)
-
-                                            val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
-                                            val referer = wv.url ?: pkg.initialUrl
-                                            scope.launch(Dispatchers.IO) {
-                                                delay(1400L)
-                                                if (!latestProcessing && latestSavedBookId == null) {
-                                                    val bytes = DocumentWebTranslatorEngine.fetchHttpBytesForInteractivePortal(
-                                                        urlStr = url,
-                                                        cookies = cookies,
-                                                        userAgent = userAgent.orEmpty(),
-                                                        referer = referer
-                                                    )
-                                                    if (bytes != null && bytes.size >= 64) {
-                                                        withContext(Dispatchers.Main) {
-                                                            handleCapturedBytes(bytes, dlName)
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            startHttpDownloadCapture(url, dlName, userAgent.orEmpty(), mimeType)
                                         }
                                     }
                                 }
@@ -1313,7 +1573,16 @@ private fun InAppTranslationPortalDialog(
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val reqUrl = request?.url?.toString().orEmpty()
-                                        return AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)
+                                        if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
+                                        val lower = reqUrl.lowercase(Locale.ROOT)
+                                        val isTranslateFileEndpoint = lower.contains("translate.googleusercontent.com/translate_f") ||
+                                            Regex("""\.(epub|pdf|docx|doc|odt|cbz|cbr|txt)(\?|$)""").containsMatchIn(lower)
+                                        if (isTranslateFileEndpoint) {
+                                            val dlName = reqUrl.substringAfterLast('/').substringBefore('?').ifBlank { "translated_document" }
+                                            startHttpDownloadCapture(reqUrl, dlName, wv.settings.userAgentString.orEmpty(), null)
+                                            return true
+                                        }
+                                        return false
                                     }
 
                                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -1327,10 +1596,22 @@ private fun InAppTranslationPortalDialog(
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         pageLoading = true
                                         if (!url.isNullOrBlank()) currentUrl = url
+                                        view?.evaluateJavascript(
+                                            DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroInteractive"),
+                                            null
+                                        )
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         pageLoading = false
+                                        if (!url.isNullOrBlank()) currentUrl = url
+                                        view?.evaluateJavascript(
+                                            DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroInteractive"),
+                                            null
+                                        )
+                                    }
+
+                                    override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                         if (!url.isNullOrBlank()) currentUrl = url
                                         view?.evaluateJavascript(
                                             DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroInteractive"),
@@ -1345,45 +1626,88 @@ private fun InAppTranslationPortalDialog(
                     )
                 }
 
-                // Bottom Completion Banner when file is saved into Kuro
+                // Bottom Completion / Device Save Banner
                 val openableId = savedBookId
-                if (openableId != null || !savedFilePath.isNullOrBlank()) {
+                val exportablePath = savedFilePath ?: rawFallbackFile?.absolutePath
+                if (openableId != null || !exportablePath.isNullOrBlank()) {
                     HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(kuro.bgSurface)
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "¡Traducción lista en Kuro!",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                            Text(
-                                text = File(savedFilePath.orEmpty()).name.ifBlank { outputTitle },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.CheckCircle, null, tint = if (openableId != null || deviceSavedNotice != null) kuro.success else kuro.accent)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        openableId != null -> "¡Traducción lista en Kuro!"
+                                        deviceSavedNotice != null -> "¡Guardado en tu dispositivo!"
+                                        else -> "Archivo capturado"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = File(exportablePath.orEmpty()).name.ifBlank { rawFallbackName ?: outputTitle },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (openableId != null) {
+                                Button(
+                                    onClick = { onOpenInKuro(openableId) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("portal_open_in_kuro_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Abrir en Kuro", maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
-                        if (openableId != null) {
-                            Button(
-                                onClick = { onOpenInKuro(openableId) },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("portal_open_in_kuro_btn")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Abrir en Kuro", maxLines = 1, softWrap = false)
+                        if (!exportablePath.isNullOrBlank() && File(exportablePath).exists()) {
+                            val exportFile = File(exportablePath)
+                            val exportDisplayName = rawFallbackName?.takeIf { openableId == null } ?: exportFile.name
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        exportToDeviceNow(
+                                            file = exportFile,
+                                            filename = exportDisplayName,
+                                            mime = DeviceDownloadExporter.guessMimeType(exportDisplayName)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("portal_save_device_btn")
+                                ) {
+                                    Icon(Icons.Default.SaveAlt, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Guardar en dispositivo", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { safExportLauncher.launch(exportDisplayName) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("portal_save_saf_btn")
+                                ) {
+                                    Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Elegir carpeta", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }

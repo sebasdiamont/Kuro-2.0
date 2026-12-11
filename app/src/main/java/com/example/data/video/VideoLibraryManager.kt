@@ -124,6 +124,66 @@ class VideoLibraryManager(private val context: Context) {
         added
     }
 
+    suspend fun importVideoFile(
+        sourceFile: File,
+        displayFilename: String,
+        folderId: String? = null
+    ): Result<VideoItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourceFile.exists() && sourceFile.length() > 0L) {
+                "El archivo de vídeo descargado está vacío."
+            }
+            val id = "vid_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val cleanName = displayFilename.ifBlank { sourceFile.name }
+            val safeName = cleanName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "$id.mp4" }
+            val dest = File(filesDir, "${id}_$safeName")
+            val buf = ByteArray(128 * 1024)
+            AdaptiveResourceManager.writeFileAtomically(
+                targetFile = dest,
+                validateStaging = { f -> f.exists() && f.length() > 0L }
+            ) { tmp ->
+                sourceFile.inputStream().use { inp ->
+                    FileOutputStream(tmp).buffered(128 * 1024).use { out ->
+                        var n = inp.read(buf)
+                        while (n >= 0) {
+                            out.write(buf, 0, n)
+                            n = inp.read(buf)
+                        }
+                        out.flush()
+                    }
+                }
+            }
+
+            val thumbFile = File(thumbsDir, "${id}.jpg")
+            val meta = extractVideoMetadata(
+                uri = Uri.fromFile(dest),
+                internalFile = dest,
+                thumbDest = thumbFile
+            )
+            val item = VideoItem(
+                id = id,
+                title = cleanName.substringBeforeLast('.').ifBlank { "Vídeo descargado" },
+                originalFilename = cleanName,
+                folderId = folderId,
+                storageMode = VideoStorageMode.INTERNAL,
+                fileUri = null,
+                internalPath = dest.absolutePath,
+                thumbnailPath = if (thumbFile.exists() && thumbFile.length() > 0L) thumbFile.absolutePath else null,
+                durationMs = meta.durationMs,
+                width = meta.width,
+                height = meta.height,
+                fileSize = dest.length()
+            )
+            synchronized(lock) {
+                _videos.value = listOf(item) + _videos.value
+                saveLocked()
+            }
+            item
+        }.onFailure { err ->
+            KuroDiagnostics.recordError("video_import_file", "IMPORT_VIDEO_FILE", err)
+        }
+    }
+
     fun createFolder(name: String): VideoFolder {
         val clean = name.trim().ifBlank { "Carpeta de vídeos" }
         val folder = VideoFolder(id = "vfolder_${UUID.randomUUID().toString().take(8)}", name = clean)

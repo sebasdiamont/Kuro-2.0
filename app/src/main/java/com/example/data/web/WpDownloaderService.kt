@@ -122,15 +122,12 @@ object WpDownloaderService {
             onStatus("Descargando EPUB oficial de AO3...")
             val ao3Attempt = runCatching {
                 val cookies = runCatching { CookieManager.getInstance().getCookie(cleanUrl).orEmpty() }.getOrDefault("")
-                val ao3Item = repository.downloadAo3OfficialEpub(
+                val file = WebNovelExtractor.downloadAo3OfficialEpubToFile(
+                    destDir = workDir,
                     workId = ao3Id,
-                    fallbackTitle = "AO3_$ao3Id",
-                    seriesId = seriesId,
                     userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
                     cookies = cookies
                 )
-                val path = ao3Item.internalFilePath ?: error("Archivo AO3 vacío")
-                val file = File(path)
                 val pkg = DocxConverter.extractPackageFromEpubFile(file)
                 NovelEpubAcquisitionResult(
                     sourceUsed = "AO3 EPUB Oficial",
@@ -242,17 +239,14 @@ object WpDownloaderService {
             )
             val singleChapter = singleRes.chapter
             if (singleChapter != null) {
-                val created = EpubBuilder.createNovelEpubMangaItem(
-                    context = context,
+                val file = File(workDir, "native_single_${System.currentTimeMillis()}.epub")
+                EpubBuilder.buildEpub(
+                    outputFile = file,
                     title = draft.seriesTitle.ifBlank { singleChapter.title },
                     author = draft.author,
                     summary = draft.summary,
-                    sourceUrl = cleanUrl,
-                    seriesId = seriesId,
-                    chapters = listOf(singleChapter.copy(chapterNumber = 1)),
-                    coverUrl = draft.coverUrl.takeIf { it.isNotBlank() }
+                    chapters = listOf(singleChapter.copy(chapterNumber = 1))
                 )
-                val file = File(created.internalFilePath!!)
                 val pkg = DocxConverter.extractPackageFromEpubFile(file)
                 val singleFallbackWarn = if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && wpdFailureReason != null) {
                     "Respaldo automático: WP Downloader no disponible ($wpdFailureReason); se usó Extractor Nativo Kuro."
@@ -314,17 +308,14 @@ object WpDownloaderService {
             throw IllegalStateException("El extractor nativo no obtuvo texto legible en ninguno de los ${unlocked.size} capítulos.")
         }
 
-        val built = EpubBuilder.createNovelEpubMangaItem(
-            context = context,
-            title = draft.seriesTitle,
+        val builtFile = File(workDir, "native_${System.currentTimeMillis()}.epub")
+        EpubBuilder.buildEpub(
+            outputFile = builtFile,
+            title = draft.seriesTitle.ifBlank { "Novela Web" },
             author = draft.author,
             summary = draft.summary,
-            sourceUrl = cleanUrl,
-            seriesId = seriesId,
-            chapters = extractedChapters,
-            coverUrl = draft.coverUrl.takeIf { it.isNotBlank() }
+            chapters = extractedChapters
         )
-        val builtFile = File(built.internalFilePath ?: throw IllegalStateException("Fallo al guardar EPUB original."))
         val pkg = DocxConverter.extractPackageFromEpubFile(builtFile)
         val totalExpected = maxOf(draft.chapters.size, expectedChapterCountHint)
         val complete = failedCount == 0 && draft.chapters.none { it.isLocked }
@@ -427,7 +418,7 @@ object WpDownloaderService {
         workDir: File,
         adGuardEnabled: Boolean,
         onStatus: (String) -> Unit
-    ): File? = withTimeoutOrNull(22_000L) {
+    ): File? = withTimeoutOrNull(45_000L) {
         val capturedDownloadUrl = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Pair<String?, ByteArray?>> { cont ->
                 val attached = HiddenWebViewHost.createAndAttachWebView(
@@ -435,11 +426,15 @@ object WpDownloaderService {
                     allowImages = false
                 )
                 val webView = attached.webView
+                webView.settings.setSupportMultipleWindows(true)
+                webView.settings.javaScriptCanOpenWindowsAutomatically = true
                 val mainHandler = Handler(Looper.getMainLooper())
+                val chunkAssembler = WebBlobChunkAssembler(context.cacheDir)
                 var finished = false
                 fun finish(urlOrNull: String?, bytesOrNull: ByteArray?) {
                     if (finished) return
                     finished = true
+                    runCatching { chunkAssembler.cleanupAll() }
                     mainHandler.post {
                         attached.cleanup()
                     }
@@ -450,12 +445,45 @@ object WpDownloaderService {
 
                 class WpdBridge {
                     @JavascriptInterface
-                    fun onBlobCaptured(base64: String, fileName: String) {
+                    fun onDownloadCaptured(base64: String, fileName: String, mimeType: String = "") {
                         runCatching {
                             val pure = base64.substringAfter("base64,", base64)
                             val decoded = Base64.decode(pure, Base64.DEFAULT)
                             if (decoded.size > 512) finish(fileName, decoded)
                         }
+                    }
+
+                    @JavascriptInterface
+                    fun onDownloadChunkStart(transferId: String, fileName: String, mimeType: String) {
+                        chunkAssembler.start(transferId, fileName, mimeType)
+                    }
+
+                    @JavascriptInterface
+                    fun onDownloadChunk(transferId: String, base64Chunk: String) {
+                        chunkAssembler.appendChunk(transferId, base64Chunk)
+                    }
+
+                    @JavascriptInterface
+                    fun onDownloadChunkEnd(transferId: String) {
+                        val res = chunkAssembler.finish(transferId) ?: return
+                        val (tmpFile, fName, _) = res
+                        runCatching {
+                            val bytes = tmpFile.readBytes()
+                            tmpFile.delete()
+                            if (bytes.size > 512) finish(fName, bytes)
+                        }.onFailure { runCatching { tmpFile.delete() } }
+                    }
+
+                    @JavascriptInterface
+                    fun onHttpUrlTriggered(urlStr: String, suggestedName: String) {
+                        if (urlStr.startsWith("http", ignoreCase = true)) {
+                            finish(urlStr, null)
+                        }
+                    }
+
+                    @JavascriptInterface
+                    fun onDownloadError(msg: String) {
+                        KuroDiagnostics.record("wpd_bridge", "WPD_UI_ERR", msg)
                     }
 
                     @JavascriptInterface
@@ -465,22 +493,59 @@ object WpDownloaderService {
                 }
                 webView.addJavascriptInterface(WpdBridge(), "KuroWpd")
 
-                webView.setDownloadListener { url, _, _, _, _ ->
-                    if (url.startsWith("blob:")) {
-                        val jsBlob = """
-                            (async function() {
-                              try {
-                                const res = await fetch(${org.json.JSONObject.quote(url)});
-                                const blob = await res.blob();
-                                const reader = new FileReader();
-                                reader.onloadend = function() { KuroWpd.onBlobCaptured(reader.result, 'wpd_novel.epub'); };
-                                reader.readAsDataURL(blob);
-                              } catch (e) { KuroWpd.onWpdError(String(e)); }
-                            })();
-                        """.trimIndent()
-                        webView.evaluateJavascript(jsBlob, null)
-                    } else if (url.startsWith("http")) {
-                        finish(url, null)
+                webView.webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onCreateWindow(
+                        view: WebView?,
+                        isDialog: Boolean,
+                        isUserGesture: Boolean,
+                        resultMsg: android.os.Message?
+                    ): Boolean {
+                        val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                        val popup = WebView(context).apply {
+                            settings.javaScriptEnabled = true
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                    val u = req?.url?.toString().orEmpty()
+                                    if (u.startsWith("http", ignoreCase = true)) finish(u, null)
+                                    mainHandler.post { runCatching { destroy() } }
+                                    return true
+                                }
+                            }
+                            setDownloadListener { dlUrl, _, _, _, _ ->
+                                if (dlUrl.startsWith("http", ignoreCase = true)) finish(dlUrl, null)
+                                mainHandler.post { runCatching { destroy() } }
+                            }
+                        }
+                        transport.webView = popup
+                        resultMsg.sendToTarget()
+                        return true
+                    }
+                }
+
+                webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
+                    val dlName = DeviceDownloadExporter.extractFilenameFromDisposition(contentDisposition) ?: "wpd_novel.epub"
+                    when {
+                        url.startsWith("data:", ignoreCase = true) -> {
+                            WpdBridge().onDownloadCaptured(url, dlName, mimeType)
+                        }
+                        url.startsWith("blob:", ignoreCase = true) -> {
+                            val jsBlob = """
+                                (async function() {
+                                  try {
+                                    var bUrl = ${org.json.JSONObject.quote(url)};
+                                    var blob = (window.__kuroBlobMap && window.__kuroBlobMap[bUrl]) || await (await fetch(bUrl)).blob();
+                                    if (window.__kuroSendBlobToBridge) {
+                                      await window.__kuroSendBlobToBridge(blob, ${org.json.JSONObject.quote(dlName)}, blob.type || 'application/epub+zip');
+                                    }
+                                  } catch (e) { KuroWpd.onWpdError(String(e)); }
+                                })();
+                            """.trimIndent()
+                            webView.evaluateJavascript(jsBlob, null)
+                        }
+                        url.startsWith("http", ignoreCase = true) -> {
+                            finish(url, null)
+                        }
                     }
                 }
 
@@ -493,7 +558,8 @@ object WpDownloaderService {
                         nativeSetter.call(input, ${org.json.JSONObject.quote(novelUrl)});
                         input.dispatchEvent(new Event('input', { bubbles: true }));
                         input.dispatchEvent(new Event('change', { bubbles: true }));
-                        var scopeEl = input.closest('form') || document;
+                        var formEl = input.closest('form');
+                        var scopeEl = formEl || document;
                         var sel = scopeEl.querySelector('select') || document.querySelector('select');
                         if (sel) {
                           for (var i = 0; i < sel.options.length; i++) {
@@ -511,6 +577,7 @@ object WpDownloaderService {
                         var candidates = scopeEl.querySelectorAll('button[type="submit"], input[type="submit"], button');
                         var btn = null;
                         for (var b = 0; b < candidates.length; b++) {
+                          if (candidates[b].disabled) continue;
                           var bTxt = (candidates[b].innerText || candidates[b].value || candidates[b].textContent || '').trim();
                           if (candidates[b].type === 'submit' || /convert|download|descargar|epub|start|get|fetch|enviar|submit/i.test(bTxt)) {
                             btn = candidates[b];
@@ -518,9 +585,8 @@ object WpDownloaderService {
                           }
                         }
                         if (btn) { btn.click(); return 'SUBMITTED'; }
-                        var form = input.closest('form');
-                        if (form) {
-                          if (form.requestSubmit) form.requestSubmit(); else form.submit();
+                        if (formEl) {
+                          if (formEl.requestSubmit) formEl.requestSubmit(); else formEl.submit();
                           return 'SUBMITTED';
                         }
                         return 'NO_BTN';
@@ -550,10 +616,11 @@ object WpDownloaderService {
                 var injected = false
                 fun pollLoop(step: Int) {
                     if (finished || !cont.isActive) return
-                    if (step > 26) {
+                    if (step > 64) {
                         finish(null, null)
                         return
                     }
+                    webView.evaluateJavascript(DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("KuroWpd"), null)
                     webView.evaluateJavascript(pollLinkJs) { res ->
                         if (finished) return@evaluateJavascript
                         val unwrapped = runCatching {
@@ -568,7 +635,7 @@ object WpDownloaderService {
                             val link = unwrapped.removePrefix("FOUND:")
                             finish(link, null)
                         } else {
-                            val delayMs = if (step < 10) 400L else 650L
+                            val delayMs = if (step < 12) 450L else 650L
                             mainHandler.postDelayed({ pollLoop(step + 1) }, delayMs)
                         }
                     }
@@ -583,8 +650,8 @@ object WpDownloaderService {
                                 onStatus("WP Downloader generando EPUB...")
                                 pollLoop(0)
                             }
-                            submitStatus?.contains("NO_INPUT") == true && attempt < 16 -> {
-                                mainHandler.postDelayed({ trySubmitWithReadiness(attempt + 1) }, 160L)
+                            submitStatus?.contains("NO_INPUT") == true && attempt < 18 -> {
+                                mainHandler.postDelayed({ trySubmitWithReadiness(attempt + 1) }, 180L)
                             }
                             else -> finish(null, null)
                         }
@@ -600,11 +667,16 @@ object WpDownloaderService {
                         } else null
                     }
 
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        view?.evaluateJavascript(DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("KuroWpd"), null)
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        view?.evaluateJavascript(DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("KuroWpd"), null)
                         if (finished || injected) return
                         injected = true
                         onStatus("Enviando enlace a WP Downloader (wpd.my)...")
-                        mainHandler.postDelayed({ trySubmitWithReadiness(0) }, 140L)
+                        mainHandler.postDelayed({ trySubmitWithReadiness(0) }, 160L)
                     }
 
                     override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
@@ -622,27 +694,21 @@ object WpDownloaderService {
             return@withTimeoutOrNull outFile
         }
         if (!dlUrl.isNullOrBlank() && dlUrl.startsWith("http")) {
-            return@withTimeoutOrNull withContext(Dispatchers.IO) {
+            return@withTimeoutOrNull runCatching {
                 val cookies = runCatching { CookieManager.getInstance().getCookie(dlUrl).orEmpty() }.getOrDefault("")
-                val conn = (URL(dlUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 20_000
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
-                    if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                    setRequestProperty("Referer", WP_DOWNLOADER_URL)
+                val streamed = DeviceDownloadExporter.streamHttpDownloadToFile(
+                    urlStr = dlUrl,
+                    destFile = outFile,
+                    initialCookies = cookies,
+                    userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
+                    referer = WP_DOWNLOADER_URL
+                )
+                val head = streamed.file.inputStream().use { inp -> ByteArray(4).also { inp.read(it) } }
+                if (head[0] == 0x50.toByte() && head[1] == 0x4B.toByte()) streamed.file else {
+                    streamed.file.delete()
+                    null
                 }
-                try {
-                    if (conn.responseCode !in 200..299) return@withContext null
-                    AdaptiveResourceManager.writeFileAtomically(outFile) { tmp ->
-                        conn.inputStream.use { input ->
-                            FileOutputStream(tmp).use { output -> input.copyTo(output) }
-                        }
-                    }
-                    outFile
-                } finally {
-                    conn.disconnect()
-                }
-            }
+            }.getOrNull()
         }
         null
     }

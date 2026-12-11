@@ -730,7 +730,8 @@ fun KuroLibraryApp(
                                                     it.status == BackgroundTaskStatus.QUEUED
                                             },
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
-                                            onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) }
+                                            onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
+                                            onImportDownloadedFile = viewModel::importExternalDownloadedFile
                                         )
                                     }
                                 }

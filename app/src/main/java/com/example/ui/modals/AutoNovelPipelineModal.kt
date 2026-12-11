@@ -22,11 +22,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
@@ -70,6 +73,7 @@ import com.example.data.parser.FileParserService
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineStatusStore
 import com.example.data.system.KuroDiagnostics
+import com.example.data.web.DeviceDownloadExporter
 import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
@@ -123,6 +127,24 @@ fun AutoNovelPipelineModal(
     var acquired by remember { mutableStateOf<NovelEpubAcquisitionResult?>(null) }
     var savedOriginalItem by remember { mutableStateOf<MangaItem?>(null) }
     var builtTranslatedItem by remember { mutableStateOf<MangaItem?>(null) }
+    var exportNotice by remember { mutableStateOf<String?>(null) }
+
+    val safCreateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/epub+zip")
+    ) { destUri ->
+        val srcPath = (builtTranslatedItem ?: savedOriginalItem)?.internalFilePath
+        if (destUri != null && !srcPath.isNullOrBlank()) {
+            scope.launch {
+                runCatching {
+                    DeviceDownloadExporter.saveFileToSafUri(context, File(srcPath), destUri)
+                }.onSuccess {
+                    exportNotice = "EPUB guardado en la carpeta elegida del dispositivo."
+                }.onFailure { err ->
+                    exportNotice = "No se pudo exportar: ${err.message}"
+                }
+            }
+        }
+    }
 
     fun startPipeline() {
         val rawInput = novelUrl.trim()
@@ -143,6 +165,7 @@ fun AutoNovelPipelineModal(
         builtTranslatedItem = null
 
         scope.launch {
+            var stagingEpub: File? = null
             try {
                 val acq = WpDownloaderService.acquireNovelAsValidatedEpub(
                     context = context,
@@ -154,6 +177,9 @@ fun AutoNovelPipelineModal(
                     onStatus = { msg -> statusText = msg }
                 )
                 acquired = acq
+                if (acq.epubFile.absolutePath.contains("kuro_novel_pipeline")) {
+                    stagingEpub = acq.epubFile
+                }
 
                 statusText = "Guardando versión original validada (${acq.chapters.size} cap.)..."
                 val originalManga = repository.importValidatedEpubFromWeb(
@@ -191,9 +217,10 @@ fun AutoNovelPipelineModal(
                 progressRatio = 0f
                 statusText = "Traduciendo ${acq.chapters.size} capítulos de forma invisible con ${selectedProvider.labelEs}..."
                 val translatedTitle = "${acq.title} (${targetLang.uppercase()})"
+                val sourceForTranslation = originalManga.internalFilePath?.let { File(it) }?.takeIf { it.exists() } ?: acq.epubFile
                 val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
                     context = context,
-                    sourceEpub = acq.epubFile,
+                    sourceEpub = sourceForTranslation,
                     outputTitle = translatedTitle,
                     author = acq.author,
                     summary = acq.summary,
@@ -231,6 +258,62 @@ fun AutoNovelPipelineModal(
                 statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
             } catch (t: Throwable) {
                 val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "PIPELINE_INTERNAL", t)
+                errorText = t.message?.takeIf { it.isNotBlank() } ?: cat.userMessage
+                phase = PipelinePhase.FAILED
+            } finally {
+                stagingEpub?.let { f -> runCatching { f.delete() } }
+            }
+        }
+    }
+
+    fun retryTranslationFromSavedOriginal(overrideProvider: DocumentTranslationProvider) {
+        val original = savedOriginalItem ?: return
+        val sourceFile = original.internalFilePath?.let { File(it) }?.takeIf { it.exists() } ?: return
+        selectedProvider = overrideProvider
+        errorText = null
+        phase = PipelinePhase.TRANSLATING_INTERNAL
+        progressRatio = 0f
+        statusText = "Reintentando traducción con ${overrideProvider.labelEs}..."
+        scope.launch {
+            try {
+                val translatedTitle = "${original.title} (${targetLang.uppercase()})"
+                val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
+                    context = context,
+                    sourceEpub = sourceFile,
+                    outputTitle = translatedTitle,
+                    author = original.author,
+                    summary = original.description,
+                    sourceLang = "auto",
+                    targetLang = targetLang,
+                    provider = overrideProvider,
+                    adGuardEnabled = settings.adGuardDnsEnabled,
+                    onStatus = { msg, done, tot ->
+                        statusText = msg
+                        if (tot > 0) progressRatio = (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f)
+                    }
+                )
+                phase = PipelinePhase.REBUILDING_EPUB
+                statusText = "Guardando y validando EPUB traducido..."
+                val created = repository.createNovelEpubFromWeb(
+                    title = translatedTitle,
+                    author = translatedRes.author,
+                    summary = translatedRes.summary,
+                    sourceUrl = "",
+                    seriesId = null,
+                    chapters = translatedRes.chapters,
+                    coverBytesOverride = translatedRes.coverBytes
+                )
+                val valid = withContext(Dispatchers.IO) {
+                    FileParserService.openEpubSession(context, created)?.chapters?.isNotEmpty() == true
+                }
+                if (!valid) error("El EPUB traducido no superó la validación offline.")
+                offlineStatusStore.recordComplete(created.id, created.pageCount, novelUrl)
+                builtTranslatedItem = created
+                onTranslatedCreated(created)
+                phase = PipelinePhase.COMPLETED
+                statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
+            } catch (t: Throwable) {
+                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "PIPELINE_RETRY_TRANSLATE", t)
                 errorText = t.message?.takeIf { it.isNotBlank() } ?: cat.userMessage
                 phase = PipelinePhase.FAILED
             }
@@ -482,7 +565,43 @@ fun AutoNovelPipelineModal(
                                     Text(acquired!!.warningMessage!!, style = MaterialTheme.typography.bodySmall, color = kuro.warning)
                                 }
                             }
+                            if (!exportNotice.isNullOrBlank()) {
+                                Text(exportNotice!!, style = MaterialTheme.typography.bodySmall, color = kuro.success)
+                            }
                             Spacer(Modifier.weight(1f))
+                            if (finalItem != null && !finalItem.internalFilePath.isNullOrBlank()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val src = File(finalItem.internalFilePath!!)
+                                            val fname = finalItem.originalFilename.ifBlank { "${finalItem.title}.epub" }
+                                            scope.launch {
+                                                runCatching {
+                                                    DeviceDownloadExporter.saveFileToDeviceDownloads(context, src, fname, "application/epub+zip")
+                                                }.onSuccess { res ->
+                                                    exportNotice = "Guardado en dispositivo: ${res.displayLocation}"
+                                                }.onFailure { err ->
+                                                    exportNotice = "Error al guardar: ${err.message}"
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("auto_novel_export_device_btn")
+                                    ) {
+                                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("En dispositivo (.epub)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val fname = finalItem.originalFilename.ifBlank { "${finalItem.title}.epub" }
+                                            safCreateLauncher.launch(DeviceDownloadExporter.sanitizeFilename(fname, "novela.epub"))
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("auto_novel_export_saf_btn")
+                                    ) {
+                                        Text("Elegir carpeta", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Text("Cerrar", maxLines = 1, softWrap = false)
@@ -519,6 +638,16 @@ fun AutoNovelPipelineModal(
                                 )
                             }
                             Spacer(Modifier.weight(1f))
+                            if (savedOriginalItem != null) {
+                                Button(
+                                    onClick = { retryTranslationFromSavedOriginal(DocumentTranslationProvider.GOOGLE_DOCS) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("auto_novel_retry_google_btn")
+                                ) {
+                                    Icon(Icons.Default.Translate, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reintentar solo traducción (Google Translator)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Text("Cerrar", maxLines = 1, softWrap = false)

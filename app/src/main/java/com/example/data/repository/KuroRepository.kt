@@ -268,6 +268,55 @@ class KuroRepository(
         finalManga
     }
 
+    suspend fun importFromFile(
+        file: File,
+        displayFilename: String? = null,
+        strategy: StorageType = StorageType.INTERNAL,
+        targetSeriesId: String? = null
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val settings = settingsStore.getSettings()
+        val parsed = FileParserService.importDocumentFromFile(
+            context = context,
+            file = file,
+            displayFilename = displayFilename,
+            strategy = strategy,
+            defaultDirection = settings.defaultReadingDirection
+        )
+
+        val allExisting = db.mangaDao().getAll().map { it.toDomain() }
+        val baseTitle = parsed.originalFilename.substringBeforeLast('.')
+        val duplicate = allExisting.firstOrNull {
+            it.originalFilename.equals(parsed.originalFilename, ignoreCase = true) ||
+                it.title.equals(baseTitle, ignoreCase = true)
+        }
+
+        val finalManga = if (duplicate != null) {
+            parsed.copy(
+                id = duplicate.id,
+                currentPage = duplicate.currentPage.coerceIn(1, parsed.pageCount.coerceAtLeast(1)),
+                lastReadDate = duplicate.lastReadDate,
+                addedDate = duplicate.addedDate,
+                status = duplicate.status,
+                collections = duplicate.collections,
+                tags = duplicate.tags.ifEmpty { parsed.tags },
+                isFavorite = duplicate.isFavorite,
+                seriesId = duplicate.seriesId ?: targetSeriesId,
+                volumeNumber = duplicate.volumeNumber,
+                volumeLabel = duplicate.volumeLabel,
+                orderIndex = duplicate.orderIndex,
+                coverPath = parsed.coverPath.ifBlank { duplicate.coverPath }
+            )
+        } else {
+            parsed
+        }
+
+        db.mangaDao().upsert(finalManga.toEntity())
+        if (targetSeriesId != null && finalManga.seriesId != targetSeriesId) {
+            addTomeToSeries(targetSeriesId, finalManga.id)
+        }
+        finalManga
+    }
+
     suspend fun importFolderFromUri(
         treeUri: Uri,
         strategy: StorageType,
@@ -431,9 +480,10 @@ class KuroRepository(
         seriesId: String?,
         coverBytesOverride: ByteArray? = null
     ): MangaItem = withContext(Dispatchers.IO) {
-        val imported = FileParserService.importDocumentFromUri(
+        val imported = FileParserService.importDocumentFromFile(
             context = context,
-            uri = Uri.fromFile(sourceEpubFile),
+            file = sourceEpubFile,
+            displayFilename = sourceEpubFile.name.takeIf { it.endsWith(".epub", true) } ?: "web_novel.epub",
             strategy = StorageType.INTERNAL,
             defaultDirection = ReadingDirection.LTR
         )

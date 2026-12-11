@@ -116,6 +116,102 @@ object UniversalFormatHelper {
             magic[4] == 0x1A.toByte() && magic[5] == 0x07.toByte() &&
             magic[6] == 0x01.toByte() && magic[7] == 0x00.toByte()
 
+    private fun isRarMagic(magic: ByteArray): Boolean =
+        magic.size >= 4 &&
+            magic[0] == 0x52.toByte() && magic[1] == 0x61.toByte() &&
+            magic[2] == 0x72.toByte() && magic[3] == 0x21.toByte()
+
+    private fun isPdfMagic(magic: ByteArray): Boolean =
+        magic.size >= 5 &&
+            magic[0] == 0x25.toByte() && magic[1] == 0x50.toByte() &&
+            magic[2] == 0x44.toByte() && magic[3] == 0x46.toByte() &&
+            magic[4] == 0x2D.toByte()
+
+    private fun isImageMagic(magic: ByteArray): Boolean {
+        if (magic.size >= 3 && magic[0] == 0xFF.toByte() && magic[1] == 0xD8.toByte() && magic[2] == 0xFF.toByte()) return true // JPEG
+        if (magic.size >= 8 && magic[0] == 0x89.toByte() && magic[1] == 0x50.toByte() && magic[2] == 0x4E.toByte() && magic[3] == 0x47.toByte()) return true // PNG
+        if (magic.size >= 6 && magic[0] == 0x47.toByte() && magic[1] == 0x49.toByte() && magic[2] == 0x46.toByte() && magic[3] == 0x38.toByte()) return true // GIF
+        if (magic.size >= 12 &&
+            magic[0] == 0x52.toByte() && magic[1] == 0x49.toByte() && magic[2] == 0x46.toByte() && magic[3] == 0x46.toByte() &&
+            magic[8] == 0x57.toByte() && magic[9] == 0x45.toByte() && magic[10] == 0x42.toByte() && magic[11] == 0x50.toByte()
+        ) return true // WEBP
+        if (magic.size >= 2 && magic[0] == 0x42.toByte() && magic[1] == 0x4D.toByte()) return true // BMP
+        return false
+    }
+
+    /**
+     * Inspects actual file bytes (magic header + ZIP entry layout) when filename/MIME lacks a clear extension.
+     */
+    fun detectFormatByFileContent(file: File): SupportedFormat {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return SupportedFormat.OTHER
+        val head = readMagicBytes(file, 1024)
+        if (head.isEmpty()) return SupportedFormat.OTHER
+
+        if (isPdfMagic(head)) return SupportedFormat.PDF
+        if (isImageMagic(head)) return SupportedFormat.IMAGE
+        if (is7zMagic(head)) return SupportedFormat.SEVEN_Z
+        if (isRarMagic(head)) return SupportedFormat.CBR
+
+        if (isZipMagic(head)) {
+            val zipDetected = runCatching {
+                ZipFile(file).use { zf ->
+                    var hasContainer = false
+                    var hasOpf = false
+                    var hasDocx = false
+                    var hasOdt = false
+                    var hasImages = false
+                    val entries = zf.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory) continue
+                        val n = entry.name.lowercase(Locale.ROOT)
+                        when {
+                            n == "meta-inf/container.xml" -> hasContainer = true
+                            n.endsWith(".opf") -> hasOpf = true
+                            n == "word/document.xml" -> hasDocx = true
+                            n == "content.xml" -> hasOdt = true
+                            n == "mimetype" -> {
+                                val mt = runCatching {
+                                    zf.getInputStream(entry).bufferedReader().use { it.readText().trim().lowercase(Locale.ROOT) }
+                                }.getOrDefault("")
+                                if (mt.contains("epub")) hasContainer = true
+                                if (mt.contains("opendocument.text")) hasOdt = true
+                            }
+                            isSupportedImageFilename(entry.name) -> hasImages = true
+                        }
+                    }
+                    when {
+                        hasContainer || hasOpf -> SupportedFormat.EPUB
+                        hasDocx -> SupportedFormat.DOCX
+                        hasOdt -> SupportedFormat.ODT
+                        hasImages -> SupportedFormat.CBZ
+                        else -> SupportedFormat.ZIP
+                    }
+                }
+            }.getOrDefault(SupportedFormat.ZIP)
+            return zipDetected
+        }
+
+        val headText = head.toString(Charsets.UTF_8).trimStart().lowercase(Locale.ROOT)
+        if (headText.startsWith("{\\rtf")) return SupportedFormat.RTF
+        if (headText.contains("<fictionbook")) return SupportedFormat.FB2
+        if (headText.startsWith("<!doctype html") || headText.startsWith("<html") || headText.contains("<body")) {
+            return SupportedFormat.HTML
+        }
+
+        val hasNull = head.any { it == 0.toByte() }
+        if (!hasNull) {
+            val printable = head.count { b ->
+                val v = b.toInt() and 0xFF
+                v == 9 || v == 10 || v == 13 || v >= 32
+            }
+            if (printable.toFloat() / head.size.toFloat() >= 0.88f) {
+                return SupportedFormat.TXT
+            }
+        }
+        return SupportedFormat.OTHER
+    }
+
     /**
      * Extracts image entries from CBZ, ZIP, CBR, RAR, 7Z, or CB7 into [destDir] cleanly
      * with zip-slip protection, returning naturally-ordered image [File]s.

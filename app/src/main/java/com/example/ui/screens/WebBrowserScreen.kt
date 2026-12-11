@@ -3,8 +3,12 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Message
+import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -13,6 +17,8 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.data.web.WebPageImageScanner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -90,6 +96,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
@@ -104,6 +111,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,6 +133,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -163,8 +173,12 @@ import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.model.WebTabState
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.AdGuardDnsBlocker
+import com.example.data.web.DeviceDownloadExporter
+import com.example.data.web.DocumentWebTranslatorEngine
+import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.InPageWebTranslator
 import com.example.data.web.KuroWebTranslatorBridge
+import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebNovelExtractor
 import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
@@ -178,6 +192,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -191,6 +207,9 @@ class PersistentKuroWebHolder(
     private val maxLiveTabs = 3
     private val tabPool = LinkedHashMap<String, WebView>(4, 0.75f, true)
     val activeTranslationCount = mutableIntStateOf(0)
+    private val chunkAssembler = WebBlobChunkAssembler(context.cacheDir)
+    var onBlobDownloadCaptured: ((file: File, filename: String, mimeType: String?) -> Unit)? = null
+    var onBlobDownloadError: ((String) -> Unit)? = null
 
     var webView: WebView = createConfiguredWebView()
         private set
@@ -249,6 +268,7 @@ class PersistentKuroWebHolder(
     }
 
     fun destroyAll() {
+        chunkAssembler.cleanupAll()
         tabPool.values.forEach { wv ->
             runCatching {
                 (wv.parent as? ViewGroup)?.removeView(wv)
@@ -283,8 +303,8 @@ class PersistentKuroWebHolder(
             loadWithOverviewMode = true
             allowFileAccess = false
             allowContentAccess = true
-            javaScriptCanOpenWindowsAutomatically = false
-            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(true)
             val defaultUa = userAgentString.orEmpty()
             if (defaultUa.isNotBlank()) {
                 userAgentString = defaultUa.replace("; wv)", ")").replace("; wv", "")
@@ -305,6 +325,37 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(bridge, InPageWebTranslator.JS_BRIDGE_NAME)
+        val dlBridge = object {
+            @JavascriptInterface
+            fun onDownloadChunkStart(transferId: String, fileName: String, mimeType: String) {
+                chunkAssembler.start(transferId, fileName, mimeType)
+            }
+
+            @JavascriptInterface
+            fun onDownloadChunk(transferId: String, chunkBase64: String) {
+                chunkAssembler.appendChunk(transferId, chunkBase64)
+            }
+
+            @JavascriptInterface
+            fun onDownloadChunkEnd(transferId: String) {
+                val finished = chunkAssembler.finish(transferId) ?: return
+                wv.post {
+                    onBlobDownloadCaptured?.invoke(
+                        finished.first,
+                        finished.second,
+                        finished.third.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
+
+            @JavascriptInterface
+            fun onDownloadError(message: String) {
+                wv.post {
+                    onBlobDownloadError?.invoke(message.ifBlank { "No se pudo leer el archivo generado por la página." })
+                }
+            }
+        }
+        wv.addJavascriptInterface(dlBridge, "__kuroBrowserDl")
         return wv
     }
 }
@@ -368,10 +419,14 @@ fun WebBrowserScreen(
     onUpdateTabMeta: (title: String?, url: String?, scrollY: Int?, isTranslated: Boolean?) -> Unit = { _, _, _, _ -> },
     activeBackgroundTasksCount: Int = 0,
     onOpenBackgroundTasks: () -> Unit = {},
-    onOpenAutoNovelPipeline: (String) -> Unit = {}
+    onOpenAutoNovelPipeline: (String) -> Unit = {},
+    onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
+        Result.failure(UnsupportedOperationException("Importación no disponible"))
+    }
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val ioScope = rememberCoroutineScope()
 
@@ -409,6 +464,7 @@ fun WebBrowserScreen(
     var showClearCookiesConfirm by remember { mutableStateOf(false) }
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
     var allowOnceHost by remember { mutableStateOf<String?>(null) }
+    var pendingExternalDownload by remember { mutableStateOf<ExternalWebDownloadRequest?>(null) }
 
     val adGuardEnabledState by rememberUpdatedState(settings.adGuardDnsEnabled)
     val blockPopupsState by rememberUpdatedState(settings.adGuardBlockPopups)
@@ -421,6 +477,98 @@ fun WebBrowserScreen(
     val webTranslationEnabledState by rememberUpdatedState(settings.webTranslationEnabled)
     val webTranslationTargetLangState by rememberUpdatedState(settings.webTranslationTargetLang)
     val updateTabMetaState by rememberUpdatedState(onUpdateTabMeta)
+    val activeLoadedUrlState by rememberUpdatedState(activeLoadedUrl)
+    val showMessageState by rememberUpdatedState(onShowMessage)
+
+    fun queueExternalHttpDownload(
+        url: String,
+        disposition: String? = null,
+        mimeType: String? = null,
+        contentLength: Long = -1L,
+        userAgent: String? = null
+    ) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        if (cleanUrl.startsWith("data:", ignoreCase = true)) {
+            ioScope.launch(Dispatchers.IO) {
+                runCatching {
+                    val comma = cleanUrl.indexOf(',')
+                    require(comma > 5) { "Enlace data: inválido." }
+                    val meta = cleanUrl.substring(5, comma)
+                    val payload = cleanUrl.substring(comma + 1)
+                    val mime = meta.substringBefore(';').ifBlank { mimeType ?: "application/octet-stream" }
+                    val bytes = if (meta.contains(";base64", ignoreCase = true)) {
+                        Base64.decode(payload, Base64.DEFAULT)
+                    } else {
+                        Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                    }
+                    val dir = File(context.cacheDir, "kuro_web_chunks").apply { mkdirs() }
+                    val tmp = File(dir, "data_${System.currentTimeMillis()}.tmp")
+                    FileOutputStream(tmp).use { it.write(bytes) }
+                    val suggested = DeviceDownloadExporter.resolveFilenameWithExtension(
+                        rawName = DeviceDownloadExporter.extractFilenameFromDisposition(disposition) ?: "archivo_web",
+                        mimeType = mime,
+                        downloadedFile = tmp
+                    )
+                    withContext(Dispatchers.Main) {
+                        pendingExternalDownload = ExternalWebDownloadRequest(
+                            url = null,
+                            initialFilename = suggested,
+                            mimeType = mime,
+                            contentLength = tmp.length(),
+                            preCapturedFile = tmp
+                        )
+                    }
+                }.onFailure { err ->
+                    withContext(Dispatchers.Main) {
+                        showMessageState(err.message ?: "No se pudo decodificar la descarga.")
+                    }
+                }
+            }
+            return
+        }
+        if (cleanUrl.startsWith("blob:", ignoreCase = true)) {
+            val suggested = DeviceDownloadExporter.extractFilenameFromDisposition(disposition).orEmpty()
+            val safeMime = mimeType.orEmpty()
+            webView.post {
+                val js = """
+                    (function(){
+                      if (window.__kuroSendBlobToBridge) {
+                        window.__kuroSendBlobToBridge(${JSONObject.quote(cleanUrl)}, ${JSONObject.quote(suggested)}, ${JSONObject.quote(safeMime)});
+                      } else if (window.__kuroBrowserDl && window.__kuroBrowserDl.onDownloadError) {
+                        window.__kuroBrowserDl.onDownloadError("Reintenta la descarga desde la página.");
+                      }
+                    })();
+                """.trimIndent()
+                webView.evaluateJavascript(js, null)
+            }
+            return
+        }
+
+        val urlTail = runCatching {
+            Uri.decode(Uri.parse(cleanUrl).lastPathSegment.orEmpty()).substringBefore('?')
+        }.getOrDefault("")
+        val rawName = DeviceDownloadExporter.extractFilenameFromDisposition(disposition)
+            ?: urlTail.takeIf { it.isNotBlank() }
+            ?: "descarga_kuro"
+        val suggested = DeviceDownloadExporter.resolveFilenameWithExtension(rawName, mimeType, null)
+        val cookies = runCatching {
+            listOfNotNull(
+                CookieManager.getInstance().getCookie(cleanUrl),
+                activeLoadedUrlState.takeIf { it.isNotBlank() }?.let { CookieManager.getInstance().getCookie(it) }
+            ).filter { it.isNotBlank() }.joinToString("; ")
+        }.getOrDefault("")
+
+        pendingExternalDownload = ExternalWebDownloadRequest(
+            url = cleanUrl,
+            referer = activeLoadedUrlState,
+            cookies = cookies,
+            userAgent = userAgent?.takeIf { it.isNotBlank() } ?: webView.settings.userAgentString.orEmpty(),
+            initialFilename = suggested,
+            mimeType = mimeType,
+            contentLength = contentLength
+        )
+    }
 
     fun applyInPageTranslationState(enabled: Boolean, targetLang: String) {
         updateTabMetaState(null, null, null, enabled)
@@ -456,6 +604,36 @@ fun WebBrowserScreen(
     }
 
     DisposableEffect(webView, activeWebTabId) {
+        val blobHookJs = DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroBrowserDl")
+        webHolder.onBlobDownloadCaptured = { file, rawName, mime ->
+            val resolvedName = DeviceDownloadExporter.resolveFilenameWithExtension(
+                rawName = rawName.ifBlank { "archivo_web" },
+                mimeType = mime,
+                downloadedFile = file
+            )
+            pendingExternalDownload = ExternalWebDownloadRequest(
+                url = null,
+                referer = activeLoadedUrlState,
+                initialFilename = resolvedName,
+                mimeType = mime,
+                contentLength = file.length(),
+                preCapturedFile = file
+            )
+        }
+        webHolder.onBlobDownloadError = { msg ->
+            showMessageState(msg)
+        }
+
+        webView.setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, contentLength ->
+            queueExternalHttpDownload(
+                url = dlUrl,
+                disposition = contentDisposition,
+                mimeType = mimetype,
+                contentLength = contentLength,
+                userAgent = userAgent
+            )
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val reqUrl = request?.url?.toString().orEmpty()
@@ -471,6 +649,13 @@ fun WebBrowserScreen(
                             blockedMainHost = host
                         }
                     }
+                    return true
+                }
+                if (reqUrl.startsWith("blob:", ignoreCase = true) ||
+                    reqUrl.startsWith("data:", ignoreCase = true) ||
+                    isDirectDownloadDocumentUrl(reqUrl)
+                ) {
+                    queueExternalHttpDownload(url = reqUrl)
                     return true
                 }
                 return false
@@ -501,11 +686,18 @@ fun WebBrowserScreen(
                 }
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
+                view?.evaluateJavascript(blobHookJs, null)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                view?.evaluateJavascript(blobHookJs, null)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 isPageLoading = false
                 loadProgress = 100
+                view?.evaluateJavascript(blobHookJs, null)
                 ioScope.launch(Dispatchers.IO) {
                     runCatching { CookieManager.getInstance().flush() }
                 }
@@ -559,18 +751,79 @@ fun WebBrowserScreen(
                 view: WebView?,
                 isDialog: Boolean,
                 isUserGesture: Boolean,
-                resultMsg: android.os.Message?
+                resultMsg: Message?
             ): Boolean {
-                if (blockPopupsState) {
+                // Only block automated background popups; allow user-initiated tabs & external downloads
+                if (blockPopupsState && !isUserGesture) {
                     onIncrementBlocked()
                     return false
                 }
-                return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg)
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val popup = WebView(context).apply {
+                    this.settings.javaScriptEnabled = true
+                    this.settings.domStorageEnabled = true
+                    this.settings.userAgentString = view?.settings?.userAgentString
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                    }
+                }
+                fun disposePopup() {
+                    popup.post {
+                        runCatching {
+                            popup.stopLoading()
+                            popup.destroy()
+                        }
+                    }
+                }
+                popup.setDownloadListener { dlUrl, ua, disposition, mime, len ->
+                    queueExternalHttpDownload(dlUrl, disposition, mime, len, ua)
+                    disposePopup()
+                }
+                popup.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(pv: WebView?, req: WebResourceRequest?): Boolean {
+                        val nextUrl = req?.url?.toString().orEmpty()
+                        val host = req?.url?.host?.lowercase().orEmpty()
+                        if (adGuardEnabledState && host != allowOnceHostState && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)) {
+                            onIncrementBlocked()
+                            disposePopup()
+                            return true
+                        }
+                        if (nextUrl.startsWith("blob:", true) ||
+                            nextUrl.startsWith("data:", true) ||
+                            isDirectDownloadDocumentUrl(nextUrl)
+                        ) {
+                            queueExternalHttpDownload(nextUrl)
+                            disposePopup()
+                            return true
+                        }
+                        if (nextUrl.startsWith("http://", true) || nextUrl.startsWith("https://", true)) {
+                            view?.post { view.loadUrl(nextUrl) }
+                            disposePopup()
+                            return true
+                        }
+                        return false
+                    }
+
+                    override fun onPageStarted(pv: WebView?, url: String?, favicon: Bitmap?) {
+                        val u = url.orEmpty()
+                        if (u.startsWith("blob:", true) || u.startsWith("data:", true) || isDirectDownloadDocumentUrl(u)) {
+                            queueExternalHttpDownload(u)
+                            disposePopup()
+                        }
+                    }
+                }
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
             }
         }
 
         onDispose {
             saveWebScrollYState(webView.scrollY)
+            webHolder.onBlobDownloadCaptured = null
+            webHolder.onBlobDownloadError = null
             (webView.parent as? ViewGroup)?.removeView(webView)
         }
     }
@@ -1848,6 +2101,17 @@ fun WebBrowserScreen(
             }
         )
     }
+
+    pendingExternalDownload?.let { dlReq ->
+        ExternalWebDownloadDialog(
+            request = dlReq,
+            onImportIntoApp = onImportDownloadedFile,
+            onShowMessage = showMessageState,
+            onDismiss = {
+                pendingExternalDownload = null
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -2943,6 +3207,409 @@ private fun BookmarkFolderPickerDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textMuted) }
+        }
+    )
+}
+
+private data class ExternalWebDownloadRequest(
+    val url: String? = null,
+    val referer: String = "",
+    val cookies: String = "",
+    val userAgent: String = "",
+    val initialFilename: String,
+    val mimeType: String? = null,
+    val contentLength: Long = -1L,
+    val preCapturedFile: File? = null
+)
+
+private val DIRECT_DOWNLOAD_DOC_EXTS = setOf(
+    "epub", "pdf", "docx", "doc", "odt", "fb2", "rtf",
+    "cbz", "cbr", "cb7", "zip", "rar", "7z", "apk"
+)
+
+private fun isDirectDownloadDocumentUrl(rawUrl: String): Boolean {
+    val clean = rawUrl.trim()
+    if (clean.contains("translate.googleusercontent.com/translate_f", ignoreCase = true)) {
+        return true
+    }
+    if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+        return false
+    }
+    val path = runCatching { Uri.parse(clean).path.orEmpty() }.getOrDefault("")
+    val ext = path.substringAfterLast('/', "").substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return ext in DIRECT_DOWNLOAD_DOC_EXTS
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExternalWebDownloadDialog(
+    request: ExternalWebDownloadRequest,
+    onImportIntoApp: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String>,
+    onShowMessage: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var filenameText by remember(request) { mutableStateOf(request.initialFilename) }
+    var destination by remember(request) { mutableStateOf(ExternalDownloadDestination.APP_AND_DEVICE) }
+    var isDownloading by remember(request) { mutableStateOf(false) }
+    var downloadedBytes by remember(request) { mutableLongStateOf(request.preCapturedFile?.length() ?: 0L) }
+    var totalBytes by remember(request) { mutableLongStateOf(request.contentLength) }
+    var capturedFile by remember(request) { mutableStateOf(request.preCapturedFile) }
+    var resolvedMime by remember(request) { mutableStateOf(request.mimeType) }
+    var appResultMsg by remember(request) { mutableStateOf<String?>(null) }
+    var appRejectedReason by remember(request) { mutableStateOf<String?>(null) }
+    var deviceResultMsg by remember(request) { mutableStateOf<String?>(null) }
+    var errorMessage by remember(request) { mutableStateOf<String?>(null) }
+    var isCompleted by remember(request) { mutableStateOf(false) }
+
+    val safExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { destUri ->
+        val src = capturedFile ?: return@rememberLauncherForActivityResult
+        if (destUri == null || !src.exists()) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                DeviceDownloadExporter.saveFileToSafUri(context, src, destUri)
+            }.onSuccess {
+                val msg = "Guardado en la carpeta elegida (${filenameText.ifBlank { request.initialFilename }})"
+                deviceResultMsg = msg
+                onShowMessage(msg)
+            }.onFailure { err ->
+                errorMessage = err.message ?: "No se pudo guardar en la ubicación elegida."
+            }
+        }
+    }
+
+    fun formatSize(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val kb = bytes / 1024.0
+        return if (kb >= 1024.0) String.format(Locale.ROOT, "%.1f MB", kb / 1024.0)
+        else String.format(Locale.ROOT, "%.0f KB", kb)
+    }
+
+    fun startDownload(targetDest: ExternalDownloadDestination) {
+        if (isDownloading) return
+        scope.launch {
+            isDownloading = true
+            errorMessage = null
+            appResultMsg = null
+            appRejectedReason = null
+            deviceResultMsg = null
+            isCompleted = false
+
+            runCatching {
+                var workingFile = capturedFile
+                var finalName = DeviceDownloadExporter.sanitizeFilename(
+                    filenameText.ifBlank { request.initialFilename },
+                    fallback = "descarga_kuro"
+                )
+                var finalMime = resolvedMime
+
+                if (workingFile == null || !workingFile.exists() || workingFile.length() == 0L) {
+                    val srcUrl = request.url ?: error("No hay archivo ni URL válida para descargar.")
+                    val dlDir = File(context.cacheDir, "kuro_web_downloads").apply { mkdirs() }
+                    val targetTmp = File(dlDir, "web_dl_${System.currentTimeMillis()}.bin")
+                    val streamed = DeviceDownloadExporter.streamHttpDownloadToFile(
+                        urlStr = srcUrl,
+                        destFile = targetTmp,
+                        initialCookies = request.cookies,
+                        userAgent = request.userAgent,
+                        referer = request.referer,
+                        onProgressBytes = { done, total ->
+                            downloadedBytes = done
+                            totalBytes = total
+                        }
+                    )
+                    workingFile = streamed.file
+                    finalMime = streamed.mimeType ?: finalMime
+                    val serverExt = streamed.filename.substringAfterLast('.', "")
+                    if (!finalName.contains('.') && serverExt.isNotBlank()) {
+                        finalName = "$finalName.$serverExt"
+                    }
+                    finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, workingFile)
+                    capturedFile = workingFile
+                    filenameText = finalName
+                    resolvedMime = finalMime
+                    downloadedBytes = workingFile.length()
+                    totalBytes = workingFile.length()
+                } else {
+                    finalName = DeviceDownloadExporter.resolveFilenameWithExtension(finalName, finalMime, workingFile)
+                    filenameText = finalName
+                }
+
+                val readyFile = workingFile ?: error("Archivo descargado no disponible.")
+
+                if (targetDest == ExternalDownloadDestination.APP_ONLY ||
+                    targetDest == ExternalDownloadDestination.APP_AND_DEVICE
+                ) {
+                    val impRes = onImportIntoApp(readyFile, finalName, finalMime)
+                    if (impRes.isSuccess) {
+                        appResultMsg = impRes.getOrNull() ?: "Guardado dentro de Kuro"
+                    } else {
+                        appRejectedReason = impRes.exceptionOrNull()?.message
+                            ?: "Este documento no es legible dentro de Kuro, pero puedes guardarlo en el dispositivo."
+                    }
+                }
+
+                if (targetDest == ExternalDownloadDestination.DEVICE_ONLY ||
+                    targetDest == ExternalDownloadDestination.APP_AND_DEVICE
+                ) {
+                    val devRes = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                        context = context,
+                        sourceFile = readyFile,
+                        desiredFilename = finalName,
+                        mimeType = finalMime
+                    )
+                    deviceResultMsg = "Dispositivo: ${devRes.displayLocation}"
+                }
+
+                isCompleted = appResultMsg != null || deviceResultMsg != null
+                if (targetDest == ExternalDownloadDestination.APP_ONLY && appResultMsg != null) {
+                    runCatching { readyFile.delete() }
+                    capturedFile = null
+                }
+            }.onFailure { err ->
+                errorMessage = err.message ?: "Error al descargar el archivo externo."
+            }
+            isDownloading = false
+        }
+    }
+
+    val detectedExtBadge = remember(filenameText, resolvedMime) {
+        val ext = filenameText.substringAfterLast('.', "").uppercase(Locale.ROOT)
+        if (ext.length in 2..5) ext
+        else DeviceDownloadExporter.inferExtensionFromMime(resolvedMime)?.uppercase(Locale.ROOT) ?: "ARCHIVO"
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isDownloading) {
+                if (isCompleted && appRejectedReason == null) {
+                    runCatching { capturedFile?.delete() }
+                }
+                onDismiss()
+            }
+        },
+        containerColor = kuro.bgCard,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.CloudDownload, null, tint = kuro.accent)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Descarga externa", color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (capturedFile != null) "Archivo capturado (${formatSize(capturedFile!!.length())})"
+                        else "Descarga directa ilimitada",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(kuro.accentSubtle)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(detectedExtBadge, fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.accent, fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = filenameText,
+                    onValueChange = { filenameText = it },
+                    enabled = !isDownloading,
+                    label = { Text("Nombre del archivo") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("web_dl_filename_input")
+                )
+
+                Text("¿Dónde guardar este archivo?", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ExternalDownloadDestination.entries.forEach { dest ->
+                        FilterChip(
+                            selected = destination == dest,
+                            enabled = !isDownloading,
+                            onClick = { destination = dest },
+                            label = { Text(dest.label, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = kuro.accentSubtle,
+                                selectedLabelColor = kuro.accent
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("web_dl_dest_${dest.id}")
+                        )
+                    }
+                }
+
+                if (isDownloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (totalBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = { (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                            )
+                        }
+                        Text(
+                            text = buildString {
+                                append("Descargando ")
+                                append(formatSize(downloadedBytes).ifBlank { "..." })
+                                if (totalBytes > 0L) append(" / ${formatSize(totalBytes)}")
+                            },
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textSecondary
+                        )
+                    }
+                }
+
+                appResultMsg?.let { msg ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(18.dp))
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = kuro.success)
+                    }
+                }
+
+                deviceResultMsg?.let { msg ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(18.dp))
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = kuro.success)
+                    }
+                }
+
+                appRejectedReason?.let { reason ->
+                    Surface(
+                        color = kuro.warning.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No compatible para leer en la app ($reason). El archivo está listo abajo para guardarlo en tu dispositivo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textPrimary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                errorMessage?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
+                }
+
+                val readyFile = capturedFile
+                if (!isDownloading && readyFile != null && readyFile.exists()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    runCatching {
+                                        DeviceDownloadExporter.saveFileToDeviceDownloads(
+                                            context = context,
+                                            sourceFile = readyFile,
+                                            desiredFilename = filenameText.ifBlank { request.initialFilename },
+                                            mimeType = resolvedMime
+                                        )
+                                    }.onSuccess { devRes ->
+                                        val msg = "Guardado en ${devRes.displayLocation}"
+                                        deviceResultMsg = msg
+                                        onShowMessage(msg)
+                                    }.onFailure { e ->
+                                        errorMessage = e.message ?: "Error al guardar en Descargas."
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("web_dl_save_device_button")
+                        ) {
+                            Icon(Icons.Default.SaveAlt, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Descargas/Kuro", color = kuro.accent, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                safExportLauncher.launch(
+                                    DeviceDownloadExporter.sanitizeFilename(filenameText.ifBlank { request.initialFilename })
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("web_dl_pick_folder_button")
+                        ) {
+                            Icon(Icons.Default.DriveFileMove, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Elegir carpeta", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (!isCompleted) {
+                Button(
+                    enabled = !isDownloading && filenameText.isNotBlank(),
+                    onClick = { startDownload(destination) },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("web_dl_confirm_button")
+                ) {
+                    Icon(
+                        imageVector = if (errorMessage != null) Icons.Default.Refresh else Icons.Default.CloudDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (errorMessage != null) "Reintentar" else "Descargar")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        runCatching { capturedFile?.delete() }
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("web_dl_done_button")
+                ) {
+                    Text("Listo")
+                }
+            }
+        },
+        dismissButton = {
+            if (!isCompleted) {
+                TextButton(
+                    enabled = !isDownloading,
+                    onClick = {
+                        runCatching { capturedFile?.delete() }
+                        onDismiss()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar", color = kuro.textMuted)
+                }
+            }
         }
     )
 }

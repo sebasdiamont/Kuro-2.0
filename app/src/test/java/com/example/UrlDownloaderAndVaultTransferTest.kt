@@ -171,6 +171,11 @@ class UrlDownloaderAndVaultTransferTest {
         assertFalse(AdGuardDnsBlocker.isMaliciousRedirectScheme("https://mangadex.org/chapter/123"))
         assertTrue(AdGuardDnsBlocker.matchesLocalAdBlocklist("cdn.popads.net"))
         assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("cdn.mangareader.to"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("translate.google.com"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("translate.googleusercontent.com"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("wordbridge-traduction.lovable.app"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("wpd.my"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("archiveofourown.org"))
     }
 
     @Test

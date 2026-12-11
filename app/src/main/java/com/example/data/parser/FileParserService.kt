@@ -354,46 +354,87 @@ object FileParserService {
         )
     }
 
+    private fun openUriInputStream(context: Context, uri: Uri): InputStream? {
+        if ("file".equals(uri.scheme, ignoreCase = true)) {
+            val file = uri.path?.let { File(it) }?.takeIf { it.exists() && it.isFile } ?: return null
+            return file.inputStream()
+        }
+        return runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+    }
+
     fun queryUriDisplayNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
-        var name = "archivo_${System.currentTimeMillis()}"
-        var size = 0L
-        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
-                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+        if ("file".equals(uri.scheme, ignoreCase = true)) {
+            val f = uri.path?.let { File(it) }
+            if (f != null) {
+                return f.name.ifBlank { "archivo_${System.currentTimeMillis()}" } to (if (f.exists()) f.length() else 0L)
             }
         }
-        return name to size
+        var name: String? = null
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) name = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        if (name.isNullOrBlank()) {
+            name = runCatching { DocumentFile.fromSingleUri(context, uri)?.name }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        }
+        if (name.isNullOrBlank()) {
+            val seg = uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringBefore('?')
+                ?.substringBefore('#')
+                ?.let { Uri.decode(it) }
+                ?.trim()
+            if (!seg.isNullOrBlank()) name = seg
+        }
+        return (name ?: "archivo_${System.currentTimeMillis()}") to size
     }
+
+    suspend fun importDocumentFromFile(
+        context: Context,
+        file: File,
+        displayFilename: String? = null,
+        strategy: StorageType = StorageType.INTERNAL,
+        defaultDirection: ReadingDirection = ReadingDirection.LTR
+    ): MangaItem = importDocumentFromUri(
+        context = context,
+        uri = Uri.fromFile(file),
+        strategy = strategy,
+        defaultDirection = defaultDirection,
+        overrideFilename = displayFilename
+    )
 
     suspend fun importDocumentFromUri(
         context: Context,
         uri: Uri,
         strategy: StorageType,
-        defaultDirection: ReadingDirection
+        defaultDirection: ReadingDirection,
+        overrideFilename: String? = null
     ): MangaItem = withContext(Dispatchers.IO) {
-        val (filename, queriedSize) = queryUriDisplayNameAndSize(context, uri)
+        val (queriedName, queriedSize) = queryUriDisplayNameAndSize(context, uri)
+        var filename = overrideFilename?.trim()?.takeIf { it.isNotBlank() } ?: queriedName
         val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
-        val format = getFormatFromFilename(filename, mime)
-
-        if (format == SupportedFormat.OTHER) {
-            throw IllegalArgumentException("El formato de archivo \"$filename\" no es compatible.")
-        }
+        var format = getFormatFromFilename(filename, mime)
 
         val id = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
         val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
 
-        val targetFile: File
+        var targetFile: File
         var internalFilePath: String? = null
         var fileUriString: String? = uri.toString()
 
         if (strategy == StorageType.INTERNAL) {
-            val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeName = filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "archivo_$id" }
             targetFile = File(filesDir, "${id}_$safeName")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            openUriInputStream(context, uri)?.use { input ->
                 FileOutputStream(targetFile).use { output ->
                     input.copyTo(output)
                 }
@@ -401,19 +442,43 @@ object FileParserService {
             internalFilePath = targetFile.absolutePath
             fileUriString = null
         } else {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+            if (!"file".equals(uri.scheme, ignoreCase = true)) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
             }
             // Copy temporarily to cache for initial parsing, then remove temp
             targetFile = File(context.cacheDir, "parse_${id}_${filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            openUriInputStream(context, uri)?.use { input ->
                 FileOutputStream(targetFile).use { output ->
                     input.copyTo(output)
                 }
             } ?: throw IllegalStateException("No se pudo leer el archivo seleccionado \"$filename\".")
+        }
+
+        if (format == SupportedFormat.OTHER) {
+            val probed = UniversalFormatHelper.detectFormatByFileContent(targetFile)
+            if (probed != SupportedFormat.OTHER) {
+                format = probed
+                if (!filename.lowercase().endsWith(".${probed.ext}")) {
+                    val base = filename.substringBeforeLast('.').ifBlank { filename }
+                    filename = "$base.${probed.ext}"
+                    if (strategy == StorageType.INTERNAL) {
+                        val renamed = File(filesDir, "${id}_${filename.replace(Regex("[^a-zA-Z0-9._-]"), "_")}")
+                        if (targetFile.renameTo(renamed)) {
+                            targetFile = renamed
+                            internalFilePath = renamed.absolutePath
+                        }
+                    }
+                }
+            } else {
+                if (strategy == StorageType.INTERNAL) runCatching { targetFile.delete() }
+                else runCatching { targetFile.delete() }
+                throw IllegalArgumentException("El formato de archivo \"$filename\" no es compatible.")
+            }
         }
 
         try {
@@ -915,7 +980,7 @@ object FileParserService {
                     ?: throw IllegalStateException("El archivo físico de \"${manga.title}\" no está disponible.")
                 val uri = Uri.parse(uriStr)
                 val cached = File(context.cacheDir, "read_${manga.id}.tmp")
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                openUriInputStream(context, uri)?.use { input ->
                     FileOutputStream(cached).use { output -> input.copyTo(output) }
                 } ?: throw IllegalStateException("El archivo \"${manga.originalFilename}\" no fue encontrado o fue movido.")
                 tempFile = cached
@@ -1113,7 +1178,7 @@ object FileParserService {
                 val uriStr = manga.fileUri?.takeIf { it.isNotBlank() }
                     ?: throw IllegalStateException("No se encontró el archivo original de \"${manga.title}\".")
                 val tmp = File(context.cacheDir, "conv_src_${manga.id}_${System.currentTimeMillis()}")
-                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { inp ->
+                openUriInputStream(context, Uri.parse(uriStr))?.use { inp ->
                     FileOutputStream(tmp).use { out -> inp.copyTo(out) }
                 } ?: throw IllegalStateException("No se pudo leer el archivo \"${manga.originalFilename}\".")
                 tempFromUri = tmp
@@ -1149,7 +1214,7 @@ object FileParserService {
 
             val sourceStream = effectiveEpubFile?.inputStream()
                 ?: manga.fileUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
-                    runCatching { context.contentResolver.openInputStream(Uri.parse(uriStr)) }.getOrNull()
+                    openUriInputStream(context, Uri.parse(uriStr))
                 }
                 ?: throw IllegalStateException("No se encontró el archivo del libro. Vuelve a importarlo o localiza el archivo original.")
 
@@ -1292,7 +1357,7 @@ object FileParserService {
     fun copyCoverImageUri(context: Context, id: String, uri: Uri): String {
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
         val dest = File(coversDir, "${id}_custom_${System.currentTimeMillis()}.jpg")
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openUriInputStream(context, uri)?.use { stream ->
             saveBitmapStreamAsJpeg(stream, dest)
         } ?: throw IllegalArgumentException("No se pudo leer la imagen seleccionada.")
         return dest.absolutePath

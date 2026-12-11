@@ -256,4 +256,83 @@ class ExpandedFormatsAndEpubImagesTest {
         PrivateVaultCrypto.decryptFileToStream(encItem, decryptedOut, unlockedKey)
         assertArrayEquals(secretDoc, decryptedOut.toByteArray())
     }
+
+    @Test
+    fun detectFormatByFileContent_resolvesExtensionlessEpubDocxOdtCbzPdfHtmlRtf() {
+        val fakeEpub = tempFolder.newFile("archivo_1797023267973")
+        FileOutputStream(fakeEpub).use { fos ->
+            EpubBuilder.writeNovelEpubToStream(
+                output = fos,
+                bookId = "ext_test",
+                title = "Sin Extensión",
+                author = "Autor",
+                summary = "Resumen",
+                coverJpegBytes = null,
+                chapters = listOf(
+                    ExtractedNovelChapter("1", 1, "Cap 1", "<p>Hola</p>", "Hola", 1, true)
+                )
+            )
+        }
+        assertEquals(SupportedFormat.EPUB, UniversalFormatHelper.detectFormatByFileContent(fakeEpub))
+        assertEquals(
+            "archivo_1797023267973.epub",
+            com.example.data.web.DeviceDownloadExporter.resolveFilenameWithExtension(
+                "archivo_1797023267973",
+                "application/octet-stream",
+                fakeEpub
+            )
+        )
+
+        val fakeDocx = tempFolder.newFile("translated_blob_no_ext")
+        ZipOutputStream(FileOutputStream(fakeDocx)).use { zos ->
+            zos.putNextEntry(ZipEntry("word/document.xml"))
+            zos.write("<w:document><w:body/></w:document>".toByteArray())
+            zos.closeEntry()
+        }
+        assertEquals(SupportedFormat.DOCX, UniversalFormatHelper.detectFormatByFileContent(fakeDocx))
+
+        val fakeCbz = tempFolder.newFile("manga_pack_no_ext")
+        ZipOutputStream(FileOutputStream(fakeCbz)).use { zos ->
+            zos.putNextEntry(ZipEntry("001.jpg"))
+            zos.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))
+            zos.closeEntry()
+        }
+        assertEquals(SupportedFormat.CBZ, UniversalFormatHelper.detectFormatByFileContent(fakeCbz))
+
+        val fakePdf = tempFolder.newFile("doc_no_ext").apply {
+            writeBytes("%PDF-1.7\n1 0 obj\n<<>>\nendobj".toByteArray())
+        }
+        assertEquals(SupportedFormat.PDF, UniversalFormatHelper.detectFormatByFileContent(fakePdf))
+
+        val fakeHtml = tempFolder.newFile("page_no_ext").apply {
+            writeText("<!DOCTYPE html><html><body><p>Hola</p></body></html>")
+        }
+        assertEquals(SupportedFormat.HTML, UniversalFormatHelper.detectFormatByFileContent(fakeHtml))
+    }
+
+    @Test
+    fun deviceDownloadExporter_sanitizesFilenamesExtractsDispositionAndMapsMimes() {
+        assertEquals(
+            "Mi_Novela_traducida_.epub",
+            com.example.data.web.DeviceDownloadExporter.sanitizeFilename("../../Mi:Novela*traducida?.epub#v1")
+        )
+        assertEquals(
+            "my_book.epub",
+            com.example.data.web.DeviceDownloadExporter.sanitizeFilename("https://cdn.example.com/books/my_book.epub?token=123#top")
+        )
+        assertEquals(
+            "novel_es.docx",
+            com.example.data.web.DeviceDownloadExporter.extractFilenameFromDisposition(
+                "attachment; filename=\"novel_es.docx\""
+            )
+        )
+        assertEquals(
+            "application/epub+zip",
+            com.example.data.web.DeviceDownloadExporter.guessMimeType("libro.epub")
+        )
+        assertEquals(
+            "pdf",
+            com.example.data.web.DeviceDownloadExporter.inferExtensionFromMime("application/pdf; charset=binary")
+        )
+    }
 }

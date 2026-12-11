@@ -415,43 +415,217 @@ object DocumentWebTranslatorEngine {
     fun buildInteractiveBlobHooksJs(bridgeName: String = "__kuroInteractive"): String = """
         (function() {
           try {
+            window.__kuroBlobMap = window.__kuroBlobMap || {};
+            window.__kuroRecentCaptured = window.__kuroRecentCaptured || {};
+
+            function kuroShouldSkipDup(key) {
+              try {
+                var now = Date.now();
+                var prev = window.__kuroRecentCaptured[key] || 0;
+                if (now - prev < 1500) return true;
+                window.__kuroRecentCaptured[key] = now;
+              } catch (e) {}
+              return false;
+            }
+
+            async function kuroSendBlob(blob, fileName, explicitMime) {
+              try {
+                if (!blob || !window.$bridgeName) return;
+                var bridge = window.$bridgeName;
+                var mime = explicitMime || blob.type || 'application/octet-stream';
+                var name = fileName || 'descarga_kuro';
+                var size = blob.size || 0;
+                if (size <= 0) {
+                  if (bridge.onDownloadError) bridge.onDownloadError('El archivo descargado está vacío (0 bytes).');
+                  return;
+                }
+                if (size <= 384 * 1024 || !bridge.onDownloadChunkStart) {
+                  var r = new FileReader();
+                  r.onloadend = function() {
+                    if (r.result && bridge.onDownloadCaptured) {
+                      bridge.onDownloadCaptured(String(r.result), name, mime);
+                    } else if (bridge.onDownloadError) {
+                      bridge.onDownloadError('No se pudo codificar el archivo descargado.');
+                    }
+                  };
+                  r.onerror = function() {
+                    if (bridge.onDownloadError) bridge.onDownloadError('Error leyendo datos de la descarga.');
+                  };
+                  r.readAsDataURL(blob);
+                  return;
+                }
+                // Chunked transfer (multiple of 3 bytes = 393216) for arbitrarily large blobs
+                var tid = 'kuro_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+                bridge.onDownloadChunkStart(tid, name, mime);
+                var buf = await blob.arrayBuffer();
+                var bytes = new Uint8Array(buf);
+                var chunkSize = 393216;
+                for (var off = 0; off < bytes.length; off += chunkSize) {
+                  var slice = bytes.subarray(off, Math.min(off + chunkSize, bytes.length));
+                  var bin = '';
+                  for (var i = 0; i < slice.length; i += 8192) {
+                    bin += String.fromCharCode.apply(null, slice.subarray(i, Math.min(i + 8192, slice.length)));
+                  }
+                  bridge.onDownloadChunk(tid, btoa(bin));
+                }
+                bridge.onDownloadChunkEnd(tid);
+              } catch (err) {
+                if (window.$bridgeName && window.$bridgeName.onDownloadError) {
+                  window.$bridgeName.onDownloadError('Error procesando blob: ' + String(err));
+                }
+              }
+            }
+
+            async function kuroHandleAnchorOrUrl(href, dlName, forceHttpFetch) {
+              try {
+                if (!href) return;
+                if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0) {
+                  if (kuroShouldSkipDup(href)) return;
+                  var blob = (window.__kuroBlobMap && window.__kuroBlobMap[href]) || await (await fetch(href)).blob();
+                  await kuroSendBlob(blob, dlName || 'descarga_kuro', blob ? blob.type : '');
+                } else if (forceHttpFetch && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0)) {
+                  if (window.$bridgeName && window.$bridgeName.onHttpUrlTriggered) {
+                    if (!kuroShouldSkipDup('http:' + href)) {
+                      window.$bridgeName.onHttpUrlTriggered(href, dlName || '');
+                    }
+                  }
+                }
+              } catch (err) {
+                if (window.$bridgeName && window.$bridgeName.onDownloadError) {
+                  window.$bridgeName.onDownloadError('Error capturando descarga: ' + String(err));
+                }
+              }
+            }
+
+            window.__kuroSendBlobToBridge = kuroSendBlob;
             if (window.__kuroInteractiveHooksInstalled) return 'OK';
             window.__kuroInteractiveHooksInstalled = true;
-            window.__kuroBlobMap = window.__kuroBlobMap || {};
+
+            // 1. Preserve created object URLs and delay revokeObjectURL so async captures never see revoked blobs
             var origCreate = URL.createObjectURL;
+            var origRevoke = URL.revokeObjectURL;
             URL.createObjectURL = function(obj) {
               var u = origCreate.call(URL, obj);
               try {
-                if (obj && typeof obj.size === 'number' && obj.size > 128) {
+                if (obj && typeof obj.size === 'number' && obj.size > 16) {
                   window.__kuroBlobMap[u] = obj;
+                  window.__kuroLastBlobUrl = u;
+                  window.__kuroLastBlobObj = obj;
                 }
               } catch (e) {}
               return u;
             };
-            var origClick = HTMLAnchorElement.prototype.click;
+            URL.revokeObjectURL = function(u) {
+              setTimeout(function() {
+                try {
+                  if (window.__kuroBlobMap) delete window.__kuroBlobMap[u];
+                  origRevoke.call(URL, u);
+                } catch (e) {}
+              }, 90000);
+            };
+
+            // 2. Intercept programmatic anchor.click() AND dispatchEvent(new MouseEvent('click'))
+            var origAnchorClick = HTMLAnchorElement.prototype.click;
             HTMLAnchorElement.prototype.click = function() {
               try {
-                var href = this.href || '';
-                var dlName = this.getAttribute('download') || 'translated_document';
+                var href = this.href || this.getAttribute('href') || '';
+                var dlAttr = this.getAttribute('download');
+                var dlName = dlAttr || (this.innerText || '').trim().slice(0, 60) || 'descarga_kuro';
                 if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0) {
-                  (async function(h, fn) {
-                    try {
-                      var blob = window.__kuroBlobMap[h] || await (await fetch(h)).blob();
-                      var r = new FileReader();
-                      r.onloadend = function() {
-                        if (r.result && window.$bridgeName) {
-                          window.$bridgeName.onDownloadCaptured(String(r.result), fn, blob.type || '');
-                        }
-                      };
-                      r.readAsDataURL(blob);
-                    } catch (e2) {}
-                  })(href, dlName);
+                  kuroHandleAnchorOrUrl(href, dlName, false);
                 }
               } catch (e) {}
-              return origClick.apply(this, arguments);
+              return origAnchorClick.apply(this, arguments);
             };
+
+            var origDispatch = EventTarget.prototype.dispatchEvent;
+            EventTarget.prototype.dispatchEvent = function(ev) {
+              try {
+                if (ev && ev.type === 'click' && this && this.tagName === 'A') {
+                  var href = this.href || this.getAttribute('href') || '';
+                  var dlName = this.getAttribute('download') || 'descarga_kuro';
+                  if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0) {
+                    kuroHandleAnchorOrUrl(href, dlName, false);
+                  }
+                }
+              } catch (e) {}
+              return origDispatch.apply(this, arguments);
+            };
+
+            // 3. Intercept real user taps on <a href="blob:..."> / <a download> in capture phase
+            document.addEventListener('click', function(ev) {
+              try {
+                var el = ev && ev.target ? (ev.target.closest ? ev.target.closest('a[href], a[download]') : null) : null;
+                if (!el) return;
+                var href = el.href || el.getAttribute('href') || '';
+                var dlAttr = el.getAttribute('download');
+                var dlName = dlAttr || (el.innerText || '').trim().slice(0, 60) || 'descarga_kuro';
+                if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0) {
+                  kuroHandleAnchorOrUrl(href, dlName, false);
+                } else if (dlAttr !== null && (href.indexOf('http://') === 0 || href.indexOf('https://') === 0)) {
+                  kuroHandleAnchorOrUrl(href, dlName, true);
+                }
+              } catch (e) {}
+            }, true);
+
+            // 4. Intercept navigator.msSaveBlob / msSaveOrOpenBlob
+            try {
+              if (navigator) {
+                navigator.msSaveBlob = function(blob, defaultName) {
+                  kuroSendBlob(blob, defaultName || 'descarga_kuro', blob ? blob.type : '');
+                  return true;
+                };
+                navigator.msSaveOrOpenBlob = navigator.msSaveBlob;
+              }
+            } catch (e) {}
+
+            // 5. Polyfill window.showSaveFilePicker (used by modern React/Vite/Lovable apps)
+            try {
+              window.showSaveFilePicker = async function(options) {
+                var suggested = (options && options.suggestedName) ? String(options.suggestedName) : 'descarga_kuro';
+                var chunks = [];
+                var mimeType = 'application/octet-stream';
+                return {
+                  name: suggested,
+                  createWritable: async function() {
+                    return {
+                      write: async function(data) {
+                        if (data && typeof data === 'object' && data.type === 'write' && data.data !== undefined) {
+                          data = data.data;
+                        }
+                        if (data instanceof Blob) {
+                          if (data.type) mimeType = data.type;
+                          chunks.push(data);
+                        } else if (data !== undefined && data !== null) {
+                          chunks.push(new Blob([data]));
+                        }
+                      },
+                      close: async function() {
+                        var finalBlob = new Blob(chunks, { type: mimeType });
+                        await kuroSendBlob(finalBlob, suggested, mimeType);
+                      },
+                      abort: async function() { chunks = []; }
+                    };
+                  }
+                };
+              };
+            } catch (e) {}
+
+            // 6. Intercept window.open for blob:/data: or direct download URLs
+            var origOpen = window.open;
+            window.open = function(url, target, features) {
+              try {
+                var u = url ? String(url) : '';
+                if (u.indexOf('blob:') === 0 || u.indexOf('data:') === 0) {
+                  kuroHandleAnchorOrUrl(u, 'descarga_kuro', false);
+                  return null;
+                }
+              } catch (e) {}
+              return origOpen ? origOpen.apply(window, arguments) : null;
+            };
+
             return 'INSTALLED';
-          } catch (e) { return 'ERR'; }
+          } catch (e) { return 'ERR:' + String(e); }
         })();
     """.trimIndent()
 
@@ -462,7 +636,8 @@ object DocumentWebTranslatorEngine {
         referer: String
     ): ByteArray? = downloadHttpBytes(urlStr, cookies, userAgent, referer)
 
-    fun extractDispositionFilename(disposition: String?): String? = extractFilenameFromDisposition(disposition)
+    fun extractDispositionFilename(disposition: String?): String? =
+        DeviceDownloadExporter.extractFilenameFromDisposition(disposition) ?: extractFilenameFromDisposition(disposition)
 
     suspend fun translateEpubInvisible(
         context: Context,
@@ -1068,15 +1243,19 @@ object DocumentWebTranslatorEngine {
                         allowImages = true
                     )
                     val webView = attached.webView
+                    webView.settings.setSupportMultipleWindows(true)
+                    webView.settings.javaScriptCanOpenWindowsAutomatically = true
                     val mainHandler = Handler(Looper.getMainLooper())
                     val completed = AtomicBoolean(false)
                     val portalScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+                    val chunkAssembler = WebBlobChunkAssembler(context.cacheDir)
 
                     var activePlan: PortalUploadPlan? = null
                     var activeFileChooserCallback: ValueCallback<Array<Uri>>? = null
                     var downloadFetchDispatched = false
 
                     fun cleanup() {
+                        runCatching { chunkAssembler.cleanupAll() }
                         runCatching {
                             activeFileChooserCallback?.onReceiveValue(null)
                             activeFileChooserCallback = null
@@ -1149,6 +1328,62 @@ object DocumentWebTranslatorEngine {
                         }
 
                         @JavascriptInterface
+                        fun onDownloadChunkStart(transferId: String, fileName: String, mimeType: String) {
+                            chunkAssembler.start(transferId, fileName, mimeType)
+                        }
+
+                        @JavascriptInterface
+                        fun onDownloadChunk(transferId: String, base64Chunk: String) {
+                            chunkAssembler.appendChunk(transferId, base64Chunk)
+                        }
+
+                        @JavascriptInterface
+                        fun onDownloadChunkEnd(transferId: String) {
+                            val resultFile = chunkAssembler.finish(transferId) ?: return
+                            val (tmpFile, fName, fMime) = resultFile
+                            runCatching {
+                                val bytes = tmpFile.readBytes()
+                                tmpFile.delete()
+                                if (bytes.size >= 128 && !looksLikeHtmlPage(bytes)) {
+                                    finishSuccess(
+                                        CapturedPortalDownload(
+                                            bytes = bytes,
+                                            fileName = fName.ifBlank { "translated_document" },
+                                            mimeType = fMime
+                                        )
+                                    )
+                                }
+                            }.onFailure { runCatching { tmpFile.delete() } }
+                        }
+
+                        @JavascriptInterface
+                        fun onHttpUrlTriggered(urlStr: String, suggestedName: String) {
+                            if (completed.get() || downloadFetchDispatched) return
+                            downloadFetchDispatched = true
+                            val cookies = runCatching { CookieManager.getInstance().getCookie(urlStr).orEmpty() }.getOrDefault("")
+                            val ua = HiddenWebViewHost.resolveBrowserUserAgent(context)
+                            Thread {
+                                val bytes = downloadHttpBytes(urlStr, cookies, ua, portalUrl)
+                                if (bytes != null && bytes.size >= 128 && !looksLikeHtmlPage(bytes)) {
+                                    finishSuccess(
+                                        CapturedPortalDownload(
+                                            bytes = bytes,
+                                            fileName = suggestedName.ifBlank { "translated_document" },
+                                            mimeType = ""
+                                        )
+                                    )
+                                } else {
+                                    downloadFetchDispatched = false
+                                }
+                            }.start()
+                        }
+
+                        @JavascriptInterface
+                        fun onDownloadError(msg: String) {
+                            if (msg.isNotBlank()) onStatus(msg)
+                        }
+
+                        @JavascriptInterface
                         fun onPortalStatus(msg: String) {
                             if (msg.isNotBlank()) onStatus(msg)
                         }
@@ -1162,6 +1397,39 @@ object DocumentWebTranslatorEngine {
                     webView.addJavascriptInterface(PortalBridge(), "__kuroPortal")
 
                     webView.webChromeClient = object : WebChromeClient() {
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?
+                        ): Boolean {
+                            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                            val popup = WebView(context).apply {
+                                settings.javaScriptEnabled = true
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                        val targetUrl = req?.url?.toString().orEmpty()
+                                        if (targetUrl.startsWith("http", ignoreCase = true) && !completed.get()) {
+                                            PortalBridge().onHttpUrlTriggered(targetUrl, "translated_document")
+                                        }
+                                        mainHandler.post { runCatching { destroy() } }
+                                        return true
+                                    }
+                                }
+                                setDownloadListener { dlUrl, _, disp, mime, _ ->
+                                    val fn = extractFilenameFromDisposition(disp) ?: "translated_document"
+                                    if (dlUrl.startsWith("http", ignoreCase = true)) {
+                                        PortalBridge().onHttpUrlTriggered(dlUrl, fn)
+                                    }
+                                    mainHandler.post { runCatching { destroy() } }
+                                }
+                            }
+                            transport.webView = popup
+                            resultMsg.sendToTarget()
+                            return true
+                        }
+
                         override fun onShowFileChooser(
                             view: WebView?,
                             filePathCallback: ValueCallback<Array<Uri>>?,
@@ -1265,48 +1533,7 @@ object DocumentWebTranslatorEngine {
                         }
                     }
 
-                    val installHooksJs = """
-                        (function() {
-                          try {
-                            if (window.__kuroHooksInstalled) return 'OK';
-                            window.__kuroHooksInstalled = true;
-                            window.__kuroBlobMap = {};
-                            var origCreate = URL.createObjectURL;
-                            URL.createObjectURL = function(obj) {
-                              var u = origCreate.call(URL, obj);
-                              try {
-                                if (obj && typeof obj.size === 'number' && obj.size > 128) {
-                                  window.__kuroBlobMap[u] = obj;
-                                  window.__kuroLastBlobUrl = u;
-                                  window.__kuroLastBlobObj = obj;
-                                }
-                              } catch (e) {}
-                              return u;
-                            };
-                            var origAnchorClick = HTMLAnchorElement.prototype.click;
-                            HTMLAnchorElement.prototype.click = function() {
-                              try {
-                                var href = this.href || '';
-                                var dlName = this.getAttribute('download') || 'translated_document';
-                                if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0) {
-                                  (async function(h, fn) {
-                                    try {
-                                      var blob = window.__kuroBlobMap[h] || await (await fetch(h)).blob();
-                                      var r = new FileReader();
-                                      r.onloadend = function() {
-                                        if (r.result) window.__kuroPortal.onDownloadCaptured(String(r.result), fn, blob.type || '');
-                                      };
-                                      r.readAsDataURL(blob);
-                                    } catch (e2) {}
-                                  })(href, dlName);
-                                }
-                              } catch (e) {}
-                              return origAnchorClick.apply(this, arguments);
-                            };
-                            return 'INSTALLED';
-                          } catch (err) { return 'ERR'; }
-                        })();
-                    """.trimIndent()
+                    val installHooksJs = buildInteractiveBlobHooksJs("__kuroPortal")
 
                     val inspectAcceptJs = """
                         (function() {
@@ -1597,20 +1824,61 @@ object DocumentWebTranslatorEngine {
 
     private fun downloadHttpBytes(urlStr: String, cookies: String, userAgent: String, referer: String): ByteArray? {
         return runCatching {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 10_000
-                readTimeout = 25_000
-                if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+            var currentUrl = urlStr.trim()
+            var currentReferer = referer
+            val mergedCookies = LinkedHashMap<String, String>()
+            fun absorbCookies(raw: String?) {
+                raw?.split(';')?.forEach { part ->
+                    val eq = part.indexOf('=')
+                    if (eq > 0) {
+                        val k = part.substring(0, eq).trim()
+                        val v = part.substring(eq + 1).trim()
+                        if (k.isNotEmpty()) mergedCookies[k] = v
+                    }
+                }
             }
-            try {
-                if (conn.responseCode !in 200..299) return null
-                conn.inputStream.use { it.readBytes() }
-            } finally {
-                conn.disconnect()
+            absorbCookies(cookies)
+
+            var hop = 0
+            while (hop < 10) {
+                hop++
+                val parsed = URL(currentUrl)
+                val wmCookies = runCatching { CookieManager.getInstance().getCookie(currentUrl).orEmpty() }.getOrDefault("")
+                absorbCookies(wmCookies)
+                val cookieHeader = mergedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+
+                val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 20_000
+                    readTimeout = 45_000
+                    setRequestProperty(
+                        "User-Agent",
+                        userAgent.ifBlank { "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36" }
+                    )
+                    setRequestProperty("Accept", "*/*")
+                    if (cookieHeader.isNotBlank()) setRequestProperty("Cookie", cookieHeader)
+                    if (currentReferer.isNotBlank()) setRequestProperty("Referer", currentReferer)
+                }
+                try {
+                    conn.headerFields?.forEach { (k, vals) ->
+                        if (k.equals("Set-Cookie", ignoreCase = true)) {
+                            vals.forEach { sc -> absorbCookies(sc.substringBefore(';')) }
+                        }
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: return null
+                        currentReferer = currentUrl
+                        currentUrl = URL(parsed, loc).toString()
+                        continue
+                    }
+                    if (code !in 200..299) return null
+                    return conn.inputStream.use { it.readBytes() }
+                } finally {
+                    conn.disconnect()
+                }
             }
+            null
         }.getOrNull()
     }
 

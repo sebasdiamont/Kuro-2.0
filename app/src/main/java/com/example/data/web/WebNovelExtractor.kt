@@ -376,6 +376,56 @@ object WebNovelExtractor {
         }.getOrNull()
     }
 
+    suspend fun downloadAo3OfficialEpubToFile(
+        destDir: File,
+        workId: String,
+        userAgent: String,
+        cookies: String
+    ): File = withContext(Dispatchers.IO) {
+        destDir.mkdirs()
+        val downloadUrl = "https://download.archiveofourown.org/downloads/$workId/work.epub"
+        val outFile = File(destDir, "ao3_${workId}_${System.currentTimeMillis()}.epub")
+        var currentUrl = downloadUrl
+        var redirects = 0
+        var successBytes: ByteArray? = null
+        while (redirects < 6) {
+            val url = URL(currentUrl)
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", userAgent.ifBlank { "Mozilla/5.0 (Android) KuroLibrary/2.5" })
+                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                setRequestProperty("Accept", "application/epub+zip,*/*")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: break
+                    currentUrl = URL(url, loc).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("AO3 respondió HTTP $code al descargar el EPUB oficial.")
+                }
+                val bytes = conn.inputStream.use { it.readBytes() }
+                if (bytes.size < 200 || bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) {
+                    throw IllegalStateException("La respuesta de AO3 no es un archivo EPUB válido (puede requerir sesión para obras restringidas).")
+                }
+                successBytes = bytes
+                break
+            } finally {
+                conn.disconnect()
+            }
+        }
+        val epubBytes = successBytes
+            ?: throw IllegalStateException("No se pudo descargar el EPUB oficial desde AO3.")
+        FileOutputStream(outFile).use { it.write(epubBytes) }
+        outFile
+    }
+
     suspend fun downloadAo3OfficialEpub(
         context: Context,
         workId: String,
@@ -384,53 +434,18 @@ object WebNovelExtractor {
         userAgent: String,
         cookies: String
     ): MangaItem = withContext(Dispatchers.IO) {
-        val downloadUrl = "https://download.archiveofourown.org/downloads/$workId/work.epub"
-        val tempFile = File(context.cacheDir, "ao3_${workId}_${System.currentTimeMillis()}.epub")
+        val tempFile = downloadAo3OfficialEpubToFile(
+            destDir = context.cacheDir,
+            workId = workId,
+            userAgent = userAgent,
+            cookies = cookies
+        )
         try {
-            var currentUrl = downloadUrl
-            var redirects = 0
-            var successBytes: ByteArray? = null
-            while (redirects < 5) {
-                val url = URL(currentUrl)
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 12_000
-                    readTimeout = 20_000
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", userAgent.ifBlank { "Mozilla/5.0 (Android) KuroLibrary/2.5" })
-                    if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                    setRequestProperty("Accept", "application/epub+zip,*/*")
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code in 300..399) {
-                        val loc = conn.getHeaderField("Location") ?: break
-                        currentUrl = URL(url, loc).toString()
-                        redirects++
-                        continue
-                    }
-                    if (code !in 200..299) {
-                        throw IllegalStateException("AO3 respondió HTTP $code al descargar el EPUB oficial.")
-                    }
-                    val bytes = conn.inputStream.use { it.readBytes() }
-                    if (bytes.size < 200 || bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) {
-                        throw IllegalStateException("La respuesta de AO3 no es un archivo EPUB válido (puede requerir sesión para obras restringidas).")
-                    }
-                    successBytes = bytes
-                    break
-                } finally {
-                    conn.disconnect()
-                }
-            }
-
-            val epubBytes = successBytes
-                ?: throw IllegalStateException("No se pudo descargar el EPUB oficial desde AO3.")
-            FileOutputStream(tempFile).use { it.write(epubBytes) }
-
             val safeName = fallbackTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(44).ifBlank { "ao3_$workId" }
-            val imported = FileParserService.importDocumentFromUri(
+            val imported = FileParserService.importDocumentFromFile(
                 context = context,
-                uri = Uri.fromFile(tempFile),
+                file = tempFile,
+                displayFilename = "${safeName}.epub",
                 strategy = StorageType.INTERNAL,
                 defaultDirection = ReadingDirection.LTR
             )

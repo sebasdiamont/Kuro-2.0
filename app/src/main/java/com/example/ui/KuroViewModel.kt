@@ -2827,8 +2827,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val createdItem = if (isPdf) {
-            val imported = repository.importFromUri(
-                uri = Uri.fromFile(translatedFile),
+            val imported = repository.importFromFile(
+                file = translatedFile,
+                displayFilename = translatedFile.name.takeIf { it.endsWith(".pdf", true) } ?: "pdf_traducido.pdf",
                 strategy = StorageType.INTERNAL,
                 targetSeriesId = seriesId
             )
@@ -4108,7 +4109,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         val decRes = privateVaultManager.exportItemOutToPermanentFile(item.id, stageFile, null)
                         if (decRes.isSuccess && stageFile.exists() && stageFile.length() > 0L) {
                             val impRes = runCatching {
-                                repository.importFromUri(Uri.fromFile(stageFile), StorageType.INTERNAL, null)
+                                repository.importFromFile(stageFile, safeName, StorageType.INTERNAL, null)
                             }
                             runCatching { stageFile.delete() }
                             if (impRes.isSuccess) {
@@ -4318,6 +4319,34 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 ttsSpeechRate = rate,
                 ttsPitch = pitch
             )
+        }
+    }
+
+    suspend fun importExternalDownloadedFile(
+        file: File,
+        displayFilename: String,
+        mimeType: String?
+    ): Result<String> {
+        val ext = displayFilename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val mime = mimeType.orEmpty().lowercase(Locale.ROOT)
+        val videoExts = setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v")
+        return if (mime.startsWith("video/") || ext in videoExts) {
+            videoLibraryManager.importVideoFile(file, displayFilename).map { v ->
+                refreshStorageStats()
+                "Guardado en Vídeos: \"${v.title}\""
+            }
+        } else {
+            runCatching {
+                val imported = repository.importFromFile(
+                    file = file,
+                    displayFilename = displayFilename,
+                    strategy = StorageType.INTERNAL,
+                    targetSeriesId = null
+                )
+                offlineStatusStore.recordComplete(imported.id, imported.pageCount.coerceAtLeast(1), "")
+                refreshStorageStats()
+                "Guardado en Kuro (${imported.format.displayLabel}): \"${imported.title}\""
+            }
         }
     }
 
