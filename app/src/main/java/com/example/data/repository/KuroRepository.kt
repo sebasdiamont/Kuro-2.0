@@ -26,6 +26,7 @@ import com.example.data.model.ReadingProgressBackupItem
 import com.example.data.model.ReadingStatus
 import com.example.data.model.Series
 import com.example.data.model.StorageType
+import com.example.data.model.SupportedFormat
 import com.example.data.backup.BackupExportManager
 import com.example.data.model.BackupExportFormat
 import com.example.data.model.DuplicateConflictResolution
@@ -657,7 +658,7 @@ class KuroRepository(
         for (id in mangaIds) {
             val m = db.mangaDao().getById(id)?.toDomain() ?: continue
             if (m.storageType != StorageType.INTERNAL) continue
-            val bytes = m.internalFilePath?.let { File(it) }?.takeIf { it.exists() }?.length() ?: m.fileSize
+            val bytes = m.internalFilePath?.let { FileParserService.directoryByteSize(File(it)) }?.takeIf { it > 0L } ?: m.fileSize
             deleteManga(id, internalOnly = true)
             count++
             freedBytes += bytes
@@ -675,14 +676,17 @@ class KuroRepository(
 
         for (m in mangas) {
             val isInt = m.storageType == StorageType.INTERNAL
+            val effectiveSize = if (isInt && m.format == SupportedFormat.FOLDER && !m.internalFilePath.isNullOrBlank()) {
+                FileParserService.directoryByteSize(File(m.internalFilePath)).takeIf { it > 0L } ?: m.fileSize
+            } else m.fileSize
             if (isInt) {
-                internalBytes += m.fileSize
+                internalBytes += effectiveSize
                 internalCount++
             } else {
-                referenceBytes += m.fileSize
+                referenceBytes += effectiveSize
                 referenceCount++
             }
-            largest.add(LargestFileInfo(m.id, m.title, m.originalFilename, m.fileSize, isInt))
+            largest.add(LargestFileInfo(m.id, m.title, m.originalFilename, effectiveSize, isInt))
         }
         largest.sortByDescending { it.size }
 
@@ -1196,10 +1200,14 @@ class KuroRepository(
                                 if (origId !in skippedIds && relPath.isNotBlank()) {
                                     val targetId = idRemap[origId] ?: origId
                                     val destFolder = File(foldersDir, targetId).apply { mkdirs() }
-                                    val outFile = File(destFolder, relPath.replace("/", "_"))
-                                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                                    restoredPaths[origId] = destFolder.absolutePath
-                                    filesRestored++
+                                    val outFile = File(destFolder, relPath)
+                                    val safeDest = outFile.canonicalPath.startsWith(destFolder.canonicalPath)
+                                    if (safeDest) {
+                                        outFile.parentFile?.mkdirs()
+                                        FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                                        restoredPaths[origId] = destFolder.absolutePath
+                                        filesRestored++
+                                    }
                                 }
                             }
                             name.startsWith("covers/") && !entry.isDirectory -> {

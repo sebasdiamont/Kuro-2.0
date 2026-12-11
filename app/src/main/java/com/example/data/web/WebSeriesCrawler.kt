@@ -377,165 +377,6 @@ object WebSeriesCrawler {
         }.getOrNull()
     }
 
-    private val OFF_SCREEN_IMAGE_SCANNER_JS = """
-        (function() {
-          try {
-            var results = [];
-            var seen = {};
-            function absUrl(u) {
-              if (!u) return '';
-              u = ('' + u).trim();
-              if (!u || u.indexOf('javascript:') === 0) return '';
-              if (u.indexOf('data:image/') === 0) return u;
-              try { return new URL(u, window.location.href).href; } catch (e) { return u; }
-            }
-            function pickFromSrcset(ss) {
-              if (!ss) return '';
-              var parts = ss.split(',');
-              var best = '';
-              var bestW = -1;
-              for (var i = 0; i < parts.length; i++) {
-                var seg = parts[i].trim().split(/\s+/);
-                if (!seg[0]) continue;
-                var w = 0;
-                if (seg[1]) w = parseFloat(seg[1]) || 0;
-                if (w >= bestW) { bestW = w; best = seg[0]; }
-              }
-              return best;
-            }
-            function isDirectImageHref(h) {
-              return /\.(jpe?g|png|webp|avif|gif|bmp)(\?|#|$)/i.test(h) || /\/(original|raw|full|download)\//i.test(h);
-            }
-            function addEntry(u, highUrl, viewerUrl, w, h, top, isCanvas) {
-              if (!u || seen[u]) return;
-              if (u.indexOf('data:image/svg') === 0 || u.toLowerCase().indexOf('.svg') !== -1) return;
-              seen[u] = true;
-              results.push({
-                url: u,
-                highResUrl: (highUrl && highUrl !== u) ? highUrl : '',
-                viewerPageUrl: viewerUrl || '',
-                w: Math.round(w || 0),
-                h: Math.round(h || 0),
-                top: Math.round(top || 0),
-                canvas: !!isCanvas
-              });
-            }
-            var imgs = document.querySelectorAll('img');
-            for (var i = 0; i < imgs.length; i++) {
-              var el = imgs[i];
-              var rect = el.getBoundingClientRect();
-              var w = el.naturalWidth || rect.width || 0;
-              var h = el.naturalHeight || rect.height || 0;
-              var picSource = '';
-              var picParent = el.parentElement && el.parentElement.tagName === 'PICTURE' ? el.parentElement : null;
-              if (picParent) {
-                var sources = picParent.querySelectorAll('source[srcset], source[data-srcset]');
-                for (var s = 0; s < sources.length; s++) {
-                  var ssCand = pickFromSrcset(sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset'));
-                  if (ssCand) { picSource = ssCand; break; }
-                }
-              }
-              var hiResCand =
-                el.getAttribute('data-full') ||
-                el.getAttribute('data-hires') ||
-                el.getAttribute('data-original') ||
-                el.getAttribute('data-raw') ||
-                el.getAttribute('data-big') ||
-                el.getAttribute('data-zoom-image') ||
-                el.getAttribute('data-large') ||
-                picSource ||
-                pickFromSrcset(el.getAttribute('data-srcset')) ||
-                pickFromSrcset(el.getAttribute('srcset')) ||
-                '';
-              var candidates = [
-                el.getAttribute('data-src'),
-                el.getAttribute('data-original'),
-                el.getAttribute('data-lazy-src'),
-                el.getAttribute('data-lazy'),
-                el.getAttribute('data-url'),
-                el.getAttribute('data-echo'),
-                hiResCand,
-                el.currentSrc,
-                el.getAttribute('src')
-              ];
-              var chosen = '';
-              for (var c = 0; c < candidates.length; c++) {
-                var cand = candidates[c];
-                if (cand && ('' + cand).trim().length > 0 && ('' + cand).indexOf('data:image/gif') !== 0) {
-                  chosen = cand;
-                  break;
-                }
-              }
-              var anchor = el.closest ? el.closest('a[href]') : null;
-              var aHref = anchor ? absUrl(anchor.getAttribute('href')) : '';
-              var viewerUrl = '';
-              var highUrl = absUrl(hiResCand);
-              if (aHref) {
-                if (isDirectImageHref(aHref)) {
-                  highUrl = aHref;
-                } else if (aHref.indexOf(window.location.origin) === 0 && aHref !== window.location.href) {
-                  viewerUrl = aHref;
-                }
-              }
-              var u = absUrl(chosen || highUrl);
-              if (!u) continue;
-              var hasLinkedGallery = !!(highUrl || viewerUrl);
-              if (w > 0 && h > 0 && (w < 150 || h < 150) && !(hasLinkedGallery && w >= 60 && h >= 60)) continue;
-              addEntry(u, highUrl, viewerUrl, w, h, rect.top + window.scrollY, false);
-            }
-
-            // Background-image panels used by some manga viewers
-            var styled = document.querySelectorAll('[style*="background-image"]');
-            for (var bi = 0; bi < styled.length; bi++) {
-              var bEl = styled[bi];
-              var bRect = bEl.getBoundingClientRect();
-              if (bRect.width < 180 || bRect.height < 180) continue;
-              var bgVal = (bEl.style && bEl.style.backgroundImage) || '';
-              var bgM = bgVal.match(/url\(["']?([^"')]+)["']?\)/i);
-              if (bgM && bgM[1]) {
-                addEntry(absUrl(bgM[1]), '', '', bRect.width, bRect.height, bRect.top + window.scrollY, false);
-              }
-            }
-
-            // Canvas-rendered readers
-            var canvases = document.querySelectorAll('canvas');
-            for (var ci = 0; ci < canvases.length; ci++) {
-              var cv = canvases[ci];
-              if (cv.width < 220 || cv.height < 220) continue;
-              var cRect = cv.getBoundingClientRect();
-              try {
-                var dataUri = cv.toDataURL('image/png');
-                if (dataUri && dataUri.indexOf('data:image/') === 0) {
-                  addEntry(dataUri, '', '', cv.width, cv.height, cRect.top + window.scrollY, true);
-                }
-              } catch (ignoreTainted) {}
-            }
-
-            // Inline JSON chapter image arrays fallback when DOM imgs are deferred
-            if (results.length < 2) {
-              var scripts = document.querySelectorAll('script');
-              for (var si = 0; si < scripts.length; si++) {
-                var sTxt = scripts[si].textContent || '';
-                if (sTxt.length < 40 || sTxt.length > 260000) continue;
-                var imgMatches = sTxt.match(/https?:\/\/[^\s"'\\<>]+\.(?:jpe?g|png|webp|avif)(?:\?[^\s"'\\<>]*)?/gi);
-                if (imgMatches && imgMatches.length >= 2) {
-                  for (var mi = 0; mi < imgMatches.length && results.length < 180; mi++) {
-                    if (!/(avatar|icon|logo|thumb|banner|cover)/i.test(imgMatches[mi])) {
-                      addEntry(imgMatches[mi], '', '', 0, 0, 999999 + mi, false);
-                    }
-                  }
-                }
-              }
-            }
-
-            results.sort(function(a, b) { return a.top - b.top; });
-            return JSON.stringify({ ua: navigator.userAgent || '', images: results.slice(0, 220) });
-          } catch (e) {
-            return JSON.stringify({ ua: '', images: [] });
-          }
-        })();
-    """.trimIndent()
-
     data class CrawledChapterNovelResult(
         val chapter: ExtractedNovelChapter?,
         val skippedReason: String? = null
@@ -853,8 +694,13 @@ object WebSeriesCrawler {
         )
     }
 
-    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(2)
+    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(3)
 
+    /**
+     * Ejecuta exactamente el mismo motor de captura que «Capturar Imágenes (Manga)»
+     * en WebBrowserScreen (`WebPageImageScanner.PAGE_IMAGE_SCANNER_JS` + `parseScannedImagesJson`),
+     * cargando cada enlace de capítulo en un WebView con JavaScript, cookies, AdGuard DNS y desplazamiento progresivo.
+     */
     suspend fun extractSingleMangaChapterFast(
         context: Context,
         chapterLink: DiscoveredChapterLink,
@@ -865,29 +711,7 @@ object WebSeriesCrawler {
         }
 
         val t0 = android.os.SystemClock.elapsedRealtime()
-        val fastResult = runCatching {
-            withContext(Dispatchers.IO) { tryExtractMangaViaHttp(chapterLink) }
-        }.getOrNull()
-        val elapsed = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-
-        if (fastResult != null) {
-            com.example.data.system.AdaptiveResourceManager.recordNetworkOutcome(
-                durationMs = elapsed,
-                isRateLimited = fastResult.skippedReason?.contains("429") == true,
-                isSuccess = fastResult.stagedChapter != null
-            )
-            if (fastResult.stagedChapter != null || fastResult.skippedReason?.startsWith("LOCKED:") == true) {
-                val clean = fastResult.skippedReason?.removePrefix("LOCKED:")
-                return fastResult.copy(skippedReason = clean)
-            }
-        }
-
-        KuroDiagnostics.record(
-            operation = "manga_extract",
-            stage = "WEBVIEW_FALLBACK",
-            message = "Usando fallback WebView para ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
-        )
-        return offscreenWebViewSemaphore.let { sem ->
+        val result = offscreenWebViewSemaphore.let { sem ->
             var acquired = false
             try {
                 sem.acquire()
@@ -897,107 +721,14 @@ object WebSeriesCrawler {
                 if (acquired) sem.release()
             }
         }
-    }
-
-    private fun tryExtractMangaViaHttp(chapterLink: DiscoveredChapterLink): CrawledChapterMangaResult? {
-        val url = chapterLink.url.trim()
-        val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
-        val html = httpGetText(url, cookies = cookies, referer = url) ?: return null
-        val lower = html.lowercase()
-        if (lower.contains("cf-browser-verification") || lower.contains("checking your browser") ||
-            lower.contains("just a moment...") || lower.contains("__cf_chl_")
-        ) {
-            return null // Fallback to offscreen WebView
-        }
-        if (lower.contains("coin-wall") || lower.contains("paid-chapter") || lower.contains("chapter-locked")) {
-            return CrawledChapterMangaResult(null, "LOCKED:Capítulo VIP o de pago en el sitio.")
-        }
-
-        val candidates = LinkedHashSet<String>()
-
-        fun addCandidate(rawUrl: String?) {
-            if (rawUrl.isNullOrBlank()) return
-            var cleaned = rawUrl.trim().trim('"', '\'', '\\')
-            if (cleaned.isBlank() || cleaned.startsWith("data:") || cleaned.startsWith("javascript:")) return
-            cleaned = cleaned.replace("\\/", "/").replace("&amp;", "&")
-            val abs = runCatching { URL(URL(url), cleaned).toString() }.getOrNull() ?: return
-            val l = abs.lowercase()
-            if (l.contains("avatar") || l.contains("logo") || l.contains("favicon") ||
-                l.contains("banner") || l.contains("spinner") || l.contains("loading") ||
-                l.contains("emoji") || l.contains("doubleclick") || l.contains("ads.") ||
-                l.endsWith(".svg") || l.endsWith(".ico")
-            ) return
-            if (l.contains(".jpg") || l.contains(".jpeg") || l.contains(".png") ||
-                l.contains(".webp") || l.contains(".avif") || l.contains("image") ||
-                l.contains("chapter") || l.contains("manga") || l.contains("page") ||
-                l.contains("/data/") || l.contains("cdn")
-            ) {
-                candidates.add(abs)
-            }
-        }
-
-        // 1. <img> attributes (prefer lazy high-res attributes over placeholder src)
-        val imgTagRegex = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
-        val attrPriority = listOf("data-src", "data-original", "data-lazy-src", "data-url", "data-full-src", "data-cfsrc", "src")
-        imgTagRegex.findAll(html).forEach { m ->
-            val attrs = m.groupValues[1]
-            var picked: String? = null
-            for (attr in attrPriority) {
-                val am = Regex("""\b$attr\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
-                val v = am?.groupValues?.getOrNull(1)?.trim()
-                if (!v.isNullOrBlank() && !v.startsWith("data:") && !v.contains("placeholder", true) && !v.contains("blank.", true)) {
-                    picked = v
-                    break
-                }
-            }
-            if (picked != null) addCandidate(picked)
-        }
-
-        // 2. <source srcset="..."> inside <picture>
-        Regex("""<source\b[^>]*\bsrcset\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .forEach { m ->
-                val firstUrl = m.groupValues[1].split(",").firstOrNull()?.trim()?.substringBefore(' ')
-                addCandidate(firstUrl)
-            }
-
-        // 3. CSS background-image: url(...)
-        Regex("""background-image\s*:\s*url\(([^)]+)\)""", RegexOption.IGNORE_CASE)
-            .findAll(html)
-            .forEach { m -> addCandidate(m.groupValues[1]) }
-
-        // 4. Inline JS image arrays / URLs commonly used in readers (Madara, MangaThemesia, NextJS)
-        if (candidates.size < 3) {
-            Regex("""["']((?:https?:)?\\?/\\?/[^"'\s<>]+\.(?:jpg|jpeg|png|webp|avif)(?:\?[^"'\s<>]*)?)["']""", RegexOption.IGNORE_CASE)
-                .findAll(html)
-                .forEach { m -> addCandidate(m.groupValues[1]) }
-        }
-
-        if (candidates.size < 2) return null
-
-        val extracted = candidates.mapIndexed { idx, imgUrl ->
-            ExtractedWebImage(
-                id = "fimg_${chapterLink.index}_$idx",
-                url = imgUrl,
-                width = 0,
-                height = 0,
-                isCanvasDataUri = false,
-                selected = true,
-                highResUrl = imgUrl,
-                viewerPageUrl = url
-            )
-        }
-        return CrawledChapterMangaResult(
-            stagedChapter = StagedWebChapter(
-                id = "crawl_m_${chapterLink.index}_${System.currentTimeMillis()}",
-                chapterNumber = chapterLink.index,
-                title = chapterLink.title,
-                pageUrl = url,
-                userAgent = settingsUserAgentFallback(null),
-                cookies = cookies,
-                images = extracted
-            )
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+        com.example.data.system.AdaptiveResourceManager.recordNetworkOutcome(
+            durationMs = elapsed,
+            isRateLimited = result.skippedReason?.contains("429") == true ||
+                result.skippedReason?.contains("límite", ignoreCase = true) == true,
+            isSuccess = result.stagedChapter != null
         )
+        return result
     }
 
     suspend fun extractSingleMangaChapterOffscreen(
@@ -1008,64 +739,53 @@ object WebSeriesCrawler {
         if (chapterLink.isLocked) {
             return CrawledChapterMangaResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
         }
+        KuroDiagnostics.record(
+            operation = "manga_extract",
+            stage = "WEBVIEW_UNIFIED_SCAN",
+            message = "Escaneando capítulo ${chapterLink.index} con motor WebPageImageScanner: ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
+        )
         val raw = runOffscreenScriptWithRetry(
             context = context,
             targetUrl = chapterLink.url,
-            script = OFF_SCREEN_IMAGE_SCANNER_JS,
+            script = WebPageImageScanner.PAGE_IMAGE_SCANNER_JS,
             adGuardEnabled = adGuardEnabled,
             allowImagesAndLazyScroll = true
         ) ?: return CrawledChapterMangaResult(null, "Tiempo de espera agotado o error de carga")
-
-        val parsed = runCatching {
-            val unwrapped = when (val tok = JSONTokener(raw).nextValue()) {
-                is String -> tok
-                is JSONObject -> tok.toString()
-                else -> raw
-            }
-            val obj = JSONObject(unwrapped)
-            val ua = obj.optString("ua", "")
-            val arr = obj.optJSONArray("images")
-            val imgs = buildList {
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val item = arr.optJSONObject(i) ?: continue
-                        val imgUrl = item.optString("url").trim()
-                        if (imgUrl.isBlank()) continue
-                        add(
-                            ExtractedWebImage(
-                                id = "cimg_${chapterLink.index}_$i",
-                                url = imgUrl,
-                                width = item.optInt("w", 0),
-                                height = item.optInt("h", 0),
-                                isCanvasDataUri = item.optBoolean("canvas", false),
-                                selected = true,
-                                highResUrl = item.optString("highResUrl", "").takeIf { it.isNotBlank() },
-                                viewerPageUrl = item.optString("viewerPageUrl", "").takeIf { it.isNotBlank() }
-                            )
-                        )
-                    }
-                }
-            }
-            ua to imgs
-        }.getOrNull()
-
-        if (parsed == null || parsed.second.isEmpty()) {
-            return CrawledChapterMangaResult(null, "No se detectaron imágenes en el capítulo")
-        }
 
         val cookies = runCatching {
             CookieManager.getInstance().getCookie(chapterLink.url).orEmpty()
         }.getOrDefault("")
 
+        val draft = WebPageImageScanner.parseScannedImagesJson(
+            raw = raw,
+            fallbackUrl = chapterLink.url,
+            fallbackTitle = chapterLink.title,
+            cookies = cookies
+        )
+        val capturedImages = draft?.images
+            ?.filter { it.selected }
+            ?.ifEmpty { draft.images }
+            ?.mapIndexed { idx, img ->
+                img.copy(
+                    id = "cimg_${chapterLink.index}_$idx",
+                    selected = true
+                )
+            }
+            .orEmpty()
+
+        if (draft == null || capturedImages.isEmpty()) {
+            return CrawledChapterMangaResult(null, "No se detectaron imágenes válidas en el capítulo")
+        }
+
         return CrawledChapterMangaResult(
             stagedChapter = StagedWebChapter(
                 id = "crawl_m_${chapterLink.index}_${System.currentTimeMillis()}",
                 chapterNumber = chapterLink.index,
-                title = chapterLink.title,
-                pageUrl = chapterLink.url,
-                userAgent = parsed.first,
+                title = chapterLink.title.ifBlank { draft.pageTitle.ifBlank { "Capítulo ${chapterLink.index}" } },
+                pageUrl = draft.pageUrl.ifBlank { chapterLink.url },
+                userAgent = draft.userAgent.ifBlank { settingsUserAgentFallback(null) },
                 cookies = cookies,
-                images = parsed.second
+                images = capturedImages
             )
         )
     }

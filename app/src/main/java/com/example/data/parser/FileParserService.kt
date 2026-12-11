@@ -747,14 +747,39 @@ object FileParserService {
         )
     }
 
+    fun directoryByteSize(dir: File): Long {
+        if (!dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    fun collectOrderedFolderImages(rootDir: File): List<File> {
+        if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+        val ordered = mutableListOf<File>()
+        fun traverse(dir: File) {
+            val entries = dir.listFiles().orEmpty()
+            val filesHere = entries
+                .filter { f ->
+                    f.isFile && !f.name.startsWith(".") &&
+                        SUPPORTED_IMAGE_EXTS.any { f.name.lowercase().endsWith(it) }
+                }
+                .sortedWith { a, b -> naturalCompare(a.name, b.name) }
+            ordered.addAll(filesHere)
+
+            val subDirs = entries
+                .filter { d -> d.isDirectory && !d.name.startsWith(".") }
+                .sortedWith { a, b -> naturalCompare(a.name, b.name) }
+            subDirs.forEach { traverse(it) }
+        }
+        traverse(rootDir)
+        return ordered
+    }
+
     suspend fun openReaderSession(context: Context, manga: MangaItem): ReaderDocumentSession = withContext(Dispatchers.IO) {
         if (manga.format == SupportedFormat.FOLDER) {
             val internalDir = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
             if (internalDir != null) {
-                val files = internalDir.listFiles()
-                    ?.filter { it.isFile }
-                    ?.sortedWith { a, b -> naturalCompare(a.name, b.name) }
-                    ?: emptyList()
+                val files = collectOrderedFolderImages(internalDir)
                 if (files.isEmpty()) throw IllegalStateException("La carpeta interna no contiene imágenes.")
                 return@withContext ReaderDocumentSession(manga = manga, context = context, folderImageFiles = files)
             }

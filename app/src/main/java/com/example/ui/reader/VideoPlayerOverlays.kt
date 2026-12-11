@@ -1,0 +1,1049 @@
+package com.example.ui.reader
+
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenLockRotation
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import com.example.data.model.VideoItem
+import com.example.ui.screens.formatVideoDuration
+import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.LocalKuroColors
+
+@OptIn(UnstableApi::class)
+enum class VideoAspectMode(
+    val labelEs: String,
+    val resizeMode: Int,
+    val forcedRatio: Float?
+) {
+    FIT("Ajustar", AspectRatioFrameLayout.RESIZE_MODE_FIT, null),
+    FILL("Rellenar", AspectRatioFrameLayout.RESIZE_MODE_FILL, null),
+    ZOOM("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, null),
+    RATIO_16_9("16:9", AspectRatioFrameLayout.RESIZE_MODE_FILL, 16f / 9f),
+    RATIO_4_3("4:3", AspectRatioFrameLayout.RESIZE_MODE_FILL, 4f / 3f);
+
+    fun next(): VideoAspectMode {
+        val entriesList = entries
+        return entriesList[(ordinal + 1) % entriesList.size]
+    }
+}
+
+enum class VideoSleepOption(val labelEs: String, val minutes: Int) {
+    OFF("Desactivado", 0),
+    MIN_15("15 min", 15),
+    MIN_30("30 min", 30),
+    MIN_45("45 min", 45),
+    MIN_60("60 min", 60),
+    END_OF_VIDEO("Al terminar vídeo", -1)
+}
+
+@Composable
+internal fun VideoGestureFeedbackOverlay(
+    brightnessRatio: Float?,
+    volumeRatio: Float?,
+    scrubDeltaMs: Long?,
+    scrubTargetMs: Long?,
+    totalDurationMs: Long,
+    doubleTapLabel: String?,
+    isBoost2xActive: Boolean
+) {
+    val kuro = LocalKuroColors.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Left vertical brightness bar
+        AnimatedVisibility(
+            visible = brightnessRatio != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 24.dp)
+        ) {
+            val ratio = (brightnessRatio ?: 0.5f).coerceIn(0f, 1f)
+            VerticalMetricHudPill(
+                icon = Icons.Default.BrightnessHigh,
+                ratio = ratio,
+                label = "${(ratio * 100).toInt()}%"
+            )
+        }
+
+        // Right vertical volume bar
+        AnimatedVisibility(
+            visible = volumeRatio != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 24.dp)
+        ) {
+            val ratio = (volumeRatio ?: 0.5f).coerceIn(0f, 1f)
+            VerticalMetricHudPill(
+                icon = Icons.Default.VolumeUp,
+                ratio = ratio,
+                label = "${(ratio * 100).toInt()}%"
+            )
+        }
+
+        // Top 2.0x boost badge
+        AnimatedVisibility(
+            visible = isBoost2xActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Icon(Icons.Default.FastForward, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Velocidad 2.0x",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Center scrub preview or double tap ripple
+        if (scrubDeltaMs != null && scrubTargetMs != null) {
+            val sign = if (scrubDeltaMs >= 0L) "+" else "-"
+            val absSec = kotlin.math.abs(scrubDeltaMs) / 1000L
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = "$sign${absSec}s",
+                        color = kuro.accent,
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${formatVideoDuration(scrubTargetMs)} / ${formatVideoDuration(totalDurationMs)}",
+                        color = Color.White,
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        } else if (doubleTapLabel != null) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.75f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Text(
+                    text = doubleTapLabel,
+                    color = Color.White,
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerticalMetricHudPill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    ratio: Float,
+    label: String
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = Color.Black.copy(alpha = 0.76f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+        ) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Box(
+                modifier = Modifier
+                    .width(6.dp)
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.22f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(ratio.coerceIn(0f, 1f))
+                        .align(Alignment.BottomCenter)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(kuro.accent)
+                )
+            }
+            Text(
+                text = label,
+                color = Color.White,
+                fontFamily = KuroMonoFont,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+    }
+}
+
+@Composable
+internal fun VideoPlayerLockOverlay(
+    visible: Boolean,
+    onUnlock: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 28.dp)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                    .clickable(onClick = onUnlock)
+                    .testTag("video_player_unlock_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.LockOpen, "Desbloquear", tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Pantalla bloqueada · Toca para desbloquear",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VideoPlayerHudOverlay(
+    visible: Boolean,
+    title: String,
+    subtitleLabel: String?,
+    isPlaying: Boolean,
+    currentPosMs: Long,
+    totalDurationMs: Long,
+    bufferedRatio: Float,
+    speed: Float,
+    aspectMode: VideoAspectMode,
+    isLandscapeLocked: Boolean,
+    loopStartMs: Long?,
+    loopEndMs: Long?,
+    sleepSecondsLeft: Long?,
+    sleepAtEndOfVideo: Boolean,
+    hasPreviousVideo: Boolean,
+    hasNextVideo: Boolean,
+    pipSupported: Boolean,
+    onClose: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onStepBackward: () -> Unit,
+    onStepForward: () -> Unit,
+    onPreviousVideo: () -> Unit,
+    onNextVideo: () -> Unit,
+    onToggleOrientationLock: () -> Unit,
+    onCycleAspectMode: () -> Unit,
+    onToggleLockControls: () -> Unit,
+    onOpenSpeedSheet: () -> Unit,
+    onOpenTracksSheet: () -> Unit,
+    onToggleAbLoop: () -> Unit,
+    onOpenSleepSheet: () -> Unit,
+    onOpenPlaylistSheet: () -> Unit,
+    onOpenInfoSheet: () -> Unit,
+    onEnterPip: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Top Gradient Bar
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Black.copy(alpha = 0.86f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .align(Alignment.TopCenter)
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .defaultMinSize(48.dp, 48.dp)
+                        .testTag("video_player_back")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver", tint = Color.White)
+                }
+
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!subtitleLabel.isNullOrBlank()) {
+                        Text(
+                            text = subtitleLabel,
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleLockControls,
+                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_lock_button")
+                ) {
+                    Icon(Icons.Default.Lock, "Bloquear pantalla", tint = Color.White)
+                }
+
+                if (pipSupported) {
+                    IconButton(
+                        onClick = onEnterPip,
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_pip_button")
+                    ) {
+                        Icon(Icons.Default.PictureInPictureAlt, "Imagen en imagen (PiP)", tint = Color.White)
+                    }
+                }
+
+                IconButton(
+                    onClick = onOpenPlaylistSheet,
+                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_playlist_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, "Lista de reproducción", tint = Color.White)
+                }
+
+                IconButton(
+                    onClick = onOpenInfoSheet,
+                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_info_button")
+                ) {
+                    Icon(Icons.Default.Info, "Información del archivo", tint = Color.White)
+                }
+            }
+
+            // Center Transport Controls
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                if (hasPreviousVideo) {
+                    IconButton(
+                        onClick = onPreviousVideo,
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Icon(Icons.Default.SkipPrevious, "Vídeo anterior", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                }
+                IconButton(
+                    onClick = onStepBackward,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Icon(Icons.Default.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(36.dp))
+                }
+                Surface(
+                    color = Color.Black.copy(alpha = 0.56f),
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                        .clickable(onClick = onTogglePlayPause)
+                        .testTag("video_player_play_pause")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Reproducir / Pausar",
+                            tint = Color.White,
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onStepForward,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Icon(Icons.Default.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(36.dp))
+                }
+                if (hasNextVideo) {
+                    IconButton(
+                        onClick = onNextVideo,
+                        modifier = Modifier.size(52.dp)
+                    ) {
+                        Icon(Icons.Default.SkipNext, "Siguiente vídeo", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                }
+            }
+
+            // Bottom Gradient Bar & Utility Row
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .align(Alignment.BottomCenter)
+            ) {
+                // Active mode badges (A-B Loop, Sleep Timer)
+                if (loopStartMs != null || sleepSecondsLeft != null || sleepAtEndOfVideo) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    ) {
+                        if (loopStartMs != null) {
+                            val txt = if (loopEndMs != null) {
+                                "Bucle A–B: ${formatVideoDuration(loopStartMs)} → ${formatVideoDuration(loopEndMs)}"
+                            } else {
+                                "Punto A fijado: ${formatVideoDuration(loopStartMs)} (pulsa A-B para B)"
+                            }
+                            HudStatusBadge(text = txt, color = kuro.accent)
+                        }
+                        if (sleepSecondsLeft != null && sleepSecondsLeft > 0L) {
+                            val min = sleepSecondsLeft / 60L
+                            val sec = sleepSecondsLeft % 60L
+                            HudStatusBadge(
+                                text = "Sueño: ${min}:${sec.toString().padStart(2, '0')}",
+                                color = kuro.infoAccent
+                            )
+                        } else if (sleepAtEndOfVideo) {
+                            HudStatusBadge(text = "Sueño: al terminar", color = kuro.infoAccent)
+                        }
+                    }
+                }
+
+                val safeTotal = totalDurationMs.coerceAtLeast(1L)
+                Slider(
+                    value = (currentPosMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f),
+                    onValueChange = { frac -> onSeekTo((frac * safeTotal).toLong()) },
+                    colors = SliderDefaults.colors(
+                        thumbColor = kuro.accent,
+                        activeTrackColor = kuro.accent,
+                        inactiveTrackColor = Color.White.copy(alpha = (0.24f + bufferedRatio * 0.25f).coerceIn(0.24f, 0.5f))
+                    )
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${formatVideoDuration(currentPosMs)} / ${formatVideoDuration(totalDurationMs)}",
+                        fontFamily = KuroMonoFont,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        HudMiniChipButton(
+                            icon = Icons.Default.Speed,
+                            label = if (speed == 1.0f) "1x" else "${speed}x",
+                            active = speed != 1.0f,
+                            onClick = onOpenSpeedSheet
+                        )
+                        HudMiniChipButton(
+                            icon = Icons.Default.AspectRatio,
+                            label = aspectMode.labelEs,
+                            active = aspectMode != VideoAspectMode.FIT,
+                            onClick = onCycleAspectMode
+                        )
+                        HudMiniChipButton(
+                            icon = Icons.Default.Repeat,
+                            label = if (loopEndMs != null) "A-B" else if (loopStartMs != null) "A…" else "A-B",
+                            active = loopStartMs != null,
+                            onClick = onToggleAbLoop
+                        )
+                        IconButton(
+                            onClick = onOpenSleepSheet,
+                            modifier = Modifier.defaultMinSize(44.dp, 44.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Bedtime,
+                                "Temporizador",
+                                tint = if (sleepSecondsLeft != null || sleepAtEndOfVideo) kuro.accent else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenTracksSheet,
+                            modifier = Modifier.defaultMinSize(44.dp, 44.dp)
+                        ) {
+                            Icon(Icons.Default.Subtitles, "Audio y subtítulos", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = onToggleOrientationLock,
+                            modifier = Modifier.defaultMinSize(44.dp, 44.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ScreenLockRotation,
+                                "Rotación",
+                                tint = if (isLandscapeLocked) kuro.accent else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudStatusBadge(text: String, color: Color) {
+    Surface(
+        color = Color.Black.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.border(1.dp, color.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontFamily = KuroMonoFont,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun HudMiniChipButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = if (active) kuro.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.1f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+        ) {
+            Icon(icon, null, tint = if (active) kuro.accent else Color.White, modifier = Modifier.size(15.dp))
+            Text(
+                text = label,
+                color = if (active) kuro.accent else Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+internal fun VideoSpeedSheet(
+    currentSpeed: Float,
+    onSelectSpeed: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text("Velocidad de reproducción", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f).forEach { sp ->
+                    FilterChip(
+                        selected = kotlin.math.abs(currentSpeed - sp) < 0.01f,
+                        onClick = { onSelectSpeed(sp); onDismiss() },
+                        label = { Text("${sp}x", fontFamily = KuroMonoFont) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+internal fun VideoSleepTimerSheet(
+    currentSecondsLeft: Long?,
+    sleepAtEndOfVideo: Boolean,
+    onSelectOption: (VideoSleepOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text("Temporizador de apagado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+            if (currentSecondsLeft != null && currentSecondsLeft > 0L) {
+                Text(
+                    text = "Tiempo restante: ${currentSecondsLeft / 60}m ${currentSecondsLeft % 60}s",
+                    color = kuro.accent,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else if (sleepAtEndOfVideo) {
+                Text("Se detendrá al finalizar este vídeo.", color = kuro.accent, style = MaterialTheme.typography.bodySmall)
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                VideoSleepOption.entries.forEach { opt ->
+                    val selected = when (opt) {
+                        VideoSleepOption.OFF -> currentSecondsLeft == null && !sleepAtEndOfVideo
+                        VideoSleepOption.END_OF_VIDEO -> sleepAtEndOfVideo
+                        else -> false
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectOption(opt); onDismiss() },
+                        label = { Text(opt.labelEs) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+internal fun VideoTracksAndSubtitleStyleDialog(
+    currentTracks: Tracks,
+    exoPlayer: Player,
+    subtitleFontSp: Float,
+    subtitleBgAlpha: Float,
+    subtitleBottomFraction: Float,
+    onUpdateSubtitleFontSp: (Float) -> Unit,
+    onUpdateSubtitleBgAlpha: (Float) -> Unit,
+    onUpdateSubtitleBottomFraction: (Float) -> Unit,
+    onPickExternalSubtitle: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val audioGroups = currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+    val textGroups = currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = { Text("Audio, subtítulos y estilo", color = kuro.textPrimary) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text("Pistas de audio (${audioGroups.size})", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                if (audioGroups.isEmpty()) {
+                    Text("Pista predeterminada", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                }
+                audioGroups.forEachIndexed { idx, grp ->
+                    for (i in 0 until grp.length) {
+                        val fmt = grp.getTrackFormat(i)
+                        val label = fmt.label ?: fmt.language?.uppercase() ?: "Audio ${idx + 1}"
+                        TextButton(
+                            onClick = {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
+                                    .build()
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                        ) {
+                            Text(
+                                text = label + if (grp.isTrackSelected(i)) " ✓" else "",
+                                color = if (grp.isTrackSelected(i)) kuro.accent else kuro.textPrimary,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = kuro.border)
+                Text("Subtítulos (${textGroups.size})", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                TextButton(
+                    onClick = {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                ) {
+                    Text("Desactivar subtítulos", color = kuro.textSecondary, modifier = Modifier.fillMaxWidth())
+                }
+
+                textGroups.forEachIndexed { idx, grp ->
+                    for (i in 0 until grp.length) {
+                        val fmt = grp.getTrackFormat(i)
+                        val label = fmt.label ?: fmt.language?.uppercase() ?: "Subtítulo ${idx + 1}"
+                        TextButton(
+                            onClick = {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
+                                    .build()
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                        ) {
+                            Text(
+                                text = label + if (grp.isTrackSelected(i)) " ✓" else "",
+                                color = if (grp.isTrackSelected(i)) kuro.accent else kuro.textPrimary,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = { onDismiss(); onPickExternalSubtitle() },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                ) {
+                    Text("Cargar subtítulo .SRT / .VTT / .ASS", maxLines = 1, softWrap = false)
+                }
+
+                HorizontalDivider(color = kuro.border)
+                Text("Apariencia de subtítulos", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Text("Tamaño: ${subtitleFontSp.toInt()} sp", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Slider(
+                    value = subtitleFontSp,
+                    onValueChange = onUpdateSubtitleFontSp,
+                    valueRange = 14f..32f,
+                    colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                )
+                Text("Fondo oscuro: ${(subtitleBgAlpha * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Slider(
+                    value = subtitleBgAlpha,
+                    onValueChange = onUpdateSubtitleBgAlpha,
+                    valueRange = 0f..0.9f,
+                    colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                )
+                Text("Altura inferior: ${(subtitleBottomFraction * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Slider(
+                    value = subtitleBottomFraction,
+                    onValueChange = onUpdateSubtitleBottomFraction,
+                    valueRange = 0.04f..0.24f,
+                    colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = kuro.accent) }
+        }
+    )
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun VideoPlaylistSheet(
+    playlist: List<VideoItem>,
+    currentVideoId: String,
+    autoPlayNext: Boolean,
+    onToggleAutoPlayNext: (Boolean) -> Unit,
+    onSelectVideo: (VideoItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "Cola y episodios (${playlist.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            ) {
+                Text("Reproducción automática del siguiente", style = MaterialTheme.typography.bodyMedium, color = kuro.textSecondary)
+                Switch(checked = autoPlayNext, onCheckedChange = onToggleAutoPlayNext)
+            }
+            HorizontalDivider(color = kuro.border)
+            Spacer(modifier = Modifier.height(8.dp))
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.heightIn(max = 360.dp)
+            ) {
+                itemsIndexed(playlist, key = { _, it -> it.id }) { idx, item ->
+                    val current = item.id == currentVideoId
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (current) kuro.accentSubtle else kuro.bgElevated)
+                            .border(1.dp, if (current) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .clickable {
+                                if (!current) onSelectVideo(item)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "${idx + 1}",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (current) kuro.accent else kuro.textMuted
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
+                                color = if (current) kuro.accent else kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = formatVideoDuration(item.durationMs),
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                        if (current) {
+                            Icon(Icons.Default.CheckCircle, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+internal fun VideoMediaInfoDialog(
+    video: VideoItem,
+    videoFormat: Format?,
+    audioFormat: Format?,
+    totalDurationMs: Long,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val sizeMb = if (video.fileSize > 0L) String.format("%.2f MB", video.fileSize / (1024f * 1024f)) else "Desconocido"
+    val resText = if ((videoFormat?.width ?: 0) > 0 && (videoFormat?.height ?: 0) > 0) {
+        "${videoFormat?.width} x ${videoFormat?.height}"
+    } else if (video.width > 0 && video.height > 0) {
+        "${video.width} x ${video.height}"
+    } else "Desconocida"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = { Text("Información multimedia", color = kuro.textPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(video.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Text("Archivo: ${video.originalFilename}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Text("Duración: ${formatVideoDuration(totalDurationMs)}", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Text("Tamaño: $sizeMb", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Text("Resolución: $resText", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Text(
+                    text = "Códec de vídeo: ${videoFormat?.codecs ?: videoFormat?.sampleMimeType ?: "N/D"} (${if ((videoFormat?.frameRate ?: 0f) > 0f) "${videoFormat?.frameRate?.toInt()} fps" else "fps N/D"})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+                Text(
+                    text = "Códec de audio: ${audioFormat?.codecs ?: audioFormat?.sampleMimeType ?: "N/D"} · ${audioFormat?.channelCount ?: 0} ch",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+                Text(
+                    text = "Ubicación: ${video.internalPath ?: video.fileUri ?: "Referencia externa"}",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
+            }
+        },
+        confirmButton = {
+            OutlinedButton(onClick = onDismiss) { Text("Cerrar", color = kuro.accent) }
+        }
+    )
+}

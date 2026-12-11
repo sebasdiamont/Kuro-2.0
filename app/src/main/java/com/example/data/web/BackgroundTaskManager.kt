@@ -1,7 +1,9 @@
 package com.example.data.web
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
+import androidx.documentfile.provider.DocumentFile
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -12,13 +14,21 @@ import com.example.data.audio.AudiobookChapterText
 import com.example.data.audio.AudiobookTextExtractor
 import com.example.data.local.KuroDatabase
 import com.example.data.local.SettingsDataStore
+import com.example.data.model.ChapterDownloadStatus
+import com.example.data.model.ChapterImageDownloadDetail
+import com.example.data.model.ChapterTaskState
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DiscoveredChapterLink
+import com.example.data.model.DocumentTranslationProvider
+import com.example.data.model.DocumentTranslationStage
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.ExtractedWebImage
+import com.example.data.model.MangaChapter
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingDirection
+import com.example.data.model.ReadingStatus
 import com.example.data.model.StagedWebChapter
+import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
 import com.example.data.repository.FailedOfflineItem
@@ -275,10 +285,33 @@ data class BackgroundBookTask(
     val preferredSource: String = "auto",
     val activeSourceLabel: String = "",
     val stageDurationsMs: Map<String, Long> = emptyMap(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val chapterStates: List<ChapterTaskState> = emptyList(),
+    val mangaOutputRootPath: String? = null,
+    val translationProviderId: String = "kuro_auto",
+    val translationStage: DocumentTranslationStage? = null,
+    val translationOutputPath: String? = null,
+    val translationExportTreeUri: String? = null,
+    val translationAutoImport: Boolean = true,
+    val translationErrorStage: String? = null,
+    val translationCanRetryDeliveryOnly: Boolean = false
 ) {
     val progressFraction: Float
         get() {
+            if (targetType == CrawlTargetType.MANGA && chapterStates.isNotEmpty()) {
+                if (status == BackgroundTaskStatus.COMPLETED) return 1f
+                val active = chapterStates.filter { it.status != ChapterDownloadStatus.CANCELLED }
+                if (active.isEmpty()) return 0f
+                val totalFrac = active.sumOf { ch ->
+                    when (ch.status) {
+                        ChapterDownloadStatus.COMPLETED -> 1.0
+                        ChapterDownloadStatus.DOWNLOADING -> (ch.downloadedCount.toDouble() / ch.detectedCount.coerceAtLeast(1).toDouble()).coerceIn(0.05, 0.99)
+                        ChapterDownloadStatus.DETECTING_IMAGES -> 0.03
+                        else -> 0.0
+                    }
+                }
+                return (totalFrac / active.size.toDouble()).toFloat().coerceIn(0.02f, 0.99f)
+            }
             val totalStages = BackgroundTaskStage.entries.size.toFloat()
             val stageBase = (stage.stepIndex - 1) / totalStages
             val unitFrac = if (totalUnits > 0) (completedUnits.toFloat() / totalUnits).coerceIn(0f, 1f) else 0f
@@ -350,6 +383,8 @@ class BackgroundTaskManager(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val taskRunTokens = ConcurrentHashMap<String, AtomicBoolean>()
     private val pausingTaskIds = ConcurrentHashMap.newKeySet<String>()
+    private val chapterControlOverrides = ConcurrentHashMap<String, ConcurrentHashMap<Int, ChapterDownloadStatus>>()
+    private val activeChapterResumes = ConcurrentHashMap<String, Channel<Int>>()
     private val taskListeners = ConcurrentHashMap<String, (BackgroundBookTask) -> Unit>()
     private val speedTrackers = ConcurrentHashMap<String, Pair<Long, Long>>() // lastMonoMs to lastBytes
     private val lastPersistMonoMs = AtomicLong(0L)
@@ -424,7 +459,15 @@ class BackgroundTaskManager(
                         status = BackgroundTaskStatus.PAUSED,
                         currentSpeedBytesPerSec = 0L,
                         statusDetail = "Pausada al salir · Lista para reanudar desde ${task.resumeFromStage.labelEs}.",
-                        errorMessage = null
+                        errorMessage = null,
+                        chapterStates = task.chapterStates.map { ch ->
+                            if (ch.status == ChapterDownloadStatus.DETECTING_IMAGES || ch.status == ChapterDownloadStatus.DOWNLOADING) {
+                                ch.copy(status = ChapterDownloadStatus.QUEUED, speedBytesPerSec = 0L)
+                            } else ch
+                        },
+                        translationStage = if (task.taskKind == BackgroundTaskKind.DOCUMENT_TRANSLATION) {
+                            DocumentTranslationStage.PAUSED
+                        } else task.translationStage
                     )
                 }
             } else {
@@ -434,6 +477,38 @@ class BackgroundTaskManager(
         _tasks.value = normalized
         hasRestoredFromDisk = true
         persistTasks(force = true)
+    }
+
+    private fun sanitizeFolderSegment(raw: String, fallback: String): String {
+        val cleaned = raw.trim()
+            .replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim(' ', '.')
+            .take(64)
+            .trim()
+        return cleaned.ifBlank { fallback }
+    }
+
+    private fun resolveMangaOutputRootDir(title: String, existingPath: String? = null): File {
+        existingPath?.takeIf { it.isNotBlank() }?.let { path ->
+            val existing = File(path)
+            if (existing.parentFile?.name == "Manga") {
+                existing.mkdirs()
+                return existing
+            }
+        }
+        val base = File(context.filesDir, "Manga").apply { mkdirs() }
+        val cleanName = sanitizeFolderSegment(title, "Manga Web")
+        var candidate = File(base, cleanName)
+        if (candidate.exists() && candidate.listFiles()?.isNotEmpty() == true) {
+            var idx = 2
+            while (File(base, "$cleanName ($idx)").exists()) {
+                idx++
+            }
+            candidate = File(base, "$cleanName ($idx)")
+        }
+        candidate.mkdirs()
+        return candidate
     }
 
     fun enqueueBookCrawlTask(
@@ -495,9 +570,27 @@ class BackgroundTaskManager(
                 lockReason = l.lockReason
             )
         }
+        val cleanTitle = title.ifBlank { "Libro Kuro" }
+        val initialChapterStates = if (targetType == CrawlTargetType.MANGA) {
+            serializedLinks.mapIndexed { idx, link ->
+                ChapterTaskState(
+                    chapterIndex = idx,
+                    chapterNumber = link.index,
+                    title = link.title.ifBlank { "Capítulo ${link.index}" },
+                    chapterUrl = link.url,
+                    status = if (link.isLocked) ChapterDownloadStatus.FAILED else ChapterDownloadStatus.QUEUED,
+                    errorMessage = if (link.isLocked) link.lockReason.ifBlank { "Capítulo bloqueado/VIP" } else null
+                )
+            }
+        } else emptyList()
+        val mangaRootPath = if (targetType == CrawlTargetType.MANGA) {
+            existingManga?.internalFilePath?.takeIf { File(it).isDirectory }
+                ?: resolveMangaOutputRootDir(cleanTitle).absolutePath
+        } else null
+
         val initialTask = BackgroundBookTask(
             id = taskId,
-            title = title.ifBlank { "Libro Kuro" },
+            title = cleanTitle,
             author = author,
             summary = summary,
             sourceUrl = sourceUrl,
@@ -520,9 +613,12 @@ class BackgroundTaskManager(
             statusDetail = "Preparando ${serializedLinks.size} capítulo(s)...",
             completedUnits = 0,
             totalUnits = serializedLinks.size.coerceAtLeast(1),
-            startedAtMs = System.currentTimeMillis()
+            startedAtMs = System.currentTimeMillis(),
+            chapterStates = initialChapterStates,
+            mangaOutputRootPath = mangaRootPath
         )
         pausingTaskIds.remove(taskId)
+        chapterControlOverrides.remove(taskId)
         activateToken(taskId)
         _tasks.update { listOf(initialTask) + it }
         scope.launch { persistTasks(force = true) }
@@ -586,11 +682,31 @@ class BackgroundTaskManager(
         val serializedChapters = valid.map { SerializedStagedMangaChapter.fromDomain(it) }
         AdaptiveResourceManager.writeAtomicText(chaptersFile, json.encodeToString(serializedChapters))
 
+        val cleanTitle = title.trim().ifBlank { "Manga Web" }
+        val mangaRootPath = resolveMangaOutputRootDir(cleanTitle).absolutePath
+        val initialChapterStates = valid.mapIndexed { idx, ch ->
+            ChapterTaskState(
+                chapterIndex = idx,
+                chapterNumber = idx + 1,
+                title = ch.title.ifBlank { "Capítulo ${idx + 1}" },
+                chapterUrl = ch.pageUrl,
+                status = ChapterDownloadStatus.QUEUED,
+                detectedCount = ch.images.size,
+                images = ch.images.mapIndexed { iIdx, img ->
+                    ChapterImageDownloadDetail(
+                        imageIndex = iIdx,
+                        fileName = String.format(Locale.US, "Imagen %03d", iIdx + 1),
+                        sourceUrl = img.highResUrl ?: img.url
+                    )
+                }
+            )
+        }
+
         val totalImages = valid.sumOf { it.images.size }.coerceAtLeast(1)
         val firstUrl = valid.first().pageUrl
         val initialTask = BackgroundBookTask(
             id = taskId,
-            title = title.trim().ifBlank { "Manga Web" },
+            title = cleanTitle,
             author = author.trim().ifBlank { "Web" },
             sourceUrl = firstUrl,
             siteName = "Captura Manual",
@@ -606,9 +722,12 @@ class BackgroundTaskManager(
             completedUnits = 0,
             totalUnits = totalImages,
             activeSourceLabel = "Manual",
-            startedAtMs = System.currentTimeMillis()
+            startedAtMs = System.currentTimeMillis(),
+            chapterStates = initialChapterStates,
+            mangaOutputRootPath = mangaRootPath
         )
         pausingTaskIds.remove(taskId)
+        chapterControlOverrides.remove(taskId)
         activateToken(taskId)
         _tasks.update { listOf(initialTask) + it }
         scope.launch { persistTasks(force = true) }
@@ -631,7 +750,10 @@ class BackgroundTaskManager(
         targetLang: String,
         seriesId: String?,
         keepOriginal: Boolean = true,
-        adGuardEnabled: Boolean = true
+        adGuardEnabled: Boolean = true,
+        provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
+        exportTreeUri: String? = null,
+        autoImportToLibrary: Boolean = true
     ): BackgroundBookTask {
         val taskId = "task_${UUID.randomUUID().toString().take(8)}"
         val taskDir = File(tasksDir, taskId).apply { mkdirs() }
@@ -662,11 +784,15 @@ class BackgroundTaskManager(
             docOutputName = cleanTitle,
             docFormat = formatExt,
             keepOriginal = keepOriginal,
-            activeSourceLabel = "Kuro Auto (${formatExt.uppercase(Locale.ROOT)})",
+            activeSourceLabel = "${provider.labelEs} (${formatExt.uppercase(Locale.ROOT)})",
+            translationProviderId = provider.id,
+            translationStage = DocumentTranslationStage.PREPARING,
+            translationExportTreeUri = exportTreeUri,
+            translationAutoImport = autoImportToLibrary,
             stage = BackgroundTaskStage.ANALYZING_SOURCE,
             resumeFromStage = BackgroundTaskStage.ANALYZING_SOURCE,
             status = BackgroundTaskStatus.QUEUED,
-            statusDetail = "Preparando traducción ${formatExt.uppercase(Locale.ROOT)} (${sourceLang.uppercase()}→${targetLang.uppercase()})...",
+            statusDetail = "Preparando documento ${formatExt.uppercase(Locale.ROOT)} (${sourceLang.uppercase()}→${targetLang.uppercase()})...",
             completedUnits = 0,
             totalUnits = 1,
             startedAtMs = System.currentTimeMillis()
@@ -678,7 +804,7 @@ class BackgroundTaskManager(
         KuroDiagnostics.record(
             operation = "background_tasks",
             stage = "DOC_TRAD_ENCOLADA",
-            message = "Traducción ${formatExt.uppercase()} encolada: \"$cleanTitle\" ($sourceLang->$targetLang)"
+            message = "Traducción ${formatExt.uppercase()} (${provider.labelEs}) encolada: \"$cleanTitle\" ($sourceLang->$targetLang)"
         )
         launchTaskExecution(taskId, adGuardEnabled, sourceManga)
         return initialTask
@@ -826,6 +952,7 @@ class BackgroundTaskManager(
     fun cancelTask(taskId: String) {
         deactivateToken(taskId)
         pausingTaskIds.remove(taskId)
+        chapterControlOverrides.remove(taskId)
         val now = System.currentTimeMillis()
         var updatedSnapshot: BackgroundBookTask? = null
         _tasks.update { list ->
@@ -836,7 +963,12 @@ class BackgroundTaskManager(
                         currentSpeedBytesPerSec = 0L,
                         statusDetail = "Cancelada por el usuario",
                         updatedAtMs = now,
-                        elapsedMs = (now - task.startedAtMs).coerceAtLeast(task.elapsedMs)
+                        elapsedMs = (now - task.startedAtMs).coerceAtLeast(task.elapsedMs),
+                        chapterStates = task.chapterStates.map { ch ->
+                            if (ch.status != ChapterDownloadStatus.COMPLETED) {
+                                ch.copy(status = ChapterDownloadStatus.CANCELLED, speedBytesPerSec = 0L)
+                            } else ch
+                        }
                     ).also { updatedSnapshot = it }
                 } else task
             }
@@ -852,6 +984,127 @@ class BackgroundTaskManager(
                 message = "Tarea cancelada por el usuario: $taskId"
             )
         }
+    }
+
+    fun pauseChapter(taskId: String, chapterIndex: Int) {
+        chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.PAUSED
+        val now = System.currentTimeMillis()
+        scope.launch {
+            updateTask(taskId, forcePersist = true) { task ->
+                val nextChapters = task.chapterStates.map { ch ->
+                    if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED && ch.status != ChapterDownloadStatus.CANCELLED) {
+                        val elapsed = ch.startedAtMs?.let { (now - it).coerceAtLeast(ch.elapsedMs) } ?: ch.elapsedMs
+                        ch.copy(
+                            status = ChapterDownloadStatus.PAUSED,
+                            speedBytesPerSec = 0L,
+                            elapsedMs = elapsed
+                        )
+                    } else ch
+                }
+                task.copy(chapterStates = nextChapters, updatedAtMs = now)
+            }
+        }
+    }
+
+    fun cancelChapter(taskId: String, chapterIndex: Int) {
+        chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.CANCELLED
+        val now = System.currentTimeMillis()
+        scope.launch {
+            updateTask(taskId, forcePersist = true) { task ->
+                val nextChapters = task.chapterStates.map { ch ->
+                    if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED) {
+                        ch.copy(
+                            status = ChapterDownloadStatus.CANCELLED,
+                            speedBytesPerSec = 0L,
+                            errorMessage = "Cancelado por el usuario"
+                        )
+                    } else ch
+                }
+                task.copy(chapterStates = nextChapters, updatedAtMs = now)
+            }
+        }
+    }
+
+    fun resumeChapter(
+        taskId: String,
+        chapterIndex: Int,
+        adGuardEnabled: Boolean,
+        existingMangaLookup: (String) -> MangaItem?
+    ) {
+        chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.QUEUED
+        scope.launch {
+            updateTask(taskId, forcePersist = true) { task ->
+                val nextChapters = task.chapterStates.map { ch ->
+                    if (ch.chapterIndex == chapterIndex &&
+                        (ch.status == ChapterDownloadStatus.PAUSED || ch.status == ChapterDownloadStatus.FAILED || ch.status == ChapterDownloadStatus.CANCELLED)
+                    ) {
+                        ch.copy(status = ChapterDownloadStatus.QUEUED, errorMessage = null, speedBytesPerSec = 0L)
+                    } else ch
+                }
+                task.copy(chapterStates = nextChapters, updatedAtMs = System.currentTimeMillis())
+            }
+            activeChapterResumes[taskId]?.trySend(chapterIndex)
+            val snap = _tasks.value.firstOrNull { it.id == taskId }
+            if (snap != null && snap.status != BackgroundTaskStatus.RUNNING && snap.status != BackgroundTaskStatus.QUEUED) {
+                resumeOrRetryTask(taskId, adGuardEnabled, existingMangaLookup)
+            }
+        }
+    }
+
+    fun retryChapter(
+        taskId: String,
+        chapterIndex: Int,
+        adGuardEnabled: Boolean,
+        existingMangaLookup: (String) -> MangaItem?
+    ) {
+        chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = ChapterDownloadStatus.QUEUED
+        scope.launch {
+            checkpointMutex.withLock {
+                val file = File(File(tasksDir, taskId), "checkpoint.json")
+                if (file.exists()) {
+                    val cp = runCatching {
+                        json.decodeFromString<TaskCheckpointPayload>(file.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                    if (cp != null && cp.failedMangaChapterIndices.containsKey(chapterIndex)) {
+                        val cleaned = cp.copy(
+                            failedMangaChapterIndices = cp.failedMangaChapterIndices - chapterIndex
+                        )
+                        AdaptiveResourceManager.writeAtomicText(file, json.encodeToString(cleaned))
+                    }
+                }
+            }
+            updateTask(taskId, forcePersist = true) { task ->
+                val nextChapters = task.chapterStates.map { ch ->
+                    if (ch.chapterIndex == chapterIndex && ch.status != ChapterDownloadStatus.COMPLETED) {
+                        ch.copy(
+                            status = ChapterDownloadStatus.QUEUED,
+                            errorMessage = null,
+                            failedCount = 0,
+                            speedBytesPerSec = 0L,
+                            images = ch.images.map { img ->
+                                if (img.completed) img else img.copy(error = null)
+                            }
+                        )
+                    } else ch
+                }
+                task.copy(chapterStates = nextChapters, updatedAtMs = System.currentTimeMillis())
+            }
+            activeChapterResumes[taskId]?.trySend(chapterIndex)
+            val snap = _tasks.value.firstOrNull { it.id == taskId }
+            if (snap != null && snap.status != BackgroundTaskStatus.RUNNING && snap.status != BackgroundTaskStatus.QUEUED) {
+                resumeOrRetryTask(taskId, adGuardEnabled, existingMangaLookup)
+            }
+        }
+    }
+
+    fun retryDocumentTranslationDelivery(
+        taskId: String,
+        adGuardEnabled: Boolean,
+        existingMangaLookup: (String) -> MangaItem?
+    ) {
+        val current = _tasks.value.firstOrNull { it.id == taskId } ?: return
+        if (current.taskKind != BackgroundTaskKind.DOCUMENT_TRANSLATION) return
+        resumeOrRetryTask(taskId, adGuardEnabled, existingMangaLookup)
     }
 
     fun removeTask(taskId: String) {
@@ -1562,29 +1815,253 @@ class BackgroundTaskManager(
         val scannedMap = ConcurrentHashMap<Int, SerializedStagedMangaChapter>(checkpoint.scannedMangaChapters)
         val failedChaptersMap = ConcurrentHashMap<Int, String>(checkpoint.failedMangaChapterIndices)
         val downloadedPagesMap = ConcurrentHashMap<String, SerializedDownloadedMangaPage>(checkpoint.downloadedMangaPages)
-        val failedImagesList = java.util.Collections.synchronizedList(mutableListOf<ExtractedWebImage>())
+        val failedImagesByChapter = ConcurrentHashMap<Int, ConcurrentHashMap<Int, ExtractedWebImage>>()
 
-        val taskPagesDir = File(File(tasksDir, taskId), "pages").apply { mkdirs() }
-        val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<WebMangaCreator.DiskStagedImageResult>>()
+        val mangaRootDir = resolveMangaOutputRootDir(task.title, task.mangaOutputRootPath)
+        val targetMangaId = existingManga?.id
+            ?: task.createdMangaId
+            ?: checkpoint.builtMangaId
+            ?: "manga_folder_${UUID.randomUUID().toString().take(8)}"
 
-        val scanConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(2, 6)
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(2, 12)
+        checkpoint = checkpoint.copy(builtMangaId = targetMangaId)
+
+        val scanConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(2, 4)
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(3, 10)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
-        val totalEstimatedPages = AtomicInteger(
-            preSuppliedChapters?.sumOf { it.images.size }
-                ?: scannedMap.values.sumOf { ch -> ch.images.count { it.selected } }.coerceAtLeast(totalChapters)
-        )
-        val scannedCount = AtomicInteger(scannedMap.size)
-        val downloadedCount = AtomicInteger(
-            downloadedPagesMap.values.count { File(it.filePath).exists() && File(it.filePath).length() > 0L }
-        )
+        val chapterStatesMap = ConcurrentHashMap<Int, ChapterTaskState>()
+        val chapterSpeedTrackers = ConcurrentHashMap<Int, Pair<Long, Long>>()
+        val chapterBytesDownloaded = ConcurrentHashMap<Int, AtomicLong>()
+        val inFlightChapters = ConcurrentHashMap.newKeySet<Int>()
+        val remainingPagesByChapter = ConcurrentHashMap<Int, AtomicInteger>()
+        val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<WebMangaCreator.DiskStagedImageResult>>()
+
+        val overrides = chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }
+        val resumeChannel = Channel<Int>(Channel.UNLIMITED)
+        activeChapterResumes[taskId] = resumeChannel
+
+        fun chapterFolderFor(chIdx: Int, existingPath: String? = null): File {
+            val saved = existingPath?.takeIf { it.isNotBlank() }?.let { File(it) }
+            if (saved != null && saved.parentFile?.absolutePath == mangaRootDir.absolutePath) {
+                saved.mkdirs()
+                return saved
+            }
+            val dirName = String.format(Locale.US, "Capítulo %03d", chIdx + 1)
+            return File(mangaRootDir, dirName).apply { mkdirs() }
+        }
+
+        fun findExistingChapterImageFile(chapterDir: File, imageIdx: Int): File? {
+            val prefix = String.format(Locale.US, "Imagen %03d.", imageIdx + 1)
+            return chapterDir.listFiles()?.firstOrNull {
+                it.isFile && it.length() > 0L && it.name.startsWith(prefix) && !it.name.endsWith(".part")
+            }
+        }
+
+        // Seed initial per-chapter states preserving completed/paused/cancelled states
+        val baseStates = if (task.chapterStates.size == totalChapters) {
+            task.chapterStates
+        } else {
+            (0 until totalChapters).map { idx ->
+                val link = task.links.getOrNull(idx)
+                val staged = preSuppliedChapters?.getOrNull(idx) ?: scannedMap[idx]?.toDomain()
+                ChapterTaskState(
+                    chapterIndex = idx,
+                    chapterNumber = idx + 1,
+                    title = staged?.title?.ifBlank { null }
+                        ?: link?.title?.ifBlank { null }
+                        ?: "Capítulo ${idx + 1}",
+                    chapterUrl = staged?.pageUrl ?: link?.url ?: task.sourceUrl,
+                    status = if (link?.isLocked == true) ChapterDownloadStatus.FAILED else ChapterDownloadStatus.QUEUED,
+                    detectedCount = staged?.images?.count { it.selected } ?: 0,
+                    folderPath = chapterFolderFor(idx).absolutePath,
+                    errorMessage = if (link?.isLocked == true) link.lockReason.ifBlank { "Capítulo bloqueado/VIP" } else null
+                )
+            }
+        }
+        baseStates.forEach { state ->
+            val chDir = chapterFolderFor(state.chapterIndex, state.folderPath)
+            val normalizedStatus = when (overrides[state.chapterIndex]) {
+                ChapterDownloadStatus.PAUSED -> ChapterDownloadStatus.PAUSED
+                ChapterDownloadStatus.CANCELLED -> ChapterDownloadStatus.CANCELLED
+                ChapterDownloadStatus.QUEUED -> if (state.status == ChapterDownloadStatus.COMPLETED) ChapterDownloadStatus.COMPLETED else ChapterDownloadStatus.QUEUED
+                else -> when (state.status) {
+                    ChapterDownloadStatus.DETECTING_IMAGES,
+                    ChapterDownloadStatus.DOWNLOADING -> ChapterDownloadStatus.QUEUED
+                    else -> state.status
+                }
+            }
+            chapterBytesDownloaded[state.chapterIndex] = AtomicLong(state.bytesDownloaded)
+            chapterStatesMap[state.chapterIndex] = state.copy(
+                status = normalizedStatus,
+                folderPath = chDir.absolutePath,
+                speedBytesPerSec = 0L
+            )
+        }
+
         val downloadedBytes = AtomicLong(task.bytesDownloaded)
         val lastProgressUiMs = AtomicLong(0L)
+        val librarySyncMutex = Mutex()
+        val closeLock = Any()
+
+        fun isChapterPausedOrCancelled(chIdx: Int): Boolean {
+            val ov = overrides[chIdx]
+            if (ov == ChapterDownloadStatus.PAUSED || ov == ChapterDownloadStatus.CANCELLED) return true
+            val st = chapterStatesMap[chIdx]?.status
+            return st == ChapterDownloadStatus.PAUSED || st == ChapterDownloadStatus.CANCELLED
+        }
+
+        fun snapshotOrderedChapterStates(): List<ChapterTaskState> =
+            chapterStatesMap.keys.sorted().mapNotNull { chapterStatesMap[it] }
+
+        suspend fun flushTaskChapterProgress(forcePersist: Boolean = false) {
+            val ordered = snapshotOrderedChapterStates()
+            val totalImgs = ordered.sumOf { it.detectedCount }.coerceAtLeast(ordered.size)
+            val doneImgs = ordered.sumOf { it.downloadedCount }
+            val completedCaps = ordered.count { it.status == ChapterDownloadStatus.COMPLETED }
+            val activeCapErrors = ordered.count { it.status == ChapterDownloadStatus.FAILED }
+            val totalSpeed = ordered.sumOf { it.speedBytesPerSec }
+            val totalBytes = ordered.sumOf { it.bytesDownloaded }.coerceAtLeast(downloadedBytes.get())
+            updateTask(taskId, forcePersist = forcePersist) { current ->
+                if (!isTokenActive(taskId) ||
+                    current.status == BackgroundTaskStatus.PAUSED ||
+                    current.status == BackgroundTaskStatus.CANCELLED ||
+                    current.status == BackgroundTaskStatus.COMPLETED
+                ) {
+                    return@updateTask current
+                }
+                current.copy(
+                    stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
+                    resumeFromStage = BackgroundTaskStage.DOWNLOADING_CONTENT,
+                    status = BackgroundTaskStatus.RUNNING,
+                    statusDetail = "Capítulos: $completedCaps/$totalChapters completos · $doneImgs/$totalImgs págs.",
+                    completedUnits = doneImgs,
+                    totalUnits = totalImgs,
+                    failedUnits = activeCapErrors,
+                    bytesDownloaded = totalBytes,
+                    currentSpeedBytesPerSec = totalSpeed,
+                    mangaOutputRootPath = mangaRootDir.absolutePath,
+                    createdMangaId = targetMangaId,
+                    chapterStates = ordered,
+                    updatedAtMs = System.currentTimeMillis(),
+                    elapsedMs = (System.currentTimeMillis() - current.startedAtMs).coerceAtLeast(0L)
+                )
+            }
+        }
+
+        suspend fun syncProgressiveMangaToLibrary(): MangaItem? = librarySyncMutex.withLock {
+            val orderedChapters = snapshotOrderedChapterStates()
+            val orderedFiles = FileParserService.collectOrderedFolderImages(mangaRootDir)
+            if (orderedFiles.isEmpty()) return@withLock null
+
+            val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+            val coverFile = File(coversDir, "${targetMangaId}_cover.jpg")
+            if (!coverFile.exists() || coverFile.length() == 0L) {
+                runCatching { orderedFiles.first().copyTo(coverFile, overwrite = true) }
+            }
+
+            var pageCursor = 0
+            val mangaChapters = mutableListOf<MangaChapter>()
+            orderedChapters.forEach { chState ->
+                val chDir = chapterFolderFor(chState.chapterIndex, chState.folderPath)
+                val chImages = FileParserService.collectOrderedFolderImages(chDir)
+                if (chImages.isNotEmpty()) {
+                    mangaChapters.add(
+                        MangaChapter(
+                            id = "${targetMangaId}_ch_${chState.chapterNumber}",
+                            mangaId = targetMangaId,
+                            title = chState.title,
+                            chapterNumber = chState.chapterNumber,
+                            pageCount = chImages.size,
+                            startPage = pageCursor + 1,
+                            endPage = pageCursor + chImages.size,
+                            folderPath = chDir.absolutePath
+                        )
+                    )
+                    pageCursor += chImages.size
+                }
+            }
+
+            val existing = existingManga ?: repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == targetMangaId }
+            val originalCount = orderedChapters.sumOf { ch -> ch.images.count { it.completed && !it.isThumbnailWarning } }
+            val warnCount = orderedChapters.sumOf { ch -> ch.images.count { it.completed && it.isThumbnailWarning } }
+
+            val item = (existing ?: MangaItem(
+                id = targetMangaId,
+                title = task.title,
+                originalFilename = sanitizeFolderSegment(task.title, "manga"),
+                author = task.author.ifBlank { "Web" },
+                description = task.summary,
+                format = SupportedFormat.FOLDER,
+                storageType = StorageType.INTERNAL,
+                internalFilePath = mangaRootDir.absolutePath,
+                readingDirection = task.readingDirection,
+                status = ReadingStatus.READING,
+                seriesId = task.seriesId,
+                tags = listOf("Manga Web")
+            )).copy(
+                title = task.title,
+                author = task.author.ifBlank { existing?.author ?: "Web" },
+                format = SupportedFormat.FOLDER,
+                storageType = StorageType.INTERNAL,
+                internalFilePath = mangaRootDir.absolutePath,
+                coverPath = if (coverFile.exists() && coverFile.length() > 0L) coverFile.absolutePath else (existing?.coverPath ?: ""),
+                pageCount = orderedFiles.size,
+                chapters = mangaChapters,
+                lastReadDate = existing?.lastReadDate ?: System.currentTimeMillis()
+            )
+            repository.saveManga(item)
+            task.seriesId?.let { sid -> repository.addTomeToSeries(sid, item.id) }
+
+            val failedChapters = orderedChapters.filter { it.status == ChapterDownloadStatus.FAILED }
+            val failedImgItems = orderedChapters.flatMap { ch ->
+                ch.images.filter { !it.completed && !it.error.isNullOrBlank() }.map { img ->
+                    FailedOfflineItem(
+                        index = img.imageIndex + 1,
+                        title = "${ch.title} · ${img.fileName}",
+                        url = img.sourceUrl,
+                        reason = img.error ?: "Error de descarga",
+                        isChapter = false
+                    )
+                }
+            }
+            val failedChItems = failedChapters.filter { ch -> ch.images.none { !it.completed && !it.error.isNullOrBlank() } }.map { ch ->
+                FailedOfflineItem(
+                    index = ch.chapterNumber,
+                    title = ch.title,
+                    url = ch.chapterUrl,
+                    reason = ch.errorMessage ?: "Capítulo incompleto",
+                    isChapter = true
+                )
+            }
+            val totalRequested = orderedChapters.sumOf { it.detectedCount }.coerceAtLeast(orderedFiles.size)
+            val allOfflineFails = failedChItems + failedImgItems
+            if (allOfflineFails.isEmpty() && orderedChapters.none { it.status != ChapterDownloadStatus.COMPLETED && it.status != ChapterDownloadStatus.CANCELLED }) {
+                offlineStatusStore.recordComplete(
+                    mangaId = item.id,
+                    expectedUnits = item.pageCount,
+                    sourceUrl = task.sourceUrl,
+                    originalResCount = originalCount,
+                    smallOnlyCount = warnCount
+                )
+            } else {
+                offlineStatusStore.recordPartial(
+                    mangaId = item.id,
+                    savedUnits = orderedFiles.size,
+                    expectedUnits = totalRequested,
+                    failedItems = allOfflineFails,
+                    sourceUrl = task.sourceUrl,
+                    originalResCount = originalCount,
+                    smallOnlyCount = warnCount
+                )
+            }
+            onRefreshStats()
+            item
+        }
 
         suspend fun flushCheckpointNow() {
             checkpointMutex.withLock {
                 checkpoint = checkpoint.copy(
+                    builtMangaId = targetMangaId,
                     scannedMangaChapters = scannedMap.toMap(),
                     failedMangaChapterIndices = failedChaptersMap.toMap(),
                     downloadedMangaPages = downloadedPagesMap.toMap()
@@ -1593,415 +2070,559 @@ class BackgroundTaskManager(
             }
         }
 
-        val dlStartMono = SystemClock.elapsedRealtime()
+        suspend fun finalizeSingleChapter(chIdx: Int) {
+            val prev = chapterStatesMap[chIdx] ?: return
+            val chDir = chapterFolderFor(chIdx, prev.folderPath)
+            val nowMs = System.currentTimeMillis()
+            val elapsed = prev.startedAtMs?.let { (nowMs - it).coerceAtLeast(prev.elapsedMs) } ?: prev.elapsedMs
+            val doneCount = prev.images.count { it.completed }
+            val failCount = prev.images.count { !it.completed && !it.error.isNullOrBlank() }
+            val ov = overrides[chIdx]
+            val finalStatus = when {
+                ov == ChapterDownloadStatus.CANCELLED || prev.status == ChapterDownloadStatus.CANCELLED -> ChapterDownloadStatus.CANCELLED
+                ov == ChapterDownloadStatus.PAUSED || prev.status == ChapterDownloadStatus.PAUSED -> ChapterDownloadStatus.PAUSED
+                doneCount > 0 && failCount == 0 && doneCount >= prev.detectedCount && prev.detectedCount > 0 -> ChapterDownloadStatus.COMPLETED
+                failCount > 0 || (prev.detectedCount > 0 && doneCount < prev.detectedCount) -> ChapterDownloadStatus.FAILED
+                doneCount > 0 -> ChapterDownloadStatus.COMPLETED
+                else -> ChapterDownloadStatus.FAILED
+            }
+            val errMsg = when (finalStatus) {
+                ChapterDownloadStatus.FAILED -> when {
+                    failCount > 0 -> "$failCount imagen(es) con error"
+                    !prev.errorMessage.isNullOrBlank() -> prev.errorMessage
+                    else -> "Capítulo incompleto ($doneCount/${prev.detectedCount})"
+                }
+                ChapterDownloadStatus.CANCELLED -> "Cancelado por el usuario"
+                else -> null
+            }
+            chapterStatesMap[chIdx] = prev.copy(
+                status = finalStatus,
+                downloadedCount = doneCount,
+                failedCount = failCount,
+                speedBytesPerSec = 0L,
+                elapsedMs = elapsed,
+                completedAtMs = if (finalStatus == ChapterDownloadStatus.COMPLETED) nowMs else prev.completedAtMs,
+                errorMessage = errMsg,
+                folderPath = chDir.absolutePath
+            )
+            flushCheckpointNow()
+            if (doneCount > 0) {
+                syncProgressiveMangaToLibrary()
+            }
+            flushTaskChapterProgress(forcePersist = true)
+        }
+
+        val scanChannel = Channel<Int>(Channel.UNLIMITED)
         val pageChannel = Channel<QueuedPageTask>(capacity = 96)
+        val dlStartMono = SystemClock.elapsedRealtime()
 
-        updateStage(
-            taskId = taskId,
-            stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
-            detail = "Streaming paralelo (${scanConc}x cap · ${dlConc}x págs) · $totalChapters cap.",
-            completed = downloadedCount.get(),
-            total = totalEstimatedPages.get().coerceAtLeast(1),
-            stageDurations = stageTimers,
-            forcePersist = true
-        )
+        fun maybeCloseChannels(watcher: Job? = null) {
+            synchronized(closeLock) {
+                if (inFlightChapters.isEmpty()) {
+                    scanChannel.close()
+                    pageChannel.close()
+                    watcher?.cancel()
+                }
+            }
+        }
 
-        coroutineScope {
-            // Producer coroutine(s): discover chapter image lists (or read preSuppliedChapters) and stream immediately
-            val producerJob = launch {
-                try {
-                    if (preSuppliedChapters != null) {
-                        preSuppliedChapters.forEachIndexed { chIdx, stagedCh ->
-                            ensureTaskRunningOrThrow(taskId)
-                            val serialized = SerializedStagedMangaChapter.fromDomain(stagedCh)
-                            scannedMap[chIdx] = serialized
-                            val selImgs = stagedCh.images.filter { it.selected }
-                            selImgs.forEachIndexed { imgIdx, img ->
-                                ensureTaskRunningOrThrow(taskId)
-                                pageChannel.send(
-                                    QueuedPageTask(
-                                        chapterIdx = chIdx,
-                                        imageIdx = imgIdx,
-                                        totalChapterImages = selImgs.size,
-                                        referer = stagedCh.pageUrl,
-                                        userAgent = stagedCh.userAgent,
-                                        cookies = stagedCh.cookies,
-                                        image = img
-                                    )
-                                )
+        try {
+            // Queue chapters that aren't completed, cancelled, or paused
+            val initialToProcess = chapterStatesMap.keys.sorted().filter { idx ->
+                val st = chapterStatesMap[idx]?.status
+                st != ChapterDownloadStatus.COMPLETED &&
+                    st != ChapterDownloadStatus.CANCELLED &&
+                    st != ChapterDownloadStatus.PAUSED
+            }
+
+            updateTask(taskId, forcePersist = true) {
+                it.copy(
+                    stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
+                    resumeFromStage = BackgroundTaskStage.DOWNLOADING_CONTENT,
+                    status = BackgroundTaskStatus.RUNNING,
+                    statusDetail = "Iniciando ${initialToProcess.size} capítulo(s) (${scanConc}x detección · ${dlConc}x descarga)...",
+                    mangaOutputRootPath = mangaRootDir.absolutePath,
+                    createdMangaId = targetMangaId,
+                    chapterStates = snapshotOrderedChapterStates()
+                )
+            }
+
+            if (initialToProcess.isNotEmpty()) {
+                coroutineScope {
+                    var resumeWatcherJob: Job? = null
+                    resumeWatcherJob = launch {
+                        for (resumedIdx in resumeChannel) {
+                            if (!isTokenActive(taskId)) break
+                            val cur = chapterStatesMap[resumedIdx] ?: continue
+                            if (cur.status == ChapterDownloadStatus.COMPLETED) continue
+                            overrides[resumedIdx] = ChapterDownloadStatus.QUEUED
+                            failedChaptersMap.remove(resumedIdx)
+                            failedImagesByChapter.remove(resumedIdx)
+                            chapterStatesMap[resumedIdx] = cur.copy(
+                                status = ChapterDownloadStatus.QUEUED,
+                                errorMessage = null,
+                                speedBytesPerSec = 0L
+                            )
+                            if (inFlightChapters.add(resumedIdx)) {
+                                scanChannel.trySend(resumedIdx)
                             }
                         }
-                    } else {
-                        val scanSem = Semaphore(scanConc)
-                        task.links.mapIndexed { idx, link ->
-                            async {
+                    }
+
+                    initialToProcess.forEach { idx ->
+                        if (inFlightChapters.add(idx)) {
+                            scanChannel.trySend(idx)
+                        }
+                    }
+                    maybeCloseChannels(resumeWatcherJob)
+
+                    val scanWorkers = (0 until scanConc).map {
+                        launch {
+                            for (idx in scanChannel) {
                                 ensureTaskRunningOrThrow(taskId)
-                                val cached = scannedMap[idx]
-                                if (cached != null) {
-                                    val sel = cached.images.filter { it.selected }.map { it.toDomain() }
-                                    sel.forEachIndexed { imgIdx, img ->
+                                if (isChapterPausedOrCancelled(idx)) {
+                                    inFlightChapters.remove(idx)
+                                    maybeCloseChannels(resumeWatcherJob)
+                                    continue
+                                }
+
+                                val chDir = chapterFolderFor(idx, chapterStatesMap[idx]?.folderPath)
+                                val nowMs = System.currentTimeMillis()
+                                val prevState = chapterStatesMap[idx] ?: ChapterTaskState(
+                                    chapterIndex = idx,
+                                    chapterNumber = idx + 1,
+                                    title = "Capítulo ${idx + 1}",
+                                    chapterUrl = task.links.getOrNull(idx)?.url ?: task.sourceUrl,
+                                    folderPath = chDir.absolutePath
+                                )
+
+                                chapterStatesMap[idx] = prevState.copy(
+                                    status = ChapterDownloadStatus.DETECTING_IMAGES,
+                                    startedAtMs = prevState.startedAtMs ?: nowMs,
+                                    errorMessage = null,
+                                    folderPath = chDir.absolutePath
+                                )
+                                flushTaskChapterProgress(forcePersist = false)
+
+                                val preStaged = preSuppliedChapters?.getOrNull(idx)
+                                val link = task.links.getOrNull(idx)
+
+                                val stagedChapter: StagedWebChapter?
+                                var failReason: String? = null
+
+                                when {
+                                    preStaged != null -> {
+                                        stagedChapter = preStaged
+                                    }
+                                    scannedMap[idx] != null -> {
+                                        stagedChapter = scannedMap[idx]!!.toDomain()
+                                    }
+                                    link?.isLocked == true -> {
+                                        stagedChapter = null
+                                        failReason = link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }
+                                    }
+                                    else -> {
+                                        val domainLink = DiscoveredChapterLink(
+                                            id = link?.canonicalUrl ?: "${task.sourceUrl}#$idx",
+                                            index = link?.index ?: (idx + 1),
+                                            title = prevState.title,
+                                            url = prevState.chapterUrl,
+                                            canonicalUrl = link?.canonicalUrl ?: prevState.chapterUrl,
+                                            discoveryOrder = link?.discoveryOrder ?: idx,
+                                            isLocked = false
+                                        )
+                                        val res = WebSeriesCrawler.extractSingleMangaChapterFast(context, domainLink, adGuardEnabled)
                                         ensureTaskRunningOrThrow(taskId)
+                                        stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
+                                        if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
+                                            scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
+                                            flushCheckpointNow()
+                                        } else {
+                                            failReason = res.skippedReason ?: "Sin imágenes descargables"
+                                            failedChaptersMap[idx] = failReason
+                                            flushCheckpointNow()
+                                        }
+                                    }
+                                }
+
+                                if (isChapterPausedOrCancelled(idx)) {
+                                    inFlightChapters.remove(idx)
+                                    maybeCloseChannels(resumeWatcherJob)
+                                    continue
+                                }
+
+                                val selectedImages = stagedChapter?.images?.filter { it.selected }.orEmpty()
+                                if (stagedChapter == null || selectedImages.isEmpty()) {
+                                    chapterStatesMap[idx] = (chapterStatesMap[idx] ?: prevState).copy(
+                                        status = ChapterDownloadStatus.FAILED,
+                                        errorMessage = failReason ?: "Sin imágenes detectadas",
+                                        speedBytesPerSec = 0L,
+                                        elapsedMs = (System.currentTimeMillis() - (prevState.startedAtMs ?: nowMs)).coerceAtLeast(0L)
+                                    )
+                                    flushTaskChapterProgress(forcePersist = true)
+                                    inFlightChapters.remove(idx)
+                                    maybeCloseChannels(resumeWatcherJob)
+                                    continue
+                                }
+
+                                // Reconcile images against already-saved files on disk (Imagen 001.<ext> etc.)
+                                val imageDetails = selectedImages.mapIndexed { imgIdx, img ->
+                                    val pageKey = "${idx}_${imgIdx}"
+                                    val recorded = downloadedPagesMap[pageKey]
+                                    val recordedFile = recorded?.filePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                                    val diskFile = recordedFile ?: findExistingChapterImageFile(chDir, imgIdx)
+                                    if (diskFile != null) {
+                                        if (recordedFile == null) {
+                                            downloadedPagesMap[pageKey] = SerializedDownloadedMangaPage(
+                                                chapterIdx = idx,
+                                                imageIdx = imgIdx,
+                                                imageId = img.id,
+                                                filePath = diskFile.absolutePath,
+                                                ext = diskFile.extension.ifBlank { "jpg" },
+                                                urlUsed = img.highResUrl ?: img.url,
+                                                width = img.width,
+                                                height = img.height,
+                                                byteSize = diskFile.length(),
+                                                isThumbnailWarning = false,
+                                                candidatesTested = 1
+                                            )
+                                        }
+                                        ChapterImageDownloadDetail(
+                                            imageIndex = imgIdx,
+                                            fileName = diskFile.name,
+                                            localPath = diskFile.absolutePath,
+                                            sourceUrl = img.highResUrl ?: img.url,
+                                            byteSize = diskFile.length(),
+                                            width = recorded?.width ?: img.width,
+                                            height = recorded?.height ?: img.height,
+                                            completed = true,
+                                            isThumbnailWarning = recorded?.isThumbnailWarning ?: false
+                                        )
+                                    } else {
+                                        ChapterImageDownloadDetail(
+                                            imageIndex = imgIdx,
+                                            fileName = String.format(Locale.US, "Imagen %03d", imgIdx + 1),
+                                            sourceUrl = img.highResUrl ?: img.url
+                                        )
+                                    }
+                                }
+
+                                val pendingIndices = imageDetails.filter { !it.completed }.map { it.imageIndex }
+                                val initialDone = imageDetails.count { it.completed }
+                                val existingBytes = imageDetails.sumOf { it.byteSize }
+                                chapterBytesDownloaded[idx]?.set(existingBytes)
+
+                                chapterStatesMap[idx] = (chapterStatesMap[idx] ?: prevState).copy(
+                                    title = stagedChapter.title.ifBlank { prevState.title },
+                                    status = if (pendingIndices.isEmpty()) ChapterDownloadStatus.COMPLETED else ChapterDownloadStatus.DOWNLOADING,
+                                    detectedCount = selectedImages.size,
+                                    downloadedCount = initialDone,
+                                    failedCount = 0,
+                                    bytesDownloaded = existingBytes,
+                                    images = imageDetails,
+                                    folderPath = chDir.absolutePath,
+                                    errorMessage = null
+                                )
+
+                                if (pendingIndices.isEmpty()) {
+                                    finalizeSingleChapter(idx)
+                                    inFlightChapters.remove(idx)
+                                    maybeCloseChannels(resumeWatcherJob)
+                                } else {
+                                    remainingPagesByChapter[idx] = AtomicInteger(pendingIndices.size)
+                                    flushTaskChapterProgress(forcePersist = false)
+                                    for (imgIdx in pendingIndices) {
+                                        ensureTaskRunningOrThrow(taskId)
+                                        if (isChapterPausedOrCancelled(idx)) {
+                                            if (remainingPagesByChapter[idx]?.decrementAndGet() == 0) {
+                                                finalizeSingleChapter(idx)
+                                                inFlightChapters.remove(idx)
+                                                maybeCloseChannels(resumeWatcherJob)
+                                            }
+                                            continue
+                                        }
                                         pageChannel.send(
                                             QueuedPageTask(
                                                 chapterIdx = idx,
                                                 imageIdx = imgIdx,
-                                                totalChapterImages = sel.size,
-                                                referer = cached.pageUrl,
-                                                userAgent = cached.userAgent,
-                                                cookies = cached.cookies,
-                                                image = img
+                                                totalChapterImages = selectedImages.size,
+                                                referer = stagedChapter.pageUrl,
+                                                userAgent = stagedChapter.userAgent,
+                                                cookies = stagedChapter.cookies,
+                                                image = selectedImages[imgIdx]
                                             )
                                         )
                                     }
-                                    return@async
                                 }
-                                if (link.isLocked) {
-                                    failedChaptersMap[idx] = link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }
-                                    return@async
-                                }
-                                scanSem.withPermit {
+                            }
+                        }
+                    }
+
+                    val consumerJobs = (0 until dlConc).map {
+                        launch {
+                            for (item in pageChannel) {
+                                try {
                                     ensureTaskRunningOrThrow(taskId)
-                                    val domainLink = DiscoveredChapterLink(
-                                        id = link.canonicalUrl,
-                                        index = link.index,
-                                        title = link.title,
-                                        url = link.url,
-                                        canonicalUrl = link.canonicalUrl,
-                                        discoveryOrder = link.discoveryOrder,
-                                        isLocked = false
+                                    if (isChapterPausedOrCancelled(item.chapterIdx)) {
+                                        continue
+                                    }
+
+                                    val pageKey = "${item.chapterIdx}_${item.imageIdx}"
+                                    val chState = chapterStatesMap[item.chapterIdx]
+                                    val chDir = chapterFolderFor(item.chapterIdx, chState?.folderPath)
+                                    val existingFile = downloadedPagesMap[pageKey]?.filePath?.let { File(it) }
+                                        ?.takeIf { it.exists() && it.length() > 0L }
+                                        ?: findExistingChapterImageFile(chDir, item.imageIdx)
+
+                                    if (existingFile != null) {
+                                        continue
+                                    }
+
+                                    val pageBaseFile = File(
+                                        chDir,
+                                        String.format(Locale.US, "Imagen %03d", item.imageIdx + 1)
                                     )
-                                    val res = WebSeriesCrawler.extractSingleMangaChapterFast(context, domainLink, adGuardEnabled)
-                                    ensureTaskRunningOrThrow(taskId)
-                                    val staged = res.stagedChapter
-                                    if (staged != null && staged.images.isNotEmpty()) {
-                                        val ser = SerializedStagedMangaChapter.fromDomain(staged.copy(chapterNumber = idx + 1))
-                                        scannedMap[idx] = ser
-                                        val deltaPages = staged.images.size
-                                        totalEstimatedPages.updateAndGet { cur -> maxOf(cur, scannedMap.values.sumOf { c -> c.images.size }) }
-                                        scannedCount.incrementAndGet()
-                                        flushCheckpointNow()
-                                        staged.images.forEachIndexed { imgIdx, img ->
-                                            ensureTaskRunningOrThrow(taskId)
-                                            pageChannel.send(
-                                                QueuedPageTask(
-                                                    chapterIdx = idx,
-                                                    imageIdx = imgIdx,
-                                                    totalChapterImages = deltaPages,
-                                                    referer = staged.pageUrl,
-                                                    userAgent = staged.userAgent,
-                                                    cookies = staged.cookies,
-                                                    image = img
+                                    val dedupeUrl = (item.image.highResUrl ?: item.image.url).trim()
+                                    val outcome: WebMangaCreator.DiskStagedImageResult = if (dedupeUrl.isNotBlank() && !item.image.isCanvasDataUri) {
+                                        val newDeferred = CompletableDeferred<WebMangaCreator.DiskStagedImageResult>()
+                                        val prev = inFlightByUrl.putIfAbsent(dedupeUrl, newDeferred)
+                                        if (prev != null) {
+                                            val firstRes = prev.await()
+                                            val firstFile = firstRes.file
+                                            if (firstFile != null && firstFile.exists() && firstFile.length() > 0L) {
+                                                val copyDest = File(chDir, "${pageBaseFile.name}.${firstRes.ext}")
+                                                firstFile.copyTo(copyDest, overwrite = true)
+                                                firstRes.copy(file = copyDest)
+                                            } else {
+                                                WebMangaCreator.downloadImageToDiskStaged(
+                                                    image = item.image,
+                                                    baseFileWithoutExt = pageBaseFile,
+                                                    referer = item.referer,
+                                                    userAgent = item.userAgent,
+                                                    cookies = item.cookies,
+                                                    isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
                                                 )
-                                            )
+                                            }
+                                        } else {
+                                            try {
+                                                val dl = WebMangaCreator.downloadImageToDiskStaged(
+                                                    image = item.image,
+                                                    baseFileWithoutExt = pageBaseFile,
+                                                    referer = item.referer,
+                                                    userAgent = item.userAgent,
+                                                    cookies = item.cookies,
+                                                    isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                )
+                                                newDeferred.complete(dl)
+                                                dl
+                                            } catch (t: Throwable) {
+                                                newDeferred.completeExceptionally(t)
+                                                throw t
+                                            }
                                         }
                                     } else {
-                                        failedChaptersMap[idx] = res.skippedReason ?: "Sin imágenes descargables"
-                                        scannedCount.incrementAndGet()
-                                        flushCheckpointNow()
+                                        WebMangaCreator.downloadImageToDiskStaged(
+                                            image = item.image,
+                                            baseFileWithoutExt = pageBaseFile,
+                                            referer = item.referer,
+                                            userAgent = item.userAgent,
+                                            cookies = item.cookies,
+                                            isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                        )
+                                    }
+
+                                    ensureTaskRunningOrThrow(taskId)
+
+                                    val savedFile = outcome.file
+                                    if (savedFile != null && savedFile.exists() && savedFile.length() > 0L) {
+                                        downloadedPagesMap[pageKey] = SerializedDownloadedMangaPage(
+                                            chapterIdx = item.chapterIdx,
+                                            imageIdx = item.imageIdx,
+                                            imageId = item.image.id,
+                                            filePath = savedFile.absolutePath,
+                                            ext = outcome.ext,
+                                            urlUsed = outcome.urlUsed,
+                                            width = outcome.width,
+                                            height = outcome.height,
+                                            byteSize = outcome.byteSize,
+                                            isThumbnailWarning = outcome.isThumbnailWarning,
+                                            candidatesTested = outcome.candidatesTested
+                                        )
+                                        downloadedBytes.addAndGet(outcome.byteSize)
+                                        val chTotalBytes = chapterBytesDownloaded
+                                            .computeIfAbsent(item.chapterIdx) { AtomicLong(0L) }
+                                            .addAndGet(outcome.byteSize)
+                                        val nowMono = SystemClock.elapsedRealtime()
+                                        val prevTracker = chapterSpeedTrackers[item.chapterIdx]
+                                        val chSpeed = if (prevTracker == null) {
+                                            chapterSpeedTrackers[item.chapterIdx] = nowMono to chTotalBytes
+                                            0L
+                                        } else {
+                                            val dt = (nowMono - prevTracker.first).coerceAtLeast(1L)
+                                            val db = (chTotalBytes - prevTracker.second).coerceAtLeast(0L)
+                                            if (dt >= 350L) {
+                                                chapterSpeedTrackers[item.chapterIdx] = nowMono to chTotalBytes
+                                                ((db * 1000L) / dt).coerceAtLeast(0L)
+                                            } else {
+                                                chapterStatesMap[item.chapterIdx]?.speedBytesPerSec ?: 0L
+                                            }
+                                        }
+
+                                        chapterStatesMap.compute(item.chapterIdx) { _, old ->
+                                            val base = old ?: return@compute null
+                                            val updatedImgs = base.images.map { det ->
+                                                if (det.imageIndex == item.imageIdx) {
+                                                    det.copy(
+                                                        fileName = savedFile.name,
+                                                        localPath = savedFile.absolutePath,
+                                                        byteSize = outcome.byteSize,
+                                                        width = outcome.width,
+                                                        height = outcome.height,
+                                                        completed = true,
+                                                        error = null,
+                                                        isThumbnailWarning = outcome.isThumbnailWarning
+                                                    )
+                                                } else det
+                                            }
+                                            val now = System.currentTimeMillis()
+                                            base.copy(
+                                                status = if (isChapterPausedOrCancelled(item.chapterIdx)) base.status else ChapterDownloadStatus.DOWNLOADING,
+                                                downloadedCount = updatedImgs.count { it.completed },
+                                                failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
+                                                bytesDownloaded = chTotalBytes,
+                                                speedBytesPerSec = chSpeed,
+                                                elapsedMs = base.startedAtMs?.let { (now - it).coerceAtLeast(base.elapsedMs) } ?: base.elapsedMs,
+                                                images = updatedImgs
+                                            )
+                                        }
+                                    } else if (!isChapterPausedOrCancelled(item.chapterIdx)) {
+                                        val errReason = outcome.error ?: "Error al descargar imagen"
+                                        failedImagesByChapter
+                                            .computeIfAbsent(item.chapterIdx) { ConcurrentHashMap() }[item.imageIdx] =
+                                            item.image.copy(lastError = errReason)
+
+                                        chapterStatesMap.compute(item.chapterIdx) { _, old ->
+                                            val base = old ?: return@compute null
+                                            val updatedImgs = base.images.map { det ->
+                                                if (det.imageIndex == item.imageIdx) {
+                                                    det.copy(completed = false, error = errReason)
+                                                } else det
+                                            }
+                                            base.copy(
+                                                failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
+                                                images = updatedImgs
+                                            )
+                                        }
+                                    }
+
+                                    val nowMono = SystemClock.elapsedRealtime()
+                                    val lastUi = lastProgressUiMs.get()
+                                    if (nowMono - lastUi >= 350L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
+                                        flushTaskChapterProgress(forcePersist = false)
+                                    }
+                                } finally {
+                                    if (remainingPagesByChapter[item.chapterIdx]?.decrementAndGet() == 0) {
+                                        finalizeSingleChapter(item.chapterIdx)
+                                        inFlightChapters.remove(item.chapterIdx)
+                                        maybeCloseChannels(resumeWatcherJob)
                                     }
                                 }
                             }
-                        }.awaitAll()
+                        }
                     }
-                } finally {
-                    pageChannel.close()
+
+                    scanWorkers.forEach { it.join() }
+                    consumerJobs.forEach { it.join() }
+                    resumeWatcherJob?.cancel()
                 }
             }
 
-            // Consumer worker pool: adaptive parallel disk streaming + URL deduplication
-            val consumerJobs = (0 until dlConc).map {
-                launch {
-                    for (item in pageChannel) {
-                        ensureTaskRunningOrThrow(taskId)
-                        val pageKey = "${item.chapterIdx}_${item.imageIdx}"
-                        val existing = downloadedPagesMap[pageKey]
-                        if (existing != null && File(existing.filePath).let { it.exists() && it.length() > 0L }) {
-                            continue
-                        }
+            ensureTaskRunningOrThrow(taskId)
+            flushCheckpointNow()
+            stageTimers[BackgroundTaskStage.DOWNLOADING_CONTENT.name] = SystemClock.elapsedRealtime() - dlStartMono
 
-                        val pageBaseFile = File(
-                            taskPagesDir,
-                            String.format(Locale.US, "ch_%04d_p_%04d", item.chapterIdx, item.imageIdx)
-                        )
-                        val dedupeUrl = (item.image.highResUrl ?: item.image.url).trim()
-                        val outcome: WebMangaCreator.DiskStagedImageResult = if (dedupeUrl.isNotBlank() && !item.image.isCanvasDataUri) {
-                            val newDeferred = CompletableDeferred<WebMangaCreator.DiskStagedImageResult>()
-                            val prev = inFlightByUrl.putIfAbsent(dedupeUrl, newDeferred)
-                            if (prev != null) {
-                                val firstRes = prev.await()
-                                val firstFile = firstRes.file
-                                if (firstFile != null && firstFile.exists() && firstFile.length() > 0L) {
-                                    val copyDest = File(taskPagesDir, "${pageBaseFile.name}.${firstRes.ext}")
-                                    firstFile.copyTo(copyDest, overwrite = true)
-                                    firstRes.copy(file = copyDest)
-                                } else {
-                                    WebMangaCreator.downloadImageToDiskStaged(
-                                        image = item.image,
-                                        baseFileWithoutExt = pageBaseFile,
-                                        referer = item.referer,
-                                        userAgent = item.userAgent,
-                                        cookies = item.cookies,
-                                        isCancelledOrPaused = { !isTokenActive(taskId) }
-                                    )
-                                }
-                            } else {
-                                try {
-                                    val dl = WebMangaCreator.downloadImageToDiskStaged(
-                                        image = item.image,
-                                        baseFileWithoutExt = pageBaseFile,
-                                        referer = item.referer,
-                                        userAgent = item.userAgent,
-                                        cookies = item.cookies,
-                                        isCancelledOrPaused = { !isTokenActive(taskId) }
-                                    )
-                                    newDeferred.complete(dl)
-                                    dl
-                                } catch (t: Throwable) {
-                                    newDeferred.completeExceptionally(t)
-                                    throw t
-                                }
-                            }
-                        } else {
-                            WebMangaCreator.downloadImageToDiskStaged(
-                                image = item.image,
-                                baseFileWithoutExt = pageBaseFile,
-                                referer = item.referer,
-                                userAgent = item.userAgent,
-                                cookies = item.cookies,
-                                isCancelledOrPaused = { !isTokenActive(taskId) }
-                            )
-                        }
+            val finalStates = snapshotOrderedChapterStates()
+            val pausedCount = finalStates.count { it.status == ChapterDownloadStatus.PAUSED }
+            val completedCount = finalStates.count { it.status == ChapterDownloadStatus.COMPLETED }
+            val failedCount = finalStates.count { it.status == ChapterDownloadStatus.FAILED }
+            val anySavedImages = FileParserService.collectOrderedFolderImages(mangaRootDir).isNotEmpty()
 
-                        ensureTaskRunningOrThrow(taskId)
-
-                        val savedFile = outcome.file
-                        if (savedFile != null && savedFile.exists() && savedFile.length() > 0L) {
-                            downloadedPagesMap[pageKey] = SerializedDownloadedMangaPage(
-                                chapterIdx = item.chapterIdx,
-                                imageIdx = item.imageIdx,
-                                imageId = item.image.id,
-                                filePath = savedFile.absolutePath,
-                                ext = outcome.ext,
-                                urlUsed = outcome.urlUsed,
-                                width = outcome.width,
-                                height = outcome.height,
-                                byteSize = outcome.byteSize,
-                                isThumbnailWarning = outcome.isThumbnailWarning,
-                                candidatesTested = outcome.candidatesTested
-                            )
-                            val totalBytes = downloadedBytes.addAndGet(outcome.byteSize)
-                            val doneNow = downloadedCount.incrementAndGet()
-                            val estTot = totalEstimatedPages.get().coerceAtLeast(doneNow)
-
-                            if (doneNow % 12 == 0) {
-                                flushCheckpointNow()
-                            }
-                            val nowMono = SystemClock.elapsedRealtime()
-                            val lastUi = lastProgressUiMs.get()
-                            if (nowMono - lastUi >= 350L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
-                                updateStage(
-                                    taskId = taskId,
-                                    stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
-                                    detail = "Cap. ${scannedCount.get()}/$totalChapters · $doneNow/$estTot págs. (${dlConc}x)",
-                                    completed = doneNow,
-                                    total = estTot,
-                                    failed = failedImagesList.size + failedChaptersMap.size,
-                                    stageDurations = stageTimers,
-                                    absoluteBytes = totalBytes
-                                )
-                            }
-                        } else {
-                            failedImagesList.add(item.image.copy(lastError = outcome.error ?: "Error al descargar"))
-                        }
-                    }
-                }
+            if (!anySavedImages && pausedCount == 0) {
+                val firstErr = finalStates.firstNotNullOfOrNull { it.errorMessage }
+                    ?: "No se pudo descargar ninguna imagen en los capítulos seleccionados."
+                throw IllegalStateException(firstErr)
             }
 
-            producerJob.join()
-            consumerJobs.forEach { it.join() }
+            val savedItem = if (anySavedImages) {
+                val valStart = SystemClock.elapsedRealtime()
+                updateStage(
+                    taskId = taskId,
+                    stage = BackgroundTaskStage.VALIDATING_FINAL,
+                    detail = "Validando capítulos en ${mangaRootDir.name}...",
+                    completed = finalStates.sumOf { it.downloadedCount },
+                    total = finalStates.sumOf { it.detectedCount }.coerceAtLeast(1),
+                    stageDurations = stageTimers,
+                    forcePersist = true
+                )
+                val synced = syncProgressiveMangaToLibrary()
+                val session = synced?.let { runCatching { FileParserService.openReaderSession(context, it) }.getOrNull() }
+                runCatching { session?.close() }
+                stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
+                synced
+            } else null
+
+            stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
+            val totalImgs = finalStates.sumOf { it.detectedCount }.coerceAtLeast(finalStates.size)
+            val doneImgs = finalStates.sumOf { it.downloadedCount }
+
+            val finalTaskStatus = when {
+                pausedCount > 0 -> BackgroundTaskStatus.PAUSED
+                failedCount > 0 && completedCount == 0 -> BackgroundTaskStatus.FAILED
+                else -> BackgroundTaskStatus.COMPLETED
+            }
+            val finalDetail = when {
+                pausedCount > 0 -> "$completedCount/$totalChapters cap. completos · $pausedCount pausado(s)"
+                failedCount > 0 && completedCount == 0 -> "Fallaron $failedCount/$totalChapters capítulos"
+                failedCount > 0 -> "Parcial: $completedCount/$totalChapters cap. ($failedCount con error)"
+                else -> "Manga completo por capítulos (${savedItem?.pageCount ?: doneImgs} págs.)"
+            }
+
+            updateTask(taskId, forcePersist = true) {
+                it.copy(
+                    stage = if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) BackgroundTaskStage.SAVING_OFFLINE else BackgroundTaskStage.DOWNLOADING_CONTENT,
+                    resumeFromStage = if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) BackgroundTaskStage.SAVING_OFFLINE else BackgroundTaskStage.DOWNLOADING_CONTENT,
+                    status = finalTaskStatus,
+                    statusDetail = finalDetail,
+                    completedUnits = doneImgs,
+                    totalUnits = totalImgs,
+                    failedUnits = failedCount,
+                    currentSpeedBytesPerSec = 0L,
+                    createdMangaId = savedItem?.id ?: it.createdMangaId,
+                    mangaOutputRootPath = mangaRootDir.absolutePath,
+                    chapterStates = finalStates,
+                    completedAtMs = if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) System.currentTimeMillis() else null,
+                    elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
+                    stageDurationsMs = stageTimers.toMap()
+                )
+            }
+
+            if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) {
+                KuroDiagnostics.record(
+                    operation = "manga_pipeline_complete",
+                    stage = "GUARDADO",
+                    message = "\"${task.title}\" listo por capítulos ($completedCount/$totalChapters cap., $doneImgs págs.)",
+                    durationMs = stageTimers["TOTAL"]
+                )
+                onNotifyMessage("Manga guardado por capítulos: \"${task.title}\" ($doneImgs págs.)")
+            } else if (pausedCount > 0) {
+                onNotifyMessage("Manga en pausa parcial: \"$completedCount/$totalChapters\" cap. completados.")
+            } else {
+                onNotifyMessage("Descarga con errores en \"${task.title}\": $failedCount cap. fallidos.")
+            }
+        } finally {
+            activeChapterResumes.remove(taskId)
+            resumeChannel.close()
         }
-
-        ensureTaskRunningOrThrow(taskId)
-        flushCheckpointNow()
-        stageTimers[BackgroundTaskStage.DOWNLOADING_CONTENT.name] = SystemClock.elapsedRealtime() - dlStartMono
-
-        if (scannedMap.isEmpty() && preSuppliedChapters == null) {
-            throw IllegalStateException("No se encontraron imágenes descargables en ningún capítulo.")
-        }
-
-        // Assemble ordered chapters cleanly from disk-staged files
-        val orderedChapterIndices = scannedMap.keys.sorted()
-        val chapterSpecs = orderedChapterIndices.mapNotNull { chIdx ->
-            val ch = scannedMap[chIdx] ?: return@mapNotNull null
-            val pagesForChapter = downloadedPagesMap.values
-                .filter { it.chapterIdx == chIdx && File(it.filePath).let { f -> f.exists() && f.length() > 0L } }
-                .sortedBy { it.imageIdx }
-                .map { p ->
-                    WebMangaCreator.DiskCbzPageSpec(
-                        id = p.imageId,
-                        imageFile = File(p.filePath),
-                        ext = p.ext,
-                        urlUsed = p.urlUsed,
-                        width = p.width,
-                        height = p.height,
-                        byteSize = p.byteSize,
-                        isThumbnailWarning = p.isThumbnailWarning,
-                        candidatesTested = p.candidatesTested
-                    )
-                }
-            if (pagesForChapter.isEmpty()) null else WebMangaCreator.DiskCbzChapterSpec(
-                chapterNumber = chIdx + 1,
-                title = ch.title,
-                pages = pagesForChapter
-            )
-        }
-
-        val failedChapterItems = failedChaptersMap.entries.sortedBy { it.key }.map { (idx, reason) ->
-            val link = task.links.getOrNull(idx)
-            FailedOfflineItem(
-                index = link?.index?.takeIf { it > 0 } ?: (idx + 1),
-                title = link?.title ?: "Capítulo ${idx + 1}",
-                url = link?.url ?: task.sourceUrl,
-                reason = reason,
-                isChapter = true
-            )
-        }
-
-        if (existingManga != null) {
-            backupOriginalBookIfPresent(taskId, existingManga)
-        }
-
-        val requestedTotal = scannedMap.values.sumOf { ch -> ch.images.count { it.selected } }.coerceAtLeast(chapterSpecs.sumOf { it.pages.size })
-        val buildStart = SystemClock.elapsedRealtime()
-        updateStage(
-            taskId = taskId,
-            stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-            detail = "Empaquetando CBZ desde disco (${chapterSpecs.sumOf { it.pages.size }} págs.)...",
-            completed = 0,
-            total = chapterSpecs.sumOf { it.pages.size }.coerceAtLeast(1),
-            failed = failedChapterItems.size + failedImagesList.size,
-            stageDurations = stageTimers,
-            forcePersist = true
-        )
-
-        val buildResult = WebMangaCreator.packageDiskImagesToCbzAtomically(
-            context = context,
-            title = task.title,
-            author = task.author,
-            readingDirection = task.readingDirection,
-            seriesId = task.seriesId,
-            sourceUrl = task.sourceUrl,
-            chapterSpecs = chapterSpecs,
-            failedImages = failedImagesList.toList(),
-            requestedCount = requestedTotal,
-            onProgress = { packed, total ->
-                if (isTokenActive(taskId) && (packed % 6 == 0 || packed == total)) {
-                    scope.launch {
-                        updateStage(
-                            taskId = taskId,
-                            stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-                            detail = "Empaquetando CBZ atómico $packed/$total...",
-                            completed = packed,
-                            total = total.coerceAtLeast(1),
-                            failed = failedChapterItems.size + failedImagesList.size,
-                            stageDurations = stageTimers
-                        )
-                    }
-                }
-            },
-            isCancelledOrPaused = { !isTokenActive(taskId) }
-        )
-
-        ensureTaskRunningOrThrow(taskId)
-        val created = buildResult.manga
-            ?: throw IllegalStateException("No se pudo descargar ninguna imagen (${buildResult.failedImages.size} fallidas).")
-        stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
-
-        val valStart = SystemClock.elapsedRealtime()
-        updateStage(
-            taskId = taskId,
-            stage = BackgroundTaskStage.VALIDATING_FINAL,
-            detail = "Verificando archivo CBZ offline...",
-            completed = buildResult.savedCount,
-            total = buildResult.requestedCount.coerceAtLeast(1),
-            stageDurations = stageTimers,
-            forcePersist = true
-        )
-        val session = runCatching { FileParserService.openReaderSession(context, created) }.getOrNull()
-        val validPages = session?.totalPageCount ?: 0
-        runCatching { session?.close() }
-        if (session == null || validPages <= 0) {
-            restoreBackupIfNeeded(taskId)
-            throw IllegalStateException("El archivo CBZ generado falló la validación de lectura offline.")
-        }
-        stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
-
-        repository.saveManga(created)
-        task.seriesId?.let { sid -> repository.addTomeToSeries(sid, created.id) }
-
-        val firstScanned = scannedMap.entries.minByOrNull { it.key }?.value
-        val allFailed = failedChapterItems + buildResult.failedImages.mapIndexed { idx, img ->
-            FailedOfflineItem(
-                index = idx + 1,
-                title = img.alt.ifBlank { "Página fallida ${idx + 1}" },
-                url = img.highResUrl ?: img.url,
-                reason = img.lastError ?: "No descargada",
-                isChapter = false
-            )
-        }
-        if (allFailed.isEmpty()) {
-            offlineStatusStore.recordComplete(
-                mangaId = created.id,
-                expectedUnits = created.pageCount,
-                sourceUrl = task.sourceUrl,
-                originalResCount = buildResult.originalResCount,
-                smallOnlyCount = buildResult.smallOnlyCount
-            )
-        } else {
-            offlineStatusStore.recordPartial(
-                mangaId = created.id,
-                savedUnits = buildResult.savedCount,
-                expectedUnits = buildResult.requestedCount,
-                failedItems = allFailed,
-                sourceUrl = task.sourceUrl,
-                originalResCount = buildResult.originalResCount,
-                smallOnlyCount = buildResult.smallOnlyCount,
-                referer = firstScanned?.pageUrl.orEmpty(),
-                userAgent = firstScanned?.userAgent.orEmpty(),
-                cookies = firstScanned?.cookies.orEmpty()
-            )
-        }
-
-        // Remove disk page staging directory only after final DB + CBZ verification
-        runCatching { taskPagesDir.deleteRecursively() }
-        onRefreshStats()
-        stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
-        updateTask(taskId, forcePersist = true) {
-            it.copy(
-                stage = BackgroundTaskStage.SAVING_OFFLINE,
-                resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
-                status = BackgroundTaskStatus.COMPLETED,
-                statusDetail = if (allFailed.isEmpty()) {
-                    "Manga completo offline (${created.pageCount} págs.)"
-                } else {
-                    "Manga parcial: ${buildResult.savedCount}/${buildResult.requestedCount} págs."
-                },
-                completedUnits = buildResult.savedCount,
-                totalUnits = buildResult.requestedCount.coerceAtLeast(1),
-                failedUnits = allFailed.size,
-                createdMangaId = created.id,
-                completedAtMs = System.currentTimeMillis(),
-                elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
-                stageDurationsMs = stageTimers.toMap()
-            )
-        }
-        KuroDiagnostics.record(
-            operation = "manga_pipeline_complete",
-            stage = "GUARDADO",
-            message = "\"${created.title}\" listo (${created.pageCount} págs.)",
-            durationMs = stageTimers["TOTAL"]
-        )
-        onNotifyMessage("Manga guardado offline: \"${created.title}\" (${created.pageCount} págs.)")
     }
 
     private suspend fun executeDocumentTranslationPipeline(
@@ -2022,336 +2643,535 @@ class BackgroundTaskManager(
         val isPdf = task.docFormat.equals("pdf", ignoreCase = true) || inputFile.extension.equals("pdf", ignoreCase = true)
         val targetLang = task.translateTargetLang?.takeIf { it.isNotBlank() } ?: "es"
         val outTitle = task.docOutputName?.takeIf { it.isNotBlank() } ?: task.title
+        val provider = DocumentTranslationProvider.fromId(task.translationProviderId)
+        val appSettings = runCatching { SettingsDataStore(context).settingsFlow.firstOrNull() }.getOrNull()
+        val translatorConfig = when (provider) {
+            DocumentTranslationProvider.KURO_AUTO -> TranslatorConfig(provider = provider)
+            DocumentTranslationProvider.LIBRETRANSLATE -> TranslatorConfig(
+                provider = provider,
+                apiKey = appSettings?.libreTranslateApiKey.orEmpty(),
+                customBaseUrl = appSettings?.libreTranslateUrl?.ifBlank { "https://libretranslate.com" } ?: "https://libretranslate.com"
+            )
+            DocumentTranslationProvider.DEEPL_API -> {
+                val key = appSettings?.deeplApiKey?.trim().orEmpty()
+                if (key.isBlank()) throw IllegalStateException("Configura tu clave API de DeepL en Ajustes antes de traducir con DeepL.")
+                TranslatorConfig(provider = provider, apiKey = key)
+            }
+            DocumentTranslationProvider.GOOGLE_CLOUD -> {
+                val key = appSettings?.googleCloudTranslateKey?.trim().orEmpty()
+                if (key.isBlank()) throw IllegalStateException("Configura tu clave API de Google Cloud Translation en Ajustes.")
+                TranslatorConfig(provider = provider, apiKey = key)
+            }
+        }
+
         val freshProfile = AdaptiveResourceManager.recommendProfile(context, activeCount)
+        val translationsDir = File(context.filesDir, "kuro_translations").apply { mkdirs() }
+        val cleanOutputName = sanitizeFolderSegment(outTitle, "Documento_traducido")
+        val cleanExt = if (isPdf) "pdf" else "epub"
+        val cleanOutFile = File(translationsDir, "$cleanOutputName.$cleanExt")
 
-        if (isPdf) {
-            val s1Start = SystemClock.elapsedRealtime()
-            updateStage(
-                taskId = taskId,
-                stage = BackgroundTaskStage.ANALYZING_SOURCE,
-                detail = "Extrayendo texto estructurado del PDF...",
-                completed = 0,
-                total = 1,
-                stageDurations = stageTimers,
-                forcePersist = true
-            )
-            ensureTaskRunningOrThrow(taskId)
-            val extraction = AudiobookTextExtractor.extractFromLocalFile(
-                file = inputFile,
-                format = SupportedFormat.PDF,
-                fallbackTitle = outTitle
-            )
-            if (extraction.chapters.isEmpty()) {
-                throw IllegalStateException(
-                    extraction.warningMessage
-                        ?: "Este PDF parece escaneado (solo imágenes). Usa el respaldo manual con Google Docs OCR."
-                )
-            }
-            stageTimers[BackgroundTaskStage.ANALYZING_SOURCE.name] = SystemClock.elapsedRealtime() - s1Start
-
-            val asNovelBlocks = extraction.chapters.mapIndexed { idx, ch ->
-                val bodyPlain = ch.paragraphs.joinToString("\n\n")
-                ExtractedNovelChapter(
-                    id = "pdf_sec_${idx + 1}",
-                    chapterNumber = idx + 1,
-                    title = ch.title,
-                    htmlBody = WebTextStorage.plainTextToHtmlBody(bodyPlain),
-                    plainPreview = bodyPlain.take(220),
-                    wordCount = bodyPlain.split(Regex("\\s+")).count { it.isNotBlank() },
-                    selected = true
-                )
-            }
-
-            val transStart = SystemClock.elapsedRealtime()
-            val translatedSections = checkpoint.translatedDocumentSections.toMutableList()
-            val alreadyDone = translatedSections.size.coerceAtMost(asNovelBlocks.size)
-            val pending = asNovelBlocks.drop(alreadyDone)
-
-            if (pending.isNotEmpty()) {
-                updateStage(
-                    taskId = taskId,
-                    stage = BackgroundTaskStage.TRANSLATING,
-                    detail = "Traduciendo PDF (${pending.size} secciones pendientes -> ${targetLang.uppercase()})...",
-                    completed = alreadyDone,
-                    total = asNovelBlocks.size,
-                    stageDurations = stageTimers,
-                    forcePersist = true
-                )
-                WebTranslatorService.translateChaptersAsGroupedDocument(
-                    chapters = pending,
-                    sourceLang = task.sourceLang,
-                    targetLang = targetLang,
-                    batchCharLimit = freshProfile.translationBatchChars,
-                    maxConcurrency = freshProfile.translationConcurrency,
-                    onProgress = { p ->
-                        if (isTokenActive(taskId)) {
-                            scope.launch {
-                                updateStage(
-                                    taskId = taskId,
-                                    stage = BackgroundTaskStage.TRANSLATING,
-                                    detail = "Traduciendo sección ${alreadyDone + p.currentChapter}/${asNovelBlocks.size}...",
-                                    completed = (alreadyDone + p.currentChapter - 1).coerceAtLeast(0),
-                                    total = asNovelBlocks.size,
-                                    stageDurations = stageTimers
-                                )
-                            }
-                        }
-                    },
-                    onBatchComplete = { report ->
-                        ensureTaskRunningOrThrow(taskId)
-                        report.batchChapters.forEach { ch ->
-                            val paras = AudiobookTextExtractor.htmlToCleanParagraphs(ch.htmlBody)
-                            translatedSections.add(
-                                SerializedDocSection(
-                                    chapterIndex = translatedSections.size,
-                                    title = ch.title,
-                                    paragraphs = paras
-                                )
-                            )
-                        }
-                        checkpoint = checkpoint.copy(translatedDocumentSections = translatedSections.toList())
-                        saveCheckpoint(checkpoint)
-                        updateStage(
-                            taskId = taskId,
-                            stage = BackgroundTaskStage.TRANSLATING,
-                            detail = "Sección ${translatedSections.size}/${asNovelBlocks.size} traducida",
-                            completed = translatedSections.size,
-                            total = asNovelBlocks.size,
-                            stageDurations = stageTimers,
-                            forcePersist = true
-                        )
-                    }
-                )
-            }
-            stageTimers[BackgroundTaskStage.TRANSLATING.name] = SystemClock.elapsedRealtime() - transStart
-
-            ensureTaskRunningOrThrow(taskId)
-            val buildStart = SystemClock.elapsedRealtime()
-            updateStage(
-                taskId = taskId,
-                stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-                detail = "Generando PDF traducido UTF-8 (${translatedSections.size} secciones)...",
-                completed = 0,
-                total = translatedSections.size.coerceAtLeast(1),
-                stageDurations = stageTimers,
-                forcePersist = true
-            )
-            val domainSections = translatedSections.mapIndexed { idx, s ->
-                AudiobookChapterText(
-                    chapterIndex = idx,
-                    title = s.title,
-                    paragraphs = s.paragraphs
-                )
-            }
-            val sourceMeta = task.existingMangaId?.let { eid ->
-                repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == eid }
-            }
-            val created = PdfDocumentBuilder.createTranslatedPdfMangaItem(
-                context = context,
-                outputBaseName = outTitle,
-                displayTitle = outTitle,
-                author = task.author,
-                description = "${task.summary.ifBlank { "Documento traducido" }} · Traducido (${targetLang.uppercase()}) conservando el original.",
-                coverPath = sourceMeta?.coverPath.orEmpty(),
-                seriesId = task.seriesId,
-                targetLang = targetLang,
-                sections = domainSections,
-                isCancelledOrPaused = { !isTokenActive(taskId) }
-            )
-            stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
-
-            val valStart = SystemClock.elapsedRealtime()
-            updateStage(
-                taskId = taskId,
-                stage = BackgroundTaskStage.VALIDATING_FINAL,
-                detail = "Validando PDF generado...",
-                completed = 1,
-                total = 1,
-                stageDurations = stageTimers,
-                forcePersist = true
-            )
-            val pdfFile = created.internalFilePath?.let { File(it) }
-            val validPages = pdfFile?.let { PdfDocumentBuilder.validateAndCountPdfPages(it) } ?: 0
-            if (validPages <= 0) {
-                throw IllegalStateException("El PDF traducido no superó la validación de integridad.")
-            }
-            stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
-
-            // Always saves as NEW book item (keeps original 100% untouched)
-            repository.saveManga(created)
-            task.seriesId?.let { sid -> repository.addTomeToSeries(sid, created.id) }
-            offlineStatusStore.recordComplete(created.id, created.pageCount, "")
-            onRefreshStats()
-            stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
-
-            updateTask(taskId, forcePersist = true) {
-                it.copy(
-                    stage = BackgroundTaskStage.SAVING_OFFLINE,
-                    resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
-                    status = BackgroundTaskStatus.COMPLETED,
-                    statusDetail = "PDF traducido listo (${created.pageCount} págs.) · Original conservado",
-                    completedUnits = created.pageCount,
-                    totalUnits = created.pageCount,
-                    createdMangaId = created.id,
-                    completedAtMs = System.currentTimeMillis(),
-                    elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
+        suspend fun updateDocStage(
+            docStage: DocumentTranslationStage,
+            bgStage: BackgroundTaskStage,
+            detail: String,
+            completed: Int,
+            total: Int,
+            forcePersist: Boolean = false
+        ) {
+            if (!isTokenActive(taskId)) return
+            updateTask(taskId, forcePersist = forcePersist) { current ->
+                if (!isTokenActive(taskId) ||
+                    current.status == BackgroundTaskStatus.PAUSED ||
+                    current.status == BackgroundTaskStatus.CANCELLED ||
+                    current.status == BackgroundTaskStatus.COMPLETED
+                ) {
+                    return@updateTask current
+                }
+                current.copy(
+                    stage = bgStage,
+                    resumeFromStage = if (bgStage.stepIndex > current.resumeFromStage.stepIndex) bgStage else current.resumeFromStage,
+                    translationStage = docStage,
+                    status = BackgroundTaskStatus.RUNNING,
+                    statusDetail = detail,
+                    completedUnits = completed,
+                    totalUnits = total.coerceAtLeast(1),
+                    translationErrorStage = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                    elapsedMs = (System.currentTimeMillis() - current.startedAtMs).coerceAtLeast(0L),
                     stageDurationsMs = stageTimers.toMap()
                 )
             }
-            onNotifyMessage("PDF traducido guardado: \"${created.title}\" (${created.pageCount} págs.)")
-        } else {
-            // EPUB automated internal translation with checkpointing
-            val s1Start = SystemClock.elapsedRealtime()
-            updateStage(
-                taskId = taskId,
-                stage = BackgroundTaskStage.ANALYZING_SOURCE,
-                detail = "Analizando capítulos del EPUB...",
-                completed = 0,
-                total = 1,
-                stageDurations = stageTimers,
-                forcePersist = true
-            )
-            ensureTaskRunningOrThrow(taskId)
-            val pkg = DocxConverter.extractPackageFromEpubFile(inputFile)
-            stageTimers[BackgroundTaskStage.ANALYZING_SOURCE.name] = SystemClock.elapsedRealtime() - s1Start
+        }
 
-            val transStart = SystemClock.elapsedRealtime()
-            val translatedSoFar = checkpoint.translatedNovelChapters.toMutableList()
-            val alreadyDone = translatedSoFar.size.coerceAtMost(pkg.chapters.size)
-            val remaining = pkg.chapters.drop(alreadyDone)
+        fun copyFileToSafTreeIfConfigured(src: File, treeUriStr: String?, mimeType: String): Boolean {
+            if (treeUriStr.isNullOrBlank()) return false
+            val treeUri = runCatching { Uri.parse(treeUriStr) }.getOrNull() ?: return false
+            val rootDoc = DocumentFile.fromTreeUri(context, treeUri) ?: return false
+            val existingDoc = rootDoc.findFile(src.name)
+            val targetDoc = existingDoc ?: rootDoc.createFile(mimeType, src.name) ?: return false
+            context.contentResolver.openOutputStream(targetDoc.uri, "wt")?.use { out ->
+                src.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: return false
+            return true
+        }
 
-            if (remaining.isNotEmpty()) {
-                updateStage(
-                    taskId = taskId,
-                    stage = BackgroundTaskStage.TRANSLATING,
-                    detail = "Traduciendo EPUB (${remaining.size} cap. pendientes -> ${targetLang.uppercase()})...",
-                    completed = alreadyDone,
-                    total = pkg.chapters.size,
-                    stageDurations = stageTimers,
-                    forcePersist = true
+        try {
+            val skipTranslationForDeliveryRetry = task.translationCanRetryDeliveryOnly && (
+                (isPdf && checkpoint.translatedDocumentSections.isNotEmpty()) ||
+                    (!isPdf && checkpoint.translatedNovelChapters.isNotEmpty())
                 )
-                WebTranslatorService.translateChaptersAsGroupedDocument(
-                    chapters = remaining,
-                    sourceLang = task.sourceLang,
-                    targetLang = targetLang,
-                    batchCharLimit = freshProfile.translationBatchChars,
-                    maxConcurrency = freshProfile.translationConcurrency,
-                    onProgress = { p ->
-                        if (isTokenActive(taskId)) {
-                            scope.launch {
-                                updateStage(
-                                    taskId = taskId,
-                                    stage = BackgroundTaskStage.TRANSLATING,
-                                    detail = "Traduciendo ${alreadyDone + p.currentChapter}/${pkg.chapters.size} · ${p.chapterTitle}",
-                                    completed = (alreadyDone + p.currentChapter - 1).coerceAtLeast(0),
-                                    total = pkg.chapters.size,
-                                    stageDurations = stageTimers
-                                )
-                            }
-                        }
-                    },
-                    onBatchComplete = { batchReport ->
-                        ensureTaskRunningOrThrow(taskId)
-                        batchReport.batchChapters.forEach { ch ->
-                            translatedSoFar.add(
-                                SerializedNovelChapterCheckpoint(
-                                    id = ch.id,
-                                    chapterNumber = translatedSoFar.size + 1,
-                                    title = ch.title,
-                                    htmlBody = ch.htmlBody,
-                                    plainPreview = ch.plainPreview,
-                                    wordCount = ch.wordCount
-                                )
-                            )
-                        }
-                        checkpoint = checkpoint.copy(translatedNovelChapters = translatedSoFar.toList())
-                        saveCheckpoint(checkpoint)
-                        updateStage(
-                            taskId = taskId,
-                            stage = BackgroundTaskStage.TRANSLATING,
-                            detail = "Lote ${batchReport.batchIndex}/${batchReport.totalBatches} guardado (${translatedSoFar.size}/${pkg.chapters.size} cap.)",
-                            completed = translatedSoFar.size,
-                            total = pkg.chapters.size,
-                            stageDurations = stageTimers,
-                            forcePersist = true
+
+            if (isPdf) {
+                var translatedSections = checkpoint.translatedDocumentSections.toMutableList()
+
+                if (!skipTranslationForDeliveryRetry) {
+                    val s1Start = SystemClock.elapsedRealtime()
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.PREPARING,
+                        bgStage = BackgroundTaskStage.ANALYZING_SOURCE,
+                        detail = "Preparando documento PDF y extrayendo estructura...",
+                        completed = 0,
+                        total = 1,
+                        forcePersist = true
+                    )
+                    ensureTaskRunningOrThrow(taskId)
+                    val extraction = AudiobookTextExtractor.extractFromLocalFile(
+                        file = inputFile,
+                        format = SupportedFormat.PDF,
+                        fallbackTitle = outTitle
+                    )
+                    if (extraction.chapters.isEmpty()) {
+                        throw IllegalStateException(
+                            extraction.warningMessage
+                                ?: "Este PDF parece escaneado (solo imágenes). Kuro requiere texto seleccionable para traducirlo."
                         )
                     }
-                )
-            }
-            stageTimers[BackgroundTaskStage.TRANSLATING.name] = SystemClock.elapsedRealtime() - transStart
+                    stageTimers[BackgroundTaskStage.ANALYZING_SOURCE.name] = SystemClock.elapsedRealtime() - s1Start
 
-            ensureTaskRunningOrThrow(taskId)
-            val buildStart = SystemClock.elapsedRealtime()
-            updateStage(
-                taskId = taskId,
-                stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-                detail = "Empaquetando EPUB traducido (${translatedSoFar.size} cap.)...",
-                completed = 0,
-                total = translatedSoFar.size.coerceAtLeast(1),
-                stageDurations = stageTimers,
-                forcePersist = true
-            )
-            val domainTranslated = translatedSoFar.mapIndexed { idx, c ->
-                ExtractedNovelChapter(
-                    id = c.id,
-                    chapterNumber = idx + 1,
-                    title = c.title,
-                    htmlBody = c.htmlBody,
-                    plainPreview = c.plainPreview,
-                    wordCount = c.wordCount,
-                    selected = true
+                    val asNovelBlocks = extraction.chapters.mapIndexed { idx, ch ->
+                        val bodyPlain = ch.paragraphs.joinToString("\n\n")
+                        ExtractedNovelChapter(
+                            id = "pdf_sec_${idx + 1}",
+                            chapterNumber = idx + 1,
+                            title = ch.title,
+                            htmlBody = WebTextStorage.plainTextToHtmlBody(bodyPlain),
+                            plainPreview = bodyPlain.take(220),
+                            wordCount = bodyPlain.split(Regex("\\s+")).count { it.isNotBlank() },
+                            selected = true
+                        )
+                    }
+
+                    val transStart = SystemClock.elapsedRealtime()
+                    val alreadyDone = translatedSections.size.coerceAtMost(asNovelBlocks.size)
+                    val pending = asNovelBlocks.drop(alreadyDone)
+
+                    if (pending.isNotEmpty()) {
+                        updateDocStage(
+                            docStage = DocumentTranslationStage.SENDING,
+                            bgStage = BackgroundTaskStage.TRANSLATING,
+                            detail = "Enviando a ${provider.labelEs} (${pending.size} secciones -> ${targetLang.uppercase()})...",
+                            completed = alreadyDone,
+                            total = asNovelBlocks.size,
+                            forcePersist = true
+                        )
+                        updateDocStage(
+                            docStage = DocumentTranslationStage.WAITING,
+                            bgStage = BackgroundTaskStage.TRANSLATING,
+                            detail = "Esperando traducción de ${provider.labelEs}...",
+                            completed = alreadyDone,
+                            total = asNovelBlocks.size,
+                            forcePersist = false
+                        )
+                        WebTranslatorService.translateChaptersAsGroupedDocument(
+                            chapters = pending,
+                            sourceLang = task.sourceLang,
+                            targetLang = targetLang,
+                            batchCharLimit = freshProfile.translationBatchChars,
+                            maxConcurrency = freshProfile.translationConcurrency,
+                            config = translatorConfig,
+                            onProgress = { p ->
+                                if (isTokenActive(taskId)) {
+                                    scope.launch {
+                                        updateDocStage(
+                                            docStage = DocumentTranslationStage.TRANSLATING,
+                                            bgStage = BackgroundTaskStage.TRANSLATING,
+                                            detail = "Traduciendo sección ${alreadyDone + p.currentChapter}/${asNovelBlocks.size} (${provider.labelEs})...",
+                                            completed = (alreadyDone + p.currentChapter - 1).coerceAtLeast(0),
+                                            total = asNovelBlocks.size
+                                        )
+                                    }
+                                }
+                            },
+                            onBatchComplete = { report ->
+                                ensureTaskRunningOrThrow(taskId)
+                                report.batchChapters.forEach { ch ->
+                                    val paras = AudiobookTextExtractor.htmlToCleanParagraphs(ch.htmlBody)
+                                    translatedSections.add(
+                                        SerializedDocSection(
+                                            chapterIndex = translatedSections.size,
+                                            title = ch.title,
+                                            paragraphs = paras
+                                        )
+                                    )
+                                }
+                                checkpoint = checkpoint.copy(translatedDocumentSections = translatedSections.toList())
+                                saveCheckpoint(checkpoint)
+                                updateDocStage(
+                                    docStage = DocumentTranslationStage.TRANSLATING,
+                                    bgStage = BackgroundTaskStage.TRANSLATING,
+                                    detail = "Sección ${translatedSections.size}/${asNovelBlocks.size} traducida",
+                                    completed = translatedSections.size,
+                                    total = asNovelBlocks.size,
+                                    forcePersist = true
+                                )
+                            }
+                        )
+                    }
+                    stageTimers[BackgroundTaskStage.TRANSLATING.name] = SystemClock.elapsedRealtime() - transStart
+                }
+
+                ensureTaskRunningOrThrow(taskId)
+                // Mark checkpoint safe for delivery-only retry
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(translationCanRetryDeliveryOnly = true)
+                }
+
+                val buildStart = SystemClock.elapsedRealtime()
+                updateDocStage(
+                    docStage = DocumentTranslationStage.RECEIVING,
+                    bgStage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                    detail = "Recibiendo y generando archivo PDF en kuro_translations...",
+                    completed = 0,
+                    total = translatedSections.size.coerceAtLeast(1),
+                    forcePersist = true
                 )
+                val domainSections = translatedSections.mapIndexed { idx, s ->
+                    AudiobookChapterText(
+                        chapterIndex = idx,
+                        title = s.title,
+                        paragraphs = s.paragraphs
+                    )
+                }
+                val sourceMeta = task.existingMangaId?.let { eid ->
+                    repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == eid }
+                }
+                val created = PdfDocumentBuilder.createTranslatedPdfMangaItem(
+                    context = context,
+                    outputBaseName = outTitle,
+                    displayTitle = outTitle,
+                    author = task.author,
+                    description = "${task.summary.ifBlank { "Documento traducido" }} · Traducido (${targetLang.uppercase()}) vía ${provider.labelEs}.",
+                    coverPath = sourceMeta?.coverPath.orEmpty(),
+                    seriesId = task.seriesId,
+                    targetLang = targetLang,
+                    sections = domainSections,
+                    isCancelledOrPaused = { !isTokenActive(taskId) }
+                )
+                val internalPdf = created.internalFilePath?.let { File(it) }
+                    ?: throw IllegalStateException("No se generó la ruta interna del PDF traducido.")
+                internalPdf.copyTo(cleanOutFile, overwrite = true)
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(translationOutputPath = cleanOutFile.absolutePath)
+                }
+                stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
+
+                val valStart = SystemClock.elapsedRealtime()
+                updateDocStage(
+                    docStage = DocumentTranslationStage.VALIDATING,
+                    bgStage = BackgroundTaskStage.VALIDATING_FINAL,
+                    detail = "Validando documento PDF generado...",
+                    completed = 1,
+                    total = 1,
+                    forcePersist = true
+                )
+                val validPages = PdfDocumentBuilder.validateAndCountPdfPages(cleanOutFile)
+                if (validPages <= 0) {
+                    throw IllegalStateException("El PDF traducido no superó la validación de integridad.")
+                }
+                stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
+
+                copyFileToSafTreeIfConfigured(cleanOutFile, task.translationExportTreeUri, "application/pdf")
+
+                var importedId: String? = null
+                if (task.translationAutoImport) {
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.IMPORTING,
+                        bgStage = BackgroundTaskStage.SAVING_OFFLINE,
+                        detail = "Importando documento PDF a Biblioteca Kuro...",
+                        completed = created.pageCount,
+                        total = created.pageCount,
+                        forcePersist = true
+                    )
+                    repository.saveManga(created)
+                    task.seriesId?.let { sid -> repository.addTomeToSeries(sid, created.id) }
+                    offlineStatusStore.recordComplete(created.id, created.pageCount, "")
+                    importedId = created.id
+
+                    if (!task.keepOriginal && sourceMeta != null && sourceMeta.id != created.id) {
+                        runCatching { repository.deleteManga(sourceMeta.id, internalOnly = false) }
+                    }
+                }
+                onRefreshStats()
+                stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
+
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(
+                        stage = BackgroundTaskStage.SAVING_OFFLINE,
+                        resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
+                        translationStage = DocumentTranslationStage.COMPLETED,
+                        status = BackgroundTaskStatus.COMPLETED,
+                        statusDetail = "PDF traducido (${created.pageCount} págs.) · ${cleanOutFile.name}",
+                        completedUnits = created.pageCount,
+                        totalUnits = created.pageCount,
+                        createdMangaId = importedId,
+                        translationOutputPath = cleanOutFile.absolutePath,
+                        translationCanRetryDeliveryOnly = true,
+                        completedAtMs = System.currentTimeMillis(),
+                        elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
+                        stageDurationsMs = stageTimers.toMap()
+                    )
+                }
+                onNotifyMessage("PDF traducido listo: \"${cleanOutFile.name}\" (${created.pageCount} págs.)")
+            } else {
+                // EPUB automated internal translation with checkpointing
+                var translatedSoFar = checkpoint.translatedNovelChapters.toMutableList()
+                var pkgSummary = task.summary
+                var pkgAuthor = task.author
+                var coverBytesSaved: ByteArray? = null
+
+                if (!skipTranslationForDeliveryRetry) {
+                    val s1Start = SystemClock.elapsedRealtime()
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.PREPARING,
+                        bgStage = BackgroundTaskStage.ANALYZING_SOURCE,
+                        detail = "Preparando y analizando capítulos del EPUB...",
+                        completed = 0,
+                        total = 1,
+                        forcePersist = true
+                    )
+                    ensureTaskRunningOrThrow(taskId)
+                    val pkg = DocxConverter.extractPackageFromEpubFile(inputFile)
+                    pkgSummary = pkg.summary.ifBlank { task.summary }
+                    pkgAuthor = pkg.author.ifBlank { task.author }
+                    coverBytesSaved = pkg.coverBytes
+                    stageTimers[BackgroundTaskStage.ANALYZING_SOURCE.name] = SystemClock.elapsedRealtime() - s1Start
+
+                    val transStart = SystemClock.elapsedRealtime()
+                    val alreadyDone = translatedSoFar.size.coerceAtMost(pkg.chapters.size)
+                    val remaining = pkg.chapters.drop(alreadyDone)
+
+                    if (remaining.isNotEmpty()) {
+                        updateDocStage(
+                            docStage = DocumentTranslationStage.SENDING,
+                            bgStage = BackgroundTaskStage.TRANSLATING,
+                            detail = "Enviando a ${provider.labelEs} (${remaining.size} cap. -> ${targetLang.uppercase()})...",
+                            completed = alreadyDone,
+                            total = pkg.chapters.size,
+                            forcePersist = true
+                        )
+                        updateDocStage(
+                            docStage = DocumentTranslationStage.WAITING,
+                            bgStage = BackgroundTaskStage.TRANSLATING,
+                            detail = "Esperando traducción de ${provider.labelEs}...",
+                            completed = alreadyDone,
+                            total = pkg.chapters.size,
+                            forcePersist = false
+                        )
+                        WebTranslatorService.translateChaptersAsGroupedDocument(
+                            chapters = remaining,
+                            sourceLang = task.sourceLang,
+                            targetLang = targetLang,
+                            batchCharLimit = freshProfile.translationBatchChars,
+                            maxConcurrency = freshProfile.translationConcurrency,
+                            config = translatorConfig,
+                            onProgress = { p ->
+                                if (isTokenActive(taskId)) {
+                                    scope.launch {
+                                        updateDocStage(
+                                            docStage = DocumentTranslationStage.TRANSLATING,
+                                            bgStage = BackgroundTaskStage.TRANSLATING,
+                                            detail = "Traduciendo ${alreadyDone + p.currentChapter}/${pkg.chapters.size} · ${p.chapterTitle}",
+                                            completed = (alreadyDone + p.currentChapter - 1).coerceAtLeast(0),
+                                            total = pkg.chapters.size
+                                        )
+                                    }
+                                }
+                            },
+                            onBatchComplete = { batchReport ->
+                                ensureTaskRunningOrThrow(taskId)
+                                batchReport.batchChapters.forEach { ch ->
+                                    translatedSoFar.add(
+                                        SerializedNovelChapterCheckpoint(
+                                            id = ch.id,
+                                            chapterNumber = translatedSoFar.size + 1,
+                                            title = ch.title,
+                                            htmlBody = ch.htmlBody,
+                                            plainPreview = ch.plainPreview,
+                                            wordCount = ch.wordCount
+                                        )
+                                    )
+                                }
+                                checkpoint = checkpoint.copy(translatedNovelChapters = translatedSoFar.toList())
+                                saveCheckpoint(checkpoint)
+                                updateDocStage(
+                                    docStage = DocumentTranslationStage.TRANSLATING,
+                                    bgStage = BackgroundTaskStage.TRANSLATING,
+                                    detail = "Lote ${batchReport.batchIndex}/${batchReport.totalBatches} recibido (${translatedSoFar.size}/${pkg.chapters.size} cap.)",
+                                    completed = translatedSoFar.size,
+                                    total = pkg.chapters.size,
+                                    forcePersist = true
+                                )
+                            }
+                        )
+                    }
+                    stageTimers[BackgroundTaskStage.TRANSLATING.name] = SystemClock.elapsedRealtime() - transStart
+                } else {
+                    runCatching {
+                        val pkg = DocxConverter.extractPackageFromEpubFile(inputFile)
+                        pkgSummary = pkg.summary.ifBlank { task.summary }
+                        pkgAuthor = pkg.author.ifBlank { task.author }
+                        coverBytesSaved = pkg.coverBytes
+                    }
+                }
+
+                ensureTaskRunningOrThrow(taskId)
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(translationCanRetryDeliveryOnly = true)
+                }
+
+                val buildStart = SystemClock.elapsedRealtime()
+                updateDocStage(
+                    docStage = DocumentTranslationStage.RECEIVING,
+                    bgStage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                    detail = "Recibiendo y empaquetando EPUB (${translatedSoFar.size} cap.)...",
+                    completed = 0,
+                    total = translatedSoFar.size.coerceAtLeast(1),
+                    forcePersist = true
+                )
+                val domainTranslated = translatedSoFar.mapIndexed { idx, c ->
+                    ExtractedNovelChapter(
+                        id = c.id,
+                        chapterNumber = idx + 1,
+                        title = c.title,
+                        htmlBody = c.htmlBody,
+                        plainPreview = c.plainPreview,
+                        wordCount = c.wordCount,
+                        selected = true
+                    )
+                }
+                val created = if (task.translationAutoImport) {
+                    repository.createNovelEpubFromWeb(
+                        title = outTitle,
+                        author = pkgAuthor,
+                        summary = pkgSummary,
+                        sourceUrl = "",
+                        seriesId = task.seriesId,
+                        chapters = domainTranslated
+                    ).also { item ->
+                        coverBytesSaved?.takeIf { it.isNotEmpty() }?.let { cb ->
+                            if (item.coverPath.isNotBlank()) {
+                                runCatching { File(item.coverPath).writeBytes(cb) }
+                            }
+                        }
+                        item.internalFilePath?.let { File(it).copyTo(cleanOutFile, overwrite = true) }
+                    }
+                } else {
+                    val tempEpub = File(File(tasksDir, taskId), "staging_translated.epub")
+                    EpubBuilder.buildEpub(
+                        outputFile = tempEpub,
+                        title = outTitle,
+                        author = pkgAuthor,
+                        summary = pkgSummary,
+                        chapters = domainTranslated
+                    )
+                    tempEpub.copyTo(cleanOutFile, overwrite = true)
+                    null
+                }
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(translationOutputPath = cleanOutFile.absolutePath)
+                }
+                stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
+
+                val valStart = SystemClock.elapsedRealtime()
+                updateDocStage(
+                    docStage = DocumentTranslationStage.VALIDATING,
+                    bgStage = BackgroundTaskStage.VALIDATING_FINAL,
+                    detail = "Validando archivo EPUB traducido...",
+                    completed = domainTranslated.size,
+                    total = domainTranslated.size,
+                    forcePersist = true
+                )
+                val checkManga = created ?: MangaItem(
+                    id = "verify_${taskId}",
+                    title = outTitle,
+                    originalFilename = cleanOutFile.name,
+                    format = SupportedFormat.EPUB,
+                    storageType = StorageType.INTERNAL,
+                    internalFilePath = cleanOutFile.absolutePath
+                )
+                val epubSession = FileParserService.openEpubSession(context, checkManga)
+                if (epubSession == null || epubSession.chapters.isEmpty()) {
+                    throw IllegalStateException("El EPUB traducido no superó la validación de integridad.")
+                }
+                stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
+
+                copyFileToSafTreeIfConfigured(cleanOutFile, task.translationExportTreeUri, "application/epub+zip")
+
+                if (created != null && task.translationAutoImport) {
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.IMPORTING,
+                        bgStage = BackgroundTaskStage.SAVING_OFFLINE,
+                        detail = "Importando EPUB traducido a Biblioteca Kuro...",
+                        completed = created.pageCount,
+                        total = created.pageCount,
+                        forcePersist = true
+                    )
+                    offlineStatusStore.recordComplete(created.id, created.pageCount, "")
+                    if (!task.keepOriginal && !task.existingMangaId.isNullOrBlank() && task.existingMangaId != created.id) {
+                        val orig = repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == task.existingMangaId }
+                        if (orig != null) runCatching { repository.deleteManga(orig.id, internalOnly = false) }
+                    }
+                }
+                onRefreshStats()
+                stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
+
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(
+                        stage = BackgroundTaskStage.SAVING_OFFLINE,
+                        resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
+                        translationStage = DocumentTranslationStage.COMPLETED,
+                        status = BackgroundTaskStatus.COMPLETED,
+                        statusDetail = "EPUB traducido (${domainTranslated.size} cap.) · ${cleanOutFile.name}",
+                        completedUnits = domainTranslated.size,
+                        totalUnits = domainTranslated.size,
+                        createdMangaId = created?.id,
+                        translationOutputPath = cleanOutFile.absolutePath,
+                        translationCanRetryDeliveryOnly = true,
+                        completedAtMs = System.currentTimeMillis(),
+                        elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
+                        stageDurationsMs = stageTimers.toMap()
+                    )
+                }
+                onNotifyMessage("EPUB traducido guardado: \"${cleanOutFile.name}\" (${domainTranslated.size} cap.)")
             }
-            val created = repository.createNovelEpubFromWeb(
-                title = outTitle,
-                author = pkg.author.ifBlank { task.author },
-                summary = pkg.summary.ifBlank { task.summary },
-                sourceUrl = "",
-                seriesId = task.seriesId,
-                chapters = domainTranslated
-            )
-            pkg.coverBytes?.takeIf { it.isNotEmpty() }?.let { coverBytes ->
-                if (created.coverPath.isNotBlank()) {
-                    runCatching { File(created.coverPath).writeBytes(coverBytes) }
+        } catch (ce: CancellationException) {
+            scope.launch {
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(translationStage = DocumentTranslationStage.PAUSED)
                 }
             }
-            stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
-
-            val valStart = SystemClock.elapsedRealtime()
-            updateStage(
-                taskId = taskId,
-                stage = BackgroundTaskStage.VALIDATING_FINAL,
-                detail = "Validando EPUB traducido...",
-                completed = domainTranslated.size,
-                total = domainTranslated.size,
-                stageDurations = stageTimers,
-                forcePersist = true
-            )
-            val epubSession = FileParserService.openEpubSession(context, created)
-            if (epubSession == null || epubSession.chapters.isEmpty()) {
-                throw IllegalStateException("El EPUB traducido no superó la validación offline.")
+            throw ce
+        } catch (t: Throwable) {
+            val failedStageName = _tasks.value.firstOrNull { it.id == taskId }?.translationStage?.labelEs ?: "Traducción"
+            scope.launch {
+                updateTask(taskId, forcePersist = true) {
+                    it.copy(
+                        translationStage = DocumentTranslationStage.ERROR,
+                        translationErrorStage = failedStageName
+                    )
+                }
             }
-            stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
-
-            offlineStatusStore.recordComplete(created.id, created.pageCount, "")
-            onRefreshStats()
-            stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
-
-            updateTask(taskId, forcePersist = true) {
-                it.copy(
-                    stage = BackgroundTaskStage.SAVING_OFFLINE,
-                    resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
-                    status = BackgroundTaskStatus.COMPLETED,
-                    statusDetail = "EPUB traducido listo (${created.pageCount} cap.) · Original conservado",
-                    completedUnits = created.pageCount,
-                    totalUnits = created.pageCount,
-                    createdMangaId = created.id,
-                    completedAtMs = System.currentTimeMillis(),
-                    elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
-                    stageDurationsMs = stageTimers.toMap()
-                )
-            }
-            onNotifyMessage("EPUB traducido guardado: \"${created.title}\" (${created.pageCount} cap.)")
+            throw t
         }
     }
 

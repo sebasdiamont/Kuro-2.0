@@ -1,5 +1,6 @@
 package com.example.data.web
 
+import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.EditableTextChapter
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.system.DiagnosticSeverity
@@ -36,6 +37,12 @@ data class GroupedBatchCheckpointUpdate(
     val translatedCountTotal: Int,
     val totalChapters: Int,
     val batchChapters: List<ExtractedNovelChapter>
+)
+
+data class TranslatorConfig(
+    val provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
+    val apiKey: String = "",
+    val customBaseUrl: String = ""
 )
 
 object WebTranslatorService {
@@ -104,6 +111,7 @@ object WebTranslatorService {
         targetLang: String = "es",
         maxConcurrency: Int = 3,
         chunkChars: Int = MAX_CHUNK_CHARS,
+        config: TranslatorConfig = TranslatorConfig(),
         onChunkProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): String = withContext(Dispatchers.IO) {
         val trimmed = text.trim()
@@ -116,7 +124,7 @@ object WebTranslatorService {
         if (chunks.size == 1) {
             coroutineContext.ensureActive()
             onChunkProgress(1, 1)
-            return@withContext translateChunkWithFallback(chunks.first(), sourceLang, targetLang)
+            return@withContext translateChunkWithFallback(chunks.first(), sourceLang, targetLang, config)
         }
 
         val sem = Semaphore(maxConcurrency.coerceIn(1, 5))
@@ -126,7 +134,7 @@ object WebTranslatorService {
                 async {
                     sem.withPermit {
                         coroutineContext.ensureActive()
-                        val res = translateChunkWithFallback(chunk, sourceLang, targetLang)
+                        val res = translateChunkWithFallback(chunk, sourceLang, targetLang, config)
                         completedCount++
                         onChunkProgress(completedCount.coerceAtMost(chunks.size), chunks.size)
                         idx to res
@@ -150,6 +158,7 @@ object WebTranslatorService {
         targetLang: String = "es",
         batchCharLimit: Int = MAX_CHUNK_CHARS,
         maxConcurrency: Int = 2,
+        config: TranslatorConfig = TranslatorConfig(),
         onProgress: (TranslationProgress) -> Unit = {},
         onBatchComplete: suspend (GroupedBatchCheckpointUpdate) -> Unit = {}
     ): List<ExtractedNovelChapter> = withContext(Dispatchers.IO) {
@@ -208,7 +217,7 @@ object WebTranslatorService {
         ): ExtractedNovelChapter {
             coroutineContext.ensureActive()
             val newTitle = if (prep.sourceChapter.title.isNotBlank()) {
-                runCatching { translateChunkWithFallback(prep.sourceChapter.title, sourceLang, targetLang) }
+                runCatching { translateChunkWithFallback(prep.sourceChapter.title, sourceLang, targetLang, config) }
                     .getOrDefault(prep.sourceChapter.title)
             } else prep.sourceChapter.title
 
@@ -218,6 +227,7 @@ object WebTranslatorService {
                 targetLang = targetLang,
                 maxConcurrency = maxConcurrency,
                 chunkChars = effectiveLimit,
+                config = config,
                 onChunkProgress = { chunkDone, chunkTot ->
                     onProgress(
                         TranslationProgress(
@@ -263,7 +273,7 @@ object WebTranslatorService {
             }
 
             val translatedGrouped = runCatching {
-                translateChunkWithFallback(groupedDoc, sourceLang, targetLang)
+                translateChunkWithFallback(groupedDoc, sourceLang, targetLang, config)
             }.getOrNull()
 
             if (translatedGrouped != null) {
@@ -413,10 +423,47 @@ object WebTranslatorService {
     private suspend fun translateChunkWithFallback(
         chunk: String,
         sourceLang: String,
-        targetLang: String
+        targetLang: String,
+        config: TranslatorConfig = TranslatorConfig()
     ): String {
         if (chunk.isBlank()) return chunk
         coroutineContext.ensureActive()
+
+        when (config.provider) {
+            DocumentTranslationProvider.LIBRETRANSLATE -> {
+                return callLibreTranslate(
+                    text = chunk,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    baseUrl = config.customBaseUrl.ifBlank { "https://libretranslate.com" },
+                    apiKey = config.apiKey
+                )
+            }
+            DocumentTranslationProvider.DEEPL_API -> {
+                if (config.apiKey.isBlank()) {
+                    throw IllegalStateException("Falta la clave API de DeepL. Configúrala en Ajustes -> Traductor o en el modal de traducción.")
+                }
+                return callDeepLTranslate(
+                    text = chunk,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    apiKey = config.apiKey
+                )
+            }
+            DocumentTranslationProvider.GOOGLE_CLOUD -> {
+                if (config.apiKey.isBlank()) {
+                    throw IllegalStateException("Falta la clave API de Google Cloud Translation. Configúrala en Ajustes -> Traductor.")
+                }
+                return callGoogleCloudTranslateV2(
+                    text = chunk,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    apiKey = config.apiKey
+                )
+            }
+            DocumentTranslationProvider.KURO_AUTO -> Unit
+        }
+
         val gtxResult = runCatching { callGoogleGtxTranslate(chunk, sourceLang, targetLang) }
         if (gtxResult.isSuccess && !gtxResult.getOrNull().isNullOrBlank()) {
             return gtxResult.getOrThrow()
@@ -444,6 +491,165 @@ object WebTranslatorService {
         throw firstErr
             ?: myMemory.exceptionOrNull()
             ?: IllegalStateException("El servicio de traducción no respondió. Intenta de nuevo en unos segundos.")
+    }
+
+    private fun normalizeIsoForLibre(lang: String): String {
+        val clean = lang.trim().lowercase()
+        if (clean == "auto" || clean.isBlank()) return "auto"
+        return when (clean) {
+            "zh-cn", "zh_cn" -> "zh"
+            else -> clean.substringBefore('-')
+        }
+    }
+
+    private fun normalizeIsoForDeepL(lang: String): String {
+        val clean = lang.trim().uppercase()
+        return when (clean) {
+            "ZH-CN", "ZH" -> "ZH-HANS"
+            "ZH-TW" -> "ZH-HANT"
+            else -> clean.substringBefore('-')
+        }
+    }
+
+    private fun callLibreTranslate(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+        baseUrl: String,
+        apiKey: String
+    ): String {
+        val cleanBase = baseUrl.trim().trimEnd('/').ifBlank { "https://libretranslate.com" }
+        val endpoint = URL("$cleanBase/translate")
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 24_000
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "KuroLibrary/2.5")
+        }
+        return try {
+            val payload = JSONObject().apply {
+                put("q", text)
+                put("source", normalizeIsoForLibre(sourceLang))
+                put("target", normalizeIsoForLibre(targetLang))
+                put("format", "text")
+                if (apiKey.isNotBlank()) put("api_key", apiKey.trim())
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write(payload.toString())
+                it.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val raw = runCatching { stream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("")
+            if (code !in 200..299) {
+                val errMsg = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
+                throw IllegalStateException(
+                    errMsg.ifBlank { "LibreTranslate devolvió HTTP $code ($cleanBase)" }
+                )
+            }
+            val translated = JSONObject(raw).optString("translatedText", "")
+            if (translated.isBlank()) throw IllegalStateException("LibreTranslate devolvió una respuesta vacía.")
+            translated
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun callDeepLTranslate(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+        apiKey: String
+    ): String {
+        val cleanKey = apiKey.trim()
+        val host = if (cleanKey.endsWith(":fx")) "https://api-free.deepl.com" else "https://api.deepl.com"
+        val endpoint = URL("$host/v2/translate")
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 24_000
+            setRequestProperty("Authorization", "DeepL-Auth-Key $cleanKey")
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val payload = JSONObject().apply {
+                put("text", JSONArray().put(text))
+                put("target_lang", normalizeIsoForDeepL(targetLang))
+                if (sourceLang != "auto" && sourceLang.isNotBlank()) {
+                    put("source_lang", normalizeIsoForDeepL(sourceLang))
+                }
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write(payload.toString())
+                it.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val raw = runCatching { stream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("")
+            if (code == 403) throw IllegalStateException("Clave API de DeepL inválida o no autorizada (HTTP 403).")
+            if (code == 456) throw IllegalStateException("Cuota de DeepL agotada (HTTP 456).")
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                throw IllegalStateException(msg.ifBlank { "Error DeepL API (HTTP $code)" })
+            }
+            val arr = JSONObject(raw).optJSONArray("translations")
+            val translated = arr?.optJSONObject(0)?.optString("text", "").orEmpty()
+            if (translated.isBlank()) throw IllegalStateException("DeepL devolvió una traducción vacía.")
+            translated
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun callGoogleCloudTranslateV2(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+        apiKey: String
+    ): String {
+        val cleanKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
+        val endpoint = URL("https://translation.googleapis.com/language/translate/v2?key=$cleanKey")
+        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 24_000
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        return try {
+            val payload = JSONObject().apply {
+                put("q", text)
+                put("target", targetLang.ifBlank { "es" })
+                if (sourceLang != "auto" && sourceLang.isNotBlank()) {
+                    put("source", sourceLang)
+                }
+                put("format", "text")
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write(payload.toString())
+                it.flush()
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val raw = runCatching { stream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("")
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull().orEmpty()
+                throw IllegalStateException(msg.ifBlank { "Google Cloud Translation devolvió HTTP $code" })
+            }
+            val data = JSONObject(raw).optJSONObject("data")
+            val arr = data?.optJSONArray("translations")
+            val translated = arr?.optJSONObject(0)?.optString("translatedText", "").orEmpty()
+            if (translated.isBlank()) throw IllegalStateException("Google Cloud Translation devolvió texto vacío.")
+            translated
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun callGoogleGtxTranslate(text: String, sourceLang: String, targetLang: String): String {

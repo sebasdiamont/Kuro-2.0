@@ -1,23 +1,7 @@
 package com.example.ui.modals
 
-import android.annotation.SuppressLint
-import android.content.Intent
-import android.net.Uri
-import android.util.Base64
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.ValueCallback
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,11 +28,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FileOpen
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,12 +45,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -77,67 +55,51 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.FileProvider
+import com.example.data.model.AppSettings
+import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.MangaItem
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
+import com.example.data.parser.FileParserService
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineStatusStore
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
-import com.example.data.web.AdGuardDnsBlocker
-import com.example.data.web.DocxConverter
-import com.example.data.web.DocxGenerationBatchResult
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
+import com.example.data.web.TranslatorConfig
+import com.example.data.web.WebTranslatorService
 import com.example.data.web.WpDownloaderService
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Locale
 
 private enum class PipelinePhase {
     INPUT,
     ACQUIRING_EPUB,
-    TRANSLATE_WEB_DOCS,
+    TRANSLATING_INTERNAL,
     REBUILDING_EPUB,
     COMPLETED,
     FAILED
 }
 
-private enum class DocsTranslateProvider(val label: String, val baseUrl: String) {
-    GOOGLE_DOCS("Google Translate Docs", "https://translate.google.com/?op=docs"),
-    WORDBRIDGE("WordBridge (Respaldo)", "https://wordbridge-traduction.lovable.app/#")
-}
-
 @OptIn(ExperimentalLayoutApi::class)
-@SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
 @Composable
 fun AutoNovelPipelineModal(
     initialUrl: String,
-    defaultTargetLang: String,
-    adGuardEnabled: Boolean,
-    cleanIntermediateDocxDefault: Boolean,
+    settings: AppSettings,
     repository: KuroRepository,
     offlineStatusStore: OfflineStatusStore,
     onOriginalSaved: (MangaItem) -> Unit,
     onTranslatedCreated: (MangaItem) -> Unit,
     onReadCreated: (MangaItem) -> Unit,
-    onFallbackKuroChunkTranslate: (NovelEpubAcquisitionResult, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -145,56 +107,43 @@ fun AutoNovelPipelineModal(
     val scope = rememberCoroutineScope()
 
     var novelUrl by remember { mutableStateOf(initialUrl.ifBlank { "" }) }
-    var targetLang by remember { mutableStateOf(defaultTargetLang.takeIf { it != "auto" } ?: "es") }
+    var targetLang by remember {
+        mutableStateOf(settings.webTranslationTargetLang.takeIf { it != "auto" && it.isNotBlank() } ?: "es")
+    }
     var preferredSource by remember { mutableStateOf(NovelAcquisitionSource.AUTO_WPD_PRIORITY) }
     var translateEnabled by remember { mutableStateOf(true) }
-    var deleteIntermediateDocx by remember { mutableStateOf(cleanIntermediateDocxDefault) }
+    var selectedProvider by remember(settings.translatorProviderId) {
+        mutableStateOf(DocumentTranslationProvider.fromId(settings.translatorProviderId))
+    }
 
     var phase by remember { mutableStateOf(PipelinePhase.INPUT) }
     var statusText by remember { mutableStateOf("") }
+    var progressRatio by remember { mutableFloatStateOf(0f) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     var acquired by remember { mutableStateOf<NovelEpubAcquisitionResult?>(null) }
     var savedOriginalItem by remember { mutableStateOf<MangaItem?>(null) }
-    var docxBatch by remember { mutableStateOf<DocxGenerationBatchResult?>(null) }
-    var currentPartIndex by remember { mutableIntStateOf(0) }
-    val translatedDocxFiles = remember { mutableStateListOf<File>() }
-
-    var selectedProvider by remember { mutableStateOf(DocsTranslateProvider.GOOGLE_DOCS) }
-    var wordBridgeReachable by remember { mutableStateOf<Boolean?>(null) }
-    var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-    var webPageHint by remember { mutableStateOf("Cargando traductor de documentos...") }
     var builtTranslatedItem by remember { mutableStateOf<MangaItem?>(null) }
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
-    val manualDocxPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            runCatching {
-                val outDir = File(context.filesDir, "kuro_novel_pipeline/translated").apply { mkdirs() }
-                val dest = File(outDir, "manual_part_${currentPartIndex + 1}_${System.currentTimeMillis()}.docx")
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(dest).use { output -> input.copyTo(output) }
-                    } ?: error("No se pudo leer el archivo seleccionado.")
-                    if (!DocxConverter.validateDocxFile(dest)) {
-                        dest.delete()
-                        error("El archivo seleccionado no es un .docx válido.")
-                    }
+    fun buildTranslatorConfig(): TranslatorConfig {
+        return when (selectedProvider) {
+            DocumentTranslationProvider.KURO_AUTO -> TranslatorConfig(provider = selectedProvider)
+            DocumentTranslationProvider.LIBRETRANSLATE -> TranslatorConfig(
+                provider = selectedProvider,
+                apiKey = settings.libreTranslateApiKey,
+                customBaseUrl = settings.libreTranslateUrl.ifBlank { "https://libretranslate.com" }
+            )
+            DocumentTranslationProvider.DEEPL_API -> {
+                if (settings.deeplApiKey.isBlank()) {
+                    error("Configura tu clave API de DeepL en Ajustes o selecciona Kuro Directo.")
                 }
-                translatedDocxFiles.add(dest)
-                val totalParts = docxBatch?.docxFiles?.size ?: 1
-                if (translatedDocxFiles.size < totalParts) {
-                    currentPartIndex = translatedDocxFiles.size
-                    activeWebView?.reload()
-                } else {
-                    phase = PipelinePhase.REBUILDING_EPUB
-                    statusText = "Reconstruyendo EPUB traducido..."
+                TranslatorConfig(provider = selectedProvider, apiKey = settings.deeplApiKey)
+            }
+            DocumentTranslationProvider.GOOGLE_CLOUD -> {
+                if (settings.googleCloudTranslateKey.isBlank()) {
+                    error("Configura tu clave API de Google Cloud en Ajustes o selecciona Kuro Directo.")
                 }
-            }.onFailure { err ->
-                errorText = err.message ?: "Error al importar DOCX."
+                TranslatorConfig(provider = selectedProvider, apiKey = settings.googleCloudTranslateKey)
             }
         }
     }
@@ -207,19 +156,20 @@ fun AutoNovelPipelineModal(
         }
         errorText = null
         phase = PipelinePhase.ACQUIRING_EPUB
-        statusText = "Identificando plataforma y preparando descarga..."
-        translatedDocxFiles.clear()
-        currentPartIndex = 0
+        progressRatio = 0f
+        statusText = "Identificando plataforma y descargando capítulos..."
         builtTranslatedItem = null
 
         scope.launch {
             try {
+                val translatorCfg = if (translateEnabled) buildTranslatorConfig() else TranslatorConfig()
+
                 val acq = WpDownloaderService.acquireNovelAsValidatedEpub(
                     context = context,
                     repository = repository,
                     novelUrl = urlClean,
                     seriesId = null,
-                    adGuardEnabled = adGuardEnabled,
+                    adGuardEnabled = settings.adGuardDnsEnabled,
                     preferredSource = preferredSource,
                     onStatus = { msg -> statusText = msg }
                 )
@@ -256,100 +206,45 @@ fun AutoNovelPipelineModal(
                     return@launch
                 }
 
-                statusText = "Convirtiendo EPUB a documento DOCX estructurado..."
-                val docxWorkDir = File(context.filesDir, "kuro_novel_pipeline/docx_${System.currentTimeMillis()}")
-                val genResult = withContext(Dispatchers.IO) {
-                    DocxConverter.generateDocxBatchesFromChapters(
-                        outputDir = docxWorkDir,
-                        baseName = acq.title,
-                        title = acq.title,
-                        author = acq.author,
-                        summary = acq.summary,
-                        coverBytes = acq.coverBytes,
-                        chapters = acq.chapters
-                    )
-                }
-                docxBatch = genResult
-
-                // Probe WordBridge backup reachability silently so UI shows real status
-                launch(Dispatchers.IO) {
-                    val reachable = runCatching {
-                        val c = (URL(DocsTranslateProvider.WORDBRIDGE.baseUrl).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 4_000
-                            readTimeout = 4_000
-                            requestMethod = "HEAD"
-                        }
-                        try { c.responseCode in 200..405 } finally { c.disconnect() }
-                    }.getOrDefault(false)
-                    wordBridgeReachable = reachable
-                }
-
-                phase = PipelinePhase.TRANSLATE_WEB_DOCS
-                statusText = if (genResult.wasSplitBySizeLimit) {
-                    "Documento dividido limpiamente en ${genResult.docxFiles.size} bloques por límite de tamaño."
-                } else {
-                    "DOCX completo generado (${genResult.totalChapters} cap.). Listo para Google Translate Docs."
-                }
-            } catch (t: Throwable) {
-                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "ACQUIRE_OR_CONVERT", t)
-                errorText = cat.userMessage
-                phase = PipelinePhase.FAILED
-            }
-        }
-    }
-
-    fun launchRebuildFromTranslatedDocx() {
-        val acq = acquired ?: return
-        phase = PipelinePhase.REBUILDING_EPUB
-        statusText = "Analizando marcadores estructurales y reconstruyendo EPUB traducido..."
-        scope.launch {
-            try {
-                val created = withContext(Dispatchers.IO) {
-                    DocxConverter.rebuildTranslatedEpubFromDocx(
-                        context = context,
-                        docxFiles = translatedDocxFiles.toList(),
-                        title = acq.title,
-                        author = acq.author,
-                        summary = acq.summary,
-                        sourceUrl = novelUrl.trim(),
-                        seriesId = null,
-                        targetLang = targetLang,
-                        originalCoverBytes = acq.coverBytes,
-                        expectedChapterCount = acq.chapters.size
-                    )
-                }
-                repository.saveManga(created)
-                val valid = withContext(Dispatchers.IO) {
-                    com.example.data.parser.FileParserService.openEpubSession(context, created)?.chapters?.isNotEmpty() == true
-                }
-                if (!valid) {
-                    error("El EPUB reconstruido falló la comprobación offline.")
-                }
-                if (created.chapters.size >= acq.chapters.size) {
-                    offlineStatusStore.recordComplete(created.id, created.pageCount, novelUrl.trim())
-                } else {
-                    offlineStatusStore.recordPartial(
-                        mangaId = created.id,
-                        savedUnits = created.chapters.size,
-                        expectedUnits = acq.chapters.size,
-                        failedItems = emptyList(),
-                        sourceUrl = novelUrl.trim(),
-                        lastError = "Capítulos reconstruidos: ${created.chapters.size}/${acq.chapters.size}"
-                    )
-                }
-                if (deleteIntermediateDocx) {
-                    withContext(Dispatchers.IO) {
-                        docxBatch?.docxFiles?.forEach { runCatching { it.delete() } }
-                        translatedDocxFiles.forEach { runCatching { it.delete() } }
+                phase = PipelinePhase.TRANSLATING_INTERNAL
+                progressRatio = 0f
+                statusText = "Traduciendo ${acq.chapters.size} capítulos internamente con ${selectedProvider.labelEs}..."
+                val profile = AdaptiveResourceManager.recommendProfile(context)
+                val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
+                    chapters = acq.chapters,
+                    sourceLang = "auto",
+                    targetLang = targetLang,
+                    batchCharLimit = profile.translationBatchChars,
+                    maxConcurrency = profile.translationConcurrency,
+                    config = translatorCfg,
+                    onProgress = { p ->
+                        progressRatio = (p.currentChapter.toFloat() / p.totalChapters.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                        statusText = "Traduciendo ${p.currentChapter}/${p.totalChapters} · ${p.chapterTitle}"
                     }
+                )
+
+                phase = PipelinePhase.REBUILDING_EPUB
+                statusText = "Empaquetando y validando EPUB traducido..."
+                val created = repository.createNovelEpubFromWeb(
+                    title = "${acq.title} (${targetLang.uppercase()})",
+                    author = acq.author,
+                    summary = acq.summary,
+                    sourceUrl = "",
+                    seriesId = null,
+                    chapters = translatedChapters
+                )
+                val valid = withContext(Dispatchers.IO) {
+                    FileParserService.openEpubSession(context, created)?.chapters?.isNotEmpty() == true
                 }
+                if (!valid) error("El EPUB traducido no superó la validación offline.")
+                offlineStatusStore.recordComplete(created.id, created.pageCount, urlClean)
                 builtTranslatedItem = created
                 onTranslatedCreated(created)
                 phase = PipelinePhase.COMPLETED
-                statusText = "EPUB traducido validado y guardado (${created.chapters.size} cap.)."
+                statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
             } catch (t: Throwable) {
-                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "REBUILD_EPUB", t)
-                errorText = cat.userMessage
+                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "PIPELINE_INTERNAL", t)
+                errorText = t.message?.takeIf { it.isNotBlank() } ?: cat.userMessage
                 phase = PipelinePhase.FAILED
             }
         }
@@ -357,7 +252,10 @@ fun AutoNovelPipelineModal(
 
     Dialog(
         onDismissRequest = {
-            if (phase != PipelinePhase.ACQUIRING_EPUB && phase != PipelinePhase.REBUILDING_EPUB) onDismiss()
+            if (phase != PipelinePhase.ACQUIRING_EPUB &&
+                phase != PipelinePhase.TRANSLATING_INTERNAL &&
+                phase != PipelinePhase.REBUILDING_EPUB
+            ) onDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -373,7 +271,6 @@ fun AutoNovelPipelineModal(
                 .testTag("auto_novel_pipeline_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -390,7 +287,7 @@ fun AutoNovelPipelineModal(
                             color = kuro.textPrimary
                         )
                         Text(
-                            "WP Downloader (wpd.my) · DOCX · Google Translate Docs",
+                            "WP Downloader / Extractor Kuro · Traducción interna directa",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
                         )
@@ -426,11 +323,7 @@ fun AutoNovelPipelineModal(
                                     .testTag("auto_novel_url_input")
                             )
 
-                            Text(
-                                "Fuente de descarga",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = kuro.textPrimary
-                            )
+                            Text("Fuente de descarga", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -440,12 +333,7 @@ fun AutoNovelPipelineModal(
                                         selected = preferredSource == src,
                                         onClick = { preferredSource = src },
                                         label = {
-                                            Text(
-                                                src.label,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Text(src.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                         },
                                         modifier = Modifier.testTag("auto_novel_src_${src.id}")
                                     )
@@ -462,9 +350,9 @@ fun AutoNovelPipelineModal(
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Traducir novela automáticamente", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                    Text("Traducir novela internamente", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
                                     Text(
-                                        "Genera DOCX y usa translate.google.com/?op=docs (WordBridge como respaldo)",
+                                        "Sin navegadores externos: Kuro traduce todos los capítulos con el motor elegido.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -477,6 +365,20 @@ fun AutoNovelPipelineModal(
                             }
 
                             if (translateEnabled) {
+                                Text("Motor de traducción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    DocumentTranslationProvider.entries.forEach { prov ->
+                                        FilterChip(
+                                            selected = selectedProvider == prov,
+                                            onClick = { selectedProvider = prov },
+                                            label = { Text(prov.labelEs, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+
                                 Text("Idioma de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -491,45 +393,10 @@ fun AutoNovelPipelineModal(
                                         )
                                     }
                                 }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(kuro.bgCard)
-                                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        "Limpiar archivos DOCX temporales tras validar EPUB final",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textSecondary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(
-                                        checked = deleteIntermediateDocx,
-                                        onCheckedChange = { deleteIntermediateDocx = it }
-                                    )
-                                }
                             }
 
                             if (!errorText.isNullOrBlank()) {
                                 Text(errorText!!, color = kuro.danger, style = MaterialTheme.typography.bodySmall)
-                            }
-
-                            Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("Flujo automático Kuro:", style = MaterialTheme.typography.labelLarge, color = kuro.accent)
-                                    Text("1. Prioriza WP Downloader (wpd.my) para generar y verificar el EPUB original.", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                                    Text("2. Si falla o está bloqueado, usa descarga oficial AO3 o extractor nativo Kuro.", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                                    Text("3. Conserva el EPUB original intacto y convierte a DOCX único (o bloques por capítulo).", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                                    Text("4. Abre Google Translate Docs con carga directa de archivo y reconstruye el EPUB traducido.", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                                }
                             }
                         }
 
@@ -559,7 +426,9 @@ fun AutoNovelPipelineModal(
                         }
                     }
 
-                    PipelinePhase.ACQUIRING_EPUB, PipelinePhase.REBUILDING_EPUB -> {
+                    PipelinePhase.ACQUIRING_EPUB,
+                    PipelinePhase.TRANSLATING_INTERNAL,
+                    PipelinePhase.REBUILDING_EPUB -> {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -577,293 +446,17 @@ fun AutoNovelPipelineModal(
                                     style = MaterialTheme.typography.titleSmall,
                                     color = kuro.textPrimary
                                 )
-                                LinearProgressIndicator(
-                                    modifier = Modifier.fillMaxWidth(0.75f),
-                                    color = kuro.accent
-                                )
-                            }
-                        }
-                    }
-
-                    PipelinePhase.TRANSLATE_WEB_DOCS -> {
-                        val batch = docxBatch
-                        val files = batch?.docxFiles.orEmpty()
-                        val activeDocx = files.getOrNull(currentPartIndex)
-
-                        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            // Top status + provider switcher
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(kuro.bgCard)
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Archivo ${currentPartIndex + 1}/${files.size.coerceAtLeast(1)}: ${activeDocx?.name ?: "—"}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                if (phase == PipelinePhase.TRANSLATING_INTERNAL && progressRatio > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { progressRatio },
+                                        modifier = Modifier.fillMaxWidth(0.8f),
+                                        color = kuro.accent
                                     )
-                                    Text(
-                                        text = "Recibidos: ${translatedDocxFiles.size}/${files.size}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = kuro.accent,
-                                        fontWeight = FontWeight.Bold
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth(0.8f),
+                                        color = kuro.accent
                                     )
-                                }
-
-                                Text(
-                                    text = webPageHint,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.textSecondary
-                                )
-
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    DocsTranslateProvider.entries.forEach { provider ->
-                                        val isBackup = provider == DocsTranslateProvider.WORDBRIDGE
-                                        val suffix = if (isBackup && wordBridgeReachable == false) " (Sin respuesta)" else ""
-                                        FilterChip(
-                                            selected = selectedProvider == provider,
-                                            onClick = {
-                                                selectedProvider = provider
-                                                val targetUrl = if (provider == DocsTranslateProvider.GOOGLE_DOCS) {
-                                                    "https://translate.google.com/?sl=auto&tl=$targetLang&op=docs"
-                                                } else provider.baseUrl
-                                                activeWebView?.loadUrl(targetUrl)
-                                            },
-                                            label = { Text(provider.label + suffix, maxLines = 1, softWrap = false) },
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        )
-                                    }
-                                }
-
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            manualDocxPicker.launch(
-                                                arrayOf(
-                                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                                    "application/octet-stream",
-                                                    "*/*"
-                                                )
-                                            )
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Elegir DOCX", maxLines = 1, softWrap = false)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val acq = acquired
-                                            if (acq != null) {
-                                                onFallbackKuroChunkTranslate(acq, targetLang)
-                                                onDismiss()
-                                            }
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Traducir en Kuro", maxLines = 1, softWrap = false)
-                                    }
-                                }
-                            }
-
-                            // Managed Translator WebView that auto-supplies the generated DOCX to onShowFileChooser
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                val initialBridgeUrl = remember(selectedProvider, targetLang) {
-                                    if (selectedProvider == DocsTranslateProvider.GOOGLE_DOCS) {
-                                        "https://translate.google.com/?sl=auto&tl=$targetLang&op=docs"
-                                    } else selectedProvider.baseUrl
-                                }
-                                AndroidView(
-                                    factory = { ctx ->
-                                        WebView(ctx).apply {
-                                            activeWebView = this
-                                            runCatching {
-                                                CookieManager.getInstance().setAcceptCookie(true)
-                                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                            }
-                                            settings.apply {
-                                                javaScriptEnabled = true
-                                                domStorageEnabled = true
-                                                allowFileAccess = true
-                                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                            }
-
-                                            class DocsBlobBridge {
-                                                @JavascriptInterface
-                                                fun onTranslatedDocxBlob(base64: String, name: String) {
-                                                    runCatching {
-                                                        val pure = base64.substringAfter("base64,", base64)
-                                                        val bytes = Base64.decode(pure, Base64.DEFAULT)
-                                                        val outDir = File(ctx.filesDir, "kuro_novel_pipeline/translated").apply { mkdirs() }
-                                                        val dest = File(outDir, "tr_${currentPartIndex + 1}_${System.currentTimeMillis()}.docx")
-                                                        FileOutputStream(dest).use { it.write(bytes) }
-                                                        if (DocxConverter.validateDocxFile(dest)) {
-                                                            post {
-                                                                translatedDocxFiles.add(dest)
-                                                                val total = batch?.docxFiles?.size ?: 1
-                                                                if (translatedDocxFiles.size < total) {
-                                                                    currentPartIndex = translatedDocxFiles.size
-                                                                    webPageHint = "Parte ${translatedDocxFiles.size}/$total descargada. Cargando siguiente bloque..."
-                                                                    reload()
-                                                                } else {
-                                                                    launchRebuildFromTranslatedDocx()
-                                                                }
-                                                            }
-                                                        } else {
-                                                            dest.delete()
-                                                            post { webPageHint = "El archivo capturado no es un .docx válido." }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            addJavascriptInterface(DocsBlobBridge(), "KuroDocs")
-
-                                            setDownloadListener { url, _, _, _, _ ->
-                                                if (url.startsWith("blob:")) {
-                                                    evaluateJavascript(
-                                                        """
-                                                        (async function() {
-                                                          try {
-                                                            const r = await fetch(${org.json.JSONObject.quote(url)});
-                                                            const b = await r.blob();
-                                                            const fr = new FileReader();
-                                                            fr.onloadend = function() { KuroDocs.onTranslatedDocxBlob(fr.result, 'translated.docx'); };
-                                                            fr.readAsDataURL(b);
-                                                          } catch(e) {}
-                                                        })();
-                                                        """.trimIndent(),
-                                                        null
-                                                    )
-                                                } else if (url.startsWith("http")) {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        val dest = File(
-                                                            File(ctx.filesDir, "kuro_novel_pipeline/translated").apply { mkdirs() },
-                                                            "tr_${currentPartIndex + 1}_${System.currentTimeMillis()}.docx"
-                                                        )
-                                                        val cookies = CookieManager.getInstance().getCookie(url).orEmpty()
-                                                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                                                            connectTimeout = 12_000
-                                                            readTimeout = 25_000
-                                                            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-                                                        }
-                                                        val ok = runCatching {
-                                                            if (conn.responseCode in 200..299) {
-                                                                conn.inputStream.use { inp -> FileOutputStream(dest).use { out -> inp.copyTo(out) } }
-                                                                DocxConverter.validateDocxFile(dest)
-                                                            } else false
-                                                        }.getOrDefault(false)
-                                                        conn.disconnect()
-                                                        withContext(Dispatchers.Main) {
-                                                            if (ok) {
-                                                                translatedDocxFiles.add(dest)
-                                                                val total = batch?.docxFiles?.size ?: 1
-                                                                if (translatedDocxFiles.size < total) {
-                                                                    currentPartIndex = translatedDocxFiles.size
-                                                                    reload()
-                                                                } else {
-                                                                    launchRebuildFromTranslatedDocx()
-                                                                }
-                                                            } else {
-                                                                dest.delete()
-                                                                webPageHint = "La descarga HTTP no devolvió un DOCX válido; reintenta o elige el archivo manual."
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            webChromeClient = object : WebChromeClient() {
-                                                override fun onShowFileChooser(
-                                                    webView: WebView?,
-                                                    filePathCallback: ValueCallback<Array<Uri>>?,
-                                                    fileChooserParams: FileChooserParams?
-                                                ): Boolean {
-                                                    val targetFile = files.getOrNull(currentPartIndex)
-                                                    if (targetFile != null && targetFile.exists() && filePathCallback != null) {
-                                                        val uri = FileProvider.getUriForFile(
-                                                            ctx,
-                                                            "${ctx.packageName}.fileprovider",
-                                                            targetFile
-                                                        )
-                                                        filePathCallback.onReceiveValue(arrayOf(uri))
-                                                        webPageHint = "DOCX (${targetFile.name}) adjuntado automáticamente. Pulsa 'Traducir' y luego 'Descargar traducción'."
-                                                        return true
-                                                    }
-                                                    pendingFileChooserCallback = filePathCallback
-                                                    return false
-                                                }
-                                            }
-
-                                            webViewClient = object : WebViewClient() {
-                                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                                    if (!adGuardEnabled) return null
-                                                    val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
-                                                    return if (AdGuardDnsBlocker.isHostBlocked(host, true)) {
-                                                        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                                                    } else null
-                                                }
-
-                                                override fun onPageFinished(view: WebView?, url: String?) {
-                                                    val probeDomJs = """
-                                                        (function() {
-                                                          var txt = (document.body ? document.body.innerText : '') || '';
-                                                          if (/captcha|unusual traffic|robot|verify/i.test(txt)) return 'CAPTCHA';
-                                                          var fileInp = document.querySelector('input[type="file"]');
-                                                          var browseBtn = document.querySelector('label[for], button');
-                                                          return fileInp ? 'READY_FILE_INPUT' : (browseBtn ? 'READY_PAGE' : 'WAIT');
-                                                        })();
-                                                    """.trimIndent()
-                                                    view?.evaluateJavascript(probeDomJs) { state ->
-                                                        webPageHint = when {
-                                                            state?.contains("CAPTCHA") == true ->
-                                                                "Google solicitó verificación/captcha en la página. Complétalo abajo o usa WordBridge / Traducir en Kuro."
-                                                            state?.contains("READY") == true ->
-                                                                "Pulsa 'Explorar en tu ordenador' / 'Upload' en la web: Kuro entregará el DOCX automáticamente."
-                                                            else ->
-                                                                "Interactúa con la página de traducción para subir y descargar el DOCX traducido."
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            loadUrl(initialBridgeUrl)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-
-                            if (translatedDocxFiles.isNotEmpty()) {
-                                Button(
-                                    onClick = ::launchRebuildFromTranslatedDocx,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("auto_novel_rebuild_now_btn")
-                                ) {
-                                    Text("Reconstruir EPUB con ${translatedDocxFiles.size} DOCX recibido(s)")
                                 }
                             }
                         }
@@ -952,16 +545,6 @@ fun AutoNovelPipelineModal(
                         }
                     }
                 }
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            pendingFileChooserCallback?.onReceiveValue(null)
-            runCatching {
-                activeWebView?.stopLoading()
-                activeWebView?.destroy()
             }
         }
     }

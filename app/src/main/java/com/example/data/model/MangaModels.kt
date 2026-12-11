@@ -98,7 +98,8 @@ data class MangaChapter(
     val isRead: Boolean = false,
     val fileUri: String? = null,
     val startPage: Int = 1,
-    val endPage: Int = 0
+    val endPage: Int = 0,
+    val folderPath: String? = null
 )
 
 @Serializable
@@ -655,6 +656,127 @@ data class CrawlExtractionReport(
     val isPartialSuccess: Boolean = false
 )
 
+@Serializable
+enum class ChapterDownloadStatus(val labelEs: String) {
+    @SerialName("queued") QUEUED("En cola"),
+    @SerialName("detecting") DETECTING_IMAGES("Detectando imágenes"),
+    @SerialName("downloading") DOWNLOADING("Descargando"),
+    @SerialName("paused") PAUSED("Pausado"),
+    @SerialName("completed") COMPLETED("Completado"),
+    @SerialName("failed") FAILED("Error al descargar"),
+    @SerialName("cancelled") CANCELLED("Cancelado")
+}
+
+@Serializable
+data class ChapterImageDownloadDetail(
+    val imageIndex: Int,
+    val fileName: String = "",
+    val sourceUrl: String = "",
+    val localPath: String? = null,
+    val byteSize: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val completed: Boolean = false,
+    val isThumbnailWarning: Boolean = false,
+    val error: String? = null
+)
+
+@Serializable
+data class ChapterTaskState(
+    val chapterIndex: Int,
+    val chapterNumber: Int,
+    val title: String,
+    val chapterUrl: String = "",
+    val folderPath: String? = null,
+    val status: ChapterDownloadStatus = ChapterDownloadStatus.QUEUED,
+    val detectedCount: Int = 0,
+    val downloadedCount: Int = 0,
+    val failedCount: Int = 0,
+    val bytesDownloaded: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val startedAtMs: Long? = null,
+    val completedAtMs: Long? = null,
+    val elapsedMs: Long = 0L,
+    val errorMessage: String? = null,
+    val images: List<ChapterImageDownloadDetail> = emptyList()
+) {
+    val progressPercent: Int
+        get() = when {
+            status == ChapterDownloadStatus.COMPLETED && detectedCount > 0 -> 100
+            detectedCount <= 0 -> 0
+            else -> ((downloadedCount.toFloat() / detectedCount.toFloat()) * 100f).toInt().coerceIn(0, 100)
+        }
+
+    val progressFraction: Float
+        get() = progressPercent / 100f
+
+    fun observedEtaMs(): Long? {
+        if (status != ChapterDownloadStatus.DOWNLOADING) return null
+        if (downloadedCount < 2 || detectedCount <= downloadedCount || elapsedMs < 900L) return null
+        val msPerImage = elapsedMs.toDouble() / downloadedCount.toDouble()
+        val remaining = (detectedCount - downloadedCount).coerceAtLeast(0)
+        return (msPerImage * remaining).toLong().coerceAtLeast(500L)
+    }
+}
+
+@Serializable
+enum class DocumentTranslationProvider(
+    val id: String,
+    val labelEs: String,
+    val descriptionEs: String,
+    val requiresApiKey: Boolean
+) {
+    @SerialName("kuro_auto")
+    KURO_AUTO(
+        id = "kuro_auto",
+        labelEs = "Kuro Directo (Integrado)",
+        descriptionEs = "Motor nativo integrado sin navegador ni clave externa (GTX + MyMemory).",
+        requiresApiKey = false
+    ),
+    @SerialName("libretranslate")
+    LIBRETRANSLATE(
+        id = "libretranslate",
+        labelEs = "LibreTranslate API",
+        descriptionEs = "Servidor LibreTranslate oficial o autoalojado compatible con API HTTP.",
+        requiresApiKey = false
+    ),
+    @SerialName("deepl_api")
+    DEEPL_API(
+        id = "deepl_api",
+        labelEs = "DeepL API (Free / Pro)",
+        descriptionEs = "API oficial de DeepL usando tu clave personal configurada en Kuro.",
+        requiresApiKey = true
+    ),
+    @SerialName("google_cloud")
+    GOOGLE_CLOUD(
+        id = "google_cloud",
+        labelEs = "Google Cloud Translation API",
+        descriptionEs = "API oficial v2 de Google Cloud usando tu clave de proyecto.",
+        requiresApiKey = true
+    );
+
+    companion object {
+        fun fromId(id: String?): DocumentTranslationProvider =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: KURO_AUTO
+    }
+}
+
+@Serializable
+enum class DocumentTranslationStage(val labelEs: String) {
+    @SerialName("preparing") PREPARING("Preparando documento"),
+    @SerialName("sending") SENDING("Enviando al servicio"),
+    @SerialName("waiting") WAITING("Esperando traducción"),
+    @SerialName("translating") TRANSLATING("Traduciendo"),
+    @SerialName("receiving") RECEIVING("Recibiendo archivo"),
+    @SerialName("validating") VALIDATING("Validando documento"),
+    @SerialName("importing") IMPORTING("Importando a Kuro"),
+    @SerialName("completed") COMPLETED("Completado"),
+    @SerialName("paused") PAUSED("Pausado"),
+    @SerialName("error") ERROR("Error");
+
+    val order: Int get() = ordinal + 1
+}
+
 data class LocalMangaChapterDraft(
     val id: String,
     val chapterNumber: Int,
@@ -809,7 +931,12 @@ data class AppSettings(
     val ttsVoiceName: String = "",
     val ttsSpeechRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
-    val privateVaultAutoLockSeconds: Int = 180
+    val privateVaultAutoLockSeconds: Int = 180,
+    val translatorProviderId: String = "kuro_auto",
+    val deeplApiKey: String = "",
+    val googleCloudTranslateKey: String = "",
+    val libreTranslateUrl: String = "https://libretranslate.com",
+    val libreTranslateApiKey: String = ""
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

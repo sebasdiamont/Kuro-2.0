@@ -19,6 +19,7 @@ import com.example.data.model.CrawlExtractionReport
 import com.example.data.model.CrawlFailedChapter
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DiscoveredChapterLink
+import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.DuplicateConflictResolution
 import com.example.data.model.EditableTextChapter
 import com.example.data.model.EditableWebBookPayload
@@ -72,6 +73,7 @@ import com.example.data.repository.FileDiagnosticsReport
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineCompletenessRecord
 import com.example.data.repository.OfflineStatusStore
+import com.example.data.web.TranslatorConfig
 import com.example.data.repository.RestoreSummary
 import com.example.data.repository.StorageUsageStats
 import com.example.data.system.AdaptiveResourceManager
@@ -177,6 +179,7 @@ data class KuroUiState(
     val isAutoCrawling: Boolean = false,
     val autoCrawlProgressText: String? = null,
     val showBackgroundTasksModal: Boolean = false,
+    val activeChapterMonitorTaskId: String? = null,
     val isTranslatingWeb: Boolean = false,
     val translationProgress: TranslationProgress? = null,
     val isCreatingWebManga: Boolean = false,
@@ -421,6 +424,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (st.activeReaderManga != null && !st.isReaderMinimized) {
             closeReader(st.activeReaderManga.currentPage)
+            return true
+        }
+        if (st.activeChapterMonitorTaskId != null) {
+            _uiState.update { it.copy(activeChapterMonitorTaskId = null) }
             return true
         }
         if (st.showBackgroundTasksModal) {
@@ -2746,7 +2753,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         sourceLang: String,
         targetLang: String,
         seriesId: String?,
-        keepOriginal: Boolean
+        keepOriginal: Boolean,
+        provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
+        exportTreeUri: String? = null,
+        autoImportToLibrary: Boolean = true,
+        closeTranslatorModal: Boolean = false
     ): com.example.data.web.BackgroundBookTask {
         val task = backgroundTaskManager.enqueueDocumentTranslationTask(
             sourceManga = sourceManga,
@@ -2758,24 +2769,51 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             targetLang = targetLang,
             seriesId = seriesId,
             keepOriginal = keepOriginal,
-            adGuardEnabled = settings.value.adGuardDnsEnabled
+            adGuardEnabled = settings.value.adGuardDnsEnabled,
+            provider = provider,
+            exportTreeUri = exportTreeUri,
+            autoImportToLibrary = autoImportToLibrary
         )
         _uiState.update {
             it.copy(
-                translateTargetMangaId = null,
-                snackbarMessage = "Traducción encolada en Descargas: \"${task.title}\""
+                translateTargetMangaId = if (closeTranslatorModal) null else it.translateTargetMangaId,
+                snackbarMessage = "Traducción iniciada (${provider.labelEs}): \"${task.title}\""
             )
         }
         return task
     }
+    fun openChapterMonitor(taskId: String) = _uiState.update { it.copy(activeChapterMonitorTaskId = taskId) }
+    fun dismissChapterMonitor() = _uiState.update { it.copy(activeChapterMonitorTaskId = null) }
+    fun pauseChapterDownload(taskId: String, chapterIndex: Int) = backgroundTaskManager.pauseChapter(taskId, chapterIndex)
+    fun cancelChapterDownload(taskId: String, chapterIndex: Int) = backgroundTaskManager.cancelChapter(taskId, chapterIndex)
+    fun resumeChapterDownload(taskId: String, chapterIndex: Int) {
+        backgroundTaskManager.resumeChapter(taskId, chapterIndex, settings.value.adGuardDnsEnabled) { id ->
+            mangas.value.firstOrNull { it.id == id }
+        }
+    }
+    fun retryChapterDownload(taskId: String, chapterIndex: Int) {
+        backgroundTaskManager.retryChapter(taskId, chapterIndex, settings.value.adGuardDnsEnabled) { id ->
+            mangas.value.firstOrNull { it.id == id }
+        }
+    }
+    fun retryDocumentTranslationDelivery(taskId: String) {
+        backgroundTaskManager.retryDocumentTranslationDelivery(taskId, settings.value.adGuardDnsEnabled) { id ->
+            mangas.value.firstOrNull { it.id == id }
+        }
+    }
     fun cancelBackgroundTask(taskId: String) = backgroundTaskManager.cancelTask(taskId)
     fun removeBackgroundTask(taskId: String) = backgroundTaskManager.removeTask(taskId)
     fun clearFinishedBackgroundTasks() = backgroundTaskManager.clearFinishedTasks()
-    fun openBookFromBackgroundTask(mangaId: String) {
+    fun openBookFromBackgroundTask(mangaId: String, startPage: Int = 1) {
         val target = mangas.value.firstOrNull { it.id == mangaId }
         if (target != null) {
-            _uiState.update { it.copy(showBackgroundTasksModal = false) }
-            openMangaReader(target, 1)
+            _uiState.update {
+                it.copy(
+                    showBackgroundTasksModal = false,
+                    activeChapterMonitorTaskId = null
+                )
+            }
+            openMangaReader(target, startPage.coerceAtLeast(1))
         } else {
             showSnackbar("El libro todavía no está disponible en la biblioteca.")
         }
@@ -2839,7 +2877,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         if (!openEditorBeforeSave && appendToExistingMangaId == null) {
             val workTitle = title.ifBlank { draft.seriesTitle }
             val workAuthor = author.ifBlank { draft.author }
-            backgroundTaskManager.enqueueBookCrawlTask(
+            val createdTask = backgroundTaskManager.enqueueBookCrawlTask(
                 title = workTitle,
                 author = workAuthor,
                 summary = draft.summary,
@@ -2859,7 +2897,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     crawlBatchQueue = emptyList(),
                     isAutoCrawling = false,
                     autoCrawlProgressText = null,
-                    snackbarMessage = "Descarga automática iniciada en segundo plano (${combinedQueue.size} cap.). Puedes seguir leyendo o navegando."
+                    activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
+                    snackbarMessage = "Descarga por capítulos iniciada (${combinedQueue.size} cap.)."
                 )
             }
             return
@@ -3515,12 +3554,25 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isCreatingWebManga = true) }
             val profile = AdaptiveResourceManager.recommendProfile(getApplication())
             runCatching {
+                val curSettings = settings.value
+                val prov = DocumentTranslationProvider.fromId(curSettings.translatorProviderId)
+                val translatorCfg = TranslatorConfig(
+                    provider = prov,
+                    apiKey = when (prov) {
+                        DocumentTranslationProvider.LIBRETRANSLATE -> curSettings.libreTranslateApiKey
+                        DocumentTranslationProvider.DEEPL_API -> curSettings.deeplApiKey
+                        DocumentTranslationProvider.GOOGLE_CLOUD -> curSettings.googleCloudTranslateKey
+                        DocumentTranslationProvider.KURO_AUTO -> ""
+                    },
+                    customBaseUrl = curSettings.libreTranslateUrl
+                )
                 val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
                     chapters = acq.chapters,
                     sourceLang = "auto",
                     targetLang = targetLang,
                     batchCharLimit = profile.translationBatchChars,
                     maxConcurrency = profile.translationConcurrency,
+                    config = translatorCfg,
                     onProgress = { p ->
                         _uiState.update { st ->
                             st.copy(translationProgress = p)

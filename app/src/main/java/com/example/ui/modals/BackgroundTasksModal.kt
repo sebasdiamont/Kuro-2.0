@@ -63,7 +63,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.Intent
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import com.example.data.model.ChapterDownloadStatus
 import com.example.data.model.CrawlTargetType
+import com.example.data.model.DocumentTranslationProvider
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskKind
 import com.example.data.web.BackgroundTaskStage
@@ -74,6 +80,8 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import kotlinx.coroutines.delay
+import java.io.File
+import java.util.Locale
 
 @Composable
 fun BackgroundTaskMiniBanner(
@@ -191,9 +199,15 @@ fun TaskTelemetryCard(
     onCancelTask: (String) -> Unit,
     onRemoveTask: (String) -> Unit,
     onSwitchSource: (String, String) -> Unit,
-    onOpenCreatedBook: (String) -> Unit
+    onOpenCreatedBook: (String) -> Unit,
+    onOpenChapterMonitor: (String) -> Unit = {},
+    onPauseChapter: (String, Int) -> Unit = { _, _ -> },
+    onResumeChapter: (String, Int) -> Unit = { _, _ -> },
+    onRetryChapter: (String, Int) -> Unit = { _, _ -> },
+    onRetryDocumentDelivery: (String) -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
+    val context = LocalContext.current
     val isRunning = task.status == BackgroundTaskStatus.RUNNING || task.status == BackgroundTaskStatus.QUEUED
     val isPaused = task.status == BackgroundTaskStatus.PAUSED
     val elapsed = if (isRunning) (nowMs - task.startedAtMs).coerceAtLeast(task.elapsedMs) else task.elapsedMs
@@ -246,11 +260,12 @@ fun TaskTelemetryCard(
                             append(
                                 when (task.taskKind) {
                                     BackgroundTaskKind.DOCUMENT_TRANSLATION -> {
-                                        if (task.docFormat.equals("pdf", true)) "PDF Traducido" else "EPUB Traducido"
+                                        val prov = DocumentTranslationProvider.fromId(task.translationProviderId)
+                                        if (task.docFormat.equals("pdf", true)) "PDF (${prov.labelEs})" else "EPUB (${prov.labelEs})"
                                     }
-                                    BackgroundTaskKind.MANUAL_MANGA -> "Manga Manual CBZ"
+                                    BackgroundTaskKind.MANUAL_MANGA -> "Manga (Por capítulos)"
                                     BackgroundTaskKind.BOOK_CRAWL -> {
-                                        if (task.targetType == CrawlTargetType.NOVEL) "EPUB" else "Manga CBZ"
+                                        if (task.targetType == CrawlTargetType.NOVEL) "EPUB" else "Manga (Por capítulos)"
                                     }
                                 }
                             )
@@ -403,6 +418,173 @@ fun TaskTelemetryCard(
                 )
             }
 
+            // Inline Per-Chapter Progress List for Manga downloads
+            if (task.targetType == CrawlTargetType.MANGA && task.chapterStates.isNotEmpty()) {
+                val previewChapters = remember(task.chapterStates) {
+                    val priority = task.chapterStates.filter {
+                        it.status == ChapterDownloadStatus.DOWNLOADING ||
+                            it.status == ChapterDownloadStatus.DETECTING_IMAGES ||
+                            it.status == ChapterDownloadStatus.FAILED ||
+                            it.status == ChapterDownloadStatus.PAUSED
+                    }
+                    val rest = task.chapterStates.filter { it !in priority }
+                    (priority + rest).take(4)
+                }
+                Surface(
+                    color = kuro.bgBase,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val doneCaps = task.chapterStates.count { it.status == ChapterDownloadStatus.COMPLETED }
+                            Text(
+                                text = "Capítulos ($doneCaps/${task.chapterStates.size} listos)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            TextButton(
+                                onClick = { onOpenChapterMonitor(task.id) },
+                                modifier = Modifier
+                                    .heightIn(min = 40.dp)
+                                    .testTag("open_chapter_monitor_${task.id}")
+                            ) {
+                                Text("Ver todos (${task.chapterStates.size})", color = kuro.accent)
+                            }
+                        }
+                        previewChapters.forEach { ch ->
+                            val chColor = when (ch.status) {
+                                ChapterDownloadStatus.COMPLETED -> kuro.success
+                                ChapterDownloadStatus.FAILED -> kuro.danger
+                                ChapterDownloadStatus.PAUSED -> kuro.warning
+                                ChapterDownloadStatus.CANCELLED -> kuro.textMuted
+                                else -> kuro.accent
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpenChapterMonitor(task.id) }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = buildString {
+                                            append(String.format(Locale.US, "Capítulo %03d", ch.chapterNumber))
+                                            if (ch.detectedCount > 0) {
+                                                append(" — ${ch.downloadedCount}/${ch.detectedCount} imág.")
+                                                if (ch.status == ChapterDownloadStatus.DOWNLOADING) {
+                                                    append(" — ${ch.progressPercent} %")
+                                                } else {
+                                                    append(" — ${ch.status.labelEs}")
+                                                }
+                                            } else {
+                                                append(" — ${ch.status.labelEs}")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = chColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (ch.detectedCount > 0) {
+                                        Spacer(Modifier.height(2.dp))
+                                        LinearProgressIndicator(
+                                            progress = { ch.progressFraction },
+                                            color = chColor,
+                                            trackColor = kuro.bgCard,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(3.dp)
+                                                .clip(RoundedCornerShape(99.dp))
+                                        )
+                                    }
+                                }
+                                when (ch.status) {
+                                    ChapterDownloadStatus.QUEUED,
+                                    ChapterDownloadStatus.DETECTING_IMAGES,
+                                    ChapterDownloadStatus.DOWNLOADING -> {
+                                        IconButton(
+                                            onClick = { onPauseChapter(task.id, ch.chapterIndex) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Pause, "Pausar capítulo", tint = kuro.warning, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    ChapterDownloadStatus.PAUSED -> {
+                                        IconButton(
+                                            onClick = { onResumeChapter(task.id, ch.chapterIndex) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, "Reanudar capítulo", tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    ChapterDownloadStatus.FAILED,
+                                    ChapterDownloadStatus.CANCELLED -> {
+                                        IconButton(
+                                            onClick = { onRetryChapter(task.id, ch.chapterIndex) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Refresh, "Reintentar capítulo", tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                    ChapterDownloadStatus.COMPLETED -> {
+                                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Document Translation stage + output path summary
+            if (task.taskKind == BackgroundTaskKind.DOCUMENT_TRANSLATION) {
+                Surface(
+                    color = kuro.bgBase,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(10.dp)
+                    ) {
+                        Text(
+                            text = "Estado de traducción: ${task.translationStage?.labelEs ?: task.stage.labelEs}",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent
+                        )
+                        if (!task.translationOutputPath.isNullOrBlank()) {
+                            Text(
+                                text = "Archivo: ${File(task.translationOutputPath).name} (${task.translationOutputPath})",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             // Allow manual source switching when a novel task is paused or failed
             if (task.targetType == CrawlTargetType.NOVEL &&
                 (task.status == BackgroundTaskStatus.FAILED || task.status == BackgroundTaskStatus.PAUSED)
@@ -537,13 +719,67 @@ fun TaskTelemetryCard(
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .testTag("open_task_book_${task.id}")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Abrir libro offline", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (task.targetType == CrawlTargetType.MANGA && task.chapterStates.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { onOpenChapterMonitor(task.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("chapters_btn_${task.id}")
+                    ) {
+                        Text("Monitor capítulos (${task.chapterStates.size})", color = kuro.accent, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (task.taskKind == BackgroundTaskKind.DOCUMENT_TRANSLATION &&
+                    !isRunning &&
+                    task.translationCanRetryDeliveryOnly &&
+                    task.status != BackgroundTaskStatus.COMPLETED
+                ) {
+                    OutlinedButton(
+                        onClick = { onRetryDocumentDelivery(task.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("retry_doc_delivery_${task.id}")
+                    ) {
+                        Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reintentar guardado/importación", color = kuro.accent, maxLines = 1, softWrap = false)
+                    }
+                }
+                if (task.taskKind == BackgroundTaskKind.DOCUMENT_TRANSLATION &&
+                    !task.translationOutputPath.isNullOrBlank() &&
+                    File(task.translationOutputPath).exists()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val outFile = File(task.translationOutputPath)
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                            val mime = if (outFile.extension.equals("pdf", true)) "application/pdf" else "application/epub+zip"
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = mime
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, outFile.name))
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Share, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Compartir archivo", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -563,6 +799,11 @@ fun BackgroundTasksModal(
     onResumeAll: () -> Unit = {},
     onSwitchSource: (String, String) -> Unit = { _, _ -> },
     onOpenCreatedBook: (String) -> Unit,
+    onOpenChapterMonitor: (String) -> Unit = {},
+    onPauseChapter: (String, Int) -> Unit = { _, _ -> },
+    onResumeChapter: (String, Int) -> Unit = { _, _ -> },
+    onRetryChapter: (String, Int) -> Unit = { _, _ -> },
+    onRetryDocumentDelivery: (String) -> Unit = {},
     onClearFinished: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -706,7 +947,12 @@ fun BackgroundTasksModal(
                             onCancelTask = onCancelTask,
                             onRemoveTask = onRemoveTask,
                             onSwitchSource = onSwitchSource,
-                            onOpenCreatedBook = onOpenCreatedBook
+                            onOpenCreatedBook = onOpenCreatedBook,
+                            onOpenChapterMonitor = onOpenChapterMonitor,
+                            onPauseChapter = onPauseChapter,
+                            onResumeChapter = onResumeChapter,
+                            onRetryChapter = onRetryChapter,
+                            onRetryDocumentDelivery = onRetryDocumentDelivery
                         )
                     }
                 }

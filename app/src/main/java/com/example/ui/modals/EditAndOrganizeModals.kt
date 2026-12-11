@@ -366,6 +366,17 @@ fun ChapterManagerModal(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(ch.title, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("Cap. ${ch.chapterNumber} · $rangeInfo", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                                        val chFolder = ch.folderPath
+                                        if (!chFolder.isNullOrBlank()) {
+                                            Text(
+                                                text = chFolder.substringAfterLast("Manga/", chFolder),
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                     IconButton(
                                         onClick = {

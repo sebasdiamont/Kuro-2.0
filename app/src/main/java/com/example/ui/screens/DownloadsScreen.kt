@@ -87,7 +87,12 @@ fun DownloadsScreen(
     onOpenAutoNovel: () -> Unit,
     onTranslateExternalBook: () -> Unit = {},
     onPauseAllTasks: () -> Unit = {},
-    onResumeAllTasks: () -> Unit = {}
+    onResumeAllTasks: () -> Unit = {},
+    onOpenChapterMonitor: (String) -> Unit = {},
+    onPauseChapter: (String, Int) -> Unit = { _, _ -> },
+    onResumeChapter: (String, Int) -> Unit = { _, _ -> },
+    onRetryChapter: (String, Int) -> Unit = { _, _ -> },
+    onRetryDocumentDelivery: (String) -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
@@ -410,7 +415,12 @@ fun DownloadsScreen(
                         onCancelTask = onCancelTask,
                         onRemoveTask = onRemoveTask,
                         onSwitchSource = onSwitchSource,
-                        onOpenCreatedBook = onOpenCreatedBook
+                        onOpenCreatedBook = onOpenCreatedBook,
+                        onOpenChapterMonitor = onOpenChapterMonitor,
+                        onPauseChapter = onPauseChapter,
+                        onResumeChapter = onResumeChapter,
+                        onRetryChapter = onRetryChapter,
+                        onRetryDocumentDelivery = onRetryDocumentDelivery
                     )
                 }
             }

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.audio.AudiobookTtsController
@@ -94,10 +96,12 @@ import com.example.data.model.AppThemeMode
 import com.example.data.model.BackupCustomOptions
 import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
+import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.MangaItem
 import com.example.data.model.PRESET_PALETTES
 import com.example.data.model.PrivateVaultItemMeta
 import com.example.data.model.ReadingDirection
+import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.SavedCustomFont
 import com.example.data.model.ScaleMode
 import com.example.data.model.StorageType
@@ -792,6 +796,14 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    item {
+                        SettingsDocumentTranslatorCard(
+                            settings = settings,
+                            onUpdateSettings = onUpdateSettings,
+                            onShowMessage = onShowMessage
+                        )
+                    }
                 }
 
                 3 -> { // Apariencia & Temas
@@ -1311,6 +1323,147 @@ private fun SettingsSectionCard(
             }
             Spacer(modifier = Modifier.height(12.dp))
             content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsDocumentTranslatorCard(
+    settings: AppSettings,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val selectedProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
+    var libreUrl by remember(settings.libreTranslateUrl) {
+        mutableStateOf(settings.libreTranslateUrl.ifBlank { "https://libretranslate.com" })
+    }
+    var libreKey by remember(settings.libreTranslateApiKey) {
+        mutableStateOf(settings.libreTranslateApiKey)
+    }
+    var deeplKey by remember(settings.deeplApiKey) {
+        mutableStateOf(settings.deeplApiKey)
+    }
+    var googleKey by remember(settings.googleCloudTranslateKey) {
+        mutableStateOf(settings.googleCloudTranslateKey)
+    }
+
+    SettingsSectionCard(title = "Traductor interno de documentos", icon = Icons.Default.Translate) {
+        Text(
+            text = "Motor nativo integrado sin páginas externas ni WebViews. Elige el proveedor predeterminado y guarda tus credenciales opcionales.",
+            style = MaterialTheme.typography.bodySmall,
+            color = kuro.textSecondary
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text("Proveedor predeterminado", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            DocumentTranslationProvider.entries.forEach { provider ->
+                FilterChip(
+                    selected = selectedProvider == provider,
+                    onClick = { onUpdateSettings { it.copy(translatorProviderId = provider.id) } },
+                    label = { Text(provider.labelEs, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = selectedProvider.descriptionEs,
+            style = MaterialTheme.typography.bodySmall,
+            color = kuro.textMuted
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("Idioma de destino predeterminado", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { lang ->
+                FilterChip(
+                    selected = settings.webTranslationTargetLang == lang.code,
+                    onClick = { onUpdateSettings { it.copy(webTranslationTargetLang = lang.code) } },
+                    label = { Text(lang.labelEs, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+
+        if (selectedProvider != DocumentTranslationProvider.KURO_AUTO) {
+            Spacer(modifier = Modifier.height(12.dp))
+            when (selectedProvider) {
+                DocumentTranslationProvider.LIBRETRANSLATE -> {
+                    OutlinedTextField(
+                        value = libreUrl,
+                        onValueChange = { libreUrl = it },
+                        label = { Text("URL de instancia LibreTranslate") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = libreKey,
+                        onValueChange = { libreKey = it },
+                        label = { Text("API Key (si tu instancia la requiere)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                DocumentTranslationProvider.DEEPL_API -> {
+                    OutlinedTextField(
+                        value = deeplKey,
+                        onValueChange = { deeplKey = it },
+                        label = { Text("DeepL Auth Key (Free :fx o Pro)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                DocumentTranslationProvider.GOOGLE_CLOUD -> {
+                    OutlinedTextField(
+                        value = googleKey,
+                        onValueChange = { googleKey = it },
+                        label = { Text("Google Cloud Translation v2 API Key") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                DocumentTranslationProvider.KURO_AUTO -> Unit
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    onUpdateSettings {
+                        it.copy(
+                            libreTranslateUrl = libreUrl.trim().ifBlank { "https://libretranslate.com" },
+                            libreTranslateApiKey = libreKey.trim(),
+                            deeplApiKey = deeplKey.trim(),
+                            googleCloudTranslateKey = googleKey.trim()
+                        )
+                    }
+                    onShowMessage("Credenciales del traductor guardadas")
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("settings_save_translator_creds")
+            ) {
+                Text("Guardar credenciales", maxLines = 1, softWrap = false)
+            }
         }
     }
 }

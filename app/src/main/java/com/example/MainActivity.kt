@@ -112,6 +112,7 @@ import com.example.ui.modals.AutoChapterCrawlerModal
 import com.example.ui.modals.AutoNovelPipelineModal
 import com.example.ui.modals.BackgroundTaskMiniBanner
 import com.example.ui.modals.BackgroundTasksModal
+import com.example.ui.modals.ChapterDownloadMonitorSheet
 import com.example.ui.modals.ChapterManagerModal
 import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
@@ -428,6 +429,7 @@ fun KuroLibraryApp(
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
         uiState.showAutoNovelPipelineModal ||
+        uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
         uiState.crawlExtractionReport != null ||
         uiState.webCaptureRetryManga != null ||
@@ -812,14 +814,19 @@ fun KuroLibraryApp(
                                                 onCancelTask = viewModel::cancelBackgroundTask,
                                                 onRemoveTask = viewModel::removeBackgroundTask,
                                                 onSwitchSource = viewModel::switchBackgroundTaskSource,
-                                                onOpenCreatedBook = viewModel::openBookFromBackgroundTask,
+                                                onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
                                                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
                                                 onPauseAllTasks = viewModel::pauseAllBackgroundTasks,
-                                                onResumeAllTasks = viewModel::resumeAllBackgroundTasks
+                                                onResumeAllTasks = viewModel::resumeAllBackgroundTasks,
+                                                onOpenChapterMonitor = viewModel::openChapterMonitor,
+                                                onPauseChapter = viewModel::pauseChapterDownload,
+                                                onResumeChapter = viewModel::resumeChapterDownload,
+                                                onRetryChapter = viewModel::retryChapterDownload,
+                                                onRetryDocumentDelivery = viewModel::retryDocumentTranslationDelivery
                                             )
 
                                             NavTab.VIDEOS -> VideosScreen(
@@ -1108,7 +1115,9 @@ fun KuroLibraryApp(
                         onNextVideo = {
                             if (nextVid != null) viewModel.playVideo(nextVid)
                         },
-                        onClose = viewModel::closeVideoPlayer
+                        onClose = viewModel::closeVideoPlayer,
+                        playlist = videos,
+                        onSelectVideo = { chosen -> viewModel.playVideo(chosen) }
                     )
                 }
             }
@@ -1305,9 +1314,34 @@ fun KuroLibraryApp(
                 onPauseAll = viewModel::pauseAllBackgroundTasks,
                 onResumeAll = viewModel::resumeAllBackgroundTasks,
                 onSwitchSource = viewModel::switchBackgroundTaskSource,
-                onOpenCreatedBook = viewModel::openBookFromBackgroundTask,
+                onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
+                onOpenChapterMonitor = viewModel::openChapterMonitor,
+                onPauseChapter = viewModel::pauseChapterDownload,
+                onResumeChapter = viewModel::resumeChapterDownload,
+                onRetryChapter = viewModel::retryChapterDownload,
+                onRetryDocumentDelivery = viewModel::retryDocumentTranslationDelivery,
                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
                 onDismiss = viewModel::dismissBackgroundTasksModal
+            )
+        }
+
+        val monitorTask = backgroundTasks.firstOrNull { it.id == uiState.activeChapterMonitorTaskId }
+        if (monitorTask != null) {
+            val monitorManga = monitorTask.createdMangaId?.let { mid -> mangas.firstOrNull { it.id == mid } }
+            ChapterDownloadMonitorSheet(
+                task = monitorTask,
+                manga = monitorManga,
+                onPauseTask = viewModel::pauseBackgroundTask,
+                onResumeTask = viewModel::resumeBackgroundTask,
+                onCancelTask = viewModel::cancelBackgroundTask,
+                onPauseChapter = viewModel::pauseChapterDownload,
+                onResumeChapter = viewModel::resumeChapterDownload,
+                onRetryChapter = viewModel::retryChapterDownload,
+                onCancelChapter = viewModel::cancelChapterDownload,
+                onOpenMangaChapter = { mangaId, startPage ->
+                    viewModel.openBookFromBackgroundTask(mangaId, startPage)
+                },
+                onDismiss = viewModel::dismissChapterMonitor
             )
         }
 
@@ -1459,9 +1493,7 @@ fun KuroLibraryApp(
         if (uiState.showAutoNovelPipelineModal) {
             AutoNovelPipelineModal(
                 initialUrl = uiState.autoNovelInitialUrl,
-                defaultTargetLang = settings.webTranslationTargetLang,
-                adGuardEnabled = settings.adGuardDnsEnabled,
-                cleanIntermediateDocxDefault = settings.cleanIntermediateDocxAfterEpub,
+                settings = settings,
                 repository = viewModel.repository,
                 offlineStatusStore = viewModel.offlineStatusStore,
                 onOriginalSaved = viewModel::notifyAutoNovelOriginalSaved,
@@ -1470,7 +1502,6 @@ fun KuroLibraryApp(
                     viewModel.dismissAutoNovelPipelineModal()
                     viewModel.openMangaReader(created)
                 },
-                onFallbackKuroChunkTranslate = viewModel::fallbackKuroChunkTranslateNovel,
                 onDismiss = viewModel::dismissAutoNovelPipelineModal
             )
         }
@@ -1479,13 +1510,11 @@ fun KuroLibraryApp(
         if (translateManga != null) {
             LibraryTranslateModal(
                 manga = translateManga,
-                defaultTargetLang = settings.webTranslationTargetLang,
-                adGuardEnabled = settings.adGuardDnsEnabled,
-                cleanIntermediateDocxDefault = settings.cleanIntermediateDocxAfterEpub,
-                repository = viewModel.repository,
-                offlineStatusStore = viewModel.offlineStatusStore,
+                settings = settings,
+                backgroundTasks = backgroundTasks,
                 seriesList = seriesList,
-                onEnqueueBackground = { outputName, sourceLang, targetLang, sid, keepOriginal, localCopy ->
+                onUpdateSettings = viewModel::updateSettings,
+                onEnqueueTranslation = { outputName, sourceLang, targetLang, sid, keepOriginal, localCopy, provider, exportTreeUri, autoImport ->
                     viewModel.enqueueDocumentTranslationTask(
                         sourceManga = translateManga,
                         inputFileCopy = localCopy,
@@ -1495,10 +1524,20 @@ fun KuroLibraryApp(
                         sourceLang = sourceLang,
                         targetLang = targetLang,
                         seriesId = sid,
-                        keepOriginal = keepOriginal
-                    )
+                        keepOriginal = keepOriginal,
+                        provider = provider,
+                        exportTreeUri = exportTreeUri,
+                        autoImportToLibrary = autoImport,
+                        closeTranslatorModal = false
+                    ).id
                 },
-                onSavedToLibrary = viewModel::onTranslatedMangaSaved,
+                onPauseTask = viewModel::pauseBackgroundTask,
+                onResumeTask = viewModel::resumeBackgroundTask,
+                onRetryDelivery = viewModel::retryDocumentTranslationDelivery,
+                onOpenTranslatedBook = { bookId ->
+                    viewModel.dismissLibraryTranslate()
+                    viewModel.openBookFromBackgroundTask(bookId)
+                },
                 onDismiss = viewModel::dismissLibraryTranslate
             )
         }

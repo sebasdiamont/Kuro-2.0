@@ -217,6 +217,50 @@ object EpubBuilder {
         )
     }
 
+    suspend fun buildEpub(
+        outputFile: File,
+        title: String,
+        author: String,
+        summary: String,
+        chapters: List<ExtractedNovelChapter>,
+        coverBytes: ByteArray? = null
+    ) = withContext(Dispatchers.IO) {
+        val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
+        if (selected.isEmpty()) {
+            throw IllegalArgumentException("No hay capítulos con texto para construir el EPUB.")
+        }
+        val cleanTitle = title.trim().ifBlank { "Libro traducido" }
+        val cleanAuthor = author.trim().ifBlank { "Autor desconocido" }
+        val resolvedCoverBytes = if (coverBytes != null && coverBytes.isNotEmpty()) {
+            coverBytes
+        } else {
+            val tmpCover = File.createTempFile("kuro_cover_", ".jpg", outputFile.parentFile)
+            try {
+                generateBookCoverJpeg(cleanTitle, cleanAuthor, tmpCover)
+                if (tmpCover.exists()) tmpCover.readBytes() else null
+            } finally {
+                tmpCover.delete()
+            }
+        }
+        outputFile.parentFile?.mkdirs()
+        AdaptiveResourceManager.writeFileAtomically(
+            targetFile = outputFile,
+            validateStaging = ::validateEpubZipArchive
+        ) { tmpFile ->
+            FileOutputStream(tmpFile).use { fos ->
+                writeNovelEpubToStream(
+                    output = fos,
+                    bookId = "kuro_epub_${System.currentTimeMillis()}",
+                    title = cleanTitle,
+                    author = cleanAuthor,
+                    summary = summary,
+                    coverJpegBytes = resolvedCoverBytes,
+                    chapters = selected
+                )
+            }
+        }
+    }
+
     private fun validateEpubZipArchive(file: File): Boolean = runCatching {
         ZipFile(file).use { zip ->
             zip.getEntry("mimetype") != null &&

@@ -130,11 +130,10 @@ object BackupExportManager {
                         SupportedFormat.FOLDER -> {
                             val dir = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
                             if (dir != null) {
-                                val files = dir.listFiles()?.filter { it.isFile }?.sortedWith { a, b ->
-                                    FileParserService.naturalCompare(a.name, b.name)
-                                }.orEmpty()
+                                val files = FileParserService.collectOrderedFolderImages(dir)
                                 files.forEach { f ->
-                                    zos.putNextEntry(ZipEntry("manga_folders/${manga.id}/${f.name}"))
+                                    val rel = runCatching { f.relativeTo(dir).invariantSeparatorsPath }.getOrDefault(f.name)
+                                    zos.putNextEntry(ZipEntry("manga_folders/${manga.id}/$rel"))
                                     f.inputStream().use { it.copyTo(zos) }
                                     zos.closeEntry()
                                 }
@@ -719,9 +718,7 @@ object BackupExportManager {
             SupportedFormat.FOLDER -> {
                 val dir = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
                 if (dir != null) {
-                    val files = dir.listFiles()?.filter { it.isFile }?.sortedWith { a, b ->
-                        FileParserService.naturalCompare(a.name, b.name)
-                    }.orEmpty()
+                    val files = FileParserService.collectOrderedFolderImages(dir)
                     files.forEachIndexed { idx, f ->
                         addPage(idx + 1, f.extension) { runCatching { f.readBytes() }.getOrNull() }
                     }

@@ -511,7 +511,7 @@ fun AutoChapterCrawlerModal(
                                 ) {
                                     listOf(
                                         CrawlTargetType.NOVEL to Pair("Novela / Texto (EPUB)", Icons.AutoMirrored.Filled.MenuBook),
-                                        CrawlTargetType.MANGA to Pair("Manga / Imágenes (CBZ)", Icons.Default.Collections)
+                                        CrawlTargetType.MANGA to Pair("Manga / Imágenes (Capítulos)", Icons.Default.Collections)
                                     ).forEach { (type, pair) ->
                                         val sel = targetType == type
                                         Row(
