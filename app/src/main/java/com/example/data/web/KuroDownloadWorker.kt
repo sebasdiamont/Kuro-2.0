@@ -55,6 +55,7 @@ class KuroDownloadWorker(
         ensureChannel()
 
         val manager = BackgroundTaskManagerRegistry.getOrCreate(applicationContext)
+        manager.ensureTasksLoaded()
         val initialTask = manager.tasks.value.firstOrNull { it.id == taskId }
             ?: return Result.success()
 
@@ -108,6 +109,15 @@ class KuroDownloadWorker(
         }
     }
 
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        ensureChannel()
+        val taskId = inputData.getString(KEY_TASK_ID)
+        val manager = BackgroundTaskManagerRegistry.getOrCreate(applicationContext)
+        manager.ensureTasksLoaded()
+        val task = taskId?.let { id -> manager.tasks.value.firstOrNull { it.id == id } }
+        return buildForegroundInfo(task)
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -125,7 +135,7 @@ class KuroDownloadWorker(
         }
     }
 
-    private fun buildForegroundInfo(task: BackgroundBookTask): ForegroundInfo {
+    private fun buildForegroundInfo(task: BackgroundBookTask?): ForegroundInfo {
         val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_TAB, TAB_DOWNLOADS)
@@ -138,31 +148,36 @@ class KuroDownloadWorker(
         )
         val cancelPi = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
 
-        val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
-        val speedStr = formatSpeedBytesPerSec(task.currentSpeedBytesPerSec)
-        val subLine = if (task.targetType == CrawlTargetType.MANGA && task.chapterStates.isNotEmpty()) {
-            val doneCh = task.chapterStates.count { it.status == ChapterDownloadStatus.COMPLETED }
-            buildString {
-                append("Cap. $doneCh/${task.chapterStates.size} · $pct%")
-                if (speedStr.isNotBlank()) {
-                    append(" · $speedStr")
+        val pct = ((task?.progressFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+        val speedStr = formatSpeedBytesPerSec(task?.currentSpeedBytesPerSec ?: 0L)
+        val subLine = when {
+            task == null -> "Preparando descarga en segundo plano..."
+            task.targetType == CrawlTargetType.MANGA && task.chapterStates.isNotEmpty() -> {
+                val doneCh = task.chapterStates.count { it.status == ChapterDownloadStatus.COMPLETED }
+                buildString {
+                    append("Cap. $doneCh/${task.chapterStates.size} · $pct%")
+                    if (speedStr.isNotBlank()) {
+                        append(" · $speedStr")
+                    }
                 }
             }
-        } else {
-            buildString {
-                append("Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs}")
-                if (speedStr.isNotBlank()) {
-                    append(" · $speedStr")
+            else -> {
+                buildString {
+                    append("Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs}")
+                    if (speedStr.isNotBlank()) {
+                        append(" · $speedStr")
+                    }
                 }
             }
         }
+        val detailLine = task?.statusDetail?.takeIf { it.isNotBlank() } ?: subLine
 
         val notif = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(task.title.ifBlank { "Descarga Kuro" })
+            .setContentTitle(task?.title?.ifBlank { "Descarga Kuro" } ?: "Descarga Kuro")
             .setContentText(subLine)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$subLine\n${task.statusDetail}"))
-            .setProgress(100, pct, task.totalUnits <= 0)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$subLine\n$detailLine"))
+            .setProgress(100, pct, (task?.totalUnits ?: 0) <= 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPi)

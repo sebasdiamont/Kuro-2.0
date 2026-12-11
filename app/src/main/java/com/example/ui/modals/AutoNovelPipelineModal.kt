@@ -149,11 +149,17 @@ fun AutoNovelPipelineModal(
     }
 
     fun startPipeline() {
-        val urlClean = novelUrl.trim()
-        if (!urlClean.startsWith("http://", true) && !urlClean.startsWith("https://", true)) {
-            errorText = "Introduce un enlace válido que empiece por http:// o https://"
+        val rawInput = novelUrl.trim()
+        if (rawInput.isBlank() || (!rawInput.contains('.') && !rawInput.startsWith("http", ignoreCase = true))) {
+            errorText = "Introduce un enlace válido (ejemplo: https://www.wattpad.com/story/...)"
             return
         }
+        val urlClean = if (rawInput.startsWith("http://", true) || rawInput.startsWith("https://", true)) {
+            rawInput
+        } else {
+            "https://$rawInput"
+        }
+        novelUrl = urlClean
         errorText = null
         phase = PipelinePhase.ACQUIRING_EPUB
         progressRatio = 0f

@@ -36,10 +36,17 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -48,6 +55,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,23 +63,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Collection
 import com.example.data.model.MangaItem
+import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
 import com.example.ui.components.MangaCard
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
@@ -96,10 +110,17 @@ fun LibraryScreen(
     onBatchFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onBatchAssignCollections: (Set<String>, Set<String>) -> Unit = { _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
+    vaultConfigured: Boolean = false,
+    vaultUnlocked: Boolean = false,
+    vaultFolders: List<PrivateVaultFolder> = emptyList(),
+    onMoveToVault: (Set<String>, String?) -> Unit = { _, _ -> },
+    onUnlockVault: suspend (CharArray) -> Boolean = { false },
+    onGoToPrivateVault: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    val scope = rememberCoroutineScope()
 
     val normalizedShelf = when (activeShelf) {
         "manga", "books" -> activeShelf
@@ -125,6 +146,10 @@ fun LibraryScreen(
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showBatchCollectionDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var moveVaultIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var inlineVaultPass by remember { mutableStateOf("") }
+    var inlineShowPass by remember { mutableStateOf(false) }
+    var inlineVaultError by remember { mutableStateOf(false) }
 
     fun toggleSelect(manga: MangaItem) {
         selectedIds = if (manga.id in selectedIds) selectedIds - manga.id else selectedIds + manga.id
@@ -261,6 +286,15 @@ fun LibraryScreen(
                         }
                         IconButton(
                             enabled = selectedIds.isNotEmpty(),
+                            onClick = { moveVaultIds = selectedIds },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("library_batch_move_vault_btn")
+                        ) {
+                            Icon(Icons.Default.Lock, "Mover a Baúl Privado", tint = if (selectedIds.isNotEmpty()) kuro.accent else kuro.textMuted)
+                        }
+                        IconButton(
+                            enabled = selectedIds.isNotEmpty(),
                             onClick = { showBatchDeleteConfirm = true },
                             modifier = Modifier.size(48.dp)
                         ) {
@@ -394,6 +428,7 @@ fun LibraryScreen(
                             onAddToCollection = onAddToCollection,
                             isOfflineIncomplete = manga.id in incompleteMangaIds,
                             onTranslate = onTranslate,
+                            onMoveToVault = { item -> moveVaultIds = setOf(item.id) },
                             selectionMode = selectionMode,
                             isSelected = manga.id in selectedIds,
                             onLongSelect = { item ->
@@ -428,6 +463,7 @@ fun LibraryScreen(
                                 onAddToCollection = onAddToCollection,
                                 isOfflineIncomplete = manga.id in incompleteMangaIds,
                                 onTranslate = onTranslate,
+                                onMoveToVault = { item -> moveVaultIds = setOf(item.id) },
                                 selectionMode = selectionMode,
                                 isSelected = manga.id in selectedIds,
                                 onLongSelect = { item ->
@@ -519,6 +555,151 @@ fun LibraryScreen(
             dismissButton = {
                 TextButton(onClick = { showBatchDeleteConfirm = false }) {
                     Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (moveVaultIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = {
+                moveVaultIds = emptySet()
+                inlineVaultPass = ""
+                inlineVaultError = false
+            },
+            containerColor = kuro.bgCard,
+            title = { Text("Mover ${moveVaultIds.size} obra(s) al Baúl Privado", color = kuro.textPrimary) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    when {
+                        !vaultConfigured -> {
+                            Text(
+                                "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y proteger mangas y libros.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Button(
+                                onClick = {
+                                    moveVaultIds = emptySet()
+                                    onGoToPrivateVault()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Configurar Privado")
+                            }
+                        }
+                        !vaultUnlocked -> {
+                            Text(
+                                "Desbloquea el baúl privado para elegir la carpeta de destino:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            OutlinedTextField(
+                                value = inlineVaultPass,
+                                onValueChange = { inlineVaultPass = it; inlineVaultError = false },
+                                label = { Text("Contraseña privada") },
+                                singleLine = true,
+                                visualTransformation = if (inlineShowPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(onClick = { inlineShowPass = !inlineShowPass }, modifier = Modifier.size(48.dp)) {
+                                        Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (inlineVaultError) {
+                                Text("Contraseña incorrecta.", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val ok = onUnlockVault(inlineVaultPass.toCharArray())
+                                        if (!ok) inlineVaultError = true else inlineVaultPass = ""
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Desbloquear baúl")
+                            }
+                        }
+                        else -> {
+                            Text(
+                                "Se cifrarán copias locales AES-256-GCM y se retirarán de la biblioteca normal.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Surface(
+                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onMoveToVault(moveVaultIds, null)
+                                        moveVaultIds = emptySet()
+                                        selectionMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                    .testTag("library_move_vault_root")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Text("Baúl Privado (Raíz)", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            vaultFolders.forEach { vf ->
+                                Surface(
+                                    color = kuro.accentSubtle.copy(alpha = 0.30f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onMoveToVault(moveVaultIds, vf.id)
+                                            moveVaultIds = emptySet()
+                                            selectionMode = false
+                                            selectedIds = emptySet()
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Text("Privado · ${vf.name}", color = kuro.textPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { moveVaultIds = emptySet() }) {
+                    Text("Cerrar", color = kuro.textSecondary)
                 }
             }
         )

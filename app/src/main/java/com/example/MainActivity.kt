@@ -806,7 +806,13 @@ fun KuroLibraryApp(
                                                 },
                                                 onBatchFavorite = viewModel::batchToggleFavorite,
                                                 onBatchAssignCollections = { ids, cols -> viewModel.batchAssignCollections(ids, cols.toList()) },
-                                                onBatchDelete = { ids -> viewModel.batchDeleteMangas(ids, internalOnly = false) }
+                                                onBatchDelete = { ids -> viewModel.batchDeleteMangas(ids, internalOnly = false) },
+                                                vaultConfigured = vaultConfigured,
+                                                vaultUnlocked = vaultUnlocked,
+                                                vaultFolders = vaultFolders,
+                                                onMoveToVault = viewModel::moveMangasToPrivateVault,
+                                                onUnlockVault = viewModel::unlockVault,
+                                                onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
                                             )
 
                                             NavTab.DOWNLOADS -> DownloadsScreen(
@@ -891,7 +897,11 @@ fun KuroLibraryApp(
                                                 onMoveItems = viewModel::moveVaultItemsToFolder,
                                                 videoFolders = videoFolders,
                                                 onMoveVaultItemsToNormal = viewModel::moveVaultItemsOutToNormal,
-                                                onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) }
+                                                onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) },
+                                                libraryMangas = mangas,
+                                                libraryVideos = videos,
+                                                onMoveMangasToVault = viewModel::moveMangasToPrivateVault,
+                                                onMoveVideosToVault = viewModel::moveVideosToPrivateVault
                                             )
 
                                             NavTab.WEB -> Unit
@@ -1398,7 +1408,16 @@ fun KuroLibraryApp(
                 onDelete = { viewModel.openDeleteModal(detailsManga.id) },
                 offlineRecord = offlineStatuses[detailsManga.id],
                 onRetryMissingItems = { viewModel.retryMissingOfflineItems(detailsManga.id) },
-                onTranslate = { viewModel.openLibraryTranslate(detailsManga.id) }
+                onTranslate = { viewModel.openLibraryTranslate(detailsManga.id) },
+                vaultConfigured = vaultConfigured,
+                vaultUnlocked = vaultUnlocked,
+                vaultFolders = vaultFolders,
+                onMoveToVault = { folderId -> viewModel.moveMangasToPrivateVault(setOf(detailsManga.id), folderId) },
+                onUnlockVault = viewModel::unlockVault,
+                onGoToPrivateVault = {
+                    viewModel.openDetails(null)
+                    viewModel.navigateToTab(NavTab.PRIVATE)
+                }
             )
         }
 

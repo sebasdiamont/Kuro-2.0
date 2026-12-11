@@ -101,11 +101,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoLibrary
+import com.example.data.model.MangaItem
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
+import com.example.data.model.SupportedFormat
 import com.example.data.model.VideoFolder
+import com.example.data.model.VideoItem
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
@@ -134,7 +141,11 @@ fun PrivateVaultScreen(
     onMoveItems: (Set<String>, String?) -> Unit = { _, _ -> },
     videoFolders: List<VideoFolder> = emptyList(),
     onMoveVaultItemsToNormal: (Set<String>, String?) -> Unit = { _, _ -> },
-    onGoToVideos: () -> Unit = {}
+    onGoToVideos: () -> Unit = {},
+    libraryMangas: List<MangaItem> = emptyList(),
+    libraryVideos: List<VideoItem> = emptyList(),
+    onMoveMangasToVault: (Set<String>, String?) -> Unit = { _, _ -> },
+    onMoveVideosToVault: (Set<String>, String?) -> Unit = { _, _ -> }
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
@@ -154,6 +165,8 @@ fun PrivateVaultScreen(
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showAddSourceDialog by remember { mutableStateOf(false) }
+    var showLibraryPickerDialog by remember { mutableStateOf(false) }
 
     val vaultDocMimeTypes = remember {
         arrayOf(
@@ -453,30 +466,34 @@ fun PrivateVaultScreen(
                                 }
                                 Text("Baúl privado vacío", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                                 Text(
-                                    "Añade libros EPUB, PDF, cómics CBZ o imágenes cifradas aquí. Para vídeos privados, impórtalos primero en Vídeos y muévelos usando «Mover a -> Baúl Privado».",
+                                    "Mueve mangas, cómics, libros EPUB/PDF o vídeos ya guardados en tu biblioteca, o importa archivos nuevos desde tu dispositivo.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
                                 )
                                 Button(
-                                    onClick = { anyFilePicker.launch(vaultDocMimeTypes) },
+                                    onClick = { showLibraryPickerDialog = true },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("vault_empty_from_library_btn")
+                                ) {
+                                    Icon(Icons.Default.CollectionsBookmark, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Desde biblioteca Kuro", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { anyFilePicker.launch(vaultDocMimeTypes) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .testTag("vault_empty_import_btn")
                                 ) {
-                                    Icon(Icons.Default.Add, null)
+                                    Icon(Icons.Default.UploadFile, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Añadir docs o cómics", maxLines = 1, softWrap = false)
-                                }
-                                OutlinedButton(
-                                    onClick = onGoToVideos,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Ir a Vídeos", maxLines = 1, softWrap = false)
+                                    Text("Archivos del dispositivo", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -674,7 +691,7 @@ fun PrivateVaultScreen(
                 }
 
                 FloatingActionButton(
-                    onClick = { anyFilePicker.launch(vaultDocMimeTypes) },
+                    onClick = { showAddSourceDialog = true },
                     containerColor = kuro.accent,
                     contentColor = Color.White,
                     shape = RoundedCornerShape(16.dp),
@@ -684,7 +701,7 @@ fun PrivateVaultScreen(
                         .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
                         .testTag("vault_fab_import")
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Añadir documento al baúl privado")
+                    Icon(Icons.Default.Add, contentDescription = "Añadir contenido al baúl privado")
                 }
             }
         }
@@ -946,6 +963,319 @@ fun PrivateVaultScreen(
             dismissButton = { TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("Cancelar", color = kuro.textSecondary) } }
         )
     }
+
+    if (showAddSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddSourceDialog = false },
+            containerColor = kuro.bgCard,
+            title = { Text("Añadir al Baúl Privado", color = kuro.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Elige si quieres cifrar obras que ya están en Kuro Library o importar archivos nuevos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    Surface(
+                        color = kuro.accentSubtle.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .border(1.dp, kuro.accent.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                showAddSourceDialog = false
+                                showLibraryPickerDialog = true
+                            }
+                            .testTag("vault_add_library_btn")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.CollectionsBookmark, null, tint = kuro.accent)
+                            Column {
+                                Text("Desde biblioteca Kuro", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                Text("Mangas, libros EPUB/PDF y vídeos existentes", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            }
+                        }
+                    }
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                showAddSourceDialog = false
+                                anyFilePicker.launch(vaultDocMimeTypes)
+                            }
+                            .testTag("vault_add_device_btn")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.UploadFile, null, tint = kuro.accent)
+                            Column {
+                                Text("Archivos del dispositivo", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                Text("Importar EPUB, PDF, CBZ o imágenes nuevas", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showAddSourceDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
+            }
+        )
+    }
+
+    if (showLibraryPickerDialog) {
+        AddFromLibraryToVaultDialog(
+            libraryMangas = libraryMangas,
+            libraryVideos = libraryVideos,
+            folders = folders,
+            initialFolderId = selectedFolderId,
+            onDismiss = { showLibraryPickerDialog = false },
+            onConfirmMove = { mangaIds, videoIds, targetFolderId ->
+                if (mangaIds.isNotEmpty()) onMoveMangasToVault(mangaIds, targetFolderId)
+                if (videoIds.isNotEmpty()) onMoveVideosToVault(videoIds, targetFolderId)
+                showLibraryPickerDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun AddFromLibraryToVaultDialog(
+    libraryMangas: List<MangaItem>,
+    libraryVideos: List<VideoItem>,
+    folders: List<PrivateVaultFolder>,
+    initialFolderId: String?,
+    onDismiss: () -> Unit,
+    onConfirmMove: (mangaIds: Set<String>, videoIds: Set<String>, targetFolderId: String?) -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    var search by remember { mutableStateOf("") }
+    var filterTab by remember { mutableStateOf("all") } // all, manga, books, videos
+    var selectedMangaIds by remember { mutableStateOf(emptySet<String>()) }
+    var selectedVideoIds by remember { mutableStateOf(emptySet<String>()) }
+    var targetFolderId by remember(initialFolderId) { mutableStateOf(initialFolderId) }
+
+    val filteredMangas = remember(libraryMangas, search, filterTab) {
+        if (filterTab == "videos") emptyList()
+        else libraryMangas.filter { m ->
+            val isBook = m.format == SupportedFormat.EPUB || m.format == SupportedFormat.PDF
+            val matchesTab = when (filterTab) {
+                "manga" -> !isBook
+                "books" -> isBook
+                else -> true
+            }
+            val matchesQuery = search.isBlank() ||
+                m.title.contains(search, ignoreCase = true) ||
+                m.author.contains(search, ignoreCase = true)
+            matchesTab && matchesQuery
+        }
+    }
+
+    val filteredVideos = remember(libraryVideos, search, filterTab) {
+        if (filterTab != "all" && filterTab != "videos") emptyList()
+        else libraryVideos.filter { v ->
+            search.isBlank() || v.title.contains(search, ignoreCase = true)
+        }
+    }
+
+    val totalSelected = selectedMangaIds.size + selectedVideoIds.size
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = { Text("Mover desde biblioteca al Baúl", color = kuro.textPrimary) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Buscar título o autor...") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("vault_library_search_input")
+                )
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val tabs = listOf(
+                        "all" to "Todo",
+                        "manga" to "Mangas",
+                        "books" to "Libros",
+                        "videos" to "Vídeos"
+                    )
+                    items(tabs, key = { it.first }) { (key, label) ->
+                        FilterChip(
+                            selected = filterTab == key,
+                            onClick = { filterTab = key },
+                            label = { Text(label, maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = kuro.accentSubtle,
+                                selectedLabelColor = kuro.accent
+                            )
+                        )
+                    }
+                }
+
+                if (folders.isNotEmpty()) {
+                    Text("Carpeta de destino:", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = targetFolderId == null,
+                                onClick = { targetFolderId = null },
+                                label = { Text("Raíz", maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                )
+                            )
+                        }
+                        items(folders, key = { it.id }) { folder ->
+                            FilterChip(
+                                selected = targetFolderId == folder.id,
+                                onClick = { targetFolderId = folder.id },
+                                label = { Text(folder.name, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (filteredMangas.isEmpty() && filteredVideos.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth().height(120.dp)
+                    ) {
+                        Text(
+                            "No hay elementos disponibles en la biblioteca con este filtro.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textMuted
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp)
+                    ) {
+                        items(filteredMangas, key = { "m_${it.id}" }) { manga ->
+                            val checked = manga.id in selectedMangaIds
+                            val typeTag = if (manga.format == SupportedFormat.EPUB || manga.format == SupportedFormat.PDF) "Libro" else "Manga"
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (checked) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgElevated)
+                                    .clickable {
+                                        selectedMangaIds = if (checked) selectedMangaIds - manga.id else selectedMangaIds + manga.id
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedMangaIds = if (checked) selectedMangaIds - manga.id else selectedMangaIds + manga.id
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = manga.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$typeTag · ${manga.format.ext.uppercase()} · ${manga.pageCount} pág.",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                        items(filteredVideos, key = { "v_${it.id}" }) { video ->
+                            val checked = video.id in selectedVideoIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (checked) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgElevated)
+                                    .clickable {
+                                        selectedVideoIds = if (checked) selectedVideoIds - video.id else selectedVideoIds + video.id
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = {
+                                        selectedVideoIds = if (checked) selectedVideoIds - video.id else selectedVideoIds + video.id
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = video.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Vídeo · ${Formatter.formatShortFileSize(context, video.fileSize)}",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = totalSelected > 0,
+                onClick = { onConfirmMove(selectedMangaIds, selectedVideoIds, targetFolderId) },
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                modifier = Modifier.testTag("vault_library_confirm_move_btn")
+            ) {
+                Text("Cifrar y mover ($totalSelected)")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = kuro.textSecondary)
+            }
+        }
+    )
 }
 
 @Composable

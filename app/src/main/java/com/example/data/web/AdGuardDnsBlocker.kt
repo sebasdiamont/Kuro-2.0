@@ -113,7 +113,11 @@ object AdGuardDnsBlocker {
      * Checks if [host] is blocked by AdGuard DNS (`dns.adguard-dns.com`) or the fast local filter.
      * Safe to call on background threads (e.g., WebViewClient.shouldInterceptRequest).
      */
-    fun isHostBlocked(host: String?, useAdGuardDns: Boolean): Boolean {
+    fun isHostBlocked(
+        host: String?,
+        useAdGuardDns: Boolean,
+        allowRemoteDoH: Boolean = true
+    ): Boolean {
         if (!useAdGuardDns || host.isNullOrBlank()) return false
         val cleanHost = host.trim().lowercase().removeSuffix(".")
         if (cleanHost.isEmpty() || safeBypassHosts.contains(cleanHost)) return false
@@ -126,6 +130,10 @@ object AdGuardDnsBlocker {
         if (matchesLocalAdBlocklist(cleanHost)) {
             cache[cleanHost] = true
             return true
+        }
+
+        if (!allowRemoteDoH) {
+            return false
         }
 
         val blockedByDoH = queryAdGuardDoH(cleanHost)

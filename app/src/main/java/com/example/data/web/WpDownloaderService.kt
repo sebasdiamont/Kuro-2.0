@@ -20,9 +20,15 @@ import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -30,6 +36,7 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
 enum class NovelAcquisitionSource(val id: String, val label: String, val shortLabel: String) {
@@ -94,9 +101,19 @@ object WpDownloaderService {
         val workDir = File(context.filesDir, "kuro_novel_pipeline").apply { mkdirs() }
         var wpdFailureReason: String? = null
 
-        // 1. WP Downloader (when selected exclusively or in auto priority mode)
-        if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY ||
-            preferredSource == NovelAcquisitionSource.WPD_ONLY
+        // 0. Direct EPUB file URL fast-path
+        val directEpub = withContext(Dispatchers.IO) {
+            runCatching { tryDownloadDirectEpubUrl(cleanUrl, workDir, onStatus) }.getOrNull()
+        }
+        if (directEpub != null) {
+            return directEpub
+        }
+
+        // 1. WP Downloader (for WPD_ONLY or WPD-supported platforms in AUTO mode)
+        val isWpdSupportedPlatform = platform in setOf("Wattpad", "WebNovel", "RoyalRoad", "ScribbleHub", "AO3") ||
+            cleanUrl.contains("inkitt.com", ignoreCase = true)
+        if (preferredSource == NovelAcquisitionSource.WPD_ONLY ||
+            (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && isWpdSupportedPlatform)
         ) {
             onStatus("Conectando con WP Downloader ($platform)...")
             KuroDiagnostics.record(
@@ -260,13 +277,27 @@ object WpDownloaderService {
             )
         }
 
+        val concurrency = AdaptiveResourceManager.recommendProfile(context).novelExtractConcurrency.coerceIn(2, 6)
+        val sem = Semaphore(concurrency)
+        val doneCounter = AtomicInteger(0)
+        val extractedPairs = coroutineScope {
+            unlocked.mapIndexed { idx, link ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        val res = WebSeriesCrawler.extractSingleNovelChapterFast(context, link, adGuardEnabled)
+                        val done = doneCounter.incrementAndGet()
+                        onStatus("Extrayendo nativo $done/${unlocked.size}: ${link.title}")
+                        idx to res.chapter
+                    }
+                }
+            }.awaitAll()
+        }.sortedBy { it.first }
+
         val extractedChapters = mutableListOf<ExtractedNovelChapter>()
         var failedCount = 0
-        unlocked.forEachIndexed { idx, link ->
-            onStatus("Extrayendo capítulo nativo ${idx + 1}/${unlocked.size}: ${link.title}")
-            val res = WebSeriesCrawler.extractSingleNovelChapterFast(context, link, adGuardEnabled)
-            if (res.chapter != null) {
-                extractedChapters.add(res.chapter.copy(chapterNumber = extractedChapters.size + 1))
+        extractedPairs.forEach { (_, ch) ->
+            if (ch != null) {
+                extractedChapters.add(ch.copy(chapterNumber = extractedChapters.size + 1))
             } else {
                 failedCount++
             }
@@ -310,6 +341,76 @@ object WpDownloaderService {
         )
     }
 
+    private fun tryDownloadDirectEpubUrl(
+        novelUrl: String,
+        workDir: File,
+        onStatus: (String) -> Unit
+    ): NovelEpubAcquisitionResult? {
+        val pathLower = runCatching { URI(novelUrl).path?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+        val looksEpubExt = pathLower.endsWith(".epub")
+        var currentUrl = novelUrl
+        if (!looksEpubExt) {
+            // Quick HEAD probe only to detect direct application/epub+zip links
+            val isDirectEpubHeader = runCatching {
+                val conn = (URL(novelUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    requestMethod = "HEAD"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
+                }
+                try {
+                    val ct = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
+                    val disp = conn.getHeaderField("Content-Disposition")?.lowercase(Locale.ROOT).orEmpty()
+                    currentUrl = conn.url.toString()
+                    conn.responseCode in 200..299 && (ct.contains("epub") || disp.contains(".epub"))
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(false)
+            if (!isDirectEpubHeader) return null
+        }
+
+        onStatus("Descargando archivo EPUB directo...")
+        val outFile = File(workDir, "direct_${System.currentTimeMillis()}.epub")
+        val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 10_000
+            readTimeout = 25_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return null
+            AdaptiveResourceManager.writeFileAtomically(outFile) { tmp ->
+                conn.inputStream.use { input ->
+                    FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        if (!outFile.exists() || outFile.length() < 512L) {
+            outFile.delete()
+            return null
+        }
+        val pkg = runCatching { DocxConverter.extractPackageFromEpubFile(outFile) }.getOrNull()
+        if (pkg == null || pkg.chapters.isEmpty()) {
+            outFile.delete()
+            return null
+        }
+        return NovelEpubAcquisitionResult(
+            sourceUsed = "EPUB Directo",
+            epubFile = outFile,
+            title = pkg.title,
+            author = pkg.author,
+            summary = pkg.summary,
+            coverBytes = pkg.coverBytes,
+            chapters = pkg.chapters,
+            expectedChapterCount = pkg.chapters.size,
+            isComplete = true
+        )
+    }
+
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     private suspend fun tryDownloadViaWpDownloader(
         context: Context,
@@ -317,7 +418,7 @@ object WpDownloaderService {
         workDir: File,
         adGuardEnabled: Boolean,
         onStatus: (String) -> Unit
-    ): File? = withTimeoutOrNull(38_000L) {
+    ): File? = withTimeoutOrNull(22_000L) {
         val capturedDownloadUrl = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Pair<String?, ByteArray?>> { cont ->
                 val webView = WebView(context)
@@ -387,13 +488,14 @@ object WpDownloaderService {
                 val submitJs = """
                     (function() {
                       try {
-                        var input = document.querySelector('input[type="url"], input[type="text"], input[name*="url" i], input[placeholder*="wattpad" i], input[placeholder*="http" i]');
+                        var input = document.querySelector('input[type="url"], input[name*="url" i], input[placeholder*="wattpad" i], input[placeholder*="http" i], input[type="text"]');
                         if (!input) return 'NO_INPUT';
                         var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                         nativeSetter.call(input, ${org.json.JSONObject.quote(novelUrl)});
                         input.dispatchEvent(new Event('input', { bubbles: true }));
                         input.dispatchEvent(new Event('change', { bubbles: true }));
-                        var sel = document.querySelector('select');
+                        var scopeEl = input.closest('form') || document;
+                        var sel = scopeEl.querySelector('select') || document.querySelector('select');
                         if (sel) {
                           for (var i = 0; i < sel.options.length; i++) {
                             if (/epub/i.test(sel.options[i].value) || /epub/i.test(sel.options[i].text)) {
@@ -403,12 +505,25 @@ object WpDownloaderService {
                             }
                           }
                         }
-                        var radios = document.querySelectorAll('input[type="radio"], button[data-format]');
+                        var radios = scopeEl.querySelectorAll('input[type="radio"], button[data-format]');
                         radios.forEach(function(r) {
                           if (/epub/i.test(r.value || r.textContent || '')) r.click();
                         });
-                        var btn = document.querySelector('button[type="submit"], input[type="submit"], button');
+                        var candidates = scopeEl.querySelectorAll('button[type="submit"], input[type="submit"], button');
+                        var btn = null;
+                        for (var b = 0; b < candidates.length; b++) {
+                          var bTxt = (candidates[b].innerText || candidates[b].value || candidates[b].textContent || '').trim();
+                          if (candidates[b].type === 'submit' || /convert|download|descargar|epub|start|get|fetch|enviar|submit/i.test(bTxt)) {
+                            btn = candidates[b];
+                            break;
+                          }
+                        }
                         if (btn) { btn.click(); return 'SUBMITTED'; }
+                        var form = input.closest('form');
+                        if (form) {
+                          if (form.requestSubmit) form.requestSubmit(); else form.submit();
+                          return 'SUBMITTED';
+                        }
                         return 'NO_BTN';
                       } catch (e) { return 'ERR:' + e; }
                     })();
@@ -418,7 +533,7 @@ object WpDownloaderService {
                     (function() {
                       try {
                         var txt = (document.body ? document.body.innerText : '') || '';
-                        if (/cloudflare|verify you are human|captcha/i.test(txt)) return 'CAPTCHA';
+                        if (/cloudflare|verify you are human|captcha|turnstile/i.test(txt)) return 'CAPTCHA';
                         var links = document.querySelectorAll('a[href]');
                         for (var i = 0; i < links.length; i++) {
                           var h = links[i].href || '';
@@ -436,19 +551,25 @@ object WpDownloaderService {
                 var injected = false
                 fun pollLoop(step: Int) {
                     if (finished || !cont.isActive) return
-                    if (step > 26) {
+                    if (step > 18) {
                         finish(null, null)
                         return
                     }
                     webView.evaluateJavascript(pollLinkJs) { res ->
                         if (finished) return@evaluateJavascript
-                        if (res?.contains("CAPTCHA") == true) {
+                        val unwrapped = runCatching {
+                            when (val tok = JSONTokener(res ?: "").nextValue()) {
+                                is String -> tok
+                                else -> res.orEmpty()
+                            }
+                        }.getOrDefault(res.orEmpty())
+                        if (unwrapped.contains("CAPTCHA")) {
                             finish(null, null)
-                        } else if (res?.contains("FOUND:http") == true) {
-                            val link = res.trim('"').removePrefix("FOUND:")
+                        } else if (unwrapped.startsWith("FOUND:http")) {
+                            val link = unwrapped.removePrefix("FOUND:")
                             finish(link, null)
                         } else {
-                            Handler(Looper.getMainLooper()).postDelayed({ pollLoop(step + 1) }, 950L)
+                            Handler(Looper.getMainLooper()).postDelayed({ pollLoop(step + 1) }, 900L)
                         }
                     }
                 }
@@ -457,7 +578,7 @@ object WpDownloaderService {
                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                         if (!adGuardEnabled) return null
                         val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
-                        return if (AdGuardDnsBlocker.isHostBlocked(host, true)) {
+                        return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
                             WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         } else null
                     }
@@ -475,7 +596,7 @@ object WpDownloaderService {
                                     finish(null, null)
                                 }
                             }
-                        }, 900L)
+                        }, 800L)
                     }
 
                     override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {

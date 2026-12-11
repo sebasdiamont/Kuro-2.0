@@ -433,7 +433,7 @@ class BackgroundTaskManager(
         taskRunTokens.computeIfAbsent(taskId) { AtomicBoolean(false) }.set(false)
     }
 
-    private suspend fun ensureTasksLoaded() {
+    suspend fun ensureTasksLoaded() {
         if (hasRestoredFromDisk) return
         restoreSavedTasksOnStartup()
     }
@@ -478,7 +478,9 @@ class BackgroundTaskManager(
                 task
             }
         }
-        _tasks.value = normalized
+        val loadedIds = normalized.mapTo(HashSet()) { it.id }
+        val inMemoryAdditions = _tasks.value.filter { it.id !in loadedIds }
+        _tasks.value = inMemoryAdditions + normalized
         hasRestoredFromDisk = true
         persistTasks(force = true)
     }

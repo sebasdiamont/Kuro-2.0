@@ -109,6 +109,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -2651,6 +2655,23 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     directMangaInitialUrl = normalizedUrl
                 )
             }
+
+            val directFileImport = withContext(Dispatchers.IO) {
+                runCatching { tryImportDirectArchiveOrDocumentUrl(ctx, normalizedUrl) }.getOrNull()
+            }
+            if (directFileImport != null) {
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        showDirectMangaUrlModal = false,
+                        isDiscoveringMangaUrl = false,
+                        directMangaUrlError = null
+                    )
+                }
+                showSnackbar("Importado a tu biblioteca: ${directFileImport.title}")
+                return@launch
+            }
+
             runCatching {
                 WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, normalizedUrl, adGuard)
             }.onSuccess { draft ->
@@ -2658,7 +2679,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isDiscoveringMangaUrl = false,
-                            directMangaUrlError = "No se detectaron enlaces de capítulos en esta URL. Si el sitio usa Cloudflare o requiere sesión, ábrelo primero en el navegador web de Kuro y pulsa «URL de capítulos de manga»."
+                            directMangaUrlError = "No se detectaron capítulos en esta URL. Verifica el enlace o ábrelo en el navegador de Kuro si requiere sesión o Cloudflare."
                         )
                     }
                 } else {
@@ -2683,6 +2704,77 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    private suspend fun tryImportDirectArchiveOrDocumentUrl(
+        ctx: android.content.Context,
+        urlStr: String
+    ): MangaItem? {
+        val pathLower = runCatching { URI(urlStr).path?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+        val directExtFromUrl = listOf("cbz", "cbr", "zip", "epub", "pdf")
+            .firstOrNull { pathLower.endsWith(".$it") }
+
+        var resolvedUrl = urlStr
+        var ext = directExtFromUrl
+        var fileNameHint = pathLower.substringAfterLast('/').takeIf { it.contains('.') }
+        if (ext == null) {
+            val headInfo = runCatching {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    requestMethod = "HEAD"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val ct = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
+                    val disp = conn.getHeaderField("Content-Disposition").orEmpty()
+                    val dispName = Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+                        .find(disp)?.groupValues?.getOrNull(1)?.trim()
+                    val detectedExt = when {
+                        ct.contains("epub") || dispName?.endsWith(".epub", true) == true -> "epub"
+                        ct.contains("pdf") || dispName?.endsWith(".pdf", true) == true -> "pdf"
+                        ct.contains("comicbook+zip") || dispName?.endsWith(".cbz", true) == true -> "cbz"
+                        ct.contains("comicbook-rar") || dispName?.endsWith(".cbr", true) == true -> "cbr"
+                        ct.contains("application/zip") || dispName?.endsWith(".zip", true) == true -> "zip"
+                        else -> null
+                    }
+                    Triple(conn.url.toString(), detectedExt, dispName)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+            if (headInfo?.second == null) return null
+            resolvedUrl = headInfo.first
+            ext = headInfo.second
+            fileNameHint = headInfo.third ?: fileNameHint
+        }
+
+        val safeName = (fileNameHint ?: "descarga_${System.currentTimeMillis()}.$ext")
+            .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        val stageFile = File(ctx.cacheDir, "direct_url_$safeName")
+        val cookies = runCatching { CookieManager.getInstance().getCookie(resolvedUrl).orEmpty() }.getOrDefault("")
+        val conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 10_000
+            readTimeout = 30_000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
+            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            AdaptiveResourceManager.writeFileAtomically(stageFile) { tmp ->
+                conn.inputStream.use { inp ->
+                    FileOutputStream(tmp).use { out -> inp.copyTo(out) }
+                }
+            }
+            if (!stageFile.exists() || stageFile.length() < 256L) return null
+            repository.importFromUri(Uri.fromFile(stageFile), StorageType.INTERNAL, null)
+        } finally {
+            conn.disconnect()
+            runCatching { stageFile.delete() }
         }
     }
 
@@ -4020,6 +4112,56 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveMangasToPrivateVault(mangaIds: Set<String>, vaultFolderId: String?) {
+        if (mangaIds.isEmpty()) return
+        if (!privateVaultManager.isConfigured.value) {
+            showSnackbar("Configura primero tu contraseña en Privado para mover obras allí.")
+            return
+        }
+        if (!privateVaultManager.isVaultUnlockedNow) {
+            showSnackbar("Desbloquea primero el Baúl Privado para mover obras.")
+            return
+        }
+        viewModelScope.launch {
+            val selectedMangas = mangas.value.filter { it.id in mangaIds }
+            if (selectedMangas.isEmpty()) return@launch
+            val movedIds = mutableSetOf<String>()
+            var lastError: String? = null
+            for (m in selectedMangas) {
+                val res = privateVaultManager.transferMangaItemToVault(m, vaultFolderId)
+                if (res.isSuccess) {
+                    movedIds.add(m.id)
+                } else {
+                    lastError = res.exceptionOrNull()?.message
+                }
+            }
+            if (movedIds.isNotEmpty()) {
+                _uiState.update { st ->
+                    val closeDetails = st.selectedDetailsMangaId in movedIds
+                    val closeReader = st.activeReaderManga?.id in movedIds
+                    st.copy(
+                        selectedDetailsMangaId = if (closeDetails) null else st.selectedDetailsMangaId,
+                        activeReaderManga = if (closeReader) null else st.activeReaderManga,
+                        isReaderMinimized = if (closeReader) false else st.isReaderMinimized
+                    )
+                }
+                // Only remove from normal library AFTER encrypted vault copy & catalog commit succeeded
+                for (id in movedIds) {
+                    repository.deleteManga(id, internalOnly = false)
+                }
+                refreshStorageStats()
+            }
+            when {
+                movedIds.size == selectedMangas.size ->
+                    showSnackbar("${movedIds.size} elemento(s) movido(s) de forma segura al Baúl Privado")
+                movedIds.isNotEmpty() ->
+                    showSnackbar("${movedIds.size}/${selectedMangas.size} movidos al baúl. ${lastError.orEmpty()}")
+                else ->
+                    showSnackbar(lastError ?: "No se pudo mover el elemento al Baúl Privado")
+            }
+        }
+    }
+
     fun moveVaultItemsOutToNormal(itemIds: Set<String>, targetVideoFolderId: String?) {
         if (itemIds.isEmpty()) return
         if (!privateVaultManager.isVaultUnlockedNow) {
@@ -4190,7 +4332,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             "epub" -> SupportedFormat.EPUB
                             "pdf" -> SupportedFormat.PDF
                             "cbz" -> SupportedFormat.CBZ
+                            "cbr" -> SupportedFormat.CBR
                             "zip" -> SupportedFormat.ZIP
+                            "7z", "cb7" -> SupportedFormat.SEVEN_Z
                             else -> SupportedFormat.IMAGE
                         }
                         val tempManga = MangaItem(
@@ -4201,7 +4345,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             format = fmt,
                             storageType = StorageType.INTERNAL,
                             internalFilePath = tempFile.absolutePath,
-                            pageCount = 1,
+                            pageCount = item.pageCount.coerceAtLeast(1),
                             currentPage = item.currentPage.coerceAtLeast(1),
                             fileSize = item.originalSizeBytes
                         )

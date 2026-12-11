@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -139,6 +140,7 @@ fun MangaCard(
     onAddToCollection: (MangaItem) -> Unit,
     isOfflineIncomplete: Boolean = false,
     onTranslate: ((MangaItem) -> Unit)? = null,
+    onMoveToVault: ((MangaItem) -> Unit)? = null,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongSelect: ((MangaItem) -> Unit)? = null,
@@ -369,6 +371,7 @@ fun MangaCard(
                             onAddToCollection = onAddToCollection,
                             onEdit = onEdit,
                             onTranslate = onTranslate,
+                            onMoveToVault = onMoveToVault,
                             onDelete = onDelete
                         )
                     }
@@ -597,6 +600,7 @@ fun MangaCard(
                                 onAddToCollection = onAddToCollection,
                                 onEdit = onEdit,
                                 onTranslate = onTranslate,
+                                onMoveToVault = onMoveToVault,
                                 onDelete = onDelete
                             )
                         }
@@ -637,6 +641,7 @@ private fun MangaCardDropdown(
     onAddToCollection: (MangaItem) -> Unit,
     onEdit: (MangaItem) -> Unit,
     onTranslate: ((MangaItem) -> Unit)? = null,
+    onMoveToVault: ((MangaItem) -> Unit)? = null,
     onDelete: (MangaItem) -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -675,6 +680,14 @@ private fun MangaCardDropdown(
             leadingIcon = { Icon(Icons.Default.CreateNewFolder, null, tint = kuro.textMuted) },
             onClick = { onAddToCollection(manga); onDismiss() }
         )
+        if (onMoveToVault != null) {
+            DropdownMenuItem(
+                text = { Text("Mover a Baúl Privado", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
+                leadingIcon = { Icon(Icons.Default.Lock, null, tint = kuro.accent) },
+                onClick = { onMoveToVault(manga); onDismiss() },
+                modifier = Modifier.testTag("menu_move_vault_${manga.id}")
+            )
+        }
         DropdownMenuItem(
             text = { Text("Editar metadatos / tomo", color = kuro.textPrimary) },
             leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textMuted) },

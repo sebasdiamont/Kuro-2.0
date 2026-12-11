@@ -7,10 +7,14 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import com.example.data.model.MangaItem
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
+import com.example.data.model.StorageType
+import com.example.data.model.SupportedFormat
 import com.example.data.model.VideoItem
+import com.example.data.parser.FileParserService
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
@@ -28,6 +34,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import javax.crypto.SecretKey
 
 @Serializable
@@ -316,6 +325,224 @@ class PrivateVaultManager(private val context: Context) {
             KuroDiagnostics.recordError("private_vault", "VIDEO_MOVE_IN_ERROR", err)
         }
     }
+
+    suspend fun transferMangaItemToVault(
+        manga: MangaItem,
+        folderId: String? = null
+    ): Result<PrivateVaultItemMeta> = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = activeKey ?: error("El baúl privado está bloqueado.")
+            val id = "pv_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val encName = "${id}.enc"
+            val destEncFile = File(dataDir, encName)
+
+            val safeBaseTitle = manga.title
+                .ifBlank { manga.originalFilename.substringBeforeLast('.') }
+                .ifBlank { "Obra privada" }
+
+            var plainSize = 0L
+            var fallbackThumbBytes: ByteArray? = null
+            val contentType: PrivateContentType
+            val formatExt: String
+            val mimeType: String
+            val originalFilename: String
+
+            if (manga.format == SupportedFormat.FOLDER) {
+                val rootPath = manga.internalFilePath?.takeIf { it.isNotBlank() }
+                    ?: error("No se encontró la carpeta local de \"${manga.title}\".")
+                val rootDir = File(rootPath)
+                if (!rootDir.exists() || !rootDir.isDirectory) {
+                    error("La carpeta de \"${manga.title}\" ya no existe en el almacenamiento interno.")
+                }
+                val orderedImages = FileParserService.collectOrderedFolderImages(rootDir)
+                if (orderedImages.isEmpty()) {
+                    error("La carpeta de \"${manga.title}\" no contiene páginas de imagen válidas.")
+                }
+                val estimatedBytes = orderedImages.sumOf { it.length() }.coerceAtLeast(512L * 1024L)
+                val spaceCheck = AdaptiveResourceManager.ensureFreeSpace(context, estimatedBytes * 2L + 2L * 1024L * 1024L)
+                if (!spaceCheck.hasEnoughSpace) {
+                    error("Espacio insuficiente para empaquetar y cifrar \"${manga.title}\".")
+                }
+
+                val stageZip = File(tempOpenDir, "stage_${id}.cbz").apply { parentFile?.mkdirs() }
+                try {
+                    packageDirectoryToCbz(rootDir, orderedImages, stageZip)
+                    AdaptiveResourceManager.writeFileAtomically(
+                        targetFile = destEncFile,
+                        validateStaging = ::isValidEncryptedVaultFile
+                    ) { tmpEnc ->
+                        FileInputStream(stageZip).use { inp ->
+                            plainSize = PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
+                        }
+                    }
+                    fallbackThumbBytes = extractImageThumbFromFile(orderedImages.first())
+                } finally {
+                    runCatching { stageZip.delete() }
+                }
+                contentType = PrivateContentType.MANGA
+                formatExt = "cbz"
+                mimeType = "application/vnd.comicbook+zip"
+                originalFilename = "${sanitizeFilenameSegment(safeBaseTitle)}.cbz"
+            } else {
+                val localFile = manga.internalFilePath
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                val sourceUri = manga.fileUri
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                if (localFile == null && sourceUri == null) {
+                    error("No se encontró el archivo físico ni un URI accesible para \"${manga.title}\".")
+                }
+
+                val expectedBytes = localFile?.length() ?: manga.fileSize.coerceAtLeast(512L * 1024L)
+                val spaceCheck = AdaptiveResourceManager.ensureFreeSpace(context, expectedBytes + 2L * 1024L * 1024L)
+                if (!spaceCheck.hasEnoughSpace) {
+                    error("Espacio insuficiente para mover \"${manga.title}\" al baúl privado.")
+                }
+
+                AdaptiveResourceManager.writeFileAtomically(
+                    targetFile = destEncFile,
+                    validateStaging = ::isValidEncryptedVaultFile
+                ) { tmpEnc ->
+                    if (localFile != null) {
+                        FileInputStream(localFile).use { inp ->
+                            plainSize = PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
+                        }
+                    } else {
+                        context.contentResolver.openInputStream(sourceUri!!)?.use { inp ->
+                            plainSize = PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
+                        } ?: error("El sistema ya no permite leer el archivo seleccionado.")
+                    }
+                }
+
+                val rawExt = manga.originalFilename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                when (manga.format) {
+                    SupportedFormat.EPUB -> {
+                        contentType = PrivateContentType.BOOK
+                        formatExt = "epub"
+                        mimeType = "application/epub+zip"
+                    }
+                    SupportedFormat.PDF -> {
+                        contentType = PrivateContentType.BOOK
+                        formatExt = "pdf"
+                        mimeType = "application/pdf"
+                    }
+                    SupportedFormat.CBZ, SupportedFormat.CBR, SupportedFormat.ZIP, SupportedFormat.SEVEN_Z -> {
+                        contentType = PrivateContentType.MANGA
+                        formatExt = rawExt.ifBlank { manga.format.ext.lowercase(Locale.ROOT) }
+                        mimeType = if (formatExt == "cbz") "application/vnd.comicbook+zip" else "application/zip"
+                    }
+                    SupportedFormat.IMAGE -> {
+                        contentType = PrivateContentType.IMAGE
+                        formatExt = rawExt.ifBlank { "jpg" }
+                        mimeType = "image/*"
+                        fallbackThumbBytes = if (localFile != null) {
+                            extractImageThumbFromFile(localFile)
+                        } else if (sourceUri != null) {
+                            extractImageThumbBytes(sourceUri)
+                        } else null
+                    }
+                    else -> {
+                        contentType = PrivateContentType.MANGA
+                        formatExt = rawExt.ifBlank { "cbz" }
+                        mimeType = "application/octet-stream"
+                    }
+                }
+                originalFilename = manga.originalFilename.ifBlank { "${sanitizeFilenameSegment(safeBaseTitle)}.$formatExt" }
+            }
+
+            val existingCoverBytes = manga.coverPath
+                .takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
+                ?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+            val thumbBytes = existingCoverBytes?.takeIf { it.isNotEmpty() } ?: fallbackThumbBytes
+
+            var encThumbName: String? = null
+            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                val tName = "${id}.tenc"
+                val encThumb = PrivateVaultCrypto.encryptBytes(thumbBytes, key)
+                AdaptiveResourceManager.writeFileAtomically(File(thumbDir, tName)) { tmpThumb ->
+                    FileOutputStream(tmpThumb).use { it.write(encThumb) }
+                }
+                encThumbName = tName
+            }
+
+            val meta = PrivateVaultItemMeta(
+                id = id,
+                title = safeBaseTitle,
+                originalFilename = originalFilename,
+                mimeType = mimeType,
+                contentType = contentType,
+                formatExt = formatExt,
+                folderId = folderId,
+                encryptedFileName = encName,
+                encryptedThumbName = encThumbName,
+                originalSizeBytes = plainSize.coerceAtLeast(manga.fileSize),
+                pageCount = manga.pageCount.coerceAtLeast(1),
+                currentPage = manga.currentPage.coerceAtLeast(1)
+            )
+
+            synchronized(lock) {
+                _items.value = listOf(meta) + _items.value
+                saveCatalogEncryptedLocked(key)
+            }
+            KuroDiagnostics.record("private_vault", "LIBRARY_ITEM_MOVED_IN", "Obra '${meta.title}' (${formatExt.uppercase()}) cifrada en el baúl.")
+            meta
+        }.onFailure { err ->
+            KuroDiagnostics.recordError("private_vault", "LIBRARY_MOVE_IN_ERROR", err)
+        }
+    }
+
+    internal fun packageDirectoryToCbz(rootDir: File, orderedFiles: List<File>, destZip: File) {
+        val buf = ByteArray(64 * 1024)
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip))).use { zos ->
+            zos.setLevel(Deflater.BEST_SPEED)
+            val usedEntries = HashSet<String>()
+            orderedFiles.forEachIndexed { idx, imgFile ->
+                val rel = runCatching {
+                    imgFile.relativeTo(rootDir).path.replace('\\', '/').trimStart('/')
+                }.getOrDefault("")
+                var entryName = rel.ifBlank {
+                    String.format(Locale.US, "%04d_%s", idx + 1, imgFile.name)
+                }
+                if (!usedEntries.add(entryName)) {
+                    entryName = String.format(Locale.US, "%04d_%s", idx + 1, imgFile.name)
+                    usedEntries.add(entryName)
+                }
+                zos.putNextEntry(ZipEntry(entryName))
+                BufferedInputStream(FileInputStream(imgFile), 64 * 1024).use { bis ->
+                    var n = bis.read(buf)
+                    while (n >= 0) {
+                        if (n > 0) zos.write(buf, 0, n)
+                        n = bis.read(buf)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
+    }
+
+    private fun extractImageThumbFromFile(file: File): ByteArray? = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+        val maxSide = maxOf(opts.outWidth, opts.outHeight).coerceAtLeast(1)
+        val sample = (maxSide / 320).coerceAtLeast(1)
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return@runCatching null
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        bmp.recycle()
+        out.toByteArray()
+    }.getOrNull()
+
+    private fun sanitizeFilenameSegment(raw: String): String =
+        raw.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(64)
+            .ifBlank { "Obra_privada" }
 
     suspend fun exportItemOutToPermanentFile(
         itemId: String,

@@ -57,11 +57,28 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.example.data.model.MangaItem
+import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
@@ -69,6 +86,7 @@ import com.example.data.repository.OfflineCompletenessRecord
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -89,11 +107,22 @@ fun MangaDetailsModal(
     onDelete: () -> Unit,
     offlineRecord: OfflineCompletenessRecord? = null,
     onRetryMissingItems: (() -> Unit)? = null,
-    onTranslate: (() -> Unit)? = null
+    onTranslate: (() -> Unit)? = null,
+    vaultConfigured: Boolean = false,
+    vaultUnlocked: Boolean = false,
+    vaultFolders: List<PrivateVaultFolder> = emptyList(),
+    onMoveToVault: ((String?) -> Unit)? = null,
+    onUnlockVault: (suspend (CharArray) -> Boolean)? = null,
+    onGoToPrivateVault: (() -> Unit)? = null
 ) {
     val kuro = LocalKuroColors.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val fileSizeMb = if (manga.fileSize > 0) String.format("%.1f MB", manga.fileSize / (1024f * 1024f)) else "Demo"
+    var showVaultDialog by remember { mutableStateOf(false) }
+    var inlineVaultPass by remember { mutableStateOf("") }
+    var inlineShowPass by remember { mutableStateOf(false) }
+    var inlineVaultError by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -383,6 +412,14 @@ fun MangaDetailsModal(
                         onClick = onTranslate
                     )
                 }
+                if (onMoveToVault != null) {
+                    QuickActionChip(
+                        icon = Icons.Default.Lock,
+                        label = "Baúl Privado",
+                        onClick = { showVaultDialog = true },
+                        modifier = Modifier.testTag("details_move_vault_button")
+                    )
+                }
             }
 
             if (manga.storageType == StorageType.REFERENCE) {
@@ -448,6 +485,151 @@ fun MangaDetailsModal(
             Spacer(modifier = Modifier.navigationBarsPadding().height(16.dp))
         }
     }
+
+    if (showVaultDialog && onMoveToVault != null) {
+        AlertDialog(
+            onDismissRequest = {
+                showVaultDialog = false
+                inlineVaultPass = ""
+                inlineVaultError = false
+            },
+            containerColor = kuro.bgCard,
+            title = { Text("Mover \"${manga.title}\" al Baúl Privado", color = kuro.textPrimary) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    when {
+                        !vaultConfigured -> {
+                            Text(
+                                "El Baúl Privado aún no tiene contraseña configurada. Configúralo en la sección Privado para cifrar y proteger tus mangas y libros.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            if (onGoToPrivateVault != null) {
+                                Button(
+                                    onClick = {
+                                        showVaultDialog = false
+                                        onGoToPrivateVault()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Configurar Baúl Privado")
+                                }
+                            }
+                        }
+                        !vaultUnlocked -> {
+                            Text(
+                                "Desbloquea el baúl privado para elegir la carpeta de destino:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            OutlinedTextField(
+                                value = inlineVaultPass,
+                                onValueChange = { inlineVaultPass = it; inlineVaultError = false },
+                                label = { Text("Contraseña privada") },
+                                singleLine = true,
+                                visualTransformation = if (inlineShowPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(onClick = { inlineShowPass = !inlineShowPass }, modifier = Modifier.size(48.dp)) {
+                                        Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (inlineVaultError) {
+                                Text("Contraseña incorrecta.", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                            }
+                            if (onUnlockVault != null) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val ok = onUnlockVault(inlineVaultPass.toCharArray())
+                                            if (!ok) inlineVaultError = true else inlineVaultPass = ""
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Desbloquear baúl")
+                                }
+                            }
+                        }
+                        else -> {
+                            Text(
+                                "Se cifrará una copia local AES-256-GCM y se retirará de la biblioteca normal.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Surface(
+                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onMoveToVault(null)
+                                        showVaultDialog = false
+                                    }
+                                    .testTag("details_move_vault_root")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Text("Baúl Privado (Raíz)", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                            vaultFolders.forEach { vf ->
+                                Surface(
+                                    color = kuro.accentSubtle.copy(alpha = 0.30f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onMoveToVault(vf.id)
+                                            showVaultDialog = false
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Text("Privado · ${vf.name}", color = kuro.textPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showVaultDialog = false }) {
+                    Text("Cerrar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -455,13 +637,14 @@ private fun QuickActionChip(
     icon: ImageVector,
     label: String,
     active: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (active) kuro.accentSubtle else kuro.bgElevated)

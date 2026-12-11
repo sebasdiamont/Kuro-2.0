@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.text.Html
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -22,12 +24,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.zip.GZIPInputStream
 import kotlin.coroutines.resume
 
@@ -332,6 +336,43 @@ object WebSeriesCrawler {
               }
             }
 
+            // 6. Single-chapter / direct reader page fallback when no multi-chapter TOC exists
+            if (items.length === 0) {
+              var cleanCurUrl = curUrl.split('#')[0];
+              var pageImgs = document.querySelectorAll('img');
+              var readerImgs = 0;
+              for (var rIdx = 0; rIdx < pageImgs.length; rIdx++) {
+                var imgEl = pageImgs[rIdx];
+                var rect = imgEl.getBoundingClientRect();
+                var srcHint = imgEl.getAttribute('data-src') || imgEl.getAttribute('data-original') || imgEl.getAttribute('data-lazy-src') || imgEl.getAttribute('src') || '';
+                if (!srcHint || /^data:image\/svg/i.test(srcHint)) continue;
+                if (rect.width >= 260 || rect.height >= 260 || (imgEl.naturalWidth || 0) >= 350 || /chapter|page|manga|comic|scan|webtoon/i.test(srcHint + ' ' + (imgEl.className || ''))) {
+                  readerImgs++;
+                }
+              }
+              var hasReaderMediaScript = /(ts_reader\.run|chapterImages|chapter_data|pageList|imageList|"images"\s*:\s*\[)/i.test(document.documentElement ? document.documentElement.innerHTML : '');
+              var readerContainer = document.querySelector('.reading-content, #readerarea, .container-chapter-reader, .chapter-content, .entry-content, .story-text, article, .userstuff, #chp_raw');
+              var bodyWords = ((readerContainer ? (readerContainer.innerText || '') : (document.body ? document.body.innerText : '')) || '').trim().split(/\s+/).filter(Boolean).length;
+              if (readerImgs >= 2 || hasReaderMediaScript) {
+                suggestedType = 'MANGA';
+                items.push({
+                  title: (title || 'Capítulo 1').slice(0, 120),
+                  url: cleanCurUrl,
+                  locked: false,
+                  lockReason: ''
+                });
+                warning = 'Se detectó un capítulo individual directo (sin listado de serie).';
+              } else if (bodyWords >= 30 && cleanCurUrl) {
+                items.push({
+                  title: (title || 'Capítulo 1').slice(0, 120),
+                  url: cleanCurUrl,
+                  locked: false,
+                  lockReason: ''
+                });
+                warning = 'Se detectó un capítulo o lectura directa de esta página.';
+              }
+            }
+
             if (items.length === 0) {
               warning = 'No se detectó un índice de capítulos en esta URL. Navega a la ficha/índice de la obra o a una página con selector de capítulos.';
             }
@@ -449,13 +490,751 @@ object WebSeriesCrawler {
         url: String,
         adGuardEnabled: Boolean
     ): WebSeriesCrawlDraft? {
+        val fastHttp = withContext(Dispatchers.IO) {
+            runCatching { tryDiscoverChaptersViaHttp(url) }.getOrNull()
+        }
+        if (fastHttp != null && fastHttp.chapters.isNotEmpty()) {
+            KuroDiagnostics.record(
+                operation = "chapter_discovery",
+                stage = "HTTP_FAST_OK",
+                message = "Índice HTTP/API (${fastHttp.chapters.size} cap., ${fastHttp.suggestedType}) en ${KuroDiagnostics.sanitizeUrl(url)}"
+            )
+            return fastHttp
+        }
+
         val raw = runOffscreenScriptWithRetry(
             context = context,
             targetUrl = url,
             script = CHAPTER_DISCOVERY_JS,
             adGuardEnabled = adGuardEnabled
-        ) ?: return null
-        return parseDiscoveredChaptersJson(raw, url, "")
+        )
+        val webDraft = parseDiscoveredChaptersJson(raw, url, "")
+        return if (webDraft != null && (webDraft.chapters.isNotEmpty() || fastHttp == null)) {
+            webDraft
+        } else {
+            fastHttp ?: webDraft
+        }
+    }
+
+    private fun tryDiscoverChaptersViaHttp(rawUrl: String): WebSeriesCrawlDraft? {
+        val url = rawUrl.trim()
+        val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
+        val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+
+        // 1. MangaDex Series or Chapter URL -> Official REST API (SPA bypass)
+        if (host.contains("mangadex.org")) {
+            val titleId = Regex("""mangadex\.org/title/([0-9a-fA-F-]{36})""").find(url)?.groupValues?.getOrNull(1)
+            val directChapterId = Regex("""mangadex\.org/chapter/([0-9a-fA-F-]{36})""").find(url)?.groupValues?.getOrNull(1)
+            if (!titleId.isNullOrBlank()) {
+                val mangaJson = httpGetText("https://api.mangadex.org/manga/$titleId?includes[]=author&includes[]=artist", "", url)
+                val feedJson = fetchMangaDexFeedCombinedJson(titleId, url)
+                val parsed = parseMangaDexSeriesAndFeed(mangaJson, feedJson, url)
+                if (parsed != null && parsed.chapters.isNotEmpty()) return parsed
+            } else if (!directChapterId.isNullOrBlank()) {
+                val chJson = httpGetText("https://api.mangadex.org/chapter/$directChapterId?includes[]=manga", "", url)
+                val chObj = chJson?.let { runCatching { JSONObject(it) }.getOrNull() }?.optJSONObject("data")
+                val rels = chObj?.optJSONArray("relationships")
+                var parentMangaId: String? = null
+                if (rels != null) {
+                    for (i in 0 until rels.length()) {
+                        val rel = rels.optJSONObject(i) ?: continue
+                        if (rel.optString("type") == "manga") {
+                            parentMangaId = rel.optString("id").takeIf { it.isNotBlank() }
+                            break
+                        }
+                    }
+                }
+                if (!parentMangaId.isNullOrBlank()) {
+                    val mangaJson = httpGetText("https://api.mangadex.org/manga/$parentMangaId?includes[]=author&includes[]=artist", "", url)
+                    val feedJson = fetchMangaDexFeedCombinedJson(parentMangaId, url)
+                    val parsed = parseMangaDexSeriesAndFeed(mangaJson, feedJson, "https://mangadex.org/title/$parentMangaId")
+                    if (parsed != null && parsed.chapters.isNotEmpty()) return parsed
+                }
+                val attrs = chObj?.optJSONObject("attributes")
+                val chNum = attrs?.optString("chapter", "").orEmpty()
+                val chTitle = attrs?.optString("title", "").orEmpty()
+                val label = listOfNotNull(
+                    chNum.takeIf { it.isNotBlank() }?.let { "Cap. $it" },
+                    chTitle.takeIf { it.isNotBlank() }
+                ).joinToString(" - ").ifBlank { "Capítulo MangaDex" }
+                return WebSeriesCrawlDraft(
+                    sourceUrl = url,
+                    siteName = "MangaDex",
+                    seriesTitle = label,
+                    author = "MangaDex",
+                    suggestedType = CrawlTargetType.MANGA,
+                    chapters = listOf(
+                        DiscoveredChapterLink(
+                            id = normalizeChapterUrl(url).ifBlank { url },
+                            index = 1,
+                            title = label,
+                            url = url,
+                            canonicalUrl = normalizeChapterUrl(url).ifBlank { url },
+                            discoveryOrder = 1,
+                            selected = true,
+                            status = DiscoveredChapterStatus.SELECTED
+                        )
+                    )
+                )
+            }
+        }
+
+        // 2. Wattpad Story or Part URL -> Wattpad v3 API
+        if (host.contains("wattpad.com")) {
+            var storyId = Regex("""wattpad\.com/story/(\d+)""").find(url)?.groupValues?.getOrNull(1)
+            if (storyId.isNullOrBlank()) {
+                val partId = Regex("""wattpad\.com/(\d{5,})""").find(url)?.groupValues?.getOrNull(1)
+                if (!partId.isNullOrBlank()) {
+                    val partMeta = httpGetText("https://www.wattpad.com/api/v3/parts/$partId?fields=groupId", cookies, url)
+                    storyId = partMeta?.let { runCatching { JSONObject(it).optString("groupId") }.getOrNull() }?.takeIf { it.isNotBlank() }
+                }
+            }
+            if (!storyId.isNullOrBlank()) {
+                val storyJson = httpGetText(
+                    "https://www.wattpad.com/api/v3/stories/$storyId?fields=id,title,description,user(name,username),parts(id,title,url,isPaywalled)",
+                    cookies,
+                    url
+                )
+                if (!storyJson.isNullOrBlank()) {
+                    val parsed = parseWattpadStoryJson(storyJson, url)
+                    if (parsed != null && parsed.chapters.isNotEmpty()) return parsed
+                }
+            }
+        }
+
+        // 3. AO3 Work URL -> /navigate TOC (handles massive multi-chapter works cleanly)
+        if (host.contains("archiveofourown.org")) {
+            val ao3WorkId = Regex("""archiveofourown\.org/works/(\d+)""", RegexOption.IGNORE_CASE).find(url)?.groupValues?.getOrNull(1)
+            if (!ao3WorkId.isNullOrBlank()) {
+                val ao3Cookie = listOf(cookies, "view_adult=true").filter { it.isNotBlank() }.joinToString("; ")
+                val navHtml = httpGetText("https://archiveofourown.org/works/$ao3WorkId/navigate?view_adult=true", ao3Cookie, url)
+                val workHtml = httpGetText("https://archiveofourown.org/works/$ao3WorkId?view_adult=true", ao3Cookie, url)
+                val baseTitle = workHtml?.let { html ->
+                    extractRegexText(html, """<h2[^>]*class=["'][^"']*title[^"']*["'][^>]*>(.*?)</h2>""")
+                        .ifBlank { extractTitleTag(html) }
+                        .ifBlank { "AO3 $ao3WorkId" }
+                } ?: navHtml?.let { extractTitleTag(it) }?.substringBefore(" - ")?.trim().orEmpty().ifBlank { "AO3 $ao3WorkId" }
+                val author = workHtml?.let { extractRegexText(it, """<a[^>]*rel=["']author["'][^>]*>(.*?)</a>""") }.orEmpty().ifBlank { "AO3" }
+                val summary = workHtml?.let { extractBalancedBlockByMarker(it, listOf("summary module", "userstuff")) }
+                    ?.let { stripHtmlText(it).take(400) }.orEmpty()
+
+                val navChapters = mutableListOf<DiscoveredChapterLink>()
+                if (!navHtml.isNullOrBlank()) {
+                    val linkRe = Regex("""<a[^>]+href=["'](/works/$ao3WorkId/chapters/(\d+)[^"']*)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    val seen = linkedSetOf<String>()
+                    linkRe.findAll(navHtml).forEach { m ->
+                        val abs = "https://archiveofourown.org${m.groupValues[1].substringBefore('#')}"
+                        val canon = normalizeChapterUrl(abs)
+                        if (seen.add(canon)) {
+                            val idx = navChapters.size + 1
+                            val chTitle = stripHtmlText(m.groupValues[3]).ifBlank { "Capítulo $idx" }
+                            navChapters.add(
+                                DiscoveredChapterLink(
+                                    id = canon,
+                                    index = idx,
+                                    title = chTitle,
+                                    url = abs,
+                                    canonicalUrl = canon,
+                                    discoveryOrder = idx,
+                                    selected = true,
+                                    status = DiscoveredChapterStatus.SELECTED
+                                )
+                            )
+                        }
+                    }
+                }
+                if (navChapters.isEmpty() && !workHtml.isNullOrBlank() && workHtml.contains("userstuff", ignoreCase = true)) {
+                    val singleUrl = "https://archiveofourown.org/works/$ao3WorkId?view_adult=true"
+                    val canon = normalizeChapterUrl(singleUrl)
+                    navChapters.add(
+                        DiscoveredChapterLink(
+                            id = canon,
+                            index = 1,
+                            title = baseTitle,
+                            url = singleUrl,
+                            canonicalUrl = canon,
+                            discoveryOrder = 1,
+                            selected = true,
+                            status = DiscoveredChapterStatus.SELECTED
+                        )
+                    )
+                }
+                if (navChapters.isNotEmpty()) {
+                    return WebSeriesCrawlDraft(
+                        sourceUrl = url,
+                        siteName = "AO3",
+                        seriesTitle = baseTitle,
+                        author = author,
+                        summary = summary,
+                        ao3WorkId = ao3WorkId,
+                        suggestedType = CrawlTargetType.NOVEL,
+                        chapters = navChapters
+                    )
+                }
+            }
+        }
+
+        // 4. Fetch HTML directly for SSR/WordPress/Themesia/RoyalRoad/ScribbleHub/Direct Chapters
+        val html = httpGetText(url, cookies, url) ?: return null
+        val lower = html.lowercase()
+        if (lower.contains("cf-browser-verification") || lower.contains("checking your browser") ||
+            lower.contains("just a moment...") || lower.contains("__cf_chl_")
+        ) {
+            return null // Let WebView attempt challenge solving
+        }
+
+        // 4a. RoyalRoad window.chapters JSON or table#chapters
+        if (host.contains("royalroad.com")) {
+            val rrDraft = parseRoyalRoadHtml(html, url)
+            if (rrDraft != null && rrDraft.chapters.isNotEmpty()) return rrDraft
+        }
+
+        // 4b. ScribbleHub AJAX chapter list
+        if (host.contains("scribblehub.com")) {
+            val seriesId = Regex("""scribblehub\.com/series/(\d+)""").find(url)?.groupValues?.getOrNull(1)
+            if (!seriesId.isNullOrBlank()) {
+                val ajaxHtml = httpPostForm(
+                    "https://www.scribblehub.com/wp-admin/admin-ajax.php",
+                    "action=wi_getreleases_pagination&pagenum=-1&mypostid=$seriesId",
+                    cookies = cookies,
+                    referer = url
+                )
+                val combined = if (!ajaxHtml.isNullOrBlank()) "$html\n<div id=\"kuro-sh-ajax\">$ajaxHtml</div>" else html
+                val parsed = parseGenericHtmlChaptersAndFallback(combined, url)
+                if (parsed != null && parsed.chapters.isNotEmpty()) {
+                    return parsed.copy(siteName = "ScribbleHub", suggestedType = CrawlTargetType.NOVEL)
+                }
+            }
+        }
+
+        // 4c. WordPress Madara AJAX chapter list when series page uses lazy chapter holder
+        var enrichedHtml = html
+        if (html.contains("wp-manga", ignoreCase = true) || html.contains("manga-chapters-holder", ignoreCase = true)) {
+            val hasChaptersInHtml = Regex("""class=["'][^"']*wp-manga-chapter""", RegexOption.IGNORE_CASE).containsMatchIn(html)
+            if (!hasChaptersInHtml) {
+                val ajaxDirect = httpPostForm("${url.trimEnd('/')}/ajax/chapters/", "", cookies = cookies, referer = url)
+                val ajaxHtml = if (!ajaxDirect.isNullOrBlank() && ajaxDirect.contains("wp-manga-chapter", ignoreCase = true)) {
+                    ajaxDirect
+                } else {
+                    val postId = Regex("""manga-chapters-holder[^>]+data-id=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+                        ?: Regex("""<link[^>]+rel=["']shortlink["'][^>]+href=["'][^"']*[?&]p=(\d+)""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+                    if (!postId.isNullOrBlank()) {
+                        val origin = extractOrigin(url)
+                        httpPostForm("$origin/wp-admin/admin-ajax.php", "action=manga_get_chapters&manga=$postId", cookies = cookies, referer = url)
+                    } else null
+                }
+                if (!ajaxHtml.isNullOrBlank()) {
+                    enrichedHtml = "$html\n<div id=\"kuro-madara-ajax\">$ajaxHtml</div>"
+                }
+            }
+        }
+
+        val parsed = parseGenericHtmlChaptersAndFallback(enrichedHtml, url)
+        if (parsed != null && parsed.chapters.isNotEmpty()) {
+            return parsed
+        }
+        return null
+    }
+
+    private fun fetchMangaDexFeedCombinedJson(mangaId: String, referer: String): String {
+        val allItems = JSONArray()
+        var offset = 0
+        val limit = 500
+        repeat(4) {
+            val feedUrl = "https://api.mangadex.org/manga/$mangaId/feed?limit=$limit&offset=$offset&order[chapter]=asc&contentRating[]=safe&contentRating[]=suggestive&contentRating[]=erotica&contentRating[]=porn&includeExternalUrl=0"
+            val raw = httpGetText(feedUrl, "", referer) ?: return@repeat
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@repeat
+            val data = obj.optJSONArray("data") ?: return@repeat
+            for (i in 0 until data.length()) {
+                allItems.put(data.get(i))
+            }
+            val total = obj.optInt("total", allItems.length())
+            offset += data.length()
+            if (data.length() == 0 || offset >= total) return@repeat
+        }
+        return JSONObject().put("data", allItems).toString()
+    }
+
+    fun parseMangaDexSeriesAndFeed(
+        mangaJson: String?,
+        feedJson: String?,
+        fallbackUrl: String
+    ): WebSeriesCrawlDraft? {
+        val feedObj = feedJson?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val dataArr = feedObj.optJSONArray("data") ?: return null
+        var title = "MangaDex"
+        var author = "MangaDex"
+        var summary = ""
+        if (!mangaJson.isNullOrBlank()) {
+            runCatching {
+                val mRoot = JSONObject(mangaJson)
+                val mData = mRoot.optJSONObject("data")
+                val attrs = mData?.optJSONObject("attributes")
+                val titleObj = attrs?.optJSONObject("title")
+                title = titleObj?.optString("es")?.takeIf { it.isNotBlank() }
+                    ?: titleObj?.optString("es-la")?.takeIf { it.isNotBlank() }
+                    ?: titleObj?.optString("en")?.takeIf { it.isNotBlank() }
+                    ?: titleObj?.keys()?.asSequence()?.firstOrNull()?.let { titleObj.optString(it) }?.takeIf { it.isNotBlank() }
+                    ?: title
+                val descObj = attrs?.optJSONObject("description")
+                summary = descObj?.optString("es")?.takeIf { it.isNotBlank() }
+                    ?: descObj?.optString("en")?.takeIf { it.isNotBlank() }
+                    ?: descObj?.keys()?.asSequence()?.firstOrNull()?.let { descObj.optString(it) }.orEmpty()
+                val rels = mData?.optJSONArray("relationships")
+                if (rels != null) {
+                    for (i in 0 until rels.length()) {
+                        val rel = rels.optJSONObject(i) ?: continue
+                        if (rel.optString("type") == "author") {
+                            val name = rel.optJSONObject("attributes")?.optString("name").orEmpty()
+                            if (name.isNotBlank()) {
+                                author = name
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val chapters = mutableListOf<DiscoveredChapterLink>()
+        val seen = linkedSetOf<String>()
+        for (i in 0 until dataArr.length()) {
+            val ch = dataArr.optJSONObject(i) ?: continue
+            val chId = ch.optString("id").trim()
+            if (chId.isBlank()) continue
+            val attrs = ch.optJSONObject("attributes") ?: continue
+            if (!attrs.optString("externalUrl", "").isNullOrBlank() && attrs.optString("externalUrl") != "null") continue
+            val pagesCount = attrs.optInt("pages", -1)
+            if (pagesCount == 0) continue
+            val chNum = attrs.optString("chapter", "").takeIf { it != "null" }.orEmpty()
+            val chTitle = attrs.optString("title", "").takeIf { it != "null" }.orEmpty()
+            val lang = attrs.optString("translatedLanguage", "").takeIf { it != "null" }.orEmpty()
+            val label = buildString {
+                if (chNum.isNotBlank()) append("Cap. $chNum") else append("Capítulo ${chapters.size + 1}")
+                if (chTitle.isNotBlank()) append(" - $chTitle")
+                if (lang.isNotBlank()) append(" [${lang.uppercase()}]")
+            }
+            val chUrl = "https://mangadex.org/chapter/$chId"
+            val canon = normalizeChapterUrl(chUrl)
+            if (seen.add(canon)) {
+                val ord = chapters.size + 1
+                chapters.add(
+                    DiscoveredChapterLink(
+                        id = canon,
+                        index = ord,
+                        title = label.take(120),
+                        url = chUrl,
+                        canonicalUrl = canon,
+                        discoveryOrder = ord,
+                        selected = true,
+                        status = DiscoveredChapterStatus.SELECTED
+                    )
+                )
+            }
+        }
+        if (chapters.isEmpty()) return null
+        return WebSeriesCrawlDraft(
+            sourceUrl = fallbackUrl,
+            siteName = "MangaDex",
+            seriesTitle = title.take(120),
+            author = author.take(80),
+            summary = summary.take(400),
+            suggestedType = CrawlTargetType.MANGA,
+            chapters = chapters
+        )
+    }
+
+    fun parseWattpadStoryJson(storyJson: String, fallbackUrl: String): WebSeriesCrawlDraft? {
+        return runCatching {
+            val obj = JSONObject(storyJson)
+            val title = obj.optString("title", "").trim().ifBlank { "Historia Wattpad" }
+            val userObj = obj.optJSONObject("user")
+            val author = userObj?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: userObj?.optString("username")?.takeIf { it.isNotBlank() }
+                ?: "Wattpad"
+            val summary = obj.optString("description", "").trim()
+            val parts = obj.optJSONArray("parts") ?: return null
+            val chapters = mutableListOf<DiscoveredChapterLink>()
+            val seen = linkedSetOf<String>()
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                val pId = p.optString("id", "").trim()
+                val pUrl = p.optString("url", "").trim().ifBlank {
+                    if (pId.isNotBlank()) "https://www.wattpad.com/$pId" else ""
+                }
+                if (pUrl.isBlank()) continue
+                val canon = normalizeChapterUrl(pUrl)
+                if (!seen.add(canon)) continue
+                val isPaywalled = p.optBoolean("isPaywalled", false)
+                val ord = chapters.size + 1
+                chapters.add(
+                    DiscoveredChapterLink(
+                        id = canon,
+                        index = ord,
+                        title = p.optString("title", "Parte $ord").ifBlank { "Parte $ord" },
+                        url = pUrl,
+                        canonicalUrl = canon,
+                        discoveryOrder = ord,
+                        isLocked = isPaywalled,
+                        lockReason = if (isPaywalled) "Capítulo de pago en Wattpad" else "",
+                        selected = !isPaywalled,
+                        status = if (isPaywalled) DiscoveredChapterStatus.LOCKED else DiscoveredChapterStatus.SELECTED
+                    )
+                )
+            }
+            if (chapters.isEmpty()) null else WebSeriesCrawlDraft(
+                sourceUrl = fallbackUrl,
+                siteName = "Wattpad",
+                seriesTitle = title.take(120),
+                author = author.take(80),
+                summary = summary.take(400),
+                suggestedType = CrawlTargetType.NOVEL,
+                chapters = chapters
+            )
+        }.getOrNull()
+    }
+
+    private fun parseRoyalRoadHtml(html: String, baseUrl: String): WebSeriesCrawlDraft? {
+        val title = extractRegexText(html, """<h1[^>]*>(.*?)</h1>""").ifBlank { extractTitleTag(html) }.ifBlank { "RoyalRoad" }
+        val author = extractRegexText(html, """<a[^>]+href=["']/profile/\d+[^"']*["'][^>]*>(.*?)</a>""").ifBlank { "RoyalRoad" }
+        val summary = extractBalancedBlockByMarker(html, listOf("description", "fic-header"))?.let { stripHtmlText(it).take(400) }.orEmpty()
+        val chapters = mutableListOf<DiscoveredChapterLink>()
+        val seen = linkedSetOf<String>()
+
+        val jsonMatch = Regex("""window\.chapters\s*=\s*(\[[\s\S]*?\]);""").find(html)?.groupValues?.getOrNull(1)
+        if (!jsonMatch.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(jsonMatch)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val rawUrl = obj.optString("url", "").trim()
+                    val abs = resolveAbsUrl(baseUrl, rawUrl) ?: continue
+                    val canon = normalizeChapterUrl(abs)
+                    if (seen.add(canon)) {
+                        val ord = chapters.size + 1
+                        chapters.add(
+                            DiscoveredChapterLink(
+                                id = canon,
+                                index = ord,
+                                title = obj.optString("title", "Chapter $ord").ifBlank { "Chapter $ord" },
+                                url = abs,
+                                canonicalUrl = canon,
+                                discoveryOrder = ord,
+                                selected = true,
+                                status = DiscoveredChapterStatus.SELECTED
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (chapters.isEmpty()) {
+            val rowLinkRe = Regex("""<a[^>]+href=["'](/fiction/\d+/[^"']+/chapter/\d+[^"']*)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            rowLinkRe.findAll(html).forEach { m ->
+                val abs = resolveAbsUrl(baseUrl, m.groupValues[1]) ?: return@forEach
+                val canon = normalizeChapterUrl(abs)
+                if (seen.add(canon)) {
+                    val ord = chapters.size + 1
+                    chapters.add(
+                        DiscoveredChapterLink(
+                            id = canon,
+                            index = ord,
+                            title = stripHtmlText(m.groupValues[2]).ifBlank { "Chapter $ord" },
+                            url = abs,
+                            canonicalUrl = canon,
+                            discoveryOrder = ord,
+                            selected = true,
+                            status = DiscoveredChapterStatus.SELECTED
+                        )
+                    )
+                }
+            }
+        }
+
+        if (chapters.isEmpty()) return null
+        return WebSeriesCrawlDraft(
+            sourceUrl = baseUrl,
+            siteName = "RoyalRoad",
+            seriesTitle = title.take(120),
+            author = author.take(80),
+            summary = summary,
+            suggestedType = CrawlTargetType.NOVEL,
+            chapters = chapters
+        )
+    }
+
+    fun parseGenericHtmlChaptersAndFallback(html: String, baseUrl: String): WebSeriesCrawlDraft? {
+        val host = runCatching { URI(baseUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+        val siteName = host.removePrefix("www.").ifBlank { "Web" }
+        val title = extractRegexText(html, """<h1[^>]*>(.*?)</h1>""")
+            .ifBlank { extractMetaContent(html, "og:title") }
+            .ifBlank { extractTitleTag(html) }
+            .ifBlank { "Obra Web" }
+        val author = extractRegexText(html, """<a[^>]*rel=["']author["'][^>]*>(.*?)</a>""")
+            .ifBlank { extractMetaContent(html, "author") }
+            .ifBlank { siteName }
+        val summary = extractMetaContent(html, "og:description")
+            .ifBlank { extractMetaContent(html, "description") }
+            .take(400)
+
+        val cleanCur = normalizeChapterUrl(baseUrl)
+        val links = mutableListOf<DiscoveredChapterLink>()
+        val seen = linkedSetOf<String>()
+
+        fun addCandidate(rawTitle: String, rawHref: String, locked: Boolean = false, reason: String = "") {
+            val abs = resolveAbsUrl(baseUrl, rawHref) ?: return
+            val canon = normalizeChapterUrl(abs)
+            if (canon.isBlank() || canon == cleanCur || !seen.add(canon)) return
+            val label = stripHtmlText(rawTitle).replace(Regex("""\s+"""), " ").trim().take(120)
+            if (label.isBlank()) return
+            if (Regex("""^(siguiente|anterior|next|prev|leer primero|first|last)$""", RegexOption.IGNORE_CASE).matches(label)) return
+            val ord = links.size + 1
+            links.add(
+                DiscoveredChapterLink(
+                    id = canon,
+                    index = ord,
+                    title = label,
+                    url = abs,
+                    canonicalUrl = canon,
+                    discoveryOrder = ord,
+                    isLocked = locked,
+                    lockReason = reason,
+                    selected = !locked,
+                    status = if (locked) DiscoveredChapterStatus.LOCKED else DiscoveredChapterStatus.SELECTED
+                )
+            )
+        }
+
+        // 1. Dedicated chapter containers (Madara, Themesia, Chapter-list, ScribbleHub AJAX)
+        val containerBlocks = buildList {
+            extractBalancedBlockByMarker(html, listOf("listing-chapters_wrap", "wp-manga-chapters-list", "kuro-madara-ajax"))?.let(::add)
+            extractBalancedBlockByMarker(html, listOf("chapterlist", "eplister", "chapter-list", "chapters-list", "kuro-sh-ajax"))?.let(::add)
+        }
+        val anchorRe = Regex("""<a\b([^>]*)href=["']([^"']+)["']([^>]*)>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        for (block in containerBlocks) {
+            anchorRe.findAll(block).forEach { m ->
+                val attrs = "${m.groupValues[1]} ${m.groupValues[3]}"
+                val locked = Regex("""(lock|vip|premium|coin)""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+                addCandidate(m.groupValues[4], m.groupValues[2], locked, if (locked) "Bloqueado" else "")
+            }
+        }
+
+        // 2. <select> chapter dropdowns
+        if (links.size < 2) {
+            val selectRe = Regex("""<select\b[^>]*>(.*?)</select>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            val optionRe = Regex("""<option\b([^>]*)>(.*?)</option>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            for (selMatch in selectRe.findAll(html)) {
+                val opts = optionRe.findAll(selMatch.groupValues[1]).toList()
+                if (opts.size < 2) continue
+                val selectCandidates = mutableListOf<Pair<String, String>>()
+                for (opt in opts) {
+                    val attrs = opt.groupValues[1]
+                    val target = Regex("""(?:data-url|data-href|value)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .findAll(attrs)
+                        .map { it.groupValues[1].trim() }
+                        .firstOrNull { it.startsWith("http", true) || it.startsWith("/") }
+                    if (!target.isNullOrBlank()) {
+                        selectCandidates.add(opt.groupValues[2] to target)
+                    }
+                }
+                if (selectCandidates.size >= 2) {
+                    selectCandidates.forEach { (t, h) -> addCandidate(t, h) }
+                    break
+                }
+            }
+        }
+
+        // 3. Same-origin anchor clustering
+        if (links.size < 2) {
+            val origin = extractOrigin(baseUrl)
+            val chapPattern = Regex("""(chapter|capitulo|cap[-_/]?|ch[-_/]?|ep[-_/]?|episode|parte|part|tomo|vol|reader|read|leer|ver)""", RegexOption.IGNORE_CASE)
+            val clustered = mutableListOf<Pair<String, String>>()
+            anchorRe.findAll(html).forEach { m ->
+                val abs = resolveAbsUrl(baseUrl, m.groupValues[2]) ?: return@forEach
+                if (origin.isNotBlank() && !abs.startsWith(origin, ignoreCase = true)) return@forEach
+                val label = stripHtmlText(m.groupValues[4])
+                if (label.length in 1..100 && (chapPattern.containsMatchIn(abs) || Regex("""^(cap|ch|ep|#|capitulo|chapter|parte|tomo|\d+)""", RegexOption.IGNORE_CASE).containsMatchIn(label))) {
+                    clustered.add(label to abs)
+                }
+            }
+            if (clustered.size >= 2) {
+                clustered.forEach { (l, u) -> addCandidate(l, u) }
+            }
+        }
+
+        // Reverse descending chapter lists (newest chapter first is standard on Madara/Themesia)
+        if (links.size >= 2) {
+            val sampledNums = links.chunked(maxOf(1, links.size / 10)).mapNotNull { chunk ->
+                val item = chunk.first()
+                Regex("""(?:cap[ií]tulo|chapter|cap\.?|ch\.?|ep\.?|#)?\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+                    .find(item.title)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                    ?: Regex("""(\d+(?:\.\d+)?)/?$""").find(item.url)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+            }
+            if (sampledNums.size >= 2) {
+                var desc = 0
+                var asc = 0
+                for (i in 1 until sampledNums.size) {
+                    if (sampledNums[i] < sampledNums[i - 1]) desc++ else if (sampledNums[i] > sampledNums[i - 1]) asc++
+                }
+                if (desc > asc && desc >= 1) {
+                    val reversed = links.reversed().mapIndexed { idx, l -> l.copy(index = idx + 1, discoveryOrder = idx + 1) }
+                    links.clear()
+                    links.addAll(reversed)
+                }
+            }
+        }
+
+        val hasMangaSignals = html.contains("wp-manga-chapter", ignoreCase = true) ||
+            html.contains("ts_reader", ignoreCase = true) ||
+            html.contains("chapterlist", ignoreCase = true) ||
+            html.contains("reading-content", ignoreCase = true) ||
+            Regex("""manga|comic|webtoon|manhwa|manhua|scan|lectormanga|asura|tmo|olympus|leercapitulo""", RegexOption.IGNORE_CASE).containsMatchIn("$host $baseUrl")
+
+        var suggestedType = if (hasMangaSignals) CrawlTargetType.MANGA else CrawlTargetType.NOVEL
+        var warning: String? = null
+
+        // 4. Single-chapter fallback over HTTP (only when page has genuine static content and is NOT an empty SPA shell)
+        if (links.isEmpty()) {
+            val mangaImgs = parseThemesiaReaderScriptImages(html, baseUrl)
+                .ifEmpty { parseGenericHtmlMangaImages(html, baseUrl) }
+            if (mangaImgs.size >= 2) {
+                suggestedType = CrawlTargetType.MANGA
+                links.add(
+                    DiscoveredChapterLink(
+                        id = cleanCur.ifBlank { baseUrl },
+                        index = 1,
+                        title = title.take(120),
+                        url = baseUrl,
+                        canonicalUrl = cleanCur.ifBlank { baseUrl },
+                        discoveryOrder = 1,
+                        selected = true,
+                        status = DiscoveredChapterStatus.SELECTED
+                    )
+                )
+                warning = "Se detectó un capítulo individual directo (sin listado de serie)."
+            } else {
+                val article = extractGenericArticleHtmlFragment(html)
+                val plain = article?.let { WebTextStorage.htmlToEditablePlainText(it) }.orEmpty()
+                val words = plain.split(Regex("""\s+""")).count { it.isNotBlank() }
+                if (words >= 30) {
+                    suggestedType = CrawlTargetType.NOVEL
+                    links.add(
+                        DiscoveredChapterLink(
+                            id = cleanCur.ifBlank { baseUrl },
+                            index = 1,
+                            title = title.take(120),
+                            url = baseUrl,
+                            canonicalUrl = cleanCur.ifBlank { baseUrl },
+                            discoveryOrder = 1,
+                            selected = true,
+                            status = DiscoveredChapterStatus.SELECTED
+                        )
+                    )
+                    warning = "Se detectó un capítulo o lectura directa de esta página."
+                }
+            }
+        }
+
+        if (links.isEmpty()) return null
+        return WebSeriesCrawlDraft(
+            sourceUrl = baseUrl,
+            siteName = siteName,
+            seriesTitle = title.take(120),
+            author = author.take(80),
+            summary = summary,
+            suggestedType = suggestedType,
+            warningMessage = warning,
+            chapters = links
+        )
+    }
+
+    private fun extractOrigin(rawUrl: String): String = runCatching {
+        val u = URL(rawUrl)
+        "${u.protocol}://${u.authority}"
+    }.getOrDefault("")
+
+    private fun resolveAbsUrl(baseUrl: String, href: String): String? {
+        val t = href.trim()
+        if (t.isBlank() || t.startsWith("javascript:", true) || t.startsWith("#") || t.startsWith("mailto:", true)) return null
+        return runCatching {
+            val resolved = if (t.startsWith("//")) {
+                val scheme = if (baseUrl.startsWith("http://", true)) "http:" else "https:"
+                "$scheme$t"
+            } else {
+                URL(URL(baseUrl), t).toString()
+            }
+            resolved.substringBefore('#')
+        }.getOrNull()
+    }
+
+    private fun extractTitleTag(html: String): String =
+        Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(html)?.groupValues?.getOrNull(1)?.let(::stripHtmlText).orEmpty()
+
+    private fun decodeHtmlEntitiesSafely(raw: String): String {
+        if (raw.isEmpty()) return ""
+        return runCatching {
+            Html.fromHtml(raw, Html.FROM_HTML_MODE_LEGACY).toString()
+        }.getOrElse {
+            raw.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&nbsp;", " ")
+        }
+    }
+
+    private fun extractMetaContent(html: String, key: String): String {
+        val r1 = Regex("""<meta[^>]+(?:property|name)=["']$key["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val r2 = Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']$key["']""", RegexOption.IGNORE_CASE)
+        val raw = r1.find(html)?.groupValues?.getOrNull(1) ?: r2.find(html)?.groupValues?.getOrNull(1).orEmpty()
+        return decodeHtmlEntitiesSafely(raw).trim()
+    }
+
+    private fun extractRegexText(html: String, pattern: String): String =
+        Regex(pattern, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .find(html)?.groupValues?.getOrNull(1)?.let(::stripHtmlText).orEmpty()
+
+    private fun stripHtmlText(raw: String): String {
+        val noTags = raw.replace(Regex("""<[^>]+>"""), " ")
+        return decodeHtmlEntitiesSafely(noTags)
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun httpPostForm(targetUrl: String, formBody: String, cookies: String, referer: String): String? {
+        return runCatching {
+            val urlObj = URL(targetUrl)
+            val conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 8_000
+                readTimeout = 14_000
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("User-Agent", settingsUserAgentFallback(null))
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                setRequestProperty("Accept", "text/html,application/json,*/*;q=0.8")
+                setRequestProperty("Accept-Encoding", "gzip")
+                if (referer.isNotBlank()) {
+                    setRequestProperty("Referer", referer)
+                    extractOrigin(referer).takeIf { it.isNotBlank() }?.let { setRequestProperty("Origin", it) }
+                }
+                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+            }
+            try {
+                conn.outputStream.use { it.write(formBody.toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val rawStream = conn.inputStream
+                val stream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) GZIPInputStream(rawStream) else rawStream
+                stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
     }
 
     /**
@@ -562,7 +1341,7 @@ object WebSeriesCrawler {
 
         val pageTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.getOrNull(1)
-            ?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString().trim() }
+            ?.let { decodeHtmlEntitiesSafely(it).trim() }
             .orEmpty()
 
         val extractedFragment = when {
@@ -768,6 +1547,19 @@ object WebSeriesCrawler {
         }
 
         val t0 = android.os.SystemClock.elapsedRealtime()
+        val fastHttpResult = withContext(Dispatchers.IO) {
+            runCatching { tryExtractMangaViaHttp(chapterLink) }.getOrNull()
+        }
+        if (fastHttpResult != null && fastHttpResult.stagedChapter != null) {
+            val elapsedFast = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+            com.example.data.system.AdaptiveResourceManager.recordNetworkOutcome(
+                durationMs = elapsedFast,
+                isRateLimited = false,
+                isSuccess = true
+            )
+            return fastHttpResult
+        }
+
         val result = offscreenWebViewSemaphore.let { sem ->
             var acquired = false
             try {
@@ -786,6 +1578,175 @@ object WebSeriesCrawler {
             isSuccess = result.stagedChapter != null
         )
         return result
+    }
+
+    private fun tryExtractMangaViaHttp(chapterLink: DiscoveredChapterLink): CrawledChapterMangaResult? {
+        val url = chapterLink.url.trim()
+        val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
+        val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+
+        // 1. MangaDex official @home server JSON (no WebView needed!)
+        if (host.contains("mangadex.org")) {
+            val chId = Regex("""mangadex\.org/chapter/([0-9a-fA-F-]{36})""").find(url)?.groupValues?.getOrNull(1)
+            if (!chId.isNullOrBlank()) {
+                val atHomeJson = httpGetText("https://api.mangadex.org/at-home/server/$chId", "", url)
+                if (!atHomeJson.isNullOrBlank()) {
+                    val imgs = parseMangaDexAtHomeImages(atHomeJson, url)
+                    if (imgs.isNotEmpty()) {
+                        return CrawledChapterMangaResult(
+                            stagedChapter = StagedWebChapter(
+                                id = "crawl_mdx_${chapterLink.index}_${System.currentTimeMillis()}",
+                                chapterNumber = chapterLink.index,
+                                title = chapterLink.title.ifBlank { "Capítulo ${chapterLink.index}" },
+                                pageUrl = url,
+                                userAgent = settingsUserAgentFallback(null),
+                                cookies = "",
+                                images = imgs
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. HTML HTTP fast path (Themesia ts_reader, Madara .reading-content, script arrays)
+        val html = httpGetText(url, cookies, url) ?: return null
+        val lower = html.lowercase()
+        if (lower.contains("cf-browser-verification") || lower.contains("checking your browser") ||
+            lower.contains("just a moment...") || lower.contains("__cf_chl_")
+        ) {
+            return null // Fallback to WebView
+        }
+
+        val images = parseThemesiaReaderScriptImages(html, url)
+            .ifEmpty { parseGenericHtmlMangaImages(html, url) }
+        if (images.size < 2) return null
+
+        val pageTitle = extractTitleTag(html).ifBlank { "Capítulo ${chapterLink.index}" }
+        return CrawledChapterMangaResult(
+            stagedChapter = StagedWebChapter(
+                id = "crawl_http_${chapterLink.index}_${System.currentTimeMillis()}",
+                chapterNumber = chapterLink.index,
+                title = chapterLink.title.ifBlank { pageTitle },
+                pageUrl = url,
+                userAgent = settingsUserAgentFallback(null),
+                cookies = cookies,
+                images = images.mapIndexed { idx, img ->
+                    img.copy(id = "cimg_${chapterLink.index}_$idx", selected = true)
+                }
+            )
+        )
+    }
+
+    fun parseMangaDexAtHomeImages(atHomeJson: String, chapterUrl: String): List<ExtractedWebImage> {
+        return runCatching {
+            val root = JSONObject(atHomeJson)
+            val baseUrl = root.optString("baseUrl", "").trimEnd('/')
+            val ch = root.optJSONObject("chapter") ?: return emptyList()
+            val hash = ch.optString("hash", "").trim()
+            if (baseUrl.isBlank() || hash.isBlank()) return emptyList()
+            val dataArr = ch.optJSONArray("data")
+            val saverArr = ch.optJSONArray("dataSaver")
+            val (folder, files) = if (dataArr != null && dataArr.length() > 0) {
+                "data" to dataArr
+            } else if (saverArr != null && saverArr.length() > 0) {
+                "data-saver" to saverArr
+            } else {
+                return emptyList()
+            }
+            buildList {
+                for (i in 0 until files.length()) {
+                    val fileName = files.optString(i).trim()
+                    if (fileName.isBlank()) continue
+                    val fullUrl = "$baseUrl/$folder/$hash/$fileName"
+                    add(
+                        ExtractedWebImage(
+                            id = "mdx_$i",
+                            url = fullUrl,
+                            highResUrl = fullUrl,
+                            selected = true
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun parseThemesiaReaderScriptImages(html: String, baseUrl: String): List<ExtractedWebImage> {
+        val m = Regex("""ts_reader\.run\(\s*(\{[\s\S]*?\})\s*\)\s*;?""").find(html) ?: return emptyList()
+        return runCatching {
+            val json = JSONObject(m.groupValues[1])
+            val sources = json.optJSONArray("sources") ?: return emptyList()
+            val out = mutableListOf<ExtractedWebImage>()
+            val seen = linkedSetOf<String>()
+            for (s in 0 until sources.length()) {
+                val srcObj = sources.optJSONObject(s) ?: continue
+                val imgs = srcObj.optJSONArray("images") ?: continue
+                for (i in 0 until imgs.length()) {
+                    val raw = imgs.optString(i).trim().replace("\\/", "/")
+                    val abs = resolveAbsUrl(baseUrl, raw) ?: continue
+                    if (seen.add(abs)) {
+                        out.add(ExtractedWebImage(id = "ts_${out.size}", url = abs, highResUrl = abs, selected = true))
+                    }
+                }
+                if (out.isNotEmpty()) break
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun parseGenericHtmlMangaImages(html: String, baseUrl: String): List<ExtractedWebImage> {
+        val scopedHtml = extractBalancedBlockByMarker(
+            html,
+            listOf("reading-content", "readerarea", "container-chapter-reader", "chapter-content", "page-break", "chapter_imgs", "images_list")
+        ) ?: html
+
+        val junkRe = Regex("""(logo|avatar|banner|icon|favicon|emoji|badge|thumb|spinner|loader|loading|blank|placeholder|ads?|doubleclick|patreon|discord|ko-fi)""", RegexOption.IGNORE_CASE)
+        val imgExtRe = Regex("""\.(?:jpe?g|png|webp|avif)(?:\?|$)""", RegexOption.IGNORE_CASE)
+        val out = mutableListOf<ExtractedWebImage>()
+        val seen = linkedSetOf<String>()
+
+        fun addImgUrl(rawUrl: String?) {
+            val clean = rawUrl?.trim()?.replace("\\/", "/") ?: return
+            if (clean.isBlank() || clean.startsWith("data:image/svg", true)) return
+            val abs = if (clean.startsWith("data:image/", true)) clean else resolveAbsUrl(baseUrl, clean) ?: return
+            if (!abs.startsWith("data:image/", true) && junkRe.containsMatchIn(abs.substringAfterLast('/'))) return
+            if (seen.add(abs)) {
+                out.add(ExtractedWebImage(id = "himg_${out.size}", url = abs, highResUrl = abs, selected = true))
+            }
+        }
+
+        val imgTagRe = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        val attrPriority = listOf("data-full-url", "data-original", "data-hires", "data-lazy-src", "data-src", "data-cfsrc", "data-wpfc-original-src", "src")
+        for (m in imgTagRe.findAll(scopedHtml)) {
+            val attrs = m.groupValues[1]
+            var picked: String? = null
+            for (attr in attrPriority) {
+                val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+                val cand = am?.groupValues?.getOrNull(1)?.trim()
+                if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
+                    picked = cand
+                    break
+                }
+            }
+            if (picked != null && (imgExtRe.containsMatchIn(picked) || picked.contains("image", true) || picked.contains("wp-content/uploads", true) || picked.startsWith("data:image/", true))) {
+                addImgUrl(picked)
+            }
+        }
+
+        // Script array fallback (chapterImages, pageList, imageList)
+        if (out.size < 2) {
+            val jsArrRe = Regex("""(?:chapterImages|chapter_data|pageList|imageList|images_list)\s*[:=]\s*(\[[\s\S]*?\])""", RegexOption.IGNORE_CASE)
+            jsArrRe.find(html)?.groupValues?.getOrNull(1)?.let { arrRaw ->
+                runCatching {
+                    val arr = JSONArray(arrRaw.replace("\\/", "/"))
+                    for (i in 0 until arr.length()) {
+                        addImgUrl(arr.optString(i))
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private data class OffscreenScriptOutcome(
@@ -1000,10 +1961,16 @@ object WebSeriesCrawler {
                         return 'CHALLENGE';
                       }
                       var ready = document.readyState === 'complete';
-                      var txtLen = bodyText.length;
+                      var hasChapters = !!document.querySelector('.wp-manga-chapter a, #chapterlist a, .eplister a, .chapter-list a, .chapters-list a, .table-of-contents a, .reading-content img, #readerarea img, .userstuff, #chp_raw, .chapter-content, article p');
+                      var selOpts = document.querySelectorAll('select option').length;
+                      var chapAnchors = 0;
+                      var anchors = document.querySelectorAll('a[href]');
+                      for (var i = 0; i < anchors.length && chapAnchors < 3; i++) {
+                        if (/(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|parte|tomo)/i.test(anchors[i].href || '')) chapAnchors++;
+                      }
                       var imgLen = document.images ? document.images.length : 0;
-                      var pLen = document.querySelectorAll('p, article, main, a[href], option').length;
-                      return (ready && (txtLen >= 90 || imgLen >= 2 || pLen >= 5)) ? 'READY' : 'WAIT';
+                      var txtLen = bodyText.length;
+                      return (ready && (hasChapters || selOpts >= 3 || chapAnchors >= 2 || imgLen >= 3 || txtLen >= 600)) ? 'READY' : 'WAIT';
                     })();
                     """.trimIndent()
                 }
@@ -1127,6 +2094,8 @@ object WebSeriesCrawler {
                     }
                 }
 
+                var hasAnyMainPageFinished = false
+                webView.webChromeClient = WebChromeClient()
                 webView.webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
                         view: WebView?,
@@ -1134,13 +2103,14 @@ object WebSeriesCrawler {
                     ): WebResourceResponse? {
                         if (!adGuardEnabled) return null
                         val host = request?.url?.host?.lowercase() ?: return null
-                        return if (AdGuardDnsBlocker.isHostBlocked(host, true)) {
+                        return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
                             WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                         } else null
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         if (destroyed || hasCompletedExtraction) return
+                        hasAnyMainPageFinished = true
                         generation++
                         val activeGen = generation
                         pendingPollRunnable?.let { view?.removeCallbacks(it) }
@@ -1162,12 +2132,12 @@ object WebSeriesCrawler {
                     override fun onReceivedError(
                         view: WebView?,
                         request: WebResourceRequest?,
-                        error: android.webkit.WebResourceError?
+                        error: WebResourceError?
                     ) {
                         if (request?.isForMainFrame == true && !hasCompletedExtraction) {
                             val desc = error?.description?.toString().orEmpty().ifBlank { "Error de red al cargar la página" }
                             lastMainNetworkError = desc
-                            if (error?.errorCode != android.webkit.WebViewClient.ERROR_UNKNOWN) {
+                            if (!hasAnyMainPageFinished && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
                                 finishWith(OffscreenScriptOutcome(null, desc))
                             }
                         }

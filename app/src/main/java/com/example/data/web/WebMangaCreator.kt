@@ -916,26 +916,31 @@ object WebMangaCreator {
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false }
     ): FetchAttemptResult {
-        val hostKey = runCatching { URL(image.url).host.lowercase() }.getOrDefault("")
+        val baseImageUrl = normalizeFetchUrl(image.url, referer)
+        val baseHighResUrl = image.highResUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
+        val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
+
+        val hostKey = runCatching { URL(baseImageUrl).host.lowercase() }.getOrDefault("")
         val skipDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
         val candidates = linkedSetOf<String>()
-        if (!image.viewerPageUrl.isNullOrBlank()) {
+        if (!baseViewerUrl.isNullOrBlank()) {
             val resolvedFromViewer = runCatching {
-                resolveViewerPageImageUrl(image.viewerPageUrl, referer, userAgent, cookies)
+                resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies)
             }.getOrNull()
             if (!resolvedFromViewer.isNullOrBlank()) {
-                candidates.add(resolvedFromViewer)
-                if (!skipDerived) deriveFullResolutionCandidates(resolvedFromViewer).forEach { candidates.add(it) }
+                val normViewerImg = normalizeFetchUrl(resolvedFromViewer, baseViewerUrl)
+                candidates.add(normViewerImg)
+                if (!skipDerived) deriveFullResolutionCandidates(normViewerImg).forEach { candidates.add(it) }
             }
         }
-        if (!image.highResUrl.isNullOrBlank()) {
-            candidates.add(image.highResUrl)
-            if (!skipDerived) deriveFullResolutionCandidates(image.highResUrl).forEach { candidates.add(it) }
+        if (!baseHighResUrl.isNullOrBlank()) {
+            candidates.add(baseHighResUrl)
+            if (!skipDerived) deriveFullResolutionCandidates(baseHighResUrl).forEach { candidates.add(it) }
         }
         if (!skipDerived) {
-            deriveFullResolutionCandidates(image.url).forEach { candidates.add(it) }
+            deriveFullResolutionCandidates(baseImageUrl).forEach { candidates.add(it) }
         }
-        candidates.add(image.url)
+        candidates.add(baseImageUrl)
 
         var bestPayload: VerifiedImagePayload? = null
         var bestArea = -1L
@@ -1015,11 +1020,28 @@ object WebMangaCreator {
      * Generates plausible original-resolution CDN candidates from thumbnail URLs while preserving
      * the original URL in the caller's fallback list.
      */
+    private fun normalizeFetchUrl(raw: String, baseReferer: String = ""): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank() || trimmed.startsWith("data:", ignoreCase = true)) return trimmed
+        val escaped = trimmed.replace(" ", "%20")
+        val resolved = when {
+            escaped.startsWith("http://", ignoreCase = true) ||
+                escaped.startsWith("https://", ignoreCase = true) -> escaped
+            escaped.startsWith("//") -> {
+                val scheme = if (baseReferer.startsWith("http://", ignoreCase = true)) "http:" else "https:"
+                "$scheme$escaped"
+            }
+            baseReferer.isNotBlank() -> runCatching { URL(URL(baseReferer), escaped).toString() }.getOrDefault(escaped)
+            else -> escaped
+        }
+        return resolved
+    }
+
     private fun deriveFullResolutionCandidates(rawUrl: String): List<String> {
         if (rawUrl.isBlank() || rawUrl.startsWith("data:", ignoreCase = true)) return emptyList()
         val out = linkedSetOf<String>()
         runCatching {
-            val u = URL(rawUrl)
+            val u = URL(normalizeFetchUrl(rawUrl))
             val q = u.query.orEmpty()
             // 1. Strip or upgrade small width/resize/thumb query parameters (?w=300&resize=...)
             if (q.isNotBlank()) {
@@ -1237,21 +1259,23 @@ object WebMangaCreator {
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false }
     ): Triple<ByteArray, String, String>? {
-        if (rawUrl.startsWith("data:image/", ignoreCase = true)) {
-            val commaIdx = rawUrl.indexOf(',')
+        val normalizedRaw = normalizeFetchUrl(rawUrl, referer)
+        if (normalizedRaw.startsWith("data:image/", ignoreCase = true)) {
+            val commaIdx = normalizedRaw.indexOf(',')
             if (commaIdx <= 0) return null
-            val header = rawUrl.substring(0, commaIdx).lowercase()
-            val payload = rawUrl.substring(commaIdx + 1)
+            val header = normalizedRaw.substring(0, commaIdx).lowercase()
+            val payload = normalizedRaw.substring(commaIdx + 1)
             val bytes = Base64.decode(payload, Base64.DEFAULT)
-            return Triple(bytes, header, rawUrl)
+            return Triple(bytes, header, normalizedRaw)
         }
 
-        var currentUrl = rawUrl
+        var currentUrl = normalizedRaw
         var effectiveCookies = cookies
         var redirects = 0
         while (redirects < 6) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val url = URL(currentUrl)
+            val originHeader = extractOriginReferer(referer).trimEnd('/')
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 12_000
@@ -1259,6 +1283,7 @@ object WebMangaCreator {
                 requestMethod = "GET"
                 if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (originHeader.isNotBlank()) setRequestProperty("Origin", originHeader)
                 if (effectiveCookies.isNotBlank()) setRequestProperty("Cookie", effectiveCookies)
                 setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
                 setRequestProperty("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
