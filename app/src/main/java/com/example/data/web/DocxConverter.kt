@@ -43,7 +43,32 @@ data class DocxGenerationBatchResult(
  */
 object DocxConverter {
 
-    private const val MAX_SINGLE_DOCX_RAW_XML_BYTES = 7_800_000L // Keeps compressed/uncompressed safely below Google Translate Docs 10MB ceiling
+    private const val MAX_SINGLE_DOCX_RAW_XML_BYTES = 7_800_000L
+    const val GOOGLE_DOCS_SPLIT_WORD_THRESHOLD = 1_000_000L
+
+    fun countWordsInText(text: String): Long {
+        if (text.isBlank()) return 0L
+        var count = 0L
+        var inWord = false
+        for (ch in text) {
+            if (ch.isWhitespace()) {
+                inWord = false
+            } else if (!inWord) {
+                inWord = true
+                count++
+            }
+        }
+        return count
+    }
+
+    fun countWordsInDocxFile(file: File): Long = runCatching {
+        if (!file.exists() || !file.isFile || file.length() < 128L) return 0L
+        ZipFile(file).use { zip ->
+            val docEntry = zip.getEntry("word/document.xml") ?: return 0L
+            val xml = zip.getInputStream(docEntry).bufferedReader(Charsets.UTF_8).readText()
+            extractParagraphsFromWordDocumentXml(xml).sumOf { countWordsInText(it) }
+        }
+    }.getOrDefault(0L)
 
     fun extractPackageFromEpubFile(epubFile: File): EpubExtractedPackage {
         if (!epubFile.exists() || !epubFile.isFile || epubFile.length() == 0L) {
@@ -176,7 +201,9 @@ object DocxConverter {
         summary: String,
         coverBytes: ByteArray?,
         chapters: List<ExtractedNovelChapter>,
-        maxRawXmlBytesPerDocx: Long = MAX_SINGLE_DOCX_RAW_XML_BYTES
+        maxRawXmlBytesPerDocx: Long = MAX_SINGLE_DOCX_RAW_XML_BYTES,
+        allowSplitting: Boolean = true,
+        splitOnlyIfWordsExceed: Long = 0L
     ): DocxGenerationBatchResult {
         val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
         if (selected.isEmpty()) {
@@ -190,23 +217,88 @@ object DocxConverter {
             val numStr = String.format(Locale.US, "%04d", chNum)
             val paragraphs = htmlBodyToParagraphs(ch.htmlBody)
             val xmlEstimate = (ch.title.length + paragraphs.sumOf { it.length * 2 + 120 } + 400).toLong()
-            QuadChapterXml(chNum, numStr, ch.title.ifBlank { "Capítulo $chNum" }, paragraphs, xmlEstimate)
+            val words = if (ch.wordCount > 0) {
+                ch.wordCount.toLong()
+            } else {
+                paragraphs.sumOf { countWordsInText(it) }
+            }
+            QuadChapterXml(chNum, numStr, ch.title.ifBlank { "Capítulo $chNum" }, paragraphs, xmlEstimate, words)
         }
 
-        // Group into 1 file unless raw XML size exceeds safe Google Translate Docs budget; split ONLY on chapter boundaries
+        val totalWords = chapterParagraphBlocks.sumOf { it.wordCount }
         val chunks = mutableListOf<List<QuadChapterXml>>()
-        var currentChunk = mutableListOf<QuadChapterXml>()
-        var currentSize = 0L
-        for (ch in chapterParagraphBlocks) {
-            if (currentChunk.isNotEmpty() && currentSize + ch.estimatedXmlBytes > maxRawXmlBytesPerDocx) {
-                chunks.add(currentChunk)
-                currentChunk = mutableListOf()
-                currentSize = 0L
+
+        when {
+            // WordBridge never splits files regardless of word count or byte size
+            !allowSplitting -> {
+                chunks.add(chapterParagraphBlocks)
             }
-            currentChunk.add(ch)
-            currentSize += ch.estimatedXmlBytes
+            // Google Docs only splits when the document strictly exceeds splitOnlyIfWordsExceed (1,000,000 words)
+            splitOnlyIfWordsExceed > 0L -> {
+                if (totalWords <= splitOnlyIfWordsExceed) {
+                    chunks.add(chapterParagraphBlocks)
+                } else {
+                    var currentChunk = mutableListOf<QuadChapterXml>()
+                    var currentWords = 0L
+                    for (ch in chapterParagraphBlocks) {
+                        if (ch.wordCount > splitOnlyIfWordsExceed && ch.paragraphs.size > 1) {
+                            if (currentChunk.isNotEmpty()) {
+                                chunks.add(currentChunk)
+                                currentChunk = mutableListOf()
+                                currentWords = 0L
+                            }
+                            var sliceParas = mutableListOf<String>()
+                            var sliceWords = 0L
+                            for (p in ch.paragraphs) {
+                                val pWords = countWordsInText(p)
+                                if (sliceParas.isNotEmpty() && sliceWords + pWords > splitOnlyIfWordsExceed) {
+                                    chunks.add(
+                                        listOf(
+                                            ch.copy(
+                                                paragraphs = sliceParas,
+                                                wordCount = sliceWords
+                                            )
+                                        )
+                                    )
+                                    sliceParas = mutableListOf()
+                                    sliceWords = 0L
+                                }
+                                sliceParas.add(p)
+                                sliceWords += pWords
+                            }
+                            if (sliceParas.isNotEmpty()) {
+                                currentChunk.add(ch.copy(paragraphs = sliceParas, wordCount = sliceWords))
+                                currentWords = sliceWords
+                            }
+                        } else {
+                            if (currentChunk.isNotEmpty() && currentWords + ch.wordCount > splitOnlyIfWordsExceed) {
+                                chunks.add(currentChunk)
+                                currentChunk = mutableListOf()
+                                currentWords = 0L
+                            }
+                            currentChunk.add(ch)
+                            currentWords += ch.wordCount
+                        }
+                    }
+                    if (currentChunk.isNotEmpty()) chunks.add(currentChunk)
+                }
+            }
+            // Explicit raw-XML byte budget mode (used by direct callers / tests specifying maxRawXmlBytesPerDocx)
+            else -> {
+                var currentChunk = mutableListOf<QuadChapterXml>()
+                var currentSize = 0L
+                for (ch in chapterParagraphBlocks) {
+                    if (currentChunk.isNotEmpty() && currentSize + ch.estimatedXmlBytes > maxRawXmlBytesPerDocx) {
+                        chunks.add(currentChunk)
+                        currentChunk = mutableListOf()
+                        currentSize = 0L
+                    }
+                    currentChunk.add(ch)
+                    currentSize += ch.estimatedXmlBytes
+                }
+                if (currentChunk.isNotEmpty()) chunks.add(currentChunk)
+            }
         }
-        if (currentChunk.isNotEmpty()) chunks.add(currentChunk)
 
         val outFiles = chunks.mapIndexed { partIdx, chunk ->
             val fileName = if (chunks.size == 1) {
@@ -227,7 +319,7 @@ object DocxConverter {
         KuroDiagnostics.record(
             operation = "docx_converter",
             stage = "EPUB_TO_DOCX",
-            message = "Generados ${outFiles.size} DOCX para ${selected.size} capítulos"
+            message = "Generados ${outFiles.size} DOCX para ${selected.size} capítulos ($totalWords palabras)"
         )
         return DocxGenerationBatchResult(
             docxFiles = outFiles,
@@ -244,7 +336,9 @@ object DocxConverter {
         context: Context,
         epubFile: File,
         workDir: File,
-        maxRawXmlBytesPerDocx: Long = MAX_SINGLE_DOCX_RAW_XML_BYTES
+        maxRawXmlBytesPerDocx: Long = MAX_SINGLE_DOCX_RAW_XML_BYTES,
+        allowSplitting: Boolean = true,
+        splitOnlyIfWordsExceed: Long = 0L
     ): DocxGenerationBatchResult {
         val pkg = extractPackageFromEpubFile(epubFile)
         return generateDocxBatchesFromChapters(
@@ -255,7 +349,9 @@ object DocxConverter {
             summary = pkg.summary,
             coverBytes = pkg.coverBytes,
             chapters = pkg.chapters,
-            maxRawXmlBytesPerDocx = maxRawXmlBytesPerDocx
+            maxRawXmlBytesPerDocx = maxRawXmlBytesPerDocx,
+            allowSplitting = allowSplitting,
+            splitOnlyIfWordsExceed = splitOnlyIfWordsExceed
         )
     }
 
@@ -477,7 +573,8 @@ object DocxConverter {
         val numStr: String,
         val title: String,
         val paragraphs: List<String>,
-        val estimatedXmlBytes: Long
+        val estimatedXmlBytes: Long,
+        val wordCount: Long
     )
 
     private fun writeChunkToDocx(destFile: File, chapters: List<QuadChapterXml>) {

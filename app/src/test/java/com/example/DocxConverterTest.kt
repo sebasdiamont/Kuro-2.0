@@ -214,6 +214,121 @@ class DocxConverterTest {
         assertEquals("Arrival", pkg.chapters[1].title)
     }
 
+    @Test
+    fun wordBridgeNeverSplits_evenWhenAboveOneMillionWordsAndByteBudget() {
+        val chapters = (1..4).map { idx ->
+            ExtractedNovelChapter(
+                id = "wb_$idx",
+                chapterNumber = idx,
+                title = "Libro Parte $idx",
+                htmlBody = "<p>Texto de ejemplo largo para el capítulo $idx.</p>",
+                plainPreview = "Texto de ejemplo",
+                wordCount = 350_000,
+                selected = true
+            )
+        }
+        val workDir = tempFolder.newFolder("docx_wb_nosplit")
+        val batch = DocxConverter.generateDocxBatchesFromChapters(
+            outputDir = workDir,
+            baseName = "mega_novela_wb",
+            title = "Mega Novela",
+            author = "Autor",
+            summary = "",
+            coverBytes = null,
+            chapters = chapters,
+            maxRawXmlBytesPerDocx = 500L,
+            allowSplitting = false,
+            splitOnlyIfWordsExceed = DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+        )
+
+        assertFalse(batch.wasSplitBySizeLimit)
+        assertEquals(1, batch.docxFiles.size)
+        assertTrue(DocxConverter.validateDocxFile(batch.docxFiles.first()))
+        val reconstructed = DocxConverter.parseTranslatedDocxFilesToChapters(batch.docxFiles, expectedChapterCount = 4)
+        assertEquals(4, reconstructed.size)
+    }
+
+    @Test
+    fun googleDocsDoesNotSplitAtOrBelowOneMillionWords_evenWhenXmlBytesExceedCap() {
+        val chapters = (1..4).map { idx ->
+            ExtractedNovelChapter(
+                id = "gd_under_$idx",
+                chapterNumber = idx,
+                title = "Capítulo $idx",
+                htmlBody = "<p>Contenido de prueba suficientemente extenso para superar el límite previo en bytes.</p>",
+                plainPreview = "Contenido",
+                wordCount = 240_000, // 960,000 total <= 1,000,000
+                selected = true
+            )
+        }
+        val workDir = tempFolder.newFolder("docx_gd_under_1m")
+        val batch = DocxConverter.generateDocxBatchesFromChapters(
+            outputDir = workDir,
+            baseName = "novela_960k",
+            title = "Novela 960k",
+            author = "Autor",
+            summary = "",
+            coverBytes = null,
+            chapters = chapters,
+            maxRawXmlBytesPerDocx = 400L,
+            allowSplitting = true,
+            splitOnlyIfWordsExceed = DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+        )
+
+        assertFalse(batch.wasSplitBySizeLimit)
+        assertEquals(1, batch.docxFiles.size)
+        val reconstructed = DocxConverter.parseTranslatedDocxFilesToChapters(batch.docxFiles, expectedChapterCount = 4)
+        assertEquals(4, reconstructed.size)
+    }
+
+    @Test
+    fun googleDocsSplitsOnChapterBoundariesOnlyAboveOneMillionWords() {
+        val chapters = (1..4).map { idx ->
+            ExtractedNovelChapter(
+                id = "gd_over_$idx",
+                chapterNumber = idx,
+                title = "Arco $idx",
+                htmlBody = "<p>Párrafo representativo del arco número $idx.</p>",
+                plainPreview = "Párrafo",
+                wordCount = 350_000, // 1,400,000 total > 1,000,000
+                selected = true
+            )
+        }
+        val workDir = tempFolder.newFolder("docx_gd_over_1m")
+        val batch = DocxConverter.generateDocxBatchesFromChapters(
+            outputDir = workDir,
+            baseName = "novela_1400k",
+            title = "Novela 1.4M",
+            author = "Autor",
+            summary = "",
+            coverBytes = null,
+            chapters = chapters,
+            allowSplitting = true,
+            splitOnlyIfWordsExceed = DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+        )
+
+        assertTrue(batch.wasSplitBySizeLimit)
+        assertEquals(2, batch.docxFiles.size) // [350k+350k=700k], [350k+350k=700k]
+        batch.docxFiles.forEach { assertTrue(DocxConverter.validateDocxFile(it)) }
+        val reconstructed = DocxConverter.parseTranslatedDocxFilesToChapters(batch.docxFiles, expectedChapterCount = 4)
+        assertEquals(4, reconstructed.size)
+        assertEquals("Arco 1", reconstructed[0].title)
+        assertEquals("Arco 4", reconstructed[3].title)
+    }
+
+    @Test
+    fun countWordsInDocxFile_countsParagraphWordsAccurately() {
+        val docx = tempFolder.newFile("word_count_sample.docx")
+        writeMinimalDocx(
+            dest = docx,
+            paragraphs = listOf(
+                "Uno dos tres cuatro",
+                "Cinco seis   siete"
+            )
+        )
+        assertEquals(7L, DocxConverter.countWordsInDocxFile(docx))
+    }
+
     private fun writeMinimalDocx(dest: File, paragraphs: List<String>) {
         ZipOutputStream(FileOutputStream(dest)).use { zos ->
             zos.putNextEntry(ZipEntry("[Content_Types].xml"))

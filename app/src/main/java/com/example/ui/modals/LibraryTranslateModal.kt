@@ -700,9 +700,9 @@ fun LibraryTranslateModal(
                     }
                     Text(
                         text = if (selectedProvider == DocumentTranslationProvider.GOOGLE_DOCS) {
-                            "Abre translate.google.com/?op=docs dentro de Kuro con carga instantánea del documento."
+                            "Abre translate.google.com/?op=docs dentro de Kuro. Envía el archivo completo y solo lo divide si supera 1,000,000 de palabras."
                         } else {
-                            "Abre WordBridge (wordbridge-traduction.lovable.app) dentro de Kuro con carga instantánea."
+                            "Abre WordBridge (wordbridge-traduction.lovable.app) dentro de Kuro. Envía siempre el archivo completo sin dividirlo."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textMuted

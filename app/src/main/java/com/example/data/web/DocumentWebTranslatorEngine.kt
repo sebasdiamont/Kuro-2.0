@@ -64,7 +64,7 @@ object DocumentWebTranslatorEngine {
 
     const val WORDBRIDGE_URL = "https://wordbridge-traduction.lovable.app"
     private const val GOOGLE_DOCS_TRANSLATE_BASE = "https://translate.google.com/?op=docs"
-    private const val GOOGLE_DOCS_MAX_BYTES = 9_600_000L
+    private const val WORD_CHECK_MIN_FILE_BYTES = 1_000_000L
 
     data class TranslatedEpubResult(
         val epubFile: File,
@@ -154,7 +154,7 @@ object DocumentWebTranslatorEngine {
         val initialUrl = buildPortalUrl(provider, sourceLang, targetLang)
 
         if (manga.format == SupportedFormat.PDF) {
-            if (provider == DocumentTranslationProvider.WORDBRIDGE || rawSrcFile.length() <= GOOGLE_DOCS_MAX_BYTES) {
+            if (provider == DocumentTranslationProvider.WORDBRIDGE) {
                 val stagedPdf = File(workDir, "${cleanBase}.pdf")
                 rawSrcFile.copyTo(stagedPdf, overwrite = true)
                 return@withContext InteractivePortalPackage(
@@ -170,9 +170,19 @@ object DocumentWebTranslatorEngine {
                     provider = provider
                 )
             }
-            // PDF > 9.5MB for Google Docs: extract text cleanly into DOCX batch(es) so portal accepts it
-            val ext = AudiobookTextExtractor.extractFromLocalFile(rawSrcFile, SupportedFormat.PDF, manga.title)
-            if (ext.chapters.isEmpty()) {
+            // Google Docs: keep as single PDF unless extracted word count strictly exceeds 1,000,000 words
+            val pdfExtraction = if (rawSrcFile.length() >= WORD_CHECK_MIN_FILE_BYTES) {
+                runCatching {
+                    AudiobookTextExtractor.extractFromLocalFile(rawSrcFile, SupportedFormat.PDF, manga.title)
+                }.getOrNull()
+            } else null
+            val pdfWordCount = pdfExtraction?.chapters?.sumOf { ch ->
+                ch.paragraphs.sumOf { DocxConverter.countWordsInText(it) }
+            } ?: 0L
+
+            if (pdfExtraction == null || pdfExtraction.chapters.isEmpty() ||
+                pdfWordCount <= DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+            ) {
                 val stagedPdf = File(workDir, "${cleanBase}.pdf")
                 rawSrcFile.copyTo(stagedPdf, overwrite = true)
                 return@withContext InteractivePortalPackage(
@@ -188,7 +198,8 @@ object DocumentWebTranslatorEngine {
                     provider = provider
                 )
             }
-            val chapters = ext.chapters.mapIndexed { idx, ch ->
+
+            val chapters = pdfExtraction.chapters.mapIndexed { idx, ch ->
                 val plain = ch.paragraphs.joinToString("\n\n")
                 ExtractedNovelChapter(
                     id = "pdf_p_${idx + 1}",
@@ -196,7 +207,7 @@ object DocumentWebTranslatorEngine {
                     title = ch.title,
                     htmlBody = WebTextStorage.plainTextToHtmlBody(plain),
                     plainPreview = plain.take(200),
-                    wordCount = plain.split(Regex("\\s+")).count { it.isNotBlank() },
+                    wordCount = DocxConverter.countWordsInText(plain).toInt(),
                     selected = true
                 )
             }
@@ -207,7 +218,9 @@ object DocumentWebTranslatorEngine {
                 author = manga.author,
                 summary = manga.description,
                 coverBytes = fallbackCoverBytes,
-                chapters = chapters
+                chapters = chapters,
+                allowSplitting = true,
+                splitOnlyIfWordsExceed = DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
             )
             return@withContext InteractivePortalPackage(
                 initialUrl = initialUrl,
@@ -223,26 +236,36 @@ object DocumentWebTranslatorEngine {
             )
         }
 
-        if (manga.format == SupportedFormat.DOCX &&
-            (provider == DocumentTranslationProvider.WORDBRIDGE || rawSrcFile.length() <= GOOGLE_DOCS_MAX_BYTES)
-        ) {
-            val stagedDocx = File(workDir, "${cleanBase}.docx")
-            rawSrcFile.copyTo(stagedDocx, overwrite = true)
-            return@withContext InteractivePortalPackage(
-                initialUrl = initialUrl,
-                workDir = workDir,
-                uploadFiles = listOf(stagedDocx),
-                uploadMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                originalCoverBytes = fallbackCoverBytes,
-                originalTitle = manga.title,
-                originalAuthor = manga.author,
-                originalSummary = manga.description,
-                isPdfSource = false,
-                provider = provider
-            )
+        if (manga.format == SupportedFormat.DOCX) {
+            val shouldKeepSingleDocx = if (provider == DocumentTranslationProvider.WORDBRIDGE) {
+                true
+            } else {
+                val docxWords = if (rawSrcFile.length() < WORD_CHECK_MIN_FILE_BYTES) {
+                    0L
+                } else {
+                    DocxConverter.countWordsInDocxFile(rawSrcFile)
+                }
+                docxWords <= DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+            }
+            if (shouldKeepSingleDocx) {
+                val stagedDocx = File(workDir, "${cleanBase}.docx")
+                rawSrcFile.copyTo(stagedDocx, overwrite = true)
+                return@withContext InteractivePortalPackage(
+                    initialUrl = initialUrl,
+                    workDir = workDir,
+                    uploadFiles = listOf(stagedDocx),
+                    uploadMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    originalCoverBytes = fallbackCoverBytes,
+                    originalTitle = manga.title,
+                    originalAuthor = manga.author,
+                    originalSummary = manga.description,
+                    isPdfSource = false,
+                    provider = provider
+                )
+            }
         }
 
-        // EPUB and all other book formats (DOCX >9.5MB, DOC, ODT, FB2, HTML, TXT, MD, RTF) -> DOCX batches with cover + structure
+        // EPUB and all other book formats (or DOCX >1M words for Google Docs)
         val epubFile = if (manga.format == SupportedFormat.EPUB) {
             rawSrcFile
         } else {
@@ -267,7 +290,13 @@ object DocumentWebTranslatorEngine {
             author = resolvedAuthor,
             summary = resolvedSummary,
             coverBytes = resolvedCover,
-            chapters = pkg.chapters
+            chapters = pkg.chapters,
+            allowSplitting = (provider == DocumentTranslationProvider.GOOGLE_DOCS),
+            splitOnlyIfWordsExceed = if (provider == DocumentTranslationProvider.GOOGLE_DOCS) {
+                DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+            } else {
+                0L
+            }
         )
         InteractivePortalPackage(
             initialUrl = initialUrl,
@@ -763,7 +792,8 @@ object DocumentWebTranslatorEngine {
                                     author = author,
                                     summary = "",
                                     coverBytes = null,
-                                    chapters = asChapters
+                                    chapters = asChapters,
+                                    allowSplitting = false
                                 )
                                 PortalUploadPlan(
                                     batch.docxFiles.first(),
@@ -819,10 +849,106 @@ object DocumentWebTranslatorEngine {
                 }
 
                 DocumentTranslationProvider.GOOGLE_DOCS -> {
-                    val portalAttempt = if (sourcePdf.length() <= GOOGLE_DOCS_MAX_BYTES) {
-                        runCatching {
+                    val preExtraction = if (sourcePdf.length() >= WORD_CHECK_MIN_FILE_BYTES) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                AudiobookTextExtractor.extractFromLocalFile(sourcePdf, SupportedFormat.PDF, outputTitle)
+                            }.getOrNull()
+                        }
+                    } else null
+                    val pdfWordCount = preExtraction?.chapters?.sumOf { ch ->
+                        ch.paragraphs.sumOf { DocxConverter.countWordsInText(it) }
+                    } ?: 0L
+
+                    val portalAttempt = runCatching {
+                        val portalUrl = buildGoogleDocsUrl(sourceLang, targetLang)
+                        if (preExtraction != null &&
+                            preExtraction.chapters.isNotEmpty() &&
+                            pdfWordCount > DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+                        ) {
+                            val asChapters = preExtraction.chapters.mapIndexed { idx, ch ->
+                                val plain = ch.paragraphs.joinToString("\n\n")
+                                ExtractedNovelChapter(
+                                    id = "pdf_gdoc_${idx + 1}",
+                                    chapterNumber = idx + 1,
+                                    title = ch.title,
+                                    htmlBody = WebTextStorage.plainTextToHtmlBody(plain),
+                                    plainPreview = plain.take(200),
+                                    wordCount = DocxConverter.countWordsInText(plain).toInt(),
+                                    selected = true
+                                )
+                            }
+                            val batches = withContext(Dispatchers.IO) {
+                                DocxConverter.generateDocxBatchesFromChapters(
+                                    outputDir = File(workDir, "gdocs_pdf_batches"),
+                                    baseName = outputTitle,
+                                    title = outputTitle,
+                                    author = author,
+                                    summary = "",
+                                    coverBytes = null,
+                                    chapters = asChapters,
+                                    allowSplitting = true,
+                                    splitOnlyIfWordsExceed = DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
+                                )
+                            }
+                            val downloadedDocx = mutableListOf<File>()
+                            for ((idx, batchDocx) in batches.docxFiles.withIndex()) {
+                                if (isCancelledOrPaused()) throw kotlinx.coroutines.CancellationException("Pausado por usuario")
+                                onStatus(
+                                    "Google Translator (Documentos): enviando parte ${idx + 1}/${batches.docxFiles.size}...",
+                                    idx,
+                                    batches.docxFiles.size
+                                )
+                                val dl = runInvisiblePortalTranslation(
+                                    context = context,
+                                    portalUrl = portalUrl,
+                                    provider = DocumentTranslationProvider.GOOGLE_DOCS,
+                                    sourceLang = sourceLang,
+                                    targetLang = targetLang,
+                                    adGuardEnabled = adGuardEnabled,
+                                    timeoutMs = 80_000L,
+                                    chooseUploadFile = {
+                                        PortalUploadPlan(
+                                            batchDocx,
+                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                        )
+                                    },
+                                    isCancelledOrPaused = isCancelledOrPaused,
+                                    onStatus = { msg -> onStatus(msg, idx, batches.docxFiles.size) }
+                                )
+                                val outDocx = File(workDir, "gdocs_pdf_out_${idx}.docx")
+                                withContext(Dispatchers.IO) {
+                                    AdaptiveResourceManager.writeFileAtomically(outDocx) { tmp ->
+                                        FileOutputStream(tmp).use { it.write(dl.bytes) }
+                                    }
+                                }
+                                if (!DocxConverter.validateDocxFile(outDocx)) {
+                                    throw IOException("Google Docs no devolvió un DOCX válido para parte ${idx + 1}.")
+                                }
+                                downloadedDocx.add(outDocx)
+                            }
+                            val parsedChapters = withContext(Dispatchers.IO) {
+                                DocxConverter.parseTranslatedDocxFilesToChapters(downloadedDocx, asChapters.size)
+                            }
+                            val sections = parsedChapters.mapIndexed { idx, ch ->
+                                AudiobookChapterText(idx, ch.title, AudiobookTextExtractor.htmlToCleanParagraphs(ch.htmlBody))
+                            }
+                            val pages = PdfDocumentBuilder.createTranslatedPdfFile(
+                                context = context,
+                                destFile = finalDest,
+                                title = outputTitle,
+                                subtitle = "Traducido con Google Translator (${targetLang.uppercase(Locale.ROOT)})",
+                                sections = sections,
+                                isCancelledOrPaused = isCancelledOrPaused
+                            )
+                            if (pages <= 0) throw IOException("El PDF traducido no superó la validación.")
+                            TranslatedPdfResult(
+                                pdfFile = finalDest,
+                                pageCount = pages,
+                                engineUsedLabel = "Google Translator (Documentos)"
+                            )
+                        } else {
                             onStatus("Subiendo PDF a Google Translator (Documentos)...", 0, 1)
-                            val portalUrl = buildGoogleDocsUrl(sourceLang, targetLang)
                             val downloaded = runInvisiblePortalTranslation(
                                 context = context,
                                 portalUrl = portalUrl,
@@ -855,25 +981,25 @@ object DocumentWebTranslatorEngine {
                                 engineUsedLabel = "Google Translator (Documentos)"
                             )
                         }
-                    } else null
+                    }
 
-                    if (portalAttempt?.isSuccess == true) {
+                    if (portalAttempt.isSuccess) {
                         return portalAttempt.getOrThrow()
                     }
 
                     KuroDiagnostics.record(
                         operation = "doc_web_translator",
                         stage = "GOOGLE_DOCS_PDF_GTX_FALLBACK",
-                        message = portalAttempt?.exceptionOrNull()?.message ?: "PDF grande (>9.5 MB); traduciendo vía Google Translate en bloques"
+                        message = portalAttempt.exceptionOrNull()?.message ?: "Usando motor directo Google GTX tras bloqueo del portal Docs"
                     )
                     onStatus("Traduciendo PDF con Google Translator...", 0, 1)
-                    val extraction = withContext(Dispatchers.IO) {
+                    val extraction = preExtraction ?: withContext(Dispatchers.IO) {
                         AudiobookTextExtractor.extractFromLocalFile(sourcePdf, SupportedFormat.PDF, outputTitle)
                     }
                     if (extraction.chapters.isEmpty()) {
                         throw IllegalStateException(
                             extraction.warningMessage
-                                ?: portalAttempt?.exceptionOrNull()?.message
+                                ?: portalAttempt.exceptionOrNull()?.message
                                 ?: "Este PDF parece escaneado y Google Docs no devolvió archivo descargable."
                         )
                     }
@@ -955,7 +1081,8 @@ object DocumentWebTranslatorEngine {
                 author = author,
                 summary = summary,
                 coverBytes = pkg.coverBytes,
-                chapters = pkg.chapters
+                chapters = pkg.chapters,
+                allowSplitting = false
             ).also { generatedBatches = it }
         }
 
@@ -975,7 +1102,12 @@ object DocumentWebTranslatorEngine {
                     PortalUploadPlan(copy, "application/epub+zip")
                 } else {
                     val batches = ensureBatches()
-                    onStatus("WordBridge procesando lote 1/${batches.docxFiles.size}...", 0, totalChapters)
+                    onStatus(
+                        if (batches.docxFiles.size > 1) "WordBridge procesando lote 1/${batches.docxFiles.size}..."
+                        else "WordBridge procesando documento completo...",
+                        0,
+                        totalChapters
+                    )
                     PortalUploadPlan(
                         batches.docxFiles.first(),
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -1108,7 +1240,9 @@ object DocumentWebTranslatorEngine {
                     author = author,
                     summary = summary,
                     coverBytes = pkg.coverBytes,
-                    chapters = pkg.chapters
+                    chapters = pkg.chapters,
+                    allowSplitting = true,
+                    splitOnlyIfWordsExceed = DocxConverter.GOOGLE_DOCS_SPLIT_WORD_THRESHOLD
                 )
             }
             val portalUrl = buildGoogleDocsUrl(sourceLang, targetLang)
@@ -1116,7 +1250,11 @@ object DocumentWebTranslatorEngine {
             for ((idx, batchDocx) in batches.docxFiles.withIndex()) {
                 if (isCancelledOrPaused()) throw kotlinx.coroutines.CancellationException("Pausado por usuario")
                 onStatus(
-                    "Google Translator (Documentos): enviando parte ${idx + 1}/${batches.docxFiles.size}...",
+                    if (batches.docxFiles.size > 1) {
+                        "Google Translator (Documentos): enviando parte ${idx + 1}/${batches.docxFiles.size}..."
+                    } else {
+                        "Google Translator (Documentos): enviando documento completo..."
+                    },
                     idx,
                     batches.docxFiles.size
                 )
