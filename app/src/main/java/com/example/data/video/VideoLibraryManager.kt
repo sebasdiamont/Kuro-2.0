@@ -1,0 +1,264 @@
+package com.example.data.video
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.data.model.VideoFolder
+import com.example.data.model.VideoItem
+import com.example.data.model.VideoStorageMode
+import com.example.data.system.AdaptiveResourceManager
+import com.example.data.system.KuroDiagnostics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+@Serializable
+private data class VideoCatalogPayload(
+    val folders: List<VideoFolder> = emptyList(),
+    val videos: List<VideoItem> = emptyList()
+)
+
+class VideoLibraryManager(private val context: Context) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val baseDir = File(context.applicationContext.filesDir, "kuro_videos").apply { mkdirs() }
+    private val filesDir = File(baseDir, "files").apply { mkdirs() }
+    private val thumbsDir = File(baseDir, "thumbs").apply { mkdirs() }
+    private val catalogFile = File(baseDir, "catalog_v1.json")
+    private val lock = Any()
+
+    private val initial = loadFromDisk()
+    private val _folders = MutableStateFlow(initial.folders)
+    val folders: StateFlow<List<VideoFolder>> = _folders.asStateFlow()
+
+    private val _videos = MutableStateFlow(initial.videos)
+    val videos: StateFlow<List<VideoItem>> = _videos.asStateFlow()
+
+    suspend fun importVideos(
+        uris: List<Uri>,
+        mode: VideoStorageMode,
+        folderId: String? = null
+    ): List<VideoItem> = withContext(Dispatchers.IO) {
+        val added = mutableListOf<VideoItem>()
+        for (uri in uris) {
+            runCatching {
+                if (mode == VideoStorageMode.REFERENCE) {
+                    runCatching {
+                        context.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        )
+                    }
+                }
+                val (displayName, reportedSize) = queryNameAndSize(uri)
+                val id = "vid_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "$id.mp4" }
+
+                var internalPath: String? = null
+                var finalSize = reportedSize
+                if (mode == VideoStorageMode.INTERNAL) {
+                    val dest = File(filesDir, "${id}_$safeName")
+                    val buf = ByteArray(64 * 1024)
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        FileOutputStream(dest).use { out ->
+                            var n = inp.read(buf)
+                            while (n >= 0) {
+                                out.write(buf, 0, n)
+                                n = inp.read(buf)
+                            }
+                        }
+                    } ?: error("No se pudo abrir el vídeo seleccionado.")
+                    if (!dest.exists() || dest.length() == 0L) error("El archivo de vídeo quedó vacío.")
+                    internalPath = dest.absolutePath
+                    finalSize = dest.length()
+                }
+
+                val thumbFile = File(thumbsDir, "${id}.jpg")
+                val meta = extractVideoMetadata(
+                    uri = uri,
+                    internalFile = internalPath?.let { File(it) },
+                    thumbDest = thumbFile
+                )
+
+                val item = VideoItem(
+                    id = id,
+                    title = displayName.substringBeforeLast('.').ifBlank { "Vídeo" },
+                    originalFilename = displayName,
+                    folderId = folderId,
+                    storageMode = mode,
+                    fileUri = if (mode == VideoStorageMode.REFERENCE) uri.toString() else null,
+                    internalPath = internalPath,
+                    thumbnailPath = if (thumbFile.exists()) thumbFile.absolutePath else null,
+                    durationMs = meta.durationMs,
+                    width = meta.width,
+                    height = meta.height,
+                    fileSize = finalSize
+                )
+                added.add(item)
+            }.onFailure { err ->
+                KuroDiagnostics.recordError("video_import", "IMPORT_VIDEO", err)
+            }
+        }
+        if (added.isNotEmpty()) {
+            synchronized(lock) {
+                _videos.value = added + _videos.value
+                saveLocked()
+            }
+        }
+        added
+    }
+
+    fun createFolder(name: String): VideoFolder {
+        val clean = name.trim().ifBlank { "Carpeta de vídeos" }
+        val folder = VideoFolder(id = "vfolder_${UUID.randomUUID().toString().take(8)}", name = clean)
+        synchronized(lock) {
+            _folders.value = _folders.value + folder
+            saveLocked()
+        }
+        return folder
+    }
+
+    fun deleteFolder(folderId: String) {
+        synchronized(lock) {
+            _folders.value = _folders.value.filterNot { it.id == folderId }
+            _videos.value = _videos.value.map { if (it.folderId == folderId) it.copy(folderId = null) else it }
+            saveLocked()
+        }
+    }
+
+    fun renameVideo(videoId: String, newTitle: String) {
+        if (newTitle.isBlank()) return
+        synchronized(lock) {
+            _videos.value = _videos.value.map {
+                if (it.id == videoId) it.copy(title = newTitle.trim()) else it
+            }
+            saveLocked()
+        }
+    }
+
+    fun moveVideosToFolder(videoIds: Set<String>, folderId: String?) {
+        synchronized(lock) {
+            _videos.value = _videos.value.map {
+                if (it.id in videoIds) it.copy(folderId = folderId) else it
+            }
+            saveLocked()
+        }
+    }
+
+    fun updatePlaybackPosition(videoId: String, positionMs: Long, durationMs: Long = 0L) {
+        synchronized(lock) {
+            _videos.value = _videos.value.map {
+                if (it.id == videoId) {
+                    it.copy(
+                        lastPositionMs = positionMs.coerceAtLeast(0L),
+                        durationMs = if (durationMs > 0L) durationMs else it.durationMs,
+                        lastPlayedAt = System.currentTimeMillis()
+                    )
+                } else it
+            }
+            saveLocked()
+        }
+    }
+
+    fun attachExternalSubtitle(videoId: String, subtitleUri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(subtitleUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        synchronized(lock) {
+            _videos.value = _videos.value.map {
+                if (it.id == videoId) it.copy(externalSubtitleUri = subtitleUri.toString()) else it
+            }
+            saveLocked()
+        }
+    }
+
+    suspend fun deleteVideos(videoIds: Set<String>) = withContext(Dispatchers.IO) {
+        val toDelete = _videos.value.filter { it.id in videoIds }
+        toDelete.forEach { v ->
+            v.internalPath?.let { runCatching { File(it).delete() } }
+            v.thumbnailPath?.let { runCatching { File(it).delete() } }
+        }
+        synchronized(lock) {
+            _videos.value = _videos.value.filterNot { it.id in videoIds }
+            saveLocked()
+        }
+    }
+
+    fun totalInternalBytes(): Long {
+        return _videos.value.filter { it.storageMode == VideoStorageMode.INTERNAL }.sumOf { it.fileSize }
+    }
+
+    private data class VideoMeta(val durationMs: Long, val width: Int, val height: Int)
+
+    private fun extractVideoMetadata(uri: Uri, internalFile: File?, thumbDest: File): VideoMeta {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (internalFile != null && internalFile.exists()) {
+                retriever.setDataSource(internalFile.absolutePath)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val frameAtUs = if (dur > 3_000L) 1_500_000L else 0L
+            val bmp = retriever.getFrameAtTime(frameAtUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L)
+            if (bmp != null) {
+                runCatching {
+                    FileOutputStream(thumbDest).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    }
+                    bmp.recycle()
+                }
+            }
+            VideoMeta(dur, w, h)
+        } catch (_: Throwable) {
+            VideoMeta(0L, 0, 0)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun queryNameAndSize(uri: Uri): Pair<String, Long> {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "video.mp4"
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idxName = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val idxSize = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idxName >= 0) name = c.getString(idxName) ?: name
+                    if (idxSize >= 0) size = c.getLong(idxSize)
+                }
+            }
+        }
+        return name to size
+    }
+
+    private fun loadFromDisk(): VideoCatalogPayload {
+        return runCatching {
+            if (!catalogFile.exists()) return VideoCatalogPayload()
+            val raw = catalogFile.readText()
+            if (raw.isBlank()) return VideoCatalogPayload()
+            json.decodeFromString<VideoCatalogPayload>(raw)
+        }.getOrDefault(VideoCatalogPayload())
+    }
+
+    private fun saveLocked() {
+        runCatching {
+            val payload = VideoCatalogPayload(folders = _folders.value, videos = _videos.value)
+            AdaptiveResourceManager.writeAtomicText(catalogFile, json.encodeToString(payload))
+        }
+    }
+}

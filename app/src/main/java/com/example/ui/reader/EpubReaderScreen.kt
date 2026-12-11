@@ -2,12 +2,18 @@ package com.example.ui.reader
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.WindowManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,11 +43,16 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,8 +63,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -61,10 +70,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,18 +91,28 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.runtime.rememberUpdatedState
+import com.example.data.model.BookBookmark
+import com.example.data.model.BookNote
+import com.example.data.model.BookReadingProfile
+import com.example.data.model.DEFAULT_BOOK_PROFILES
 import com.example.data.model.MangaItem
 import com.example.data.model.ReaderSettings
+import com.example.data.model.ReadingTimeStats
 import com.example.data.model.SavedCustomFont
 import com.example.data.parser.EpubBookSession
 import com.example.data.parser.FileParserService
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import com.example.ui.theme.parseHexColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -101,8 +122,21 @@ fun EpubReaderScreen(
     startChapter: Int,
     readerSettings: ReaderSettings,
     keepScreenAwake: Boolean,
+    bookProfiles: List<BookReadingProfile> = DEFAULT_BOOK_PROFILES,
+    bookmarks: List<BookBookmark> = emptyList(),
+    notes: List<BookNote> = emptyList(),
+    readingStats: ReadingTimeStats? = null,
     onSaveChapterProgress: (Int) -> Unit,
     onUpdateReaderSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    onApplyBookProfile: (BookReadingProfile) -> Unit = {},
+    onSaveCustomBookProfile: (String) -> Unit = {},
+    onDeleteCustomBookProfile: (String) -> Unit = {},
+    onAddBookmark: (chapterIndex: Int, chapterTitle: String, label: String) -> Unit = { _, _, _ -> },
+    onDeleteBookmark: (String) -> Unit = {},
+    onAddNote: (chapterIndex: Int, chapterTitle: String, excerpt: String, note: String) -> Unit = { _, _, _, _ -> },
+    onDeleteNote: (String) -> Unit = {},
+    onRecordReadingSeconds: (Long) -> Unit = {},
+    onOpenAudiobook: ((Int) -> Unit)? = null,
     onRelinkFile: () -> Unit,
     onMinimize: ((Int) -> Unit)? = null,
     onClose: (Int) -> Unit
@@ -110,6 +144,7 @@ fun EpubReaderScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val kuro = LocalKuroColors.current
+    val scope = rememberCoroutineScope()
 
     var session by remember { mutableStateOf<EpubBookSession?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -119,9 +154,23 @@ fun EpubReaderScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     var showTocSheet by remember { mutableStateOf(false) }
     var showTypographySheet by remember { mutableStateOf(false) }
+    var showBookmarksNotesSheet by remember { mutableStateOf(false) }
+    var showSearchDictSheet by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
+    var autoScrollRunning by remember(manga.id) { mutableStateOf(false) }
+    var paginatedPageInfo by remember { mutableStateOf("1 / 1") }
+    var liveSessionSeconds by remember(manga.id) { mutableLongStateOf(0L) }
+    var unsavedReadingSeconds by remember(manga.id) { mutableLongStateOf(0L) }
+
+    var selectedTextBuffer by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<EpubSearchHit>>(emptyList()) }
+    var isSearchingBook by remember { mutableStateOf(false) }
+    var pendingHighlightQuery by remember { mutableStateOf<String?>(null) }
+
     val latestSettings by rememberUpdatedState(readerSettings)
+    val latestRecordReadingSeconds by rememberUpdatedState(onRecordReadingSeconds)
 
     val customFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -158,22 +207,80 @@ fun EpubReaderScreen(
         }
     }
 
-    DisposableEffect(keepScreenAwake, isFullscreen) {
+    // Immersive bars + keepScreenAwake + window brightness + orientation lock cleanly restored on dispose
+    DisposableEffect(
+        keepScreenAwake,
+        isFullscreen,
+        readerSettings.tempWindowBrightness,
+        readerSettings.orientationLock
+    ) {
         val activity = view.context as? Activity
         val window = activity?.window
+        val originalBrightness = window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
         if (window != null) {
             if (keepScreenAwake) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
+            val attrs = window.attributes
+            attrs.screenBrightness = if (readerSettings.tempWindowBrightness in 0.05f..1.0f) {
+                readerSettings.tempWindowBrightness
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = attrs
+
             val controller = WindowCompat.getInsetsController(window, view)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (isFullscreen) controller.hide(WindowInsetsCompat.Type.systemBars())
             else controller.show(WindowInsetsCompat.Type.systemBars())
         }
+
+        if (activity != null) {
+            activity.requestedOrientation = when (readerSettings.orientationLock) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+
         onDispose {
             if (window != null) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val attrs = window.attributes
+                attrs.screenBrightness = originalBrightness
+                window.attributes = attrs
                 WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+            if (activity != null) {
+                activity.requestedOrientation = originalOrientation
+            }
+        }
+    }
+
+    // Track reading duration while EPUB is open and flush on dispose
+    LaunchedEffect(manga.id, session) {
+        if (session == null) return@LaunchedEffect
+        while (isActive) {
+            delay(1000L)
+            liveSessionSeconds++
+            unsavedReadingSeconds++
+            if (unsavedReadingSeconds >= 15L) {
+                val delta = unsavedReadingSeconds
+                unsavedReadingSeconds = 0L
+                latestRecordReadingSeconds(delta)
+            }
+        }
+    }
+
+    DisposableEffect(manga.id) {
+        onDispose {
+            if (unsavedReadingSeconds > 0L) {
+                latestRecordReadingSeconds(unsavedReadingSeconds)
+                unsavedReadingSeconds = 0L
             }
         }
     }
@@ -197,19 +304,65 @@ fun EpubReaderScreen(
         onSaveChapterProgress(currentChapterIndex + 1)
     }
 
+    LaunchedEffect(readerSettings.epubAutoScrollEnabled, readerSettings.epubPaginatedMode) {
+        if (!readerSettings.epubAutoScrollEnabled || readerSettings.epubPaginatedMode) {
+            autoScrollRunning = false
+        } else {
+            autoScrollRunning = true
+        }
+    }
+
+    // Smooth auto-scroll coroutine for continuous mode
+    LaunchedEffect(
+        autoScrollRunning,
+        readerSettings.epubAutoScrollEnabled,
+        readerSettings.epubPaginatedMode,
+        readerSettings.epubAutoScrollSpeed,
+        currentChapterIndex,
+        webViewRef
+    ) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!readerSettings.epubAutoScrollEnabled || !autoScrollRunning || readerSettings.epubPaginatedMode) return@LaunchedEffect
+        var bottomTicks = 0
+        while (isActive) {
+            delay(36L)
+            val pxStep = (1.5f * readerSettings.epubAutoScrollSpeed).coerceIn(0.6f, 8f)
+            wv.evaluateJavascript(
+                "(function(){ window.scrollBy(0, $pxStep); return ((window.innerHeight + window.scrollY) >= (document.documentElement.scrollHeight - 6)) ? 'END' : 'OK'; })();"
+            ) { res ->
+                val clean = res?.trim('"')
+                if (clean == "END") {
+                    bottomTicks++
+                    val totalChapters = session?.chapters?.size ?: 0
+                    if (bottomTicks > 25 && latestSettings.epubAutoNextChapter && currentChapterIndex + 1 < totalChapters) {
+                        bottomTicks = 0
+                        currentChapterIndex++
+                    } else if (bottomTicks > 40) {
+                        autoScrollRunning = false
+                    }
+                } else {
+                    bottomTicks = 0
+                }
+            }
+        }
+    }
+
+    fun resolveThemeColors(s: ReaderSettings): Pair<String, String> = when (s.epubTheme) {
+        "light" -> "#FFFFFF" to "#18181B"
+        "dark" -> "#121318" to "#E4E4E7"
+        "amoled" -> "#000000" to "#E4E4E7"
+        "custom" -> s.epubCustomBgHex to s.epubCustomTextHex
+        else -> "#F4ECD8" to "#433422"
+    }
+
     fun applyTypographyJs(wv: WebView?, activeSettings: ReaderSettings = latestSettings) {
         wv ?: return
-        val bg = when (activeSettings.epubTheme) {
-            "light" -> "#FFFFFF"
-            "dark" -> "#0B0B0E"
-            else -> "#F4ECD8"
-        }
-        val fg = when (activeSettings.epubTheme) {
-            "light" -> "#18181B"
-            "dark" -> "#E4E4E7"
-            else -> "#433422"
-        }
-        val formattedLineHeight = String.format(java.util.Locale.US, "%.2f", activeSettings.epubLineHeight)
+        val (bg, fg) = resolveThemeColors(activeSettings)
+        val formattedLineHeight = String.format(Locale.US, "%.2f", activeSettings.epubLineHeight)
+        val formattedParaSpacing = String.format(Locale.US, "%.2f", activeSettings.epubParagraphSpacing)
+        val formattedIndent = String.format(Locale.US, "%.2f", activeSettings.epubTextIndentEm)
+        val marginPx = activeSettings.epubMarginDp.coerceIn(4, 60)
+        val maxWidthPx = activeSettings.epubMaxWidthDp.coerceIn(420, 1600)
         val customFace = activeSettings.epubCustomFontPath?.let { path ->
             val f = File(path)
             if (f.exists()) {
@@ -217,24 +370,65 @@ fun EpubReaderScreen(
                 "@font-face { font-family: 'KuroCustomFont'; src: url('https://kuro-fonts.local/${f.name}') format('$fmt'); font-weight: normal; font-style: normal; }"
             } else ""
         }.orEmpty()
+
+        val paginatedCss = if (activeSettings.epubPaginatedMode) {
+            """
+            html {
+                height: 100vh !important;
+                overflow: hidden !important;
+            }
+            body {
+                height: calc(100vh - 16px) !important;
+                column-width: 100vw !important;
+                column-gap: 0px !important;
+                column-fill: auto !important;
+                overflow-x: hidden !important;
+                overflow-y: hidden !important;
+                max-width: none !important;
+                padding: 12px ${marginPx}px !important;
+                box-sizing: border-box !important;
+            }
+            """.trimIndent()
+        } else {
+            """
+            html {
+                overflow-x: hidden !important;
+                overflow-y: auto !important;
+                height: auto !important;
+            }
+            body {
+                padding: 16px ${marginPx}px 54px ${marginPx}px !important;
+                margin: 0 auto !important;
+                max-width: ${maxWidthPx}px !important;
+                column-width: auto !important;
+                height: auto !important;
+            }
+            """.trimIndent()
+        }
+
         val css = """
             $customFace
             html, body, p, div, span, li, blockquote, section, article, dd, dt, pre, td, h1, h2, h3, h4 {
                 font-family: ${activeSettings.epubFontFamily} !important;
+                font-weight: ${activeSettings.epubFontWeight} !important;
                 line-height: $formattedLineHeight !important;
+                color: $fg !important;
+            }
+            p, li, blockquote {
+                margin-bottom: ${formattedParaSpacing}em !important;
+                text-indent: ${formattedIndent}em !important;
+                text-align: ${activeSettings.epubTextAlign} !important;
             }
             html, body {
                 background: $bg !important;
-                color: $fg !important;
                 font-size: ${activeSettings.epubFontSize}% !important;
-                padding: 16px 18px 48px 18px !important;
-                margin: 0 !important;
-                max-width: 100% !important;
                 overflow-wrap: break-word !important;
             }
-            img { max-width: 100% !important; height: auto !important; }
+            $paginatedCss
+            img { max-width: 100% !important; max-height: 85vh !important; height: auto !important; break-inside: avoid !important; }
             a { color: #8B5CF6 !important; }
         """.trimIndent().replace("\n", " ").replace("'", "\\'")
+
         val js = """
             (function() {
                 var style = document.getElementById('kuro-epub-style');
@@ -245,27 +439,144 @@ fun EpubReaderScreen(
                     if (target) target.appendChild(style);
                 }
                 style.textContent = '$css';
+                window.__kuroPaginated = ${activeSettings.epubPaginatedMode};
+                if (${activeSettings.epubPaginatedMode}) {
+                    var w = Math.max(1, window.innerWidth);
+                    var total = Math.max(1, Math.round(document.documentElement.scrollWidth / w));
+                    var cur = Math.max(0, Math.min(total - 1, Math.round(window.scrollX / w)));
+                    return (cur + 1) + ' / ' + total;
+                }
+                return '';
             })();
         """.trimIndent()
-        wv.evaluateJavascript(js, null)
+        wv.evaluateJavascript(js) { res ->
+            val txt = res?.trim('"').orEmpty()
+            if (txt.isNotBlank()) paginatedPageInfo = txt
+        }
+    }
+
+    fun stepPaginatedPage(delta: Int) {
+        val wv = webViewRef ?: return
+        val totalChapters = session?.chapters?.size ?: 1
+        val js = """
+            (function() {
+                var w = Math.max(1, window.innerWidth);
+                var total = Math.max(1, Math.round(document.documentElement.scrollWidth / w));
+                var cur = Math.max(0, Math.min(total - 1, Math.round(window.scrollX / w)));
+                var next = cur + ($delta);
+                if (next < 0) return 'PREV_CHAP';
+                if (next >= total) return 'NEXT_CHAP';
+                window.scrollTo({ left: next * w, top: 0, behavior: 'smooth' });
+                return (next + 1) + ' / ' + total;
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js) { raw ->
+            val res = raw?.trim('"').orEmpty()
+            when (res) {
+                "PREV_CHAP" -> if (currentChapterIndex > 0) currentChapterIndex--
+                "NEXT_CHAP" -> if (currentChapterIndex < totalChapters - 1) currentChapterIndex++
+                else -> if (res.contains("/")) paginatedPageInfo = res
+            }
+        }
+    }
+
+    fun captureSelectionThen(action: (String) -> Unit) {
+        val wv = webViewRef
+        if (wv == null) {
+            action("")
+            return
+        }
+        wv.evaluateJavascript("(window.getSelection ? window.getSelection().toString() : '').trim()") { raw ->
+            val cleaned = raw?.let {
+                runCatching { JSONObject("{\"v\":$it}").optString("v", "") }.getOrNull()
+            }?.trim().orEmpty()
+            action(cleaned)
+        }
+    }
+
+    fun runBookSearch() {
+        val activeSession = session ?: return
+        val q = searchQuery.trim()
+        if (q.length < 2) return
+        scope.launch {
+            isSearchingBook = true
+            val hits = withContext(Dispatchers.IO) {
+                val results = mutableListOf<EpubSearchHit>()
+                val lowerQ = q.lowercase()
+                activeSession.chapters.forEachIndexed { idx, ch ->
+                    val rawHtml = runCatching { File(ch.filePath).readText() }.getOrDefault("")
+                    val plain = rawHtml
+                        .replace(Regex("<(script|style)[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE), " ")
+                        .replace(Regex("<[^>]+>"), " ")
+                        .replace(Regex("\\s+"), " ")
+                        .trim()
+                    val lowerPlain = plain.lowercase()
+                    val firstIdx = lowerPlain.indexOf(lowerQ)
+                    if (firstIdx >= 0) {
+                        var count = 0
+                        var scan = firstIdx
+                        while (scan >= 0) {
+                            count++
+                            scan = lowerPlain.indexOf(lowerQ, scan + lowerQ.length)
+                        }
+                        val snippetStart = (firstIdx - 38).coerceAtLeast(0)
+                        val snippetEnd = (firstIdx + q.length + 72).coerceAtMost(plain.length)
+                        val snippet = (if (snippetStart > 0) "..." else "") +
+                            plain.substring(snippetStart, snippetEnd) +
+                            (if (snippetEnd < plain.length) "..." else "")
+                        results += EpubSearchHit(
+                            chapterIndex = idx,
+                            chapterTitle = ch.title,
+                            snippet = snippet,
+                            matchCount = count
+                        )
+                    }
+                }
+                results
+            }
+            searchResults = hits
+            isSearchingBook = false
+        }
+    }
+
+    fun openExternalDictionary(query: String) {
+        val clean = query.trim().take(80)
+        if (clean.isEmpty()) return
+        val processTextIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_PROCESS_TEXT, clean)
+            putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        }
+        val chooser = Intent.createChooser(processTextIntent, "Definir o traducir")
+        val fallbackUri = Uri.parse("https://es.wiktionary.org/wiki/${Uri.encode(clean.lowercase())}")
+        val opened = runCatching { context.startActivity(chooser); true }.getOrDefault(false)
+        if (!opened) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, fallbackUri)) }
+        }
     }
 
     LaunchedEffect(
         readerSettings.epubFontSize,
+        readerSettings.epubFontWeight,
         readerSettings.epubLineHeight,
+        readerSettings.epubParagraphSpacing,
+        readerSettings.epubMarginDp,
+        readerSettings.epubTextAlign,
+        readerSettings.epubTextIndentEm,
+        readerSettings.epubMaxWidthDp,
+        readerSettings.epubPaginatedMode,
         readerSettings.epubFontFamily,
         readerSettings.epubTheme,
+        readerSettings.epubCustomBgHex,
+        readerSettings.epubCustomTextHex,
         readerSettings.epubCustomFontPath,
         webViewRef
     ) {
         applyTypographyJs(webViewRef, readerSettings)
     }
 
-    val themeBgColor = when (readerSettings.epubTheme) {
-        "light" -> Color.White
-        "dark" -> Color(0xFF0B0B0E)
-        else -> Color(0xFFF4ECD8)
-    }
+    val (bgHex, _) = resolveThemeColors(readerSettings)
+    val themeBgColor = parseHexColor(bgHex, Color(0xFFF4ECD8))
 
     Column(
         modifier = Modifier
@@ -279,7 +590,7 @@ fun EpubReaderScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                 ) {
                     IconButton(
                         onClick = { onClose(currentChapterIndex + 1) },
@@ -299,6 +610,36 @@ fun EpubReaderScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (onOpenAudiobook != null) {
+                        IconButton(
+                            onClick = { onOpenAudiobook(currentChapterIndex + 1) },
+                            modifier = Modifier.testTag("epub_audiobook_button")
+                        ) {
+                            Icon(Icons.Default.Headphones, "Escuchar audiolibro", tint = kuro.accent)
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            captureSelectionThen { sel ->
+                                selectedTextBuffer = sel
+                                showSearchDictSheet = true
+                            }
+                        },
+                        modifier = Modifier.testTag("epub_search_button")
+                    ) {
+                        Icon(Icons.Default.Search, "Buscar y diccionario", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = {
+                            captureSelectionThen { sel ->
+                                selectedTextBuffer = sel
+                                showBookmarksNotesSheet = true
+                            }
+                        },
+                        modifier = Modifier.testTag("epub_bookmarks_notes_button")
+                    ) {
+                        Icon(Icons.Default.Bookmark, "Marcadores y notas", tint = Color.White)
+                    }
                     IconButton(
                         onClick = { showTocSheet = true },
                         modifier = Modifier.testTag("epub_toc_button")
@@ -309,7 +650,7 @@ fun EpubReaderScreen(
                         onClick = { showTypographySheet = true },
                         modifier = Modifier.testTag("epub_typography_button")
                     ) {
-                        Icon(Icons.Default.TextFields, "Tipografía y tema", tint = Color.White)
+                        Icon(Icons.Default.TextFields, "Tipografía y perfil", tint = Color.White)
                     }
                     IconButton(
                         onClick = { isFullscreen = true },
@@ -379,7 +720,6 @@ fun EpubReaderScreen(
                                                 return WebResourceResponse(mime, null, 200, "OK", headers, fontFile.inputStream())
                                             }
                                         }
-                                        // Strict offline isolation: never perform remote network requests while reading offline EPUBs
                                         if (scheme == "http" || scheme == "https") {
                                             return WebResourceResponse(
                                                 "text/plain",
@@ -395,12 +735,17 @@ fun EpubReaderScreen(
 
                                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                         val scheme = request?.url?.scheme?.lowercase()
-                                        // Prevent leaving offline EPUB book via embedded external hyperlinks
                                         return scheme == "http" || scheme == "https"
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         applyTypographyJs(view, latestSettings)
+                                        val q = pendingHighlightQuery
+                                        if (!q.isNullOrBlank()) {
+                                            val escaped = JSONObject.quote(q)
+                                            view?.evaluateJavascript("if (window.find) { window.find($escaped, false, false, true); }", null)
+                                            pendingHighlightQuery = null
+                                        }
                                     }
                                 }
                                 webViewRef = this
@@ -417,6 +762,35 @@ fun EpubReaderScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+
+                    if (readerSettings.epubAutoScrollEnabled && !readerSettings.epubPaginatedMode) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+                                .clickable { autoScrollRunning = !autoScrollRunning }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("epub_autoscroll_pill")
+                        ) {
+                            Icon(
+                                if (autoScrollRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                "Auto-scroll",
+                                tint = kuro.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (autoScrollRunning) "Auto ${String.format(Locale.US, "%.1fx", readerSettings.epubAutoScrollSpeed)}" else "Pausado",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
+                    }
 
                     if (isFullscreen) {
                         IconButton(
@@ -444,32 +818,66 @@ fun EpubReaderScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    OutlinedButton(
-                        enabled = currentChapterIndex > 0,
-                        onClick = { currentChapterIndex-- },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("epub_prev_chapter")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
-                        Text("Anterior", color = Color.White)
-                    }
-                    Text(
-                        text = "Cap. ${currentChapterIndex + 1} / $total",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.LightGray
-                    )
-                    Button(
-                        enabled = currentChapterIndex < total - 1,
-                        onClick = { currentChapterIndex++ },
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("epub_next_chapter")
-                    ) {
-                        Text("Siguiente")
-                        Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
+                    if (readerSettings.epubPaginatedMode) {
+                        OutlinedButton(
+                            onClick = { stepPaginatedPage(-1) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("epub_prev_page")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
+                            Text("Pág -", color = Color.White)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Hoja $paginatedPageInfo",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = kuro.accent
+                            )
+                            Text(
+                                text = "Cap. ${currentChapterIndex + 1}/$total",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.LightGray
+                            )
+                        }
+                        Button(
+                            onClick = { stepPaginatedPage(1) },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("epub_next_page")
+                        ) {
+                            Text("Pág +")
+                            Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
+                        }
+                    } else {
+                        OutlinedButton(
+                            enabled = currentChapterIndex > 0,
+                            onClick = { currentChapterIndex-- },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("epub_prev_chapter")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.NavigateBefore, null, tint = Color.White)
+                            Text("Anterior", color = Color.White)
+                        }
+                        Text(
+                            text = "Cap. ${currentChapterIndex + 1} / $total",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.LightGray
+                        )
+                        Button(
+                            enabled = currentChapterIndex < total - 1,
+                            onClick = { currentChapterIndex++ },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("epub_next_chapter")
+                        ) {
+                            Text("Siguiente")
+                            Icon(Icons.AutoMirrored.Filled.NavigateNext, null)
+                        }
                     }
                 }
             }
@@ -520,132 +928,67 @@ fun EpubReaderScreen(
     }
 
     if (showTypographySheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTypographySheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = kuro.bgCard
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Tipografía y tema EPUB", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+        EpubTypographyAdvancedSheet(
+            readerSettings = readerSettings,
+            bookProfiles = bookProfiles,
+            readingStats = readingStats,
+            liveSessionSeconds = liveSessionSeconds,
+            onUpdateSettings = onUpdateReaderSettings,
+            onLivePreviewStyle = { preview -> applyTypographyJs(webViewRef, preview) },
+            onApplyProfile = onApplyBookProfile,
+            onSaveCustomProfile = onSaveCustomBookProfile,
+            onDeleteCustomProfile = onDeleteCustomBookProfile,
+            onImportCustomFont = { customFontPicker.launch(arrayOf("*/*")) },
+            onDismiss = { showTypographySheet = false }
+        )
+    }
 
-                Text("Tema de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("sepia" to "Sepia", "light" to "Claro", "dark" to "Oscuro").forEach { (key, label) ->
-                        val sel = readerSettings.epubTheme == key
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable { onUpdateReaderSettings { it.copy(epubTheme = key) } }
-                                .padding(vertical = 10.dp)
-                        ) {
-                            Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
-                        }
-                    }
-                }
+    if (showBookmarksNotesSheet) {
+        val chapTitle = session?.chapters?.getOrNull(currentChapterIndex)?.title ?: "Capítulo ${currentChapterIndex + 1}"
+        EpubBookmarksAndNotesSheet(
+            currentChapterIndex = currentChapterIndex,
+            currentChapterTitle = chapTitle,
+            selectedTextExcerpt = selectedTextBuffer,
+            bookmarks = bookmarks,
+            notes = notes,
+            onAddBookmark = { label -> onAddBookmark(currentChapterIndex, chapTitle, label) },
+            onDeleteBookmark = onDeleteBookmark,
+            onJumpToChapter = { idx -> currentChapterIndex = idx.coerceIn(0, (session?.chapters?.size ?: 1) - 1) },
+            onAddNote = { excerpt, note -> onAddNote(currentChapterIndex, chapTitle, excerpt, note) },
+            onDeleteNote = onDeleteNote,
+            onDismiss = { showBookmarksNotesSheet = false }
+        )
+    }
 
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("Tamaño de letra (${readerSettings.epubFontSize}%)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = {
-                            onUpdateReaderSettings { it.copy(epubFontSize = (it.epubFontSize - 10).coerceAtLeast(70)) }
-                        }) { Text("A-", color = kuro.textPrimary) }
-                        OutlinedButton(onClick = {
-                            onUpdateReaderSettings { it.copy(epubFontSize = (it.epubFontSize + 10).coerceAtMost(220)) }
-                        }) { Text("A+", color = kuro.textPrimary) }
-                    }
+    if (showSearchDictSheet) {
+        EpubSearchAndDictionarySheet(
+            selectedText = selectedTextBuffer,
+            searchQuery = searchQuery,
+            onQueryChange = { searchQuery = it },
+            searchResults = searchResults,
+            isSearching = isSearchingBook,
+            onRunSearch = { runBookSearch() },
+            onJumpToMatch = { idx, q ->
+                pendingHighlightQuery = q
+                currentChapterIndex = idx.coerceIn(0, (session?.chapters?.size ?: 1) - 1)
+                if (idx == currentChapterIndex && q.isNotBlank()) {
+                    val escaped = JSONObject.quote(q)
+                    webViewRef?.evaluateJavascript("if (window.find) { window.find($escaped, false, false, true); }", null)
+                    pendingHighlightQuery = null
                 }
-
-                Column {
-                    var sliderLineHeight by remember(readerSettings.epubLineHeight) {
-                        mutableFloatStateOf(readerSettings.epubLineHeight)
-                    }
-                    Text(
-                        "Interlineado (${String.format(java.util.Locale.US, "%.1f", sliderLineHeight)})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = kuro.textSecondary
-                    )
-                    Slider(
-                        value = sliderLineHeight,
-                        onValueChange = { newVal ->
-                            sliderLineHeight = newVal
-                            applyTypographyJs(webViewRef, latestSettings.copy(epubLineHeight = newVal))
-                        },
-                        onValueChangeFinished = {
-                            onUpdateReaderSettings { s -> s.copy(epubLineHeight = sliderLineHeight) }
-                        },
-                        valueRange = 1.0f..2.5f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent),
-                        modifier = Modifier.testTag("epub_line_height_slider")
-                    )
-                }
-
-                Text("Fuente", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    listOf(
-                        "Georgia, serif" to "Serif",
-                        "sans-serif" to "Sans",
-                        "monospace" to "Mono",
-                        "'Palatino Linotype', Palatino, serif" to "Clásica"
-                    ).forEach { (fam, title) ->
-                        val sel = readerSettings.epubFontFamily == fam
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable { onUpdateReaderSettings { it.copy(epubFontFamily = fam) } }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
-                        }
-                    }
-                    readerSettings.savedCustomFonts.filter { File(it.filePath).exists() }.forEach { customFont ->
-                        val sel = readerSettings.epubFontFamily.contains("KuroCustomFont") &&
-                            readerSettings.epubCustomFontPath == customFont.filePath
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable {
-                                    onUpdateReaderSettings {
-                                        it.copy(
-                                            epubCustomFontPath = customFont.filePath,
-                                            epubFontFamily = "'KuroCustomFont', serif"
-                                        )
-                                    }
-                                }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = customFont.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (sel) kuro.accent else kuro.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { customFontPicker.launch(arrayOf("*/*")) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Importar fuente personalizada (.ttf / .otf)", color = kuro.accent)
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-        }
+            },
+            onCopySelection = { txt ->
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Kuro", txt))
+                Toast.makeText(context, "Texto copiado", Toast.LENGTH_SHORT).show()
+            },
+            onLookupExternalDictionary = { openExternalDictionary(it) },
+            onAddSelectionAsNote = { txt ->
+                selectedTextBuffer = txt
+                showSearchDictSheet = false
+                showBookmarksNotesSheet = true
+            },
+            onDismiss = { showSearchDictSheet = false }
+        )
     }
 }

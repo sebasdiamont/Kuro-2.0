@@ -43,11 +43,30 @@ import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebHistoryItem
 import com.example.data.model.WebNovelDraft
 import com.example.data.model.WebSeriesCrawlDraft
+import com.example.data.audio.AudiobookPlaybackState
+import com.example.data.audio.AudiobookTextExtractor
+import com.example.data.audio.AudiobookTtsController
+import com.example.data.model.BookBookmark
+import com.example.data.model.BookNote
+import com.example.data.model.BookReadingProfile
 import com.example.data.model.CapturedImageDiagnostic
+import com.example.data.model.DEFAULT_BOOK_PROFILES
+import com.example.data.model.DEFAULT_MANGA_PROFILES
 import com.example.data.model.DiscoveredChapterStatus
+import com.example.data.model.MangaReadingProfile
+import com.example.data.model.PrivateContentType
+import com.example.data.model.PrivateVaultFolder
+import com.example.data.model.PrivateVaultItemMeta
+import com.example.data.model.ReadingTimeStats
+import com.example.data.model.SavedBatchChapterEntry
+import com.example.data.model.SavedCrawlBatch
+import com.example.data.model.VideoFolder
+import com.example.data.model.VideoItem
+import com.example.data.model.VideoStorageMode
 import com.example.data.model.WebTabState
 import com.example.data.parser.FileParserService
 import com.example.data.repository.BackupInspection
+import com.example.data.repository.BookNotesStore
 import com.example.data.repository.FailedOfflineItem
 import com.example.data.repository.FileDiagnosticsReport
 import com.example.data.repository.KuroRepository
@@ -58,8 +77,12 @@ import com.example.data.repository.StorageUsageStats
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.DiagnosticEvent
 import com.example.data.system.KuroDiagnostics
+import com.example.data.vault.PrivateVaultManager
+import com.example.data.video.VideoLibraryManager
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
+import com.example.data.web.CrawlBatchStore
+import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.TranslationProgress
 import com.example.data.web.WebSeriesCrawler
 import com.example.data.web.WebTextStorage
@@ -81,6 +104,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -88,6 +112,8 @@ enum class NavTab(val label: String) {
     HOME("Inicio"),
     LIBRARY("Biblioteca"),
     WEB("Web"),
+    VIDEOS("Vídeos"),
+    PRIVATE("Privado"),
     SERIES("Series"),
     COLLECTIONS("Colecciones"),
     HISTORY("Historial"),
@@ -100,10 +126,18 @@ data class KuroUiState(
     val showOnboarding: Boolean = false,
     val selectedSeriesId: String? = null,
     val selectedCollectionId: String? = null,
+    val libraryMediaShelf: String = "all",
     // Reader
     val activeReaderManga: MangaItem? = null,
     val readerStartPage: Int = 1,
     val isReaderMinimized: Boolean = false,
+    // Video & Private Vault Active Playback
+    val activeVideo: VideoItem? = null,
+    val activePrivateItemId: String? = null,
+    // Audiobook & Auto-Novel Pipeline
+    val showAudiobookSheet: Boolean = false,
+    val showAutoNovelPipelineModal: Boolean = false,
+    val autoNovelInitialUrl: String = "",
     // Web Browser & Capture (Multi-Tab)
     val webTabs: List<WebTabState> = listOf(WebTabState(id = "tab_main")),
     val activeWebTabId: String = "tab_main",
@@ -176,12 +210,30 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val db = KuroDatabase.getInstance(application)
     private val settingsStore = SettingsDataStore(application)
     val repository = KuroRepository(application, db, settingsStore)
-    private val offlineStatusStore = OfflineStatusStore(application)
+    val offlineStatusStore = OfflineStatusStore(application)
 
     private val _uiState = MutableStateFlow(KuroUiState())
     val uiState: StateFlow<KuroUiState> = _uiState.asStateFlow()
 
     val offlineStatuses: StateFlow<Map<String, OfflineCompletenessRecord>> = offlineStatusStore.records
+
+    private val videoLibraryManager = VideoLibraryManager(application)
+    private val privateVaultManager = PrivateVaultManager(application)
+    private val bookNotesStore = BookNotesStore(application)
+    private val crawlBatchStore = CrawlBatchStore(application)
+    val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
+
+    val videos: StateFlow<List<VideoItem>> = videoLibraryManager.videos
+    val videoFolders: StateFlow<List<VideoFolder>> = videoLibraryManager.folders
+    val vaultConfigured: StateFlow<Boolean> = privateVaultManager.isConfigured
+    val vaultUnlocked: StateFlow<Boolean> = privateVaultManager.isUnlocked
+    val vaultFolders: StateFlow<List<PrivateVaultFolder>> = privateVaultManager.folders
+    val vaultItems: StateFlow<List<PrivateVaultItemMeta>> = privateVaultManager.items
+    val bookNotes: StateFlow<List<BookNote>> = bookNotesStore.notes
+    val bookBookmarks: StateFlow<List<BookBookmark>> = bookNotesStore.bookmarks
+    val readingTimeStats: StateFlow<Map<String, ReadingTimeStats>> = bookNotesStore.stats
+    val savedCrawlBatches: StateFlow<List<SavedCrawlBatch>> = crawlBatchStore.batches
+    val audiobookState: StateFlow<AudiobookPlaybackState> = audiobookController.state
 
     private val backgroundTaskManager = BackgroundTaskManager(
         context = application,
@@ -278,23 +330,36 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val onboardingDone = settingsStore.isOnboardingCompleted()
             val initSettings = settingsStore.getSettings()
             refreshStorageStats()
-            val initialTab = WebTabState(
-                id = "tab_main",
-                title = initSettings.lastWebUrl
-                    ?.removePrefix("https://")?.removePrefix("http://")?.substringBefore("/")
-                    ?.ifBlank { "Nueva pestaña" } ?: "Inicio",
-                url = initSettings.lastWebUrl,
-                scrollY = initSettings.lastWebScrollY,
-                isTranslated = initSettings.webTranslationEnabled
+            val restoredTabs = if (initSettings.savedWebTabs.isNotEmpty()) {
+                initSettings.savedWebTabs
+            } else {
+                listOf(
+                    WebTabState(
+                        id = "tab_main",
+                        title = initSettings.lastWebUrl
+                            ?.removePrefix("https://")?.removePrefix("http://")?.substringBefore("/")
+                            ?.ifBlank { "Nueva pestaña" } ?: "Inicio",
+                        url = initSettings.lastWebUrl,
+                        scrollY = initSettings.lastWebScrollY,
+                        isTranslated = initSettings.webTranslationEnabled
+                    )
+                )
+            }
+            val activeTab = restoredTabs.firstOrNull { it.id == initSettings.activeWebTabId } ?: restoredTabs.first()
+            audiobookController.initTts(
+                preferredEnginePackage = initSettings.ttsEnginePackage,
+                preferredVoiceName = initSettings.ttsVoiceName,
+                rate = initSettings.ttsSpeechRate,
+                pitch = initSettings.ttsPitch
             )
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     showOnboarding = !onboardingDone,
-                    webTabs = listOf(initialTab),
-                    activeWebTabId = initialTab.id,
-                    webCurrentUrl = initSettings.lastWebUrl,
-                    pendingWebRestoreScrollY = initSettings.lastWebScrollY
+                    webTabs = restoredTabs,
+                    activeWebTabId = activeTab.id,
+                    webCurrentUrl = activeTab.url ?: initSettings.lastWebUrl,
+                    pendingWebRestoreScrollY = activeTab.scrollY
                 )
             }
         }
@@ -332,6 +397,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleBackPressed(): Boolean {
         val st = _uiState.value
+        if (st.activeVideo != null) {
+            closeVideoPlayer()
+            return true
+        }
+        if (st.showAudiobookSheet) {
+            dismissAudiobookSheet()
+            return true
+        }
+        if (st.showAutoNovelPipelineModal) {
+            dismissAutoNovelPipelineModal()
+            return true
+        }
         if (st.activeReaderManga != null && !st.isReaderMinimized) {
             closeReader(st.activeReaderManga.currentPage)
             return true
@@ -485,8 +562,13 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun minimizeReader(lastPage: Int, scrollPos: Int = 0) {
         val active = _uiState.value.activeReaderManga ?: return
+        val isPrivate = _uiState.value.activePrivateItemId != null
         viewModelScope.launch {
-            repository.updateMangaProgress(active.id, lastPage, scrollPos)
+            if (isPrivate) {
+                privateVaultManager.updateItemProgress(active.id, currentPage = lastPage)
+            } else {
+                repository.updateMangaProgress(active.id, lastPage, scrollPos)
+            }
             _uiState.update { state ->
                 val cur = state.activeReaderManga
                 state.copy(
@@ -504,15 +586,32 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeReader(lastPage: Int, scrollPos: Int = 0) {
         val active = _uiState.value.activeReaderManga ?: return
+        val isPrivate = _uiState.value.activePrivateItemId != null
         viewModelScope.launch {
-            repository.updateMangaProgress(active.id, lastPage, scrollPos)
-            _uiState.update { it.copy(activeReaderManga = null, isReaderMinimized = false) }
+            if (isPrivate) {
+                privateVaultManager.updateItemProgress(active.id, currentPage = lastPage)
+                privateVaultManager.cleanupTempOpenFiles()
+            } else {
+                repository.updateMangaProgress(active.id, lastPage, scrollPos)
+            }
+            _uiState.update {
+                it.copy(
+                    activeReaderManga = null,
+                    activePrivateItemId = null,
+                    isReaderMinimized = false
+                )
+            }
         }
     }
 
     fun saveReaderPageProgress(mangaId: String, page: Int, scrollPos: Int = 0) {
+        val isPrivate = _uiState.value.activePrivateItemId != null
         viewModelScope.launch {
-            repository.updateMangaProgress(mangaId, page, scrollPos)
+            if (isPrivate) {
+                privateVaultManager.updateItemProgress(mangaId, currentPage = page)
+            } else {
+                repository.updateMangaProgress(mangaId, page, scrollPos)
+            }
             _uiState.update { state ->
                 val cur = state.activeReaderManga
                 if (cur != null && cur.id == mangaId) {
@@ -978,7 +1077,24 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissRestoreSummary() = _uiState.update { it.copy(restoreSummary = null) }
 
-    // Web Browser & Multi-Tab + Multi-Chapter Image Capture
+    // Web Browser & Multi-Tab + Multi-Chapter Image Capture (persisted across restarts)
+    private fun persistCurrentWebTabsToSettings(lastUrl: String?, lastScrollY: Int?, isTranslated: Boolean? = null) {
+        val st = _uiState.value
+        val tabsSnapshot = st.webTabs
+        val activeTabIdSnapshot = st.activeWebTabId
+        viewModelScope.launch {
+            repository.updateSettings { cur ->
+                cur.copy(
+                    lastWebUrl = lastUrl,
+                    lastWebScrollY = lastScrollY ?: cur.lastWebScrollY,
+                    webTranslationEnabled = isTranslated ?: cur.webTranslationEnabled,
+                    savedWebTabs = tabsSnapshot,
+                    activeWebTabId = activeTabIdSnapshot
+                )
+            }
+        }
+    }
+
     fun openNewWebTab(initialUrl: String? = null) {
         val newId = "tab_${System.currentTimeMillis()}_${_uiState.value.webTabs.size}"
         val cleanUrl = initialUrl?.takeIf { it.isNotBlank() }
@@ -995,9 +1111,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 pendingWebRestoreScrollY = 0
             )
         }
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(lastWebUrl = cleanUrl, lastWebScrollY = 0) }
-        }
+        persistCurrentWebTabsToSettings(cleanUrl, 0)
     }
 
     fun switchWebTab(tabId: String) {
@@ -1009,9 +1123,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 pendingWebRestoreScrollY = target.scrollY
             )
         }
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(lastWebUrl = target.url, lastWebScrollY = target.scrollY) }
-        }
+        persistCurrentWebTabsToSettings(target.url, target.scrollY)
     }
 
     fun closeWebTab(tabId: String) {
@@ -1035,9 +1147,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 pendingWebRestoreScrollY = nextActive.scrollY
             )
         }
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(lastWebUrl = nextActive.url, lastWebScrollY = nextActive.scrollY) }
-        }
+        persistCurrentWebTabsToSettings(nextActive.url, nextActive.scrollY)
     }
 
     fun updateActiveWebTabMeta(
@@ -1059,6 +1169,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
             st.copy(webTabs = updatedTabs)
         }
+        val cur = _uiState.value
+        val active = cur.webTabs.firstOrNull { it.id == cur.activeWebTabId }
+        persistCurrentWebTabsToSettings(active?.url, active?.scrollY, isTranslated)
     }
 
     fun openWebUrl(url: String?) {
@@ -1075,9 +1188,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 pendingWebRestoreScrollY = 0
             )
         }
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(lastWebUrl = url, lastWebScrollY = 0) }
-        }
+        persistCurrentWebTabsToSettings(url, 0)
     }
 
     fun syncActiveWebUrl(url: String?) {
@@ -1089,9 +1200,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
             st.copy(webTabs = updatedTabs, webCurrentUrl = url)
         }
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(lastWebUrl = url) }
-        }
+        persistCurrentWebTabsToSettings(url, null)
     }
 
     fun saveWebScrollY(scrollY: Int) {
@@ -1103,9 +1212,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
-        viewModelScope.launch {
-            repository.updateSettings { it.copy(lastWebScrollY = safe) }
-        }
+        persistCurrentWebTabsToSettings(_uiState.value.webCurrentUrl, safe)
     }
 
     fun consumeWebRestoreScrollY() {
@@ -1137,11 +1244,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) {
                 runCatching { CookieManager.getInstance().flush() }
             }
+            val tabsSnapshot = _uiState.value.webTabs
+            val activeTabIdSnapshot = _uiState.value.activeWebTabId
             repository.updateSettings {
                 it.copy(
                     lastWebUrl = null,
                     lastWebScrollY = 0,
-                    webTranslationEnabled = false
+                    webTranslationEnabled = false,
+                    savedWebTabs = tabsSnapshot,
+                    activeWebTabId = activeTabIdSnapshot
                 )
             }
         }
@@ -2950,6 +3061,548 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    fun setLibraryMediaShelf(shelf: String) {
+        _uiState.update { it.copy(libraryMediaShelf = shelf) }
+    }
+
+    fun getIncompleteExportWarnings(selectedIds: Set<String>): List<String> {
+        val map = offlineStatuses.value
+        val byId = mangas.value.associateBy { it.id }
+        return selectedIds.mapNotNull { id ->
+            val rec = map[id]
+            if (rec != null && !rec.isComplete) {
+                val title = byId[id]?.title ?: id
+                "$title (${rec.downloadedCount}/${rec.expectedCount} · ${rec.failedItems.size} fallidos)"
+            } else null
+        }
+    }
+
+    // Persistent Named Crawl Batches + Dedicated Manga/Novel Crawler Triggers
+    fun saveNamedCrawlBatch(
+        sourceUrl: String,
+        seriesTitle: String,
+        batchName: String,
+        targetType: CrawlTargetType,
+        chapters: List<DiscoveredChapterLink>
+    ) {
+        val entries = chapters.map { ch ->
+            SavedBatchChapterEntry(
+                title = ch.title,
+                url = ch.url,
+                canonicalUrl = ch.canonicalUrl.ifBlank { ch.url },
+                originalIndex = ch.discoveryOrder,
+                isLocked = ch.isLocked
+            )
+        }
+        val saved = crawlBatchStore.saveBatch(
+            sourceUrl = sourceUrl,
+            seriesTitle = seriesTitle,
+            batchName = batchName,
+            targetType = targetType.name,
+            chapters = entries
+        )
+        showSnackbar("Lote \"${saved.name}\" guardado (${saved.chapters.size} cap.)")
+    }
+
+    fun loadNamedCrawlBatchIntoQueue(batch: SavedCrawlBatch) {
+        val restoredLinks = batch.chapters.mapIndexed { idx, entry ->
+            DiscoveredChapterLink(
+                id = entry.canonicalUrl.ifBlank { entry.url },
+                index = idx + 1,
+                title = entry.title,
+                url = entry.url,
+                canonicalUrl = entry.canonicalUrl.ifBlank { entry.url },
+                discoveryOrder = entry.originalIndex,
+                isLocked = entry.isLocked,
+                selected = !entry.isLocked,
+                status = if (entry.isLocked) DiscoveredChapterStatus.LOCKED else DiscoveredChapterStatus.IN_BATCH
+            )
+        }
+        _uiState.update { st ->
+            val merged = (st.crawlBatchQueue + restoredLinks)
+                .distinctBy { it.canonicalUrl.ifBlank { it.url } }
+                .mapIndexed { i, l -> l.copy(index = i + 1) }
+            st.copy(
+                crawlBatchQueue = merged,
+                snackbarMessage = "Lote \"${batch.name}\" cargado en la cola (${merged.size} cap.)"
+            )
+        }
+    }
+
+    fun renameNamedCrawlBatch(batchId: String, newName: String) {
+        crawlBatchStore.renameBatch(batchId, newName)
+    }
+
+    fun deleteNamedCrawlBatch(batchId: String) {
+        crawlBatchStore.deleteBatch(batchId)
+        showSnackbar("Lote guardado eliminado")
+    }
+
+    // Automated Novel Link Pipeline (WP Downloader -> DOCX -> Translate Docs -> Dual EPUB)
+    fun openAutoNovelPipelineModal(initialUrl: String = "") {
+        _uiState.update {
+            it.copy(
+                showAutoNovelPipelineModal = true,
+                autoNovelInitialUrl = initialUrl
+            )
+        }
+    }
+
+    fun dismissAutoNovelPipelineModal() {
+        _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
+    }
+
+    fun notifyAutoNovelOriginalSaved(item: MangaItem) {
+        refreshStorageStats()
+        showSnackbar("EPUB original guardado: \"${item.title}\"")
+    }
+
+    fun notifyAutoNovelTranslatedCreated(item: MangaItem) {
+        refreshStorageStats()
+        showSnackbar("EPUB traducido guardado: \"${item.title}\"")
+    }
+
+    fun fallbackKuroChunkTranslateNovel(acq: NovelEpubAcquisitionResult, targetLang: String) {
+        val workDirTitle = "${acq.title} ($targetLang)"
+        _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingWebManga = true) }
+            val profile = AdaptiveResourceManager.recommendProfile(getApplication())
+            runCatching {
+                val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
+                    chapters = acq.chapters,
+                    sourceLang = "auto",
+                    targetLang = targetLang,
+                    batchCharLimit = profile.translationBatchChars,
+                    maxConcurrency = profile.translationConcurrency,
+                    onProgress = { p ->
+                        _uiState.update { st ->
+                            st.copy(translationProgress = p)
+                        }
+                    }
+                )
+                repository.createNovelEpubFromWeb(
+                    title = workDirTitle,
+                    author = acq.author,
+                    summary = acq.summary,
+                    sourceUrl = "",
+                    seriesId = null,
+                    chapters = translatedChapters
+                )
+            }.onSuccess { created ->
+                refreshStorageStats()
+                offlineStatusStore.recordComplete(created.id, created.pageCount, "")
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        translationProgress = null,
+                        snackbarMessage = "Traducción de respaldo completada: \"${created.title}\"",
+                        activeReaderManga = created,
+                        readerStartPage = 1,
+                        isReaderMinimized = false
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingWebManga = false,
+                        translationProgress = null,
+                        snackbarMessage = err.message ?: "Error en traducción de respaldo"
+                    )
+                }
+            }
+        }
+    }
+
+    // Book & Manga Reading Profiles + Notes / Bookmarks / Reading Time Stats
+    fun applyBookProfile(profile: BookReadingProfile) {
+        updateSettings { st ->
+            st.copy(
+                keepScreenAwake = profile.keepScreenAwake,
+                readerSettings = st.readerSettings.copy(
+                    activeBookProfileId = profile.id,
+                    epubTheme = profile.theme,
+                    epubFontSize = profile.fontSize,
+                    epubFontWeight = profile.fontWeight,
+                    epubLineHeight = profile.lineHeight,
+                    epubParagraphSpacing = profile.paragraphSpacing,
+                    epubMarginDp = profile.marginDp,
+                    epubTextIndentEm = profile.textIndentEm,
+                    epubTextAlign = profile.textAlign,
+                    epubMaxWidthDp = profile.maxWidthDp,
+                    epubFontFamily = profile.fontFamily,
+                    epubCustomFontPath = profile.customFontPath ?: st.readerSettings.epubCustomFontPath,
+                    epubPaginatedMode = profile.paginatedMode,
+                    epubAutoScrollSpeed = profile.autoScrollSpeed,
+                    epubCustomBgHex = profile.customBgHex,
+                    epubCustomTextHex = profile.customTextHex
+                )
+            )
+        }
+        showSnackbar("Perfil de libro \"${profile.name}\" aplicado")
+    }
+
+    fun saveCustomBookProfile(name: String) {
+        val clean = name.trim().ifBlank { "Mi perfil libro" }
+        val stNow = settings.value
+        val rs = stNow.readerSettings
+        val profile = BookReadingProfile(
+            id = "bp_custom_${System.currentTimeMillis()}",
+            name = clean,
+            isBuiltIn = false,
+            fontSize = rs.epubFontSize,
+            fontWeight = rs.epubFontWeight,
+            lineHeight = rs.epubLineHeight,
+            paragraphSpacing = rs.epubParagraphSpacing,
+            marginDp = rs.epubMarginDp,
+            textAlign = rs.epubTextAlign,
+            textIndentEm = rs.epubTextIndentEm,
+            maxWidthDp = rs.epubMaxWidthDp,
+            fontFamily = rs.epubFontFamily,
+            customFontPath = rs.epubCustomFontPath,
+            theme = rs.epubTheme,
+            customBgHex = rs.epubCustomBgHex,
+            customTextHex = rs.epubCustomTextHex,
+            paginatedMode = rs.epubPaginatedMode,
+            autoScrollSpeed = rs.epubAutoScrollSpeed,
+            keepScreenAwake = stNow.keepScreenAwake
+        )
+        updateSettings { st ->
+            st.copy(
+                bookProfiles = st.bookProfiles + profile,
+                readerSettings = st.readerSettings.copy(activeBookProfileId = profile.id)
+            )
+        }
+        showSnackbar("Perfil \"$clean\" guardado")
+    }
+
+    fun deleteCustomBookProfile(id: String) {
+        updateSettings { st ->
+            st.copy(
+                bookProfiles = st.bookProfiles.filterNot { p -> p.id == id && !p.isBuiltIn }
+            )
+        }
+    }
+
+    fun applyMangaProfile(profile: MangaReadingProfile) {
+        updateReaderSettings { rs ->
+            val cascadeOnly = profile.readingDirection == ReadingDirection.WEBTOON
+            rs.copy(
+                activeMangaProfileId = profile.id,
+                readingDirection = profile.readingDirection,
+                scaleMode = profile.scaleMode,
+                isDoubleSpread = profile.isDoubleSpread,
+                backgroundColor = profile.backgroundColor,
+                mangaCustomBgHex = profile.customBgHex,
+                mangaPageGapDp = profile.pageGapDp,
+                brightness = profile.brightness,
+                invertColors = profile.invertColors,
+                autoPageAdvanceSeconds = profile.autoPageAdvanceSeconds,
+                cascadeAutoScrollSpeed = profile.cascadeAutoScrollSpeed,
+                orientationLock = profile.orientationLock,
+                cascadeAutoScrollEnabled = if (cascadeOnly) rs.cascadeAutoScrollEnabled else false
+            )
+        }
+        showSnackbar("Perfil de manga \"${profile.name}\" aplicado")
+    }
+
+    fun saveCustomMangaProfile(name: String) {
+        val clean = name.trim().ifBlank { "Mi perfil manga" }
+        val rs = settings.value.readerSettings
+        val profile = MangaReadingProfile(
+            id = "mp_custom_${System.currentTimeMillis()}",
+            name = clean,
+            isBuiltIn = false,
+            readingDirection = rs.readingDirection,
+            scaleMode = rs.scaleMode,
+            isDoubleSpread = rs.isDoubleSpread,
+            backgroundColor = rs.backgroundColor,
+            customBgHex = rs.mangaCustomBgHex,
+            pageGapDp = rs.mangaPageGapDp,
+            brightness = rs.brightness,
+            invertColors = rs.invertColors,
+            autoPageAdvanceSeconds = rs.autoPageAdvanceSeconds,
+            cascadeAutoScrollSpeed = rs.cascadeAutoScrollSpeed,
+            orientationLock = rs.orientationLock
+        )
+        updateSettings { st ->
+            st.copy(
+                mangaProfiles = st.mangaProfiles + profile,
+                readerSettings = st.readerSettings.copy(activeMangaProfileId = profile.id)
+            )
+        }
+        showSnackbar("Perfil \"$clean\" guardado")
+    }
+
+    fun deleteCustomMangaProfile(id: String) {
+        updateSettings { st ->
+            st.copy(
+                mangaProfiles = st.mangaProfiles.filterNot { p -> p.id == id && !p.isBuiltIn }
+            )
+        }
+    }
+
+    fun addBookBookmark(mangaId: String, chapterIndex: Int, chapterTitle: String, label: String) {
+        bookNotesStore.addBookmark(mangaId, chapterIndex, chapterTitle, 0f, label)
+        showSnackbar("Marcador guardado en $chapterTitle")
+    }
+
+    fun deleteBookBookmark(id: String) = bookNotesStore.removeBookmark(id)
+
+    fun addBookNote(mangaId: String, chapterIndex: Int, chapterTitle: String, excerpt: String, note: String) {
+        bookNotesStore.addNote(mangaId, chapterIndex, chapterTitle, excerpt, note)
+        showSnackbar("Nota guardada")
+    }
+
+    fun deleteBookNote(id: String) = bookNotesStore.deleteNote(id)
+
+    fun recordBookReadingSeconds(mangaId: String, deltaSeconds: Long) {
+        bookNotesStore.recordReadingSeconds(mangaId, deltaSeconds)
+    }
+
+    // Video Library Actions
+    fun importVideos(uris: List<Uri>, mode: VideoStorageMode, folderId: String?) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val added = videoLibraryManager.importVideos(uris, mode, folderId)
+            if (added.isNotEmpty()) {
+                showSnackbar("${added.size} vídeo(s) importado(s)")
+            } else {
+                showSnackbar("No se pudieron importar los vídeos seleccionados")
+            }
+        }
+    }
+
+    fun playVideo(video: VideoItem) {
+        _uiState.update { it.copy(activeVideo = video, activePrivateItemId = null) }
+    }
+
+    fun closeVideoPlayer() {
+        val wasPrivate = _uiState.value.activePrivateItemId != null
+        if (wasPrivate) {
+            privateVaultManager.cleanupTempOpenFiles()
+        }
+        _uiState.update { it.copy(activeVideo = null, activePrivateItemId = null) }
+    }
+
+    fun saveVideoPosition(videoId: String, posMs: Long, durMs: Long) {
+        if (_uiState.value.activePrivateItemId != null) {
+            privateVaultManager.updateItemProgress(videoId, lastPosMs = posMs)
+        } else {
+            videoLibraryManager.updatePlaybackPosition(videoId, posMs, durMs)
+        }
+    }
+
+    fun attachVideoSubtitle(videoId: String, subUri: Uri) {
+        if (_uiState.value.activePrivateItemId == null) {
+            videoLibraryManager.attachExternalSubtitle(videoId, subUri)
+            showSnackbar("Subtítulos asociados al vídeo")
+        }
+    }
+
+    fun createVideoFolder(name: String) {
+        videoLibraryManager.createFolder(name)
+        showSnackbar("Carpeta de vídeos creada")
+    }
+
+    fun deleteVideoFolder(folderId: String) {
+        videoLibraryManager.deleteFolder(folderId)
+        showSnackbar("Carpeta eliminada")
+    }
+
+    fun renameVideo(videoId: String, newTitle: String) {
+        videoLibraryManager.renameVideo(videoId, newTitle)
+    }
+
+    fun moveVideosToFolder(videoIds: Set<String>, folderId: String?) {
+        videoLibraryManager.moveVideosToFolder(videoIds, folderId)
+        showSnackbar("Vídeo(s) movido(s)")
+    }
+
+    fun deleteVideos(videoIds: Set<String>) {
+        viewModelScope.launch {
+            videoLibraryManager.deleteVideos(videoIds)
+            showSnackbar("${videoIds.size} vídeo(s) eliminado(s)")
+        }
+    }
+
+    fun totalVideoInternalBytes(): Long = videoLibraryManager.totalInternalBytes()
+
+    // Encrypted Private Vault Actions
+    suspend fun initializeVaultPassword(pw: CharArray, confirm: CharArray): Result<Unit> =
+        privateVaultManager.initializePassword(pw, confirm)
+
+    suspend fun unlockVault(pw: CharArray): Boolean = privateVaultManager.unlock(pw)
+
+    fun lockVault() {
+        val st = _uiState.value
+        val closingPrivateReader = st.activePrivateItemId != null && st.activeReaderManga != null
+        val closingPrivateVideo = st.activePrivateItemId != null && st.activeVideo != null
+        privateVaultManager.lockVault()
+        if (closingPrivateReader || closingPrivateVideo) {
+            _uiState.update {
+                it.copy(
+                    activeReaderManga = if (closingPrivateReader) null else it.activeReaderManga,
+                    activeVideo = if (closingPrivateVideo) null else it.activeVideo,
+                    activePrivateItemId = null,
+                    isReaderMinimized = false
+                )
+            }
+        }
+        showSnackbar("Biblioteca privada bloqueada")
+    }
+
+    fun onAppBackgrounded() {
+        val unlocked = privateVaultManager.isVaultUnlockedNow
+        val st = _uiState.value
+        if (unlocked || st.activePrivateItemId != null) {
+            val privReader = st.activePrivateItemId != null && st.activeReaderManga != null
+            val privVideo = st.activePrivateItemId != null && st.activeVideo != null
+            privateVaultManager.lockVault()
+            if (privReader || privVideo) {
+                _uiState.update {
+                    it.copy(
+                        activeReaderManga = if (privReader) null else it.activeReaderManga,
+                        activeVideo = if (privVideo) null else it.activeVideo,
+                        activePrivateItemId = null,
+                        isReaderMinimized = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun importUrisToVault(uris: List<Uri>, folderId: String?) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val imported = privateVaultManager.importUrisToVault(uris, folderId)
+            if (imported.isNotEmpty()) {
+                showSnackbar("${imported.size} archivo(s) cifrado(s) en la biblioteca privada")
+            } else {
+                showSnackbar("No se pudieron cifrar los archivos seleccionados")
+            }
+        }
+    }
+
+    fun createVaultFolder(name: String) = privateVaultManager.createFolder(name)
+    fun deleteVaultFolder(folderId: String) = privateVaultManager.deleteFolder(folderId)
+    fun renameVaultItem(itemId: String, newTitle: String) = privateVaultManager.renameItem(itemId, newTitle)
+    fun deleteVaultItems(itemIds: Set<String>) {
+        viewModelScope.launch {
+            privateVaultManager.deleteItems(itemIds)
+            showSnackbar("${itemIds.size} elemento(s) privado(s) eliminado(s)")
+        }
+    }
+
+    suspend fun loadVaultThumbBytes(item: PrivateVaultItemMeta): ByteArray? =
+        privateVaultManager.decryptItemThumbBytes(item)
+
+    suspend fun changeVaultPassword(cur: CharArray, next: CharArray, confirm: CharArray): Result<Unit> =
+        privateVaultManager.changePassword(cur, next, confirm)
+
+    suspend fun exportDecryptedVaultItems(treeUri: Uri, itemIds: Set<String>): Pair<Int, Int> =
+        privateVaultManager.exportItemsDecryptedToTreeUri(treeUri, itemIds)
+
+    fun openPrivateVaultItem(item: PrivateVaultItemMeta) {
+        viewModelScope.launch {
+            runCatching {
+                val tempFile = privateVaultManager.decryptItemToTempFile(item)
+                when (item.contentType) {
+                    PrivateContentType.VIDEO -> {
+                        val tempVideo = VideoItem(
+                            id = item.id,
+                            title = item.title,
+                            originalFilename = item.originalFilename,
+                            storageMode = VideoStorageMode.INTERNAL,
+                            internalPath = tempFile.absolutePath,
+                            durationMs = item.durationMs,
+                            lastPositionMs = item.lastPositionMs,
+                            fileSize = item.originalSizeBytes
+                        )
+                        _uiState.update {
+                            it.copy(activeVideo = tempVideo, activePrivateItemId = item.id)
+                        }
+                    }
+                    PrivateContentType.BOOK,
+                    PrivateContentType.MANGA,
+                    PrivateContentType.DOCUMENT,
+                    PrivateContentType.IMAGE -> {
+                        val fmt = when (item.formatExt.lowercase()) {
+                            "epub" -> SupportedFormat.EPUB
+                            "pdf" -> SupportedFormat.PDF
+                            "cbz" -> SupportedFormat.CBZ
+                            "zip" -> SupportedFormat.ZIP
+                            else -> SupportedFormat.IMAGE
+                        }
+                        val tempManga = MangaItem(
+                            id = item.id,
+                            title = item.title,
+                            originalFilename = item.originalFilename,
+                            author = "Privado",
+                            format = fmt,
+                            storageType = StorageType.INTERNAL,
+                            internalFilePath = tempFile.absolutePath,
+                            pageCount = 1,
+                            currentPage = item.currentPage.coerceAtLeast(1),
+                            fileSize = item.originalSizeBytes
+                        )
+                        _uiState.update {
+                            it.copy(
+                                activeReaderManga = tempManga,
+                                readerStartPage = tempManga.currentPage,
+                                isReaderMinimized = false,
+                                activePrivateItemId = item.id
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                showSnackbar(err.message ?: "No se pudo descifrar el elemento privado")
+            }
+        }
+    }
+
+    // Audiobooks (TTS)
+    fun openAudiobookForManga(manga: MangaItem, startChapterIndex: Int = 0) {
+        viewModelScope.launch {
+            val extraction = AudiobookTextExtractor.extractForMangaItem(getApplication(), manga)
+            if (extraction.isScannedImageOnlyPdf || extraction.chapters.isEmpty()) {
+                showSnackbar(
+                    extraction.warningMessage
+                        ?: "No se encontró texto legible para audiolibro."
+                )
+                if (!extraction.isScannedImageOnlyPdf) return@launch
+            }
+            audiobookController.loadBook(
+                mangaId = manga.id,
+                extraction = extraction,
+                startChapterIndex = startChapterIndex.coerceAtLeast(0),
+                autoPlay = false,
+                onChapterChanged = { chIdx ->
+                    if (_uiState.value.activePrivateItemId == null) {
+                        saveReaderPageProgress(manga.id, chIdx + 1)
+                    }
+                }
+            )
+            _uiState.update { it.copy(showAudiobookSheet = true) }
+        }
+    }
+
+    fun dismissAudiobookSheet() {
+        _uiState.update { it.copy(showAudiobookSheet = false) }
+    }
+
+    fun persistAudiobookPrefs(enginePkg: String, voiceName: String, rate: Float, pitch: Float) {
+        updateSettings {
+            it.copy(
+                ttsEnginePackage = enginePkg,
+                ttsVoiceName = voiceName,
+                ttsSpeechRate = rate,
+                ttsPitch = pitch
+            )
         }
     }
 

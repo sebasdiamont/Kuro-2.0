@@ -25,10 +25,13 @@ import javax.net.ssl.SSLException
 @Serializable
 enum class KuroErrorCategory(val labelEs: String, val hintEs: String) {
     NETWORK("Red", "Revisa la conexión a internet o los bloqueos temporales del sitio."),
+    DOWNLOAD("Descarga", "El sitio externo o el archivo remoto falló o llegó incompleto; reintenta o cambia de fuente."),
     STORAGE("Almacenamiento", "Verifica el espacio libre en disco o los permisos de escritura."),
     MEMORY("Memoria", "Reduce la concurrencia o cierra aplicaciones pesadas en segundo plano."),
     PARSE("Estructura", "El formato de la página o archivo cambió o está dañado."),
-    TRANSLATION("Traducción", "El servicio de traducción devolvió un lote incompleto o saturado."),
+    TRANSLATION("Traducción", "El servicio de traducción devolvió un lote incompleto, captcha o límite."),
+    READER("Lector", "No se pudo decodificar el códec, página, capítulo o voz TTS."),
+    SECURITY("Seguridad", "Error de bloqueo, contraseña incorrecta o integridad criptográfica del baúl privado."),
     UNKNOWN("General", "Error inesperado controlado internamente.")
 }
 
@@ -106,8 +109,8 @@ object KuroDiagnostics {
         if (raw.isNullOrBlank()) return ""
         return raw
             .replace(Regex("""https?://[^\s"'<>]+""")) { m -> sanitizeUrl(m.value) }
-            .replace(Regex("""(?i)(cookie|set-cookie|authorization|bearer|token|session|sid|key)=[^\s;,&"']+"""), "$1=[REDACTED]")
-            .replace(Regex("""(?i)(cookie|set-cookie|authorization)\s*:\s*[^\r\n]+"""), "$1: [REDACTED]")
+            .replace(Regex("""(?i)(cookie|set-cookie|authorization|bearer|token|session|sid|key|password|pin|passphrase|secret)=[^\s;,&"']+"""), "$1=[REDACTED]")
+            .replace(Regex("""(?i)(cookie|set-cookie|authorization|password|pin)\s*:\s*[^\r\n]+"""), "$1: [REDACTED]")
             .replace(Regex("""\s+"""), " ")
             .trim()
             .take(240)
@@ -124,6 +127,15 @@ object KuroDiagnostics {
                     safeSummary = "OOM: $rawMsg"
                 )
             }
+            t is javax.crypto.AEADBadTagException || t is java.security.GeneralSecurityException ||
+                lower.contains("vault") || lower.contains("baúl") || lower.contains("contraseña") ||
+                lower.contains("password") || lower.contains("decrypt") || lower.contains("cipher") -> {
+                CategorizedError(
+                    category = KuroErrorCategory.SECURITY,
+                    userMessage = "No se pudo verificar la clave o la integridad cifrada del baúl privado.",
+                    safeSummary = "SEC: $rawMsg"
+                )
+            }
             t is SocketTimeoutException || t is UnknownHostException || t is ConnectException || t is SSLException ||
                 lower.contains("timeout") || lower.contains("timed out") || lower.contains("unable to resolve host") ||
                 lower.contains("connection reset") || lower.contains("http 429") || lower.contains("http 5") -> {
@@ -133,12 +145,28 @@ object KuroDiagnostics {
                     safeSummary = "NET: $rawMsg"
                 )
             }
+            lower.contains("wpd") || lower.contains("descarg") || lower.contains("download") ||
+                lower.contains("cloudflare") || lower.contains("http 403") -> {
+                CategorizedError(
+                    category = KuroErrorCategory.DOWNLOAD,
+                    userMessage = "La descarga externa falló o fue bloqueada temporalmente. Puedes reintentar o usar extractor nativo.",
+                    safeSummary = "DL: $rawMsg"
+                )
+            }
             lower.contains("tradu") || lower.contains("translat") || lower.contains("lote incompleto") ||
-                lower.contains("marcador") -> {
+                lower.contains("marcador") || lower.contains("captcha") || lower.contains("docx") -> {
                 CategorizedError(
                     category = KuroErrorCategory.TRANSLATION,
-                    userMessage = "El servicio de traducción falló en un bloque. Los capítulos ya completados se conservaron.",
+                    userMessage = "El servicio de traducción falló o requirió verificación. Los archivos originales se conservaron.",
                     safeSummary = "TRANS: $rawMsg"
+                )
+            }
+            lower.contains("codec") || lower.contains("exo") || lower.contains("mediacodec") ||
+                lower.contains("tts") || lower.contains("audiolibro") || lower.contains("subtitle") -> {
+                CategorizedError(
+                    category = KuroErrorCategory.READER,
+                    userMessage = "No se pudo reproducir o decodificar el contenido multimedia o de lectura.",
+                    safeSummary = "READER: $rawMsg"
                 )
             }
             t is ZipException || t is EOFException || lower.contains("zip") || lower.contains("epub") ||

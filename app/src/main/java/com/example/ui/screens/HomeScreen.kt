@@ -30,13 +30,16 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -184,6 +187,36 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(s.importLocalFiles, style = MaterialTheme.typography.titleSmall)
                 }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { onNavigateTab(NavTab.VIDEOS) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("home_quick_videos")
+                    ) {
+                        Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = kuro.accent)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Vídeos", color = kuro.textPrimary)
+                    }
+                    OutlinedButton(
+                        onClick = { onNavigateTab(NavTab.PRIVATE) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("home_quick_private")
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = kuro.accentSecondary)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Privado", color = kuro.textPrimary)
+                    }
+                }
             }
         }
         return
@@ -221,6 +254,36 @@ fun HomeScreen(
                     tint = kuro.success,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = { onNavigateTab(NavTab.VIDEOS) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("home_quick_videos")
+                ) {
+                    Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Vídeos", color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = { onNavigateTab(NavTab.PRIVATE) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("home_quick_private")
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Biblioteca privada", color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 

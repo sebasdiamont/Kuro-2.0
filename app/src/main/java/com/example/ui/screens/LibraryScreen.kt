@@ -59,8 +59,6 @@ import com.example.ui.components.MangaCard
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 
-private enum class LibraryMediaTab { ALL, MANGA, BOOKS }
-
 @Composable
 fun LibraryScreen(
     mangas: List<MangaItem>,
@@ -76,122 +74,82 @@ fun LibraryScreen(
     onDelete: (MangaItem) -> Unit,
     onAddToCollection: (MangaItem) -> Unit,
     incompleteMangaIds: Set<String> = emptySet(),
+    activeShelf: String = "all",
+    onShelfChange: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
-    var mediaTab by remember { mutableStateOf(LibraryMediaTab.ALL) }
 
-    val mangaCount = remember(mangas) { mangas.count { it.format != SupportedFormat.EPUB } }
-    val booksCount = remember(mangas) { mangas.count { it.format == SupportedFormat.EPUB } }
-    val displayList = remember(mangas, mediaTab) {
-        when (mediaTab) {
-            LibraryMediaTab.ALL -> mangas
-            LibraryMediaTab.MANGA -> mangas.filter { it.format != SupportedFormat.EPUB }
-            LibraryMediaTab.BOOKS -> mangas.filter { it.format == SupportedFormat.EPUB }
-        }
+    val normalizedShelf = when (activeShelf) {
+        "manga", "books" -> activeShelf
+        else -> "all"
     }
 
-    if (mangas.isEmpty()) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = modifier
-                .fillMaxSize()
-                .padding(24.dp)
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Default.SearchOff,
-                    contentDescription = s.noMatchesTitle,
-                    tint = kuro.textMuted,
-                    modifier = Modifier.size(52.dp)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = kuro.textPrimary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = kuro.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport,
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("library_empty_action")
-                ) {
-                    Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn)
-                }
+    val displayList = remember(mangas, normalizedShelf) {
+        when (normalizedShelf) {
+            "manga" -> mangas.filter {
+                it.format == SupportedFormat.CBZ ||
+                    it.format == SupportedFormat.ZIP ||
+                    it.format == SupportedFormat.FOLDER ||
+                    it.format == SupportedFormat.IMAGE
             }
+            "books" -> mangas.filter {
+                it.format == SupportedFormat.EPUB || it.format == SupportedFormat.PDF
+            }
+            else -> mangas
         }
-        return
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Segmented Shelf Switcher: All | Manga & Comics | Books (EPUB)
-        Surface(
-            color = kuro.bgSurface,
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(0.5.dp, kuro.border)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        LibrarySectionSwitcherStrip(
+            activeSection = normalizedShelf,
+            onSelectSection = onShelfChange
+        )
+
+        if (mangas.isEmpty()) {
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(24.dp)
             ) {
-                listOf(
-                    Triple(LibraryMediaTab.ALL, "Todo (${mangas.size})", Icons.Default.FolderSpecial),
-                    Triple(LibraryMediaTab.MANGA, "Manga ($mangaCount)", Icons.Default.Collections),
-                    Triple(LibraryMediaTab.BOOKS, "Libros ($booksCount)", Icons.AutoMirrored.Filled.MenuBook)
-                ).forEach { (tab, label, icon) ->
-                    val selected = mediaTab == tab
-                    val accentColor = if (tab == LibraryMediaTab.BOOKS) kuro.infoAccent else kuro.accent
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.SearchOff,
+                        contentDescription = s.noMatchesTitle,
+                        tint = kuro.textMuted,
+                        modifier = Modifier.size(52.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = kuro.textPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = kuro.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport,
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) accentColor.copy(alpha = 0.16f) else kuro.bgElevated)
-                            .border(
-                                1.dp,
-                                if (selected) accentColor else kuro.border,
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable { mediaTab = tab }
-                            .padding(horizontal = 8.dp, vertical = 6.dp)
-                            .testTag("library_segment_${tab.name.lowercase()}")
+                            .heightIn(min = 48.dp)
+                            .testTag("library_empty_action")
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (selected) accentColor else kuro.textMuted,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) accentColor else kuro.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn)
                     }
                 }
             }
+            return@Column
         }
 
         if (displayList.isEmpty()) {
@@ -204,20 +162,20 @@ fun LibraryScreen(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
-                        imageVector = if (mediaTab == LibraryMediaTab.BOOKS) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Collections,
+                        imageVector = if (normalizedShelf == "books") Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Collections,
                         contentDescription = null,
                         tint = kuro.textMuted,
                         modifier = Modifier.size(44.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = if (mediaTab == LibraryMediaTab.BOOKS) "Sin libros EPUB en esta vista" else "Sin mangas ni cómics en esta vista",
+                        text = if (normalizedShelf == "books") "Sin libros EPUB o PDF en esta vista" else "Sin mangas ni cómics en esta vista",
                         style = MaterialTheme.typography.titleSmall,
                         color = kuro.textPrimary
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
-                        onClick = { mediaTab = LibraryMediaTab.ALL },
+                        onClick = { onShelfChange("all") },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.heightIn(min = 44.dp)

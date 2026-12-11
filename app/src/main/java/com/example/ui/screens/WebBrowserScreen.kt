@@ -137,6 +137,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AppSettings
+import com.example.data.model.CrawlTargetType
 import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
@@ -519,7 +520,8 @@ fun WebBrowserScreen(
     onCloseTab: (String) -> Unit = {},
     onUpdateTabMeta: (title: String?, url: String?, scrollY: Int?, isTranslated: Boolean?) -> Unit = { _, _, _, _ -> },
     activeBackgroundTasksCount: Int = 0,
-    onOpenBackgroundTasks: () -> Unit = {}
+    onOpenBackgroundTasks: () -> Unit = {},
+    onOpenAutoNovelPipeline: (String) -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -1115,6 +1117,7 @@ fun WebBrowserScreen(
                 onSaveOrUpdatePage = onSaveOrUpdatePage,
                 onDeleteSavedPage = onDeleteSavedPage,
                 onMoveSavedPage = onMoveSavedPage,
+                onOpenAutoNovelPipeline = onOpenAutoNovelPipeline,
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -1314,6 +1317,33 @@ fun WebBrowserScreen(
                                 showTranslateLangPicker = true
                             },
                             modifier = Modifier.testTag("capture_mode_translate")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("URL de capítulos de manga", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                            leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
+                            onClick = {
+                                showCaptureMenu = false
+                                isScanning = true
+                                webView.evaluateJavascript(WebSeriesCrawler.CHAPTER_DISCOVERY_JS) { raw ->
+                                    isScanning = false
+                                    val crawlDraft = WebSeriesCrawler.parseDiscoveredChaptersJson(raw, activeLoadedUrl, pageTitle)
+                                    if (crawlDraft == null) {
+                                        onShowMessage("No se pudo analizar la página actual para capítulos de manga")
+                                    } else {
+                                        onChaptersDiscovered(crawlDraft.copy(suggestedType = CrawlTargetType.MANGA))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_mode_manga_crawl")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Novela por enlace (Auto EPUB + Traducción)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.success) },
+                            onClick = {
+                                showCaptureMenu = false
+                                onOpenAutoNovelPipeline(activeLoadedUrl)
+                            },
+                            modifier = Modifier.testTag("capture_mode_auto_novel_pipeline")
                         )
                         DropdownMenuItem(
                             text = { Text("Detectar Capítulos (URL)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
@@ -1768,6 +1798,11 @@ fun WebBrowserScreen(
                     }
                 }
                 Text(s.adGuardDesc, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                Text(
+                    text = "Alcance real: bloquea dominios de anuncios y rastreadores conocidos en peticiones y redirecciones dentro del navegador de Kuro. No sustituye un DNS del sistema operativo ni elimina banners HTML incrustados en el propio dominio del sitio.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textMuted
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1968,6 +2003,7 @@ private fun WebStartPortal(
     onSaveOrUpdatePage: (id: String?, title: String, url: String, category: String, notes: String) -> Unit,
     onDeleteSavedPage: (String) -> Unit,
     onMoveSavedPage: (String, Int) -> Unit,
+    onOpenAutoNovelPipeline: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -2127,6 +2163,20 @@ private fun WebStartPortal(
                                 )
                             }
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { onOpenAutoNovelPipeline(query.trim().takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                            .testTag("portal_auto_novel_pipeline_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Novela por enlace (WP Downloader → EPUB + Traducción)", color = kuro.textPrimary)
                     }
                 }
             }

@@ -864,9 +864,9 @@ class BackgroundTaskManager(
             )
             onNotifyMessage("EPUB guardado: \"${created.title}\" (${finalChapters.size}/${task.links.size} cap.)")
         } else {
-            // MANGA background pipeline with bounded WebView scan concurrency (<=2 to protect RAM)
+            // MANGA background pipeline: HTTP-first fast extraction with adaptive concurrency (4x-10x), WebView fallback capped at 2x
             val scanStart = SystemClock.elapsedRealtime()
-            val scanConc = resourceProfile.novelExtractConcurrency.coerceIn(1, 2)
+            val scanConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeHeavyOperations = 1)
             val sem = Semaphore(scanConc)
             val doneCounter = AtomicInteger(0)
 
@@ -890,12 +890,12 @@ class BackgroundTaskManager(
                                     discoveryOrder = link.discoveryOrder,
                                     isLocked = false
                                 )
-                                val res = WebSeriesCrawler.extractSingleMangaChapterOffscreen(context, domainLink, adGuardEnabled)
+                                val res = WebSeriesCrawler.extractSingleMangaChapterFast(context, domainLink, adGuardEnabled)
                                 val done = doneCounter.incrementAndGet()
                                 updateStage(
                                     taskId = taskId,
                                     stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
-                                    detail = "Escaneando imágenes $done/${task.links.size}: ${link.title}",
+                                    detail = "Escaneando imágenes (${scanConc}x) $done/${task.links.size}: ${link.title}",
                                     completed = done,
                                     total = task.links.size,
                                     stageDurations = stageTimers

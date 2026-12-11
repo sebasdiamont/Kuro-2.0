@@ -18,6 +18,8 @@ data class KuroStrings(
     val tabHome: String,
     val tabLibrary: String,
     val tabWeb: String,
+    val tabVideos: String,
+    val tabPrivate: String,
     val tabSeries: String,
     val tabCollections: String,
     val tabHistory: String,
@@ -136,6 +138,8 @@ val SpanishKuroStrings = KuroStrings(
     tabHome = "Inicio",
     tabLibrary = "Biblioteca",
     tabWeb = "Web",
+    tabVideos = "Vídeos",
+    tabPrivate = "Privado",
     tabSeries = "Series",
     tabCollections = "Colecciones",
     tabHistory = "Historial",
@@ -248,6 +252,8 @@ val EnglishKuroStrings = KuroStrings(
     tabHome = "Home",
     tabLibrary = "Library",
     tabWeb = "Web",
+    tabVideos = "Videos",
+    tabPrivate = "Private",
     tabSeries = "Series",
     tabCollections = "Collections",
     tabHistory = "History",
@@ -376,6 +382,8 @@ fun NavTab.localizedLabel(s: KuroStrings): String = when (this) {
     NavTab.HOME -> s.tabHome
     NavTab.LIBRARY -> s.tabLibrary
     NavTab.WEB -> s.tabWeb
+    NavTab.VIDEOS -> s.tabVideos
+    NavTab.PRIVATE -> s.tabPrivate
     NavTab.SERIES -> s.tabSeries
     NavTab.COLLECTIONS -> s.tabCollections
     NavTab.HISTORY -> s.tabHistory

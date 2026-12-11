@@ -76,11 +76,15 @@ import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.DiscoveredChapterStatus
 import com.example.data.model.ReadingDirection
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
+import com.example.data.model.SavedCrawlBatch
 import com.example.data.model.Series
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 
 @Composable
 fun AutoChapterCrawlerModal(
@@ -90,10 +94,15 @@ fun AutoChapterCrawlerModal(
     isRunning: Boolean,
     progressText: String?,
     batchQueue: List<DiscoveredChapterLink> = emptyList(),
+    savedBatches: List<SavedCrawlBatch> = emptyList(),
     isLoadingNextPage: Boolean = false,
     onAddSelectionToBatch: (List<DiscoveredChapterLink>) -> Unit = {},
     onRemoveFromBatch: (String) -> Unit = {},
     onClearBatch: () -> Unit = {},
+    onSaveNamedBatch: (batchName: String, targetType: CrawlTargetType, chapters: List<DiscoveredChapterLink>) -> Unit = { _, _, _ -> },
+    onLoadSavedBatch: (SavedCrawlBatch) -> Unit = {},
+    onRenameSavedBatch: (String, String) -> Unit = { _, _ -> },
+    onDeleteSavedBatch: (String) -> Unit = {},
     onLoadNextPage: (String) -> Unit = {},
     onDownloadAo3Official: (workId: String, title: String, seriesId: String?, openAfter: Boolean) -> Unit,
     onStartCrawl: (
@@ -136,6 +145,10 @@ fun AutoChapterCrawlerModal(
     var showLangMenu by remember { mutableStateOf(false) }
     var openEditorBeforeSave by remember { mutableStateOf(false) }
     var showTranslationConsent by remember { mutableStateOf(false) }
+    var showSaveBatchDialog by remember { mutableStateOf(false) }
+    var saveBatchName by remember { mutableStateOf("") }
+    var renameBatchTarget by remember { mutableStateOf<SavedCrawlBatch?>(null) }
+    var renameBatchText by remember { mutableStateOf("") }
 
     val batchKeySet = remember(batchQueue) { batchQueue.map { it.canonicalUrl }.toSet() }
     val orderedBaseChapters = remember(draft.chapters, reverseDisplayOrder) {
@@ -291,6 +304,98 @@ fun AutoChapterCrawlerModal(
                                                         .testTag("crawler_remove_batch_${pos}")
                                                 ) {
                                                     Icon(Icons.Default.Close, "Quitar del lote", tint = kuro.textMuted, modifier = Modifier.size(13.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Persistent Saved Batches Card (save / restore / rename / delete)
+                    item {
+                        val seriesBatches = remember(savedBatches, draft.sourceUrl) {
+                            val normSource = com.example.data.web.CrawlBatchStore.normalizeSourceKey(draft.sourceUrl)
+                            val matching = savedBatches.filter {
+                                com.example.data.web.CrawlBatchStore.normalizeSourceKey(it.sourceUrl) == normSource
+                            }
+                            if (matching.isNotEmpty()) matching else savedBatches.take(6)
+                        }
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(Icons.Default.Bookmark, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "Lotes guardados (${seriesBatches.size})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        enabled = combinedCount > 0 && !isRunning,
+                                        onClick = {
+                                            saveBatchName = "Lote ${seriesBatches.size + 1} ($combinedCount cap.)"
+                                            showSaveBatchDialog = true
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("crawler_save_named_batch_btn")
+                                    ) {
+                                        Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Guardar lote", style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                                    }
+                                }
+                                if (seriesBatches.isEmpty()) {
+                                    Text(
+                                        text = "Guarda lotes seleccionados en disco para reanudarlos más tarde sin límite de capítulos.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textMuted
+                                    )
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        seriesBatches.forEach { batch ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(kuro.bgElevated)
+                                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = !isRunning) { onLoadSavedBatch(batch) }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(batch.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text("${batch.seriesTitle} · ${batch.chapters.size} cap.", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        renameBatchTarget = batch
+                                                        renameBatchText = batch.name
+                                                    },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Edit, "Renombrar lote", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = { onDeleteSavedBatch(batch.id) },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(Icons.Default.DeleteOutline, "Eliminar lote", tint = kuro.danger, modifier = Modifier.size(15.dp))
                                                 }
                                             }
                                         }
@@ -946,6 +1051,66 @@ fun AutoChapterCrawlerModal(
                 TextButton(onClick = { showTranslationConsent = false }) {
                     Text("Cancelar", color = kuro.textMuted)
                 }
+            }
+        )
+    }
+
+    if (showSaveBatchDialog) {
+        val combinedToSave = remember(batchQueue, currentSelectedLinks) {
+            (batchQueue + currentSelectedLinks).distinctBy { it.canonicalUrl }
+        }
+        AlertDialog(
+            onDismissRequest = { showSaveBatchDialog = false },
+            containerColor = kuro.bgCard,
+            title = { Text("Guardar lote de capítulos", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = saveBatchName,
+                    onValueChange = { saveBatchName = it },
+                    label = { Text("Nombre del lote") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveNamedBatch(saveBatchName, targetType, combinedToSave)
+                        showSaveBatchDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveBatchDialog = false }) { Text("Cancelar", color = kuro.textMuted) }
+            }
+        )
+    }
+
+    renameBatchTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameBatchTarget = null },
+            containerColor = kuro.bgCard,
+            title = { Text("Renombrar lote", color = kuro.textPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameBatchText,
+                    onValueChange = { renameBatchText = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameSavedBatch(target.id, renameBatchText)
+                        renameBatchTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Guardar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameBatchTarget = null }) { Text("Cancelar", color = kuro.textMuted) }
             }
         )
     }

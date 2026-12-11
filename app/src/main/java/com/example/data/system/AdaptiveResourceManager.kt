@@ -108,6 +108,46 @@ object AdaptiveResourceManager {
         )
     }
 
+    @Volatile
+    private var adaptivePenaltyLevel: Int = 0
+    @Volatile
+    private var recentSuccessStreak: Int = 0
+
+    fun recordNetworkOutcome(durationMs: Long, isRateLimited: Boolean, isSuccess: Boolean) {
+        when {
+            isRateLimited -> {
+                recentSuccessStreak = 0
+                adaptivePenaltyLevel = (adaptivePenaltyLevel + 2).coerceAtMost(4)
+            }
+            !isSuccess -> {
+                recentSuccessStreak = 0
+                adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(4)
+            }
+            durationMs < 1_800L -> {
+                recentSuccessStreak++
+                if (recentSuccessStreak >= 4 && adaptivePenaltyLevel > 0) {
+                    adaptivePenaltyLevel--
+                    recentSuccessStreak = 0
+                }
+            }
+            durationMs > 8_500L -> {
+                recentSuccessStreak = 0
+                adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(3)
+            }
+        }
+    }
+
+    fun recommendAdaptiveNetConcurrency(context: Context, activeHeavyOperations: Int = 1): Int {
+        val profile = recommendProfile(context, activeHeavyOperations)
+        val ceiling = when {
+            profile.isLowRamDevice -> 3
+            profile.totalRamMb >= 5600L -> 10
+            else -> 6
+        }
+        val adjusted = (ceiling - adaptivePenaltyLevel * 2) / activeHeavyOperations.coerceIn(1, 3)
+        return adjusted.coerceIn(1, 10)
+    }
+
     fun ensureFreeSpace(
         context: Context,
         estimatedBytes: Long,

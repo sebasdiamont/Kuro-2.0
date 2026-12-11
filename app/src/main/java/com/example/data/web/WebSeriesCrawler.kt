@@ -289,7 +289,7 @@ object WebSeriesCrawler {
               suggestedType: suggestedType,
               warning: warning,
               nextPageUrl: nextPageUrl,
-              chapters: items.slice(0, 400)
+              chapters: items
             });
           } catch (e) {
             return JSON.stringify({
@@ -849,6 +849,153 @@ object WebSeriesCrawler {
                 id = "crawl_n_${chapterLink.index}_${System.currentTimeMillis()}",
                 chapterNumber = chapterLink.index,
                 title = chapterLink.title.ifBlank { ch.title }
+            )
+        )
+    }
+
+    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(2)
+
+    suspend fun extractSingleMangaChapterFast(
+        context: Context,
+        chapterLink: DiscoveredChapterLink,
+        adGuardEnabled: Boolean
+    ): CrawledChapterMangaResult {
+        if (chapterLink.isLocked) {
+            return CrawledChapterMangaResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
+        }
+
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val fastResult = runCatching {
+            withContext(Dispatchers.IO) { tryExtractMangaViaHttp(chapterLink) }
+        }.getOrNull()
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+
+        if (fastResult != null) {
+            com.example.data.system.AdaptiveResourceManager.recordNetworkOutcome(
+                durationMs = elapsed,
+                isRateLimited = fastResult.skippedReason?.contains("429") == true,
+                isSuccess = fastResult.stagedChapter != null
+            )
+            if (fastResult.stagedChapter != null || fastResult.skippedReason?.startsWith("LOCKED:") == true) {
+                val clean = fastResult.skippedReason?.removePrefix("LOCKED:")
+                return fastResult.copy(skippedReason = clean)
+            }
+        }
+
+        KuroDiagnostics.record(
+            operation = "manga_extract",
+            stage = "WEBVIEW_FALLBACK",
+            message = "Usando fallback WebView para ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
+        )
+        return offscreenWebViewSemaphore.let { sem ->
+            var acquired = false
+            try {
+                sem.acquire()
+                acquired = true
+                extractSingleMangaChapterOffscreen(context, chapterLink, adGuardEnabled)
+            } finally {
+                if (acquired) sem.release()
+            }
+        }
+    }
+
+    private fun tryExtractMangaViaHttp(chapterLink: DiscoveredChapterLink): CrawledChapterMangaResult? {
+        val url = chapterLink.url.trim()
+        val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+        val html = httpGetText(url, cookies = cookies, referer = url) ?: return null
+        val lower = html.lowercase()
+        if (lower.contains("cf-browser-verification") || lower.contains("checking your browser") ||
+            lower.contains("just a moment...") || lower.contains("__cf_chl_")
+        ) {
+            return null // Fallback to offscreen WebView
+        }
+        if (lower.contains("coin-wall") || lower.contains("paid-chapter") || lower.contains("chapter-locked")) {
+            return CrawledChapterMangaResult(null, "LOCKED:Capítulo VIP o de pago en el sitio.")
+        }
+
+        val candidates = LinkedHashSet<String>()
+
+        fun addCandidate(rawUrl: String?) {
+            if (rawUrl.isNullOrBlank()) return
+            var cleaned = rawUrl.trim().trim('"', '\'', '\\')
+            if (cleaned.isBlank() || cleaned.startsWith("data:") || cleaned.startsWith("javascript:")) return
+            cleaned = cleaned.replace("\\/", "/").replace("&amp;", "&")
+            val abs = runCatching { URL(URL(url), cleaned).toString() }.getOrNull() ?: return
+            val l = abs.lowercase()
+            if (l.contains("avatar") || l.contains("logo") || l.contains("favicon") ||
+                l.contains("banner") || l.contains("spinner") || l.contains("loading") ||
+                l.contains("emoji") || l.contains("doubleclick") || l.contains("ads.") ||
+                l.endsWith(".svg") || l.endsWith(".ico")
+            ) return
+            if (l.contains(".jpg") || l.contains(".jpeg") || l.contains(".png") ||
+                l.contains(".webp") || l.contains(".avif") || l.contains("image") ||
+                l.contains("chapter") || l.contains("manga") || l.contains("page") ||
+                l.contains("/data/") || l.contains("cdn")
+            ) {
+                candidates.add(abs)
+            }
+        }
+
+        // 1. <img> attributes (prefer lazy high-res attributes over placeholder src)
+        val imgTagRegex = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        val attrPriority = listOf("data-src", "data-original", "data-lazy-src", "data-url", "data-full-src", "data-cfsrc", "src")
+        imgTagRegex.findAll(html).forEach { m ->
+            val attrs = m.groupValues[1]
+            var picked: String? = null
+            for (attr in attrPriority) {
+                val am = Regex("""\b$attr\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+                val v = am?.groupValues?.getOrNull(1)?.trim()
+                if (!v.isNullOrBlank() && !v.startsWith("data:") && !v.contains("placeholder", true) && !v.contains("blank.", true)) {
+                    picked = v
+                    break
+                }
+            }
+            if (picked != null) addCandidate(picked)
+        }
+
+        // 2. <source srcset="..."> inside <picture>
+        Regex("""<source\b[^>]*\bsrcset\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .forEach { m ->
+                val firstUrl = m.groupValues[1].split(",").firstOrNull()?.trim()?.substringBefore(' ')
+                addCandidate(firstUrl)
+            }
+
+        // 3. CSS background-image: url(...)
+        Regex("""background-image\s*:\s*url\(([^)]+)\)""", RegexOption.IGNORE_CASE)
+            .findAll(html)
+            .forEach { m -> addCandidate(m.groupValues[1]) }
+
+        // 4. Inline JS image arrays / URLs commonly used in readers (Madara, MangaThemesia, NextJS)
+        if (candidates.size < 3) {
+            Regex("""["']((?:https?:)?\\?/\\?/[^"'\s<>]+\.(?:jpg|jpeg|png|webp|avif)(?:\?[^"'\s<>]*)?)["']""", RegexOption.IGNORE_CASE)
+                .findAll(html)
+                .forEach { m -> addCandidate(m.groupValues[1]) }
+        }
+
+        if (candidates.size < 2) return null
+
+        val extracted = candidates.mapIndexed { idx, imgUrl ->
+            ExtractedWebImage(
+                id = "fimg_${chapterLink.index}_$idx",
+                url = imgUrl,
+                width = 0,
+                height = 0,
+                isCanvasDataUri = false,
+                selected = true,
+                highResUrl = imgUrl,
+                viewerPageUrl = url
+            )
+        }
+        return CrawledChapterMangaResult(
+            stagedChapter = StagedWebChapter(
+                id = "crawl_m_${chapterLink.index}_${System.currentTimeMillis()}",
+                chapterNumber = chapterLink.index,
+                title = chapterLink.title,
+                pageUrl = url,
+                userAgent = settingsUserAgentFallback(null),
+                cookies = cookies,
+                images = extracted
             )
         )
     }

@@ -57,6 +57,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -84,6 +85,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.audio.AudiobookTtsController
 import com.example.data.model.AppSettings
 import com.example.data.model.AppThemeMode
 import com.example.data.model.BackupCustomOptions
@@ -91,6 +93,7 @@ import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.MangaItem
 import com.example.data.model.PRESET_PALETTES
+import com.example.data.model.PrivateVaultItemMeta
 import com.example.data.model.ReadingDirection
 import com.example.data.model.SavedCustomFont
 import com.example.data.model.ScaleMode
@@ -102,6 +105,7 @@ import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.DiagnosticEvent
 import com.example.data.system.DiagnosticSeverity
 import com.example.data.system.KuroDiagnostics
+import com.example.data.system.KuroErrorCategory
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -135,6 +139,17 @@ fun SettingsScreen(
     onClearAllData: () -> Unit,
     onClearSystemDiagnostics: () -> Unit = {},
     onShowMessage: (String) -> Unit = {},
+    activeBackgroundTasksCount: Int = 0,
+    getIncompleteExportWarnings: (Set<String>) -> List<String> = { emptyList() },
+    vaultConfigured: Boolean = false,
+    vaultUnlocked: Boolean = false,
+    vaultItems: List<PrivateVaultItemMeta> = emptyList(),
+    onUnlockVault: suspend (CharArray) -> Boolean = { false },
+    onLockVault: () -> Unit = {},
+    onChangeVaultPassword: suspend (CharArray, CharArray, CharArray) -> Result<Unit> = { _, _, _ -> Result.failure(Exception()) },
+    onExportDecryptedVault: suspend (Uri, Set<String>) -> Pair<Int, Int> = { _, _ -> 0 to 0 },
+    audiobookController: AudiobookTtsController? = null,
+    onPersistTtsPrefs: (String, String, Float, Float) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -144,6 +159,9 @@ fun SettingsScreen(
     var showFreeModal by remember { mutableStateOf(false) }
     var showCustomBackupModal by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var selectedDiagnosticCategory by remember { mutableStateOf<KuroErrorCategory?>(null) }
+    var pendingIncompleteWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
+    var pendingIncompleteExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val selectedExportIds = remember { mutableStateListOf<String>() }
     var selectedExportFormat by remember { mutableStateOf(BackupExportFormat.KUROBACKUP) }
@@ -481,7 +499,15 @@ fun SettingsScreen(
                             Button(
                                 enabled = selectedExportIds.isNotEmpty(),
                                 onClick = {
-                                    onExportSelective(selectedExportIds.toSet(), selectedExportFormat)
+                                    val ids = selectedExportIds.toSet()
+                                    val fmt = selectedExportFormat
+                                    val warnings = getIncompleteExportWarnings(ids)
+                                    if (warnings.isNotEmpty()) {
+                                        pendingIncompleteWarnings = warnings
+                                        pendingIncompleteExportAction = { onExportSelective(ids, fmt) }
+                                    } else {
+                                        onExportSelective(ids, fmt)
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 shape = RoundedCornerShape(12.dp),
@@ -729,6 +755,15 @@ fun SettingsScreen(
                     }
 
                     item {
+                        SettingsTtsAudiobookCard(
+                            settings = settings,
+                            controller = audiobookController,
+                            onPersistTtsPrefs = onPersistTtsPrefs,
+                            onShowMessage = onShowMessage
+                        )
+                    }
+
+                    item {
                         SettingsSectionCard(title = s.adGuardTitle, icon = Icons.Default.Shield) {
                             Text(
                                 text = s.adGuardDesc,
@@ -959,6 +994,21 @@ fun SettingsScreen(
                     }
 
                     item {
+                        SettingsVaultManagerCard(
+                            settings = settings,
+                            vaultConfigured = vaultConfigured,
+                            vaultUnlocked = vaultUnlocked,
+                            vaultItems = vaultItems,
+                            onUnlockVault = onUnlockVault,
+                            onLockVault = onLockVault,
+                            onChangeVaultPassword = onChangeVaultPassword,
+                            onExportDecryptedVault = onExportDecryptedVault,
+                            onUpdateSettings = onUpdateSettings,
+                            onShowMessage = onShowMessage
+                        )
+                    }
+
+                    item {
                         SettingsSectionCard(title = "Diagnóstico interno y rendimiento", icon = Icons.Default.Memory) {
                             val profile = remember(currentSubTab, systemDiagnostics.size) {
                                 AdaptiveResourceManager.recommendProfile(context)
@@ -966,6 +1016,10 @@ fun SettingsScreen(
                             val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
                             val errorCounts = remember(systemDiagnostics) {
                                 systemDiagnostics.mapNotNull { it.category }.groupingBy { it }.eachCount()
+                            }
+                            val filteredDiagnostics = remember(systemDiagnostics, selectedDiagnosticCategory) {
+                                val cat = selectedDiagnosticCategory
+                                if (cat == null) systemDiagnostics else systemDiagnostics.filter { it.category == cat }
                             }
 
                             Text(
@@ -992,9 +1046,9 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 StorageStatBox(
-                                    label = "Lote traducción",
-                                    value = "${profile.translationBatchChars} car. · ${profile.translationConcurrency}x",
-                                    color = kuro.accentSecondary,
+                                    label = "Lote · Tareas activas",
+                                    value = "${profile.translationBatchChars} · $activeBackgroundTasksCount",
+                                    color = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.accentSecondary,
                                     modifier = Modifier.weight(1f)
                                 )
                                 StorageStatBox(
@@ -1005,33 +1059,32 @@ fun SettingsScreen(
                                 )
                             }
 
-                            if (errorCounts.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                                ) {
-                                    errorCounts.entries.forEach { (cat, count) ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(kuro.danger.copy(alpha = 0.14f))
-                                                .border(0.5.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "${cat.labelEs}: $count",
-                                                fontFamily = KuroMonoFont,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.danger
-                                            )
-                                        }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                            ) {
+                                FilterChip(
+                                    selected = selectedDiagnosticCategory == null,
+                                    onClick = { selectedDiagnosticCategory = null },
+                                    label = { Text("Todas (${systemDiagnostics.size})") }
+                                )
+                                KuroErrorCategory.entries.forEach { cat ->
+                                    val cnt = errorCounts[cat] ?: 0
+                                    if (cnt > 0 || selectedDiagnosticCategory == cat) {
+                                        FilterChip(
+                                            selected = selectedDiagnosticCategory == cat,
+                                            onClick = {
+                                                selectedDiagnosticCategory = if (selectedDiagnosticCategory == cat) null else cat
+                                            },
+                                            label = { Text("${cat.labelEs} ($cnt)") }
+                                        )
                                     }
                                 }
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
-                            if (systemDiagnostics.isEmpty()) {
+                            if (filteredDiagnostics.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1041,7 +1094,7 @@ fun SettingsScreen(
                                         .padding(12.dp)
                                 ) {
                                     Text(
-                                        text = "Sin eventos registrados todavía. Las descargas, validaciones y errores aparecerán aquí.",
+                                        text = "Sin eventos registrados en esta categoría.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textMuted
                                     )
@@ -1058,7 +1111,7 @@ fun SettingsScreen(
                                         .verticalScroll(rememberScrollState())
                                         .padding(10.dp)
                                 ) {
-                                    systemDiagnostics.take(30).forEach { ev ->
+                                    filteredDiagnostics.take(40).forEach { ev ->
                                         val sevColor = when (ev.severity) {
                                             DiagnosticSeverity.ERROR -> kuro.danger
                                             DiagnosticSeverity.WARN -> kuro.warning
@@ -1200,6 +1253,22 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirm = false }) { Text("Cancelar", color = kuro.textSecondary) }
+            }
+        )
+    }
+
+    if (pendingIncompleteWarnings.isNotEmpty() && pendingIncompleteExportAction != null) {
+        IncompleteExportWarningDialog(
+            warnings = pendingIncompleteWarnings,
+            onConfirmAnyway = {
+                val act = pendingIncompleteExportAction
+                pendingIncompleteWarnings = emptyList()
+                pendingIncompleteExportAction = null
+                act?.invoke()
+            },
+            onDismiss = {
+                pendingIncompleteWarnings = emptyList()
+                pendingIncompleteExportAction = null
             }
         )
     }

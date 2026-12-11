@@ -187,6 +187,7 @@ data class ReaderSettings(
     val scaleMode: ScaleMode = ScaleMode.FIT_WIDTH,
     val backgroundColor: ReaderBackgroundColor = ReaderBackgroundColor.BLACK,
     val brightness: Int = 100, // 40..150
+    val tempWindowBrightness: Float = -1f, // -1f = follow system, 0.05f..1.0f temporary per-window override
     val invertColors: Boolean = false,
     val preloadPages: Int = 5,
     val showPageCounter: Boolean = true,
@@ -195,13 +196,295 @@ data class ReaderSettings(
     val swipeSensitivity: SwipeSensitivity = SwipeSensitivity.NORMAL,
     val largeScreenArea: Boolean = false,
     val autoHideControls: Boolean = true,
+    val orientationLock: String = "auto", // auto, portrait, landscape
+    // Manga advanced prefs
+    val mangaPageGapDp: Int = 6,
+    val mangaRotationDeg: Int = 0, // 0, 90, 180, 270
+    val mangaCustomBgHex: String = "#000000",
+    val autoPageAdvanceEnabled: Boolean = false,
+    val autoPageAdvanceSeconds: Int = 8,
+    val cascadeAutoScrollEnabled: Boolean = false, // Disabled by default, Cascade-only
+    val cascadeAutoScrollSpeed: Float = 1.0f, // 0.3f..3.0f
     // EPUB specific persisted prefs
     val epubFontSize: Int = 100,
+    val epubFontWeight: Int = 400, // 300..700
     val epubLineHeight: Float = 1.6f,
+    val epubParagraphSpacing: Float = 0.85f, // em
+    val epubMarginDp: Int = 18,
+    val epubTextAlign: String = "left", // left, justify, start
+    val epubTextIndentEm: Float = 0f,
+    val epubMaxWidthDp: Int = 720,
+    val epubPaginatedMode: Boolean = false,
+    val epubAutoScrollEnabled: Boolean = false,
+    val epubAutoScrollSpeed: Float = 1.0f,
+    val epubAutoNextChapter: Boolean = true,
     val epubFontFamily: String = "Georgia, serif",
-    val epubTheme: String = "sepia",
+    val epubTheme: String = "sepia", // light, dark, amoled, sepia, custom
+    val epubCustomBgHex: String = "#15171C",
+    val epubCustomTextHex: String = "#E8E8EE",
     val epubCustomFontPath: String? = null,
-    val savedCustomFonts: List<SavedCustomFont> = emptyList()
+    val savedCustomFonts: List<SavedCustomFont> = emptyList(),
+    val activeBookProfileId: String = "book_comodo",
+    val activeMangaProfileId: String = "manga_comodo"
+)
+
+@Serializable
+data class BookReadingProfile(
+    val id: String,
+    val name: String,
+    val isBuiltIn: Boolean = false,
+    val fontSize: Int = 100,
+    val fontWeight: Int = 400,
+    val lineHeight: Float = 1.6f,
+    val paragraphSpacing: Float = 0.85f,
+    val marginDp: Int = 18,
+    val textAlign: String = "left",
+    val textIndentEm: Float = 0f,
+    val maxWidthDp: Int = 720,
+    val fontFamily: String = "Georgia, serif",
+    val customFontPath: String? = null,
+    val theme: String = "sepia",
+    val customBgHex: String = "#15171C",
+    val customTextHex: String = "#E8E8EE",
+    val paginatedMode: Boolean = false,
+    val autoScrollSpeed: Float = 1.0f,
+    val keepScreenAwake: Boolean = true
+)
+
+@Serializable
+data class MangaReadingProfile(
+    val id: String,
+    val name: String,
+    val isBuiltIn: Boolean = false,
+    val readingDirection: ReadingDirection = ReadingDirection.WEBTOON,
+    val scaleMode: ScaleMode = ScaleMode.FIT_WIDTH,
+    val isDoubleSpread: Boolean = false,
+    val backgroundColor: ReaderBackgroundColor = ReaderBackgroundColor.BLACK,
+    val customBgHex: String = "#000000",
+    val pageGapDp: Int = 6,
+    val brightness: Int = 100,
+    val invertColors: Boolean = false,
+    val autoPageAdvanceSeconds: Int = 8,
+    val cascadeAutoScrollSpeed: Float = 1.0f,
+    val orientationLock: String = "auto"
+)
+
+val DEFAULT_BOOK_PROFILES = listOf(
+    BookReadingProfile(
+        id = "book_nocturno",
+        name = "Nocturno",
+        isBuiltIn = true,
+        fontSize = 105,
+        fontWeight = 400,
+        lineHeight = 1.65f,
+        marginDp = 20,
+        theme = "amoled"
+    ),
+    BookReadingProfile(
+        id = "book_diurno",
+        name = "Diurno",
+        isBuiltIn = true,
+        fontSize = 100,
+        fontWeight = 400,
+        lineHeight = 1.55f,
+        marginDp = 18,
+        theme = "light"
+    ),
+    BookReadingProfile(
+        id = "book_comodo",
+        name = "Cómodo",
+        isBuiltIn = true,
+        fontSize = 108,
+        fontWeight = 400,
+        lineHeight = 1.7f,
+        paragraphSpacing = 0.95f,
+        marginDp = 22,
+        theme = "sepia"
+    ),
+    BookReadingProfile(
+        id = "book_rapido",
+        name = "Rápido",
+        isBuiltIn = true,
+        fontSize = 95,
+        fontWeight = 500,
+        lineHeight = 1.45f,
+        paragraphSpacing = 0.6f,
+        marginDp = 14,
+        theme = "dark",
+        autoScrollSpeed = 1.4f
+    )
+)
+
+val DEFAULT_MANGA_PROFILES = listOf(
+    MangaReadingProfile(
+        id = "manga_nocturno",
+        name = "Nocturno",
+        isBuiltIn = true,
+        readingDirection = ReadingDirection.WEBTOON,
+        backgroundColor = ReaderBackgroundColor.BLACK,
+        brightness = 80
+    ),
+    MangaReadingProfile(
+        id = "manga_diurno",
+        name = "Diurno",
+        isBuiltIn = true,
+        readingDirection = ReadingDirection.RTL,
+        scaleMode = ScaleMode.FIT_SCREEN,
+        backgroundColor = ReaderBackgroundColor.WHITE,
+        brightness = 110
+    ),
+    MangaReadingProfile(
+        id = "manga_comodo",
+        name = "Cómodo",
+        isBuiltIn = true,
+        readingDirection = ReadingDirection.WEBTOON,
+        scaleMode = ScaleMode.FIT_WIDTH,
+        backgroundColor = ReaderBackgroundColor.CHARCOAL,
+        pageGapDp = 8
+    ),
+    MangaReadingProfile(
+        id = "manga_rapido",
+        name = "Rápido",
+        isBuiltIn = true,
+        readingDirection = ReadingDirection.LTR,
+        scaleMode = ScaleMode.FIT_WIDTH,
+        autoPageAdvanceSeconds = 6,
+        cascadeAutoScrollSpeed = 1.5f
+    )
+)
+
+@Serializable
+data class BookNote(
+    val id: String,
+    val mangaId: String,
+    val chapterIndex: Int,
+    val chapterTitle: String = "",
+    val excerpt: String = "",
+    val note: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class BookBookmark(
+    val id: String,
+    val mangaId: String,
+    val chapterIndex: Int,
+    val chapterTitle: String = "",
+    val scrollRatio: Float = 0f,
+    val label: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class ReadingTimeStats(
+    val mangaId: String,
+    val totalReadingSeconds: Long = 0L,
+    val lastSessionSeconds: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class SavedBatchChapterEntry(
+    val title: String,
+    val url: String,
+    val canonicalUrl: String,
+    val originalIndex: Int,
+    val isLocked: Boolean = false
+)
+
+@Serializable
+data class SavedCrawlBatch(
+    val id: String,
+    val sourceUrl: String,
+    val seriesTitle: String,
+    val name: String,
+    val targetType: String = "MANGA",
+    val chapters: List<SavedBatchChapterEntry> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class VideoStorageMode {
+    @SerialName("internal") INTERNAL,
+    @SerialName("reference") REFERENCE
+}
+
+@Serializable
+data class VideoFolder(
+    val id: String,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class VideoItem(
+    val id: String,
+    val title: String,
+    val originalFilename: String,
+    val folderId: String? = null,
+    val storageMode: VideoStorageMode = VideoStorageMode.REFERENCE,
+    val fileUri: String? = null,
+    val internalPath: String? = null,
+    val thumbnailPath: String? = null,
+    val durationMs: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
+    val fileSize: Long = 0L,
+    val lastPositionMs: Long = 0L,
+    val addedAt: Long = System.currentTimeMillis(),
+    val lastPlayedAt: Long = 0L,
+    val externalSubtitleUri: String? = null
+)
+
+@Serializable
+enum class PrivateContentType {
+    @SerialName("video") VIDEO,
+    @SerialName("manga") MANGA,
+    @SerialName("book") BOOK,
+    @SerialName("document") DOCUMENT,
+    @SerialName("image") IMAGE
+}
+
+@Serializable
+data class PrivateVaultFolder(
+    val id: String,
+    val name: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class PrivateVaultItemMeta(
+    val id: String,
+    val title: String,
+    val originalFilename: String,
+    val mimeType: String = "application/octet-stream",
+    val contentType: PrivateContentType = PrivateContentType.DOCUMENT,
+    val formatExt: String = "cbz",
+    val folderId: String? = null,
+    val encryptedFileName: String,
+    val encryptedThumbName: String? = null,
+    val originalSizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val pageCount: Int = 1,
+    val lastPositionMs: Long = 0L,
+    val currentPage: Int = 1,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class TtsVoiceInfo(
+    val name: String,
+    val localeTag: String,
+    val displayLocale: String,
+    val isNetworkRequired: Boolean,
+    val quality: Int
+)
+
+@Serializable
+data class TtsEngineInfo(
+    val packageName: String,
+    val label: String
 )
 
 @Serializable
@@ -487,8 +770,18 @@ data class AppSettings(
     val savedWebPages: List<SavedWebPage> = emptyList(),
     val lastWebUrl: String? = null,
     val lastWebScrollY: Int = 0,
+    val savedWebTabs: List<WebTabState> = emptyList(),
+    val activeWebTabId: String = "tab_main",
     val webTranslationEnabled: Boolean = false,
-    val webTranslationTargetLang: String = "es"
+    val webTranslationTargetLang: String = "es",
+    val bookProfiles: List<BookReadingProfile> = DEFAULT_BOOK_PROFILES,
+    val mangaProfiles: List<MangaReadingProfile> = DEFAULT_MANGA_PROFILES,
+    val cleanIntermediateDocxAfterEpub: Boolean = false,
+    val ttsEnginePackage: String = "",
+    val ttsVoiceName: String = "",
+    val ttsSpeechRate: Float = 1.0f,
+    val ttsPitch: Float = 1.0f,
+    val privateVaultAutoLockSeconds: Int = 180
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

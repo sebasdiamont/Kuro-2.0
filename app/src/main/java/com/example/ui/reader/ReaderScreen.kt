@@ -1,6 +1,7 @@
 package com.example.ui.reader
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -17,10 +18,10 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -48,13 +49,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.NavigateBefore
 import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ZoomOutMap
@@ -72,8 +77,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -113,12 +116,14 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.data.model.Bookmark
+import com.example.data.model.DEFAULT_MANGA_PROFILES
 import com.example.data.model.MangaItem
+import com.example.data.model.MangaReadingProfile
 import com.example.data.model.ReaderBackgroundColor
 import com.example.data.model.ReaderSettings
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ScaleMode
-import com.example.data.model.SwipeSensitivity
+import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
 import com.example.data.parser.ReaderDocumentSession
 import com.example.data.parser.ReaderPageDecodeResult
@@ -127,7 +132,9 @@ import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,8 +144,13 @@ fun ReaderScreen(
     readerSettings: ReaderSettings,
     keepScreenAwake: Boolean,
     bookmarks: List<Bookmark>,
+    mangaProfiles: List<MangaReadingProfile> = DEFAULT_MANGA_PROFILES,
     onSavePageProgress: (Int) -> Unit,
     onUpdateReaderSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
+    onApplyMangaProfile: (MangaReadingProfile) -> Unit = {},
+    onSaveCustomMangaProfile: (String) -> Unit = {},
+    onDeleteCustomMangaProfile: (String) -> Unit = {},
+    onOpenAudiobook: ((Int) -> Unit)? = null,
     onAddBookmark: (Int, String?) -> Unit,
     onDeleteBookmark: (String) -> Unit,
     onRelinkFile: () -> Unit,
@@ -167,19 +179,46 @@ fun ReaderScreen(
     var webtoonViewportSize by remember { mutableStateOf(IntSize.Zero) }
     var isPinchingWebtoon by remember { mutableStateOf(false) }
     var resetZoomSignal by remember { mutableIntStateOf(0) }
+    var cascadeAutoScrollPaused by remember(manga.id) { mutableStateOf(false) }
+    var autoPageAdvancePaused by remember(manga.id) { mutableStateOf(false) }
 
     BackHandler {
         onClose(currentPage)
     }
 
-    // Immersive fullscreen + keep screen awake
-    DisposableEffect(keepScreenAwake, showControls) {
+    // Ensure Cascade-only auto-scroll is strictly stopped whenever direction leaves WEBTOON
+    LaunchedEffect(readerSettings.readingDirection) {
+        if (readerSettings.readingDirection != ReadingDirection.WEBTOON && readerSettings.cascadeAutoScrollEnabled) {
+            onUpdateReaderSettings { it.copy(cascadeAutoScrollEnabled = false) }
+        }
+    }
+
+    // Immersive fullscreen + keep screen awake + window brightness + orientation lock cleanly restored on exit
+    DisposableEffect(
+        keepScreenAwake,
+        showControls,
+        readerSettings.tempWindowBrightness,
+        readerSettings.orientationLock
+    ) {
         val activity = view.context as? Activity
         val window = activity?.window
+        val originalBrightness = window?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val originalOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
         if (window != null) {
             if (keepScreenAwake) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
+            val attrs = window.attributes
+            attrs.screenBrightness = if (readerSettings.tempWindowBrightness in 0.05f..1.0f) {
+                readerSettings.tempWindowBrightness
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = attrs
+
             val controller = WindowCompat.getInsetsController(window, view)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (!showControls) {
@@ -188,10 +227,25 @@ fun ReaderScreen(
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
+
+        if (activity != null) {
+            activity.requestedOrientation = when (readerSettings.orientationLock) {
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+
         onDispose {
             if (window != null) {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val attrs = window.attributes
+                attrs.screenBrightness = originalBrightness
+                window.attributes = attrs
                 WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            }
+            if (activity != null) {
+                activity.requestedOrientation = originalOrientation
             }
         }
     }
@@ -246,7 +300,15 @@ fun ReaderScreen(
         onSavePageProgress(currentPage)
     }
 
-    val bgColor = parseHexColor(readerSettings.backgroundColor.hex, Color.Black)
+    val effectiveBgHex = if (readerSettings.backgroundColor == ReaderBackgroundColor.BLACK &&
+        readerSettings.mangaCustomBgHex.isNotBlank() &&
+        readerSettings.mangaCustomBgHex != "#000000"
+    ) {
+        readerSettings.mangaCustomBgHex
+    } else {
+        readerSettings.backgroundColor.hex
+    }
+    val bgColor = parseHexColor(effectiveBgHex, Color.Black)
     val imageColorFilter = remember(readerSettings.brightness, readerSettings.invertColors) {
         buildReaderColorFilter(readerSettings.brightness, readerSettings.invertColors)
     }
@@ -331,6 +393,33 @@ fun ReaderScreen(
                         }
                     }
 
+                    // Cascade-only smooth auto-scroll loop (disabled by default)
+                    LaunchedEffect(
+                        readerSettings.cascadeAutoScrollEnabled,
+                        readerSettings.cascadeAutoScrollSpeed,
+                        cascadeAutoScrollPaused,
+                        isPinchingWebtoon,
+                        showSettingsSheet,
+                        showChaptersSheet,
+                        showThumbnailsSheet,
+                        showBookmarksSheet
+                    ) {
+                        if (!readerSettings.cascadeAutoScrollEnabled || cascadeAutoScrollPaused ||
+                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
+                        ) {
+                            return@LaunchedEffect
+                        }
+                        while (isActive) {
+                            delay(16L)
+                            if (!listState.canScrollForward) {
+                                cascadeAutoScrollPaused = true
+                                break
+                            }
+                            val stepPx = (2.6f * readerSettings.cascadeAutoScrollSpeed).coerceIn(0.8f, 12f)
+                            listState.scrollBy(stepPx)
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -381,6 +470,7 @@ fun ReaderScreen(
                         LazyColumn(
                             state = listState,
                             userScrollEnabled = !isPinchingWebtoon,
+                            verticalArrangement = Arrangement.spacedBy(readerSettings.mangaPageGapDp.coerceIn(0, 48).dp),
                             modifier = Modifier
                                 .fillMaxSize()
                                 .graphicsLayer(
@@ -412,6 +502,7 @@ fun ReaderScreen(
                                     pageNumber = pageNum,
                                     scaleMode = readerSettings.scaleMode,
                                     colorFilter = imageColorFilter,
+                                    rotationDeg = readerSettings.mangaRotationDeg,
                                     isWebtoon = true,
                                     doubleTapZoom = false,
                                     resetZoomSignal = resetZoomSignal,
@@ -450,6 +541,34 @@ fun ReaderScreen(
                         }
                     }
 
+                    // Auto-Page Advance in RTL / LTR paged modes
+                    LaunchedEffect(
+                        readerSettings.autoPageAdvanceEnabled,
+                        readerSettings.autoPageAdvanceSeconds,
+                        autoPageAdvancePaused,
+                        isZoomed,
+                        showSettingsSheet,
+                        showChaptersSheet,
+                        showThumbnailsSheet,
+                        showBookmarksSheet,
+                        pagerState.currentPage,
+                        totalSlots
+                    ) {
+                        if (!readerSettings.autoPageAdvanceEnabled || autoPageAdvancePaused || isZoomed ||
+                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
+                        ) {
+                            return@LaunchedEffect
+                        }
+                        if (pagerState.currentPage >= totalSlots - 1) {
+                            autoPageAdvancePaused = true
+                            return@LaunchedEffect
+                        }
+                        delay(readerSettings.autoPageAdvanceSeconds.coerceIn(2, 30) * 1000L)
+                        if (pagerState.currentPage < totalSlots - 1) {
+                            pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                        }
+                    }
+
                     fun goPrev() {
                         scope.launch {
                             val prev = (pagerState.currentPage - 1).coerceAtLeast(0)
@@ -484,6 +603,7 @@ fun ReaderScreen(
                                             pageNumber = leftPage,
                                             scaleMode = ScaleMode.FIT_SCREEN,
                                             colorFilter = imageColorFilter,
+                                            rotationDeg = readerSettings.mangaRotationDeg,
                                             isWebtoon = false,
                                             doubleTapZoom = readerSettings.doubleTapZoom,
                                             resetZoomSignal = resetZoomSignal,
@@ -501,6 +621,7 @@ fun ReaderScreen(
                                             pageNumber = rightPage,
                                             scaleMode = ScaleMode.FIT_SCREEN,
                                             colorFilter = imageColorFilter,
+                                            rotationDeg = readerSettings.mangaRotationDeg,
                                             isWebtoon = false,
                                             doubleTapZoom = readerSettings.doubleTapZoom,
                                             resetZoomSignal = resetZoomSignal,
@@ -518,6 +639,7 @@ fun ReaderScreen(
                                 pageNumber = slot + 1,
                                 scaleMode = readerSettings.scaleMode,
                                 colorFilter = imageColorFilter,
+                                rotationDeg = readerSettings.mangaRotationDeg,
                                 isWebtoon = false,
                                 doubleTapZoom = readerSettings.doubleTapZoom,
                                 resetZoomSignal = resetZoomSignal,
@@ -565,6 +687,47 @@ fun ReaderScreen(
                     }
                 }
 
+                // Floating auto-advance / cascade auto-scroll pill
+                val showCascadePill = readerSettings.readingDirection == ReadingDirection.WEBTOON && readerSettings.cascadeAutoScrollEnabled
+                val showPageAdvancePill = readerSettings.readingDirection != ReadingDirection.WEBTOON && readerSettings.autoPageAdvanceEnabled
+                if (showCascadePill || showPageAdvancePill) {
+                    val isPaused = if (showCascadePill) cascadeAutoScrollPaused else autoPageAdvancePaused
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(end = 14.dp, bottom = if (showControls) 128.dp else 44.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.Black.copy(alpha = 0.8f))
+                            .border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                            .clickable {
+                                if (showCascadePill) cascadeAutoScrollPaused = !cascadeAutoScrollPaused
+                                else autoPageAdvancePaused = !autoPageAdvancePaused
+                            }
+                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                            .testTag("reader_auto_advance_pill")
+                    ) {
+                        Icon(
+                            if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            "Pausar o reanudar",
+                            tint = kuro.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (showCascadePill) {
+                                if (isPaused) "Cascada pausada" else "Cascada ${String.format(Locale.US, "%.1fx", readerSettings.cascadeAutoScrollSpeed)}"
+                            } else {
+                                if (isPaused) "Paso pausado" else "Auto ${readerSettings.autoPageAdvanceSeconds}s"
+                            },
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+
                 // Persistent minimal corner counter when HUD is hidden
                 if (!showControls && readerSettings.showPageCounter) {
                     Box(
@@ -601,7 +764,7 @@ fun ReaderScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
                         ) {
                             IconButton(
                                 onClick = { onClose(currentPage) },
@@ -629,6 +792,22 @@ fun ReaderScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.clickable { showJumpDialog = true }
                                 )
+                            }
+                            if (manga.format == SupportedFormat.PDF && onOpenAudiobook != null) {
+                                IconButton(
+                                    onClick = { onOpenAudiobook(currentPage) },
+                                    modifier = Modifier.testTag("reader_pdf_audiobook_button")
+                                ) {
+                                    Icon(Icons.Default.Headphones, "Escuchar PDF (TTS)", tint = kuro.accent)
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    onUpdateReaderSettings { it.copy(mangaRotationDeg = (it.mangaRotationDeg + 90) % 360) }
+                                },
+                                modifier = Modifier.testTag("reader_rotate_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.RotateRight, "Rotar 90°", tint = Color.White)
                             }
                             if (sortedChapters.isNotEmpty()) {
                                 IconButton(
@@ -1011,11 +1190,15 @@ fun ReaderScreen(
                     }
                 }
 
-                // 4-tab Reader Settings Sheet
+                // 5-tab Reader Settings Sheet (with Manga profiles)
                 if (showSettingsSheet) {
                     ReaderSettingsSheet(
                         settings = readerSettings,
+                        mangaProfiles = mangaProfiles,
                         onUpdate = onUpdateReaderSettings,
+                        onApplyProfile = onApplyMangaProfile,
+                        onSaveCustomProfile = onSaveCustomMangaProfile,
+                        onDeleteCustomProfile = onDeleteCustomMangaProfile,
                         onDismiss = { showSettingsSheet = false }
                     )
                 }
@@ -1030,6 +1213,7 @@ private fun ReaderPageSlot(
     pageNumber: Int,
     scaleMode: ScaleMode,
     colorFilter: ColorFilter?,
+    rotationDeg: Int = 0,
     isWebtoon: Boolean,
     doubleTapZoom: Boolean,
     resetZoomSignal: Int,
@@ -1245,7 +1429,8 @@ private fun ReaderPageSlot(
                     scaleX = scale,
                     scaleY = scale,
                     translationX = offset.x,
-                    translationY = offset.y
+                    translationY = offset.y,
+                    rotationZ = rotationDeg.toFloat()
                 )
         )
     }
@@ -1283,183 +1468,7 @@ private fun resolveActiveChapterIndex(
     return chapters.indexOfLast { chapterStartPage(it) <= currentPage }.coerceAtLeast(0)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ReaderSettingsSheet(
-    settings: ReaderSettings,
-    onUpdate: ((ReaderSettings) -> ReaderSettings) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val kuro = LocalKuroColors.current
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Modo", "Visual", "Pantalla", "Avanzado")
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = kuro.bgCard
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-            Text("Ajustes del lector", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                tabs.forEachIndexed { idx, title ->
-                    val sel = tab == idx
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clickable { tab = idx }
-                            .padding(vertical = 8.dp)
-                    ) {
-                        Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textSecondary)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            when (tab) {
-                0 -> {
-                    Text("Dirección de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReadingDirection.entries.forEach { dir ->
-                            val sel = settings.readingDirection == dir
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdate { it.copy(readingDirection = dir) } }
-                                    .padding(vertical = 10.dp)
-                            ) {
-                                Text(dir.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    ToggleLine("Doble página (apaisado / tablet)", settings.isDoubleSpread) { v ->
-                        onUpdate { it.copy(isDoubleSpread = v) }
-                    }
-                }
-
-                1 -> {
-                    Text("Escala de página", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ScaleMode.entries.forEach { sc ->
-                            val sel = settings.scaleMode == sc
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdate { it.copy(scaleMode = sc) } }
-                                    .padding(10.dp)
-                            ) {
-                                Text(sc.label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text("Color de fondo", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ReaderBackgroundColor.entries.forEach { bg ->
-                            val sel = settings.backgroundColor == bg
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdate { it.copy(backgroundColor = bg) } }
-                                    .padding(vertical = 8.dp)
-                            ) {
-                                Text(bg.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
-                            }
-                        }
-                    }
-                }
-
-                2 -> {
-                    Text("Brillo de página (${settings.brightness}%)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Slider(
-                        value = settings.brightness.toFloat(),
-                        onValueChange = { onUpdate { s -> s.copy(brightness = it.toInt()) } },
-                        valueRange = 40f..150f,
-                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
-                    )
-                    ToggleLine("Invertir colores (modo nocturno páginas)", settings.invertColors) { v ->
-                        onUpdate { it.copy(invertColors = v) }
-                    }
-                    ToggleLine("Mostrar contador de página", settings.showPageCounter) { v ->
-                        onUpdate { it.copy(showPageCounter = v) }
-                    }
-                }
-
-                3 -> {
-                    ToggleLine("Zoom con doble toque", settings.doubleTapZoom) { v ->
-                        onUpdate { it.copy(doubleTapZoom = v) }
-                    }
-                    ToggleLine("Ocultar controles automáticamente", settings.autoHideControls) { v ->
-                        onUpdate { it.copy(autoHideControls = v) }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Sensibilidad de gesto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SwipeSensitivity.entries.forEach { sw ->
-                            val sel = settings.swipeSensitivity == sw
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                    .clickable { onUpdate { it.copy(swipeSensitivity = sw) } }
-                                    .padding(vertical = 8.dp)
-                            ) {
-                                Text(sw.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun ToggleLine(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val kuro = LocalKuroColors.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onChange(!checked) }
-            .padding(vertical = 4.dp)
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary)
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
-        )
-    }
-}
 
 private fun buildReaderColorFilter(brightness: Int, invert: Boolean): ColorFilter? {
     if (brightness == 100 && !invert) return null

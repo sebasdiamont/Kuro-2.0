@@ -61,6 +61,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -99,7 +101,9 @@ import com.example.ui.KuroViewModel
 import com.example.ui.NavTab
 import com.example.ui.components.HeaderAndFilters
 import com.example.ui.modals.AddToCollectionModal
+import com.example.ui.modals.AudiobookPlayerSheet
 import com.example.ui.modals.AutoChapterCrawlerModal
+import com.example.ui.modals.AutoNovelPipelineModal
 import com.example.ui.modals.BackgroundTaskMiniBanner
 import com.example.ui.modals.BackgroundTasksModal
 import com.example.ui.modals.ChapterManagerModal
@@ -114,6 +118,7 @@ import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.modals.WebTextEditorModal
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
+import com.example.ui.reader.VideoPlayerScreen
 import com.example.ui.screens.BackupProgressAndResultDialogs
 import com.example.ui.screens.CollectionsScreen
 import com.example.ui.screens.DiagnosticsModal
@@ -121,9 +126,11 @@ import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.PrivateVaultScreen
 import com.example.ui.screens.RestorePreviewModal
 import com.example.ui.screens.SeriesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.VideosScreen
 import com.example.ui.screens.WebBrowserScreen
 import com.example.ui.screens.createPersistentKuroWebHolder
 import com.example.ui.theme.KuroTheme
@@ -152,6 +159,8 @@ class MainActivity : ComponentActivity() {
 private fun NavTab.icon(): ImageVector = when (this) {
     NavTab.HOME -> Icons.Default.Home
     NavTab.LIBRARY -> Icons.AutoMirrored.Filled.LibraryBooks
+    NavTab.VIDEOS -> Icons.Default.VideoLibrary
+    NavTab.PRIVATE -> Icons.Default.Lock
     NavTab.WEB -> Icons.Default.Public
     NavTab.SERIES -> Icons.Default.CollectionsBookmark
     NavTab.COLLECTIONS -> Icons.Default.FolderSpecial
@@ -173,6 +182,16 @@ fun KuroLibraryApp(
     val offlineStatuses by viewModel.offlineStatuses.collectAsStateWithLifecycle()
     val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
     val systemDiagnostics by viewModel.systemDiagnostics.collectAsStateWithLifecycle()
+    val videos by viewModel.videos.collectAsStateWithLifecycle()
+    val videoFolders by viewModel.videoFolders.collectAsStateWithLifecycle()
+    val vaultConfigured by viewModel.vaultConfigured.collectAsStateWithLifecycle()
+    val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
+    val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
+    val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
+    val bookNotes by viewModel.bookNotes.collectAsStateWithLifecycle()
+    val bookBookmarks by viewModel.bookBookmarks.collectAsStateWithLifecycle()
+    val readingTimeStats by viewModel.readingTimeStats.collectAsStateWithLifecycle()
+    val savedCrawlBatches by viewModel.savedCrawlBatches.collectAsStateWithLifecycle()
     val incompleteMangaIds = remember(offlineStatuses) {
         offlineStatuses.filterValues { !it.isComplete }.keys
     }
@@ -192,6 +211,9 @@ fun KuroLibraryApp(
                 if (uiState.webCurrentUrl != null) {
                     viewModel.saveWebScrollY(webHolder.webView.scrollY)
                 }
+            }
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.onAppBackgrounded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -357,7 +379,10 @@ fun KuroLibraryApp(
         }
     }
 
-    val shouldInterceptBack = (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
+    val shouldInterceptBack = uiState.activeVideo != null ||
+        (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
+        uiState.showAudiobookSheet ||
+        uiState.showAutoNovelPipelineModal ||
         uiState.showBackgroundTasksModal ||
         uiState.crawlExtractionReport != null ||
         uiState.webCaptureRetryManga != null ||
@@ -440,7 +465,7 @@ fun KuroLibraryApp(
                             containerColor = kuro.bgSurface,
                             tonalElevation = 0.dp
                         ) {
-                            NavTab.entries.forEach { tab ->
+                            NavTab.entries.filter { it != NavTab.VIDEOS && it != NavTab.PRIVATE }.forEach { tab ->
                                 val selected = uiState.currentTab == tab
                                 NavigationBarItem(
                                     selected = selected,
@@ -503,7 +528,7 @@ fun KuroLibraryApp(
                             .fillMaxSize()
                             .background(kuro.bgBase)
                     ) {
-                        if (uiState.currentTab != NavTab.WEB) {
+                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.VIDEOS, NavTab.PRIVATE)) {
                             HeaderAndFilters(
                                 currentTab = uiState.currentTab,
                                 totalCount = mangas.size,
@@ -664,7 +689,8 @@ fun KuroLibraryApp(
                                                 it.status == BackgroundTaskStatus.RUNNING ||
                                                     it.status == BackgroundTaskStatus.QUEUED
                                             },
-                                            onOpenBackgroundTasks = viewModel::openBackgroundTasksModal
+                                            onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
+                                            onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) }
                                         )
                                     }
                                 }
@@ -714,7 +740,67 @@ fun KuroLibraryApp(
                                                 onEdit = { viewModel.openEditModal(it.id) },
                                                 onDelete = { viewModel.openDeleteModal(it.id) },
                                                 onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
-                                                incompleteMangaIds = incompleteMangaIds
+                                                incompleteMangaIds = incompleteMangaIds,
+                                                activeShelf = uiState.libraryMediaShelf,
+                                                onShelfChange = { shelf ->
+                                                    when (shelf) {
+                                                        "videos" -> viewModel.navigateToTab(NavTab.VIDEOS)
+                                                        "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                        else -> viewModel.setLibraryMediaShelf(shelf)
+                                                    }
+                                                }
+                                            )
+
+                                            NavTab.VIDEOS -> VideosScreen(
+                                                videos = videos,
+                                                folders = videoFolders,
+                                                totalInternalBytes = remember(videos) { viewModel.totalVideoInternalBytes() },
+                                                onImportVideos = viewModel::importVideos,
+                                                onPlayVideo = viewModel::playVideo,
+                                                onCreateFolder = viewModel::createVideoFolder,
+                                                onDeleteFolder = viewModel::deleteVideoFolder,
+                                                onRenameVideo = viewModel::renameVideo,
+                                                onMoveVideos = viewModel::moveVideosToFolder,
+                                                onDeleteVideos = viewModel::deleteVideos,
+                                                onSwitchShelf = { shelf ->
+                                                    when (shelf) {
+                                                        "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                        "videos" -> Unit
+                                                        else -> {
+                                                            viewModel.setLibraryMediaShelf(shelf)
+                                                            viewModel.navigateToTab(NavTab.LIBRARY)
+                                                        }
+                                                    }
+                                                },
+                                                onBack = { viewModel.navigateToTab(NavTab.LIBRARY) }
+                                            )
+
+                                            NavTab.PRIVATE -> PrivateVaultScreen(
+                                                isConfigured = vaultConfigured,
+                                                isUnlocked = vaultUnlocked,
+                                                folders = vaultFolders,
+                                                items = vaultItems,
+                                                onInitializePassword = viewModel::initializeVaultPassword,
+                                                onUnlock = viewModel::unlockVault,
+                                                onLockVault = viewModel::lockVault,
+                                                onImportUris = viewModel::importUrisToVault,
+                                                onCreateFolder = viewModel::createVaultFolder,
+                                                onDeleteFolder = viewModel::deleteVaultFolder,
+                                                onOpenItem = viewModel::openPrivateVaultItem,
+                                                onRenameItem = viewModel::renameVaultItem,
+                                                onDeleteItems = viewModel::deleteVaultItems,
+                                                loadThumbBytes = viewModel::loadVaultThumbBytes,
+                                                onSwitchShelf = { shelf ->
+                                                    when (shelf) {
+                                                        "videos" -> viewModel.navigateToTab(NavTab.VIDEOS)
+                                                        "private" -> Unit
+                                                        else -> {
+                                                            viewModel.setLibraryMediaShelf(shelf)
+                                                            viewModel.navigateToTab(NavTab.LIBRARY)
+                                                        }
+                                                    }
+                                                },
+                                                onBack = { viewModel.navigateToTab(NavTab.LIBRARY) }
                                             )
 
                                             NavTab.WEB -> Unit
@@ -813,7 +899,21 @@ fun KuroLibraryApp(
                                                 onReplayOnboarding = viewModel::replayOnboarding,
                                                 onClearAllData = viewModel::clearAllData,
                                                 onClearSystemDiagnostics = viewModel::clearSystemDiagnostics,
-                                                onShowMessage = viewModel::showSnackbar
+                                                onShowMessage = viewModel::showSnackbar,
+                                                activeBackgroundTasksCount = backgroundTasks.count {
+                                                    it.status == BackgroundTaskStatus.RUNNING ||
+                                                        it.status == BackgroundTaskStatus.QUEUED
+                                                },
+                                                getIncompleteExportWarnings = viewModel::getIncompleteExportWarnings,
+                                                vaultConfigured = vaultConfigured,
+                                                vaultUnlocked = vaultUnlocked,
+                                                vaultItems = vaultItems,
+                                                onUnlockVault = viewModel::unlockVault,
+                                                onLockVault = viewModel::lockVault,
+                                                onChangeVaultPassword = viewModel::changeVaultPassword,
+                                                onExportDecryptedVault = viewModel::exportDecryptedVaultItems,
+                                                audiobookController = viewModel.audiobookController,
+                                                onPersistTtsPrefs = viewModel::persistAudiobookPrefs
                                             )
                                         }
                                     }
@@ -832,13 +932,38 @@ fun KuroLibraryApp(
                         .zIndex(5f)
                 ) {
                     if (activeReader.format == SupportedFormat.EPUB) {
+                        val currentBookBookmarks = remember(bookBookmarks, activeReader.id) {
+                            bookBookmarks.filter { it.mangaId == activeReader.id }
+                        }
+                        val currentBookNotes = remember(bookNotes, activeReader.id) {
+                            bookNotes.filter { it.mangaId == activeReader.id }
+                        }
                         EpubReaderScreen(
                             manga = activeReader,
                             startChapter = uiState.readerStartPage,
                             readerSettings = settings.readerSettings,
                             keepScreenAwake = settings.keepScreenAwake,
+                            bookProfiles = settings.bookProfiles,
+                            bookmarks = currentBookBookmarks,
+                            notes = currentBookNotes,
+                            readingStats = readingTimeStats[activeReader.id],
                             onSaveChapterProgress = { ch -> viewModel.saveReaderPageProgress(activeReader.id, ch) },
                             onUpdateReaderSettings = { tr -> viewModel.updateReaderSettings(tr) },
+                            onApplyBookProfile = viewModel::applyBookProfile,
+                            onSaveCustomBookProfile = viewModel::saveCustomBookProfile,
+                            onDeleteCustomBookProfile = viewModel::deleteCustomBookProfile,
+                            onAddBookmark = { chIdx, chTitle, label ->
+                                viewModel.addBookBookmark(activeReader.id, chIdx, chTitle, label)
+                            },
+                            onDeleteBookmark = viewModel::deleteBookBookmark,
+                            onAddNote = { chIdx, chTitle, excerpt, note ->
+                                viewModel.addBookNote(activeReader.id, chIdx, chTitle, excerpt, note)
+                            },
+                            onDeleteNote = viewModel::deleteBookNote,
+                            onRecordReadingSeconds = { secs ->
+                                viewModel.recordBookReadingSeconds(activeReader.id, secs)
+                            },
+                            onOpenAudiobook = { chIdx -> viewModel.openAudiobookForManga(activeReader, chIdx) },
                             onRelinkFile = {
                                 viewModel.setRelinkTarget(activeReader.id)
                                 relinkFileLauncher.launch(arrayOf("*/*"))
@@ -854,8 +979,17 @@ fun KuroLibraryApp(
                             readerSettings = settings.readerSettings,
                             keepScreenAwake = settings.keepScreenAwake,
                             bookmarks = bookmarks,
+                            mangaProfiles = settings.mangaProfiles,
                             onSavePageProgress = { p -> viewModel.saveReaderPageProgress(activeReader.id, p) },
                             onUpdateReaderSettings = { tr -> viewModel.updateReaderSettings(tr) },
+                            onApplyMangaProfile = viewModel::applyMangaProfile,
+                            onSaveCustomMangaProfile = viewModel::saveCustomMangaProfile,
+                            onDeleteCustomMangaProfile = viewModel::deleteCustomMangaProfile,
+                            onOpenAudiobook = if (activeReader.format == SupportedFormat.PDF) {
+                                { viewModel.openAudiobookForManga(activeReader, 0) }
+                            } else {
+                                null
+                            },
                             onAddBookmark = { p, note -> viewModel.addBookmark(activeReader.id, p, note) },
                             onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
                             onRelinkFile = {
@@ -866,6 +1000,34 @@ fun KuroLibraryApp(
                             onClose = { lastPage -> viewModel.closeReader(lastPage) }
                         )
                     }
+                }
+            }
+
+            uiState.activeVideo?.let { activeVid ->
+                val nextVid = remember(videos, activeVid.id) {
+                    val idx = videos.indexOfFirst { it.id == activeVid.id }
+                    if (idx >= 0 && idx + 1 < videos.size) videos[idx + 1] else null
+                }
+                Surface(
+                    color = kuro.bgBase,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(6f)
+                ) {
+                    VideoPlayerScreen(
+                        video = activeVid,
+                        hasNextVideo = nextVid != null,
+                        onSavePosition = { posMs, durMs ->
+                            viewModel.saveVideoPosition(activeVid.id, posMs, durMs)
+                        },
+                        onAttachSubtitle = { subUri ->
+                            viewModel.attachVideoSubtitle(activeVid.id, subUri)
+                        },
+                        onNextVideo = {
+                            if (nextVid != null) viewModel.playVideo(nextVid)
+                        },
+                        onClose = viewModel::closeVideoPlayer
+                    )
                 }
             }
         }
@@ -955,10 +1117,23 @@ fun KuroLibraryApp(
                 isRunning = uiState.isAutoCrawling,
                 progressText = uiState.autoCrawlProgressText,
                 batchQueue = uiState.crawlBatchQueue,
+                savedBatches = savedCrawlBatches,
                 isLoadingNextPage = uiState.isLoadingNextCrawlPage,
                 onAddSelectionToBatch = viewModel::addSelectionToCrawlBatch,
                 onRemoveFromBatch = viewModel::removeFromCrawlBatch,
                 onClearBatch = viewModel::clearCrawlBatch,
+                onSaveNamedBatch = { batchName, type, links ->
+                    viewModel.saveNamedCrawlBatch(
+                        sourceUrl = crawlDraft.sourceUrl,
+                        seriesTitle = crawlDraft.seriesTitle,
+                        batchName = batchName,
+                        targetType = type,
+                        chapters = links
+                    )
+                },
+                onLoadSavedBatch = viewModel::loadNamedCrawlBatchIntoQueue,
+                onRenameSavedBatch = viewModel::renameNamedCrawlBatch,
+                onDeleteSavedBatch = viewModel::deleteNamedCrawlBatch,
                 onLoadNextPage = viewModel::loadNextCrawlTocPage,
                 onDownloadAo3Official = { workId, title, sid, openAfter ->
                     viewModel.downloadAo3OfficialEpub(
@@ -1161,5 +1336,32 @@ fun KuroLibraryApp(
             summary = uiState.restoreSummary,
             onDismissSummary = viewModel::dismissRestoreSummary
         )
+
+        if (uiState.showAudiobookSheet) {
+            AudiobookPlayerSheet(
+                controller = viewModel.audiobookController,
+                onPersistVoicePrefs = viewModel::persistAudiobookPrefs,
+                onDismiss = viewModel::dismissAudiobookSheet
+            )
+        }
+
+        if (uiState.showAutoNovelPipelineModal) {
+            AutoNovelPipelineModal(
+                initialUrl = uiState.autoNovelInitialUrl,
+                defaultTargetLang = settings.webTranslationTargetLang,
+                adGuardEnabled = settings.adGuardDnsEnabled,
+                cleanIntermediateDocxDefault = settings.cleanIntermediateDocxAfterEpub,
+                repository = viewModel.repository,
+                offlineStatusStore = viewModel.offlineStatusStore,
+                onOriginalSaved = viewModel::notifyAutoNovelOriginalSaved,
+                onTranslatedCreated = viewModel::notifyAutoNovelTranslatedCreated,
+                onReadCreated = { created ->
+                    viewModel.dismissAutoNovelPipelineModal()
+                    viewModel.openMangaReader(created)
+                },
+                onFallbackKuroChunkTranslate = viewModel::fallbackKuroChunkTranslateNovel,
+                onDismiss = viewModel::dismissAutoNovelPipelineModal
+            )
+        }
     }
 }
