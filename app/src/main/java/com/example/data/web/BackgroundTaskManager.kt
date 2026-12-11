@@ -288,7 +288,7 @@ data class BackgroundBookTask(
     val errorMessage: String? = null,
     val chapterStates: List<ChapterTaskState> = emptyList(),
     val mangaOutputRootPath: String? = null,
-    val translationProviderId: String = "kuro_auto",
+    val translationProviderId: String = "google_docs",
     val translationStage: DocumentTranslationStage? = null,
     val translationOutputPath: String? = null,
     val translationExportTreeUri: String? = null,
@@ -757,7 +757,7 @@ class BackgroundTaskManager(
         seriesId: String?,
         keepOriginal: Boolean = true,
         adGuardEnabled: Boolean = true,
-        provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
+        provider: DocumentTranslationProvider = DocumentTranslationProvider.GOOGLE_DOCS,
         exportTreeUri: String? = null,
         autoImportToLibrary: Boolean = true
     ): BackgroundBookTask {
@@ -1553,35 +1553,46 @@ class BackgroundTaskManager(
                 val lockedUrls = checkpoint.lockedUrls.toMutableList()
                 val startIdx = checkpoint.nextDownloadIndex.coerceIn(0, task.links.size)
 
-                val concurrency = resourceProfile.novelExtractConcurrency
-                val chunkBatchSize = (concurrency * 2).coerceAtLeast(4)
-                val sem = Semaphore(concurrency)
-                val doneCounter = AtomicInteger(startIdx)
-
+                val concurrency = maxOf(
+                    resourceProfile.novelExtractConcurrency,
+                    AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
+                ).coerceIn(4, 16)
                 val remainingIndices = (startIdx until task.links.size).toList()
-                for (idxBatch in remainingIndices.chunked(chunkBatchSize)) {
+                val workerCount = concurrency.coerceAtMost(remainingIndices.size.coerceAtLeast(1))
+                val doneCounter = AtomicInteger(startIdx)
+                val lastUiUpdateMs = AtomicLong(0L)
+                val pendingBytes = AtomicLong(0L)
+                val checkpointMutex = Mutex()
+                val resultsByIndex = ConcurrentHashMap<Int, WebSeriesCrawler.CrawledChapterNovelResult>()
+
+                if (remainingIndices.isNotEmpty()) {
                     ensureTaskRunningOrThrow(taskId)
-                    val batchStart = SystemClock.elapsedRealtime()
                     updateStage(
                         taskId = taskId,
                         stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
-                        detail = "Descargando (${concurrency}x) · bloques hasta ${idxBatch.last() + 1}/${task.links.size}",
-                        completed = doneCounter.get(),
+                        detail = "Extrayendo en paralelo (${workerCount}x) · $startIdx/${task.links.size}",
+                        completed = startIdx,
                         total = task.links.size,
                         failed = failedUrls.size,
                         stageDurations = stageTimers
                     )
 
-                    val batchOutcomes = coroutineScope {
-                        idxBatch.map { idx ->
-                            async {
-                                ensureTaskRunningOrThrow(taskId)
-                                val link = task.links[idx]
-                                if (link.isLocked) {
-                                    Triple(idx, link, WebSeriesCrawler.CrawledChapterNovelResult(null, "LOCKED:" + link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }))
-                                } else {
-                                    sem.withPermit {
-                                        ensureTaskRunningOrThrow(taskId)
+                    val workChannel = Channel<Int>(remainingIndices.size)
+                    remainingIndices.forEach { workChannel.trySend(it) }
+                    workChannel.close()
+
+                    coroutineScope {
+                        repeat(workerCount) {
+                            launch(Dispatchers.IO) {
+                                for (idx in workChannel) {
+                                    ensureTaskRunningOrThrow(taskId)
+                                    val link = task.links[idx]
+                                    val res = if (link.isLocked) {
+                                        WebSeriesCrawler.CrawledChapterNovelResult(
+                                            null,
+                                            "LOCKED:" + link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }
+                                        )
+                                    } else {
                                         val domainLink = DiscoveredChapterLink(
                                             id = link.canonicalUrl,
                                             index = link.index,
@@ -1591,30 +1602,79 @@ class BackgroundTaskManager(
                                             discoveryOrder = link.discoveryOrder,
                                             isLocked = false
                                         )
-                                        val res = WebSeriesCrawler.extractSingleNovelChapterFast(context, domainLink, adGuardEnabled)
-                                        ensureTaskRunningOrThrow(taskId)
-                                        val chBytes = res.chapter?.htmlBody?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
-                                        val done = doneCounter.incrementAndGet()
-                                        if (done % concurrency == 0 || done == task.links.size || chBytes > 0L) {
-                                            updateStage(
-                                                taskId = taskId,
-                                                stage = BackgroundTaskStage.EXTRACTING_CLEANING,
-                                                detail = "Extrayendo $done/${task.links.size}...",
-                                                completed = done,
-                                                total = task.links.size,
-                                                failed = failedUrls.size,
-                                                stageDurations = stageTimers,
-                                                addBytes = chBytes
+                                        WebSeriesCrawler.extractSingleNovelChapterFast(context, domainLink, adGuardEnabled)
+                                    }
+                                    ensureTaskRunningOrThrow(taskId)
+                                    resultsByIndex[idx] = res
+
+                                    val chBytes = res.chapter?.htmlBody?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
+                                    if (chBytes > 0L) pendingBytes.addAndGet(chBytes)
+                                    val done = doneCounter.incrementAndGet()
+                                    val nowMs = SystemClock.elapsedRealtime()
+                                    val prevUiMs = lastUiUpdateMs.get()
+                                    if (done == task.links.size || (nowMs - prevUiMs >= 240L && lastUiUpdateMs.compareAndSet(prevUiMs, nowMs))) {
+                                        val flushBytes = pendingBytes.getAndSet(0L)
+                                        updateStage(
+                                            taskId = taskId,
+                                            stage = BackgroundTaskStage.EXTRACTING_CLEANING,
+                                            detail = "Descargando (${workerCount}x) · $done/${task.links.size}",
+                                            completed = done,
+                                            total = task.links.size,
+                                            failed = failedUrls.size,
+                                            stageDurations = stageTimers,
+                                            addBytes = flushBytes
+                                        )
+                                    }
+
+                                    // Incremental checkpoint every 10 chapters so long novels survive restarts
+                                    if (done % 10 == 0) {
+                                        checkpointMutex.withLock {
+                                            val snapExtracted = extracted.toMutableList()
+                                            val snapFailed = failedUrls.toMutableList()
+                                            val snapReasons = failedReasons.toMutableMap()
+                                            val snapLocked = lockedUrls.toMutableList()
+                                            var contiguousDone = startIdx
+                                            while (contiguousDone < task.links.size) {
+                                                val r = resultsByIndex[contiguousDone] ?: break
+                                                val l = task.links[contiguousDone]
+                                                if (l.isLocked || r.skippedReason?.startsWith("LOCKED:") == true) {
+                                                    if (l.canonicalUrl !in snapLocked) snapLocked.add(l.canonicalUrl)
+                                                } else if (r.chapter != null) {
+                                                    snapExtracted.add(
+                                                        SerializedNovelChapterCheckpoint(
+                                                            id = "chk_${snapExtracted.size + 1}_${l.canonicalUrl.hashCode()}",
+                                                            chapterNumber = snapExtracted.size + 1,
+                                                            title = r.chapter.title,
+                                                            htmlBody = r.chapter.htmlBody,
+                                                            plainPreview = r.chapter.plainPreview,
+                                                            wordCount = r.chapter.wordCount
+                                                        )
+                                                    )
+                                                } else {
+                                                    if (l.canonicalUrl !in snapFailed) snapFailed.add(l.canonicalUrl)
+                                                    snapReasons[l.canonicalUrl] = r.skippedReason ?: "Sin contenido textual legible"
+                                                }
+                                                contiguousDone++
+                                            }
+                                            saveCheckpoint(
+                                                checkpoint.copy(
+                                                    extractedNovelChapters = snapExtracted,
+                                                    nextDownloadIndex = contiguousDone,
+                                                    failedChapterUrls = snapFailed,
+                                                    failedChapterReasons = snapReasons,
+                                                    lockedUrls = snapLocked
+                                                )
                                             )
                                         }
-                                        Triple(idx, link, res)
                                     }
                                 }
                             }
-                        }.awaitAll()
-                    }.sortedBy { it.first }
+                        }
+                    }
 
-                    batchOutcomes.forEach { (_, link, res) ->
+                    for (idx in remainingIndices) {
+                        val link = task.links[idx]
+                        val res = resultsByIndex[idx] ?: WebSeriesCrawler.CrawledChapterNovelResult(null, "Sin respuesta del extractor")
                         if (link.isLocked || res.skippedReason?.startsWith("LOCKED:") == true) {
                             if (link.canonicalUrl !in lockedUrls) lockedUrls.add(link.canonicalUrl)
                         } else {
@@ -1639,17 +1699,17 @@ class BackgroundTaskManager(
 
                     checkpoint = checkpoint.copy(
                         extractedNovelChapters = extracted,
-                        nextDownloadIndex = idxBatch.last() + 1,
+                        nextDownloadIndex = task.links.size,
                         failedChapterUrls = failedUrls,
                         failedChapterReasons = failedReasons,
                         lockedUrls = lockedUrls
                     )
                     saveCheckpoint(checkpoint)
                     KuroDiagnostics.record(
-                        operation = "novel_extract_batch",
-                        stage = "LOTE_EXTRACCION",
-                        message = "${task.title}: bloque ${idxBatch.first() + 1}-${idxBatch.last() + 1}/${task.links.size} OK (${extracted.size} válidos)",
-                        durationMs = SystemClock.elapsedRealtime() - batchStart
+                        operation = "novel_extract_stream",
+                        stage = "POOL_EXTRACCION",
+                        message = "${task.title}: extracción paralela (${workerCount}x) de ${remainingIndices.size} cap. (${extracted.size} válidos)",
+                        durationMs = SystemClock.elapsedRealtime() - extractStart
                     )
                 }
 
@@ -2932,26 +2992,8 @@ class BackgroundTaskManager(
         val outTitle = task.docOutputName?.takeIf { it.isNotBlank() } ?: task.title
         val provider = DocumentTranslationProvider.fromId(task.translationProviderId)
         val appSettings = runCatching { SettingsDataStore(context).settingsFlow.firstOrNull() }.getOrNull()
-        val translatorConfig = when (provider) {
-            DocumentTranslationProvider.KURO_AUTO -> TranslatorConfig(provider = provider)
-            DocumentTranslationProvider.LIBRETRANSLATE -> TranslatorConfig(
-                provider = provider,
-                apiKey = appSettings?.libreTranslateApiKey.orEmpty(),
-                customBaseUrl = appSettings?.libreTranslateUrl?.ifBlank { "https://libretranslate.com" } ?: "https://libretranslate.com"
-            )
-            DocumentTranslationProvider.DEEPL_API -> {
-                val key = appSettings?.deeplApiKey?.trim().orEmpty()
-                if (key.isBlank()) throw IllegalStateException("Configura tu clave API de DeepL en Ajustes antes de traducir con DeepL.")
-                TranslatorConfig(provider = provider, apiKey = key)
-            }
-            DocumentTranslationProvider.GOOGLE_CLOUD -> {
-                val key = appSettings?.googleCloudTranslateKey?.trim().orEmpty()
-                if (key.isBlank()) throw IllegalStateException("Configura tu clave API de Google Cloud Translation en Ajustes.")
-                TranslatorConfig(provider = provider, apiKey = key)
-            }
-        }
+        val adGuardEnabled = appSettings?.adGuardDnsEnabled ?: true
 
-        val freshProfile = AdaptiveResourceManager.recommendProfile(context, activeCount)
         val translationsDir = File(context.filesDir, "kuro_translations").apply { mkdirs() }
         val cleanOutputName = sanitizeFolderSegment(outTitle, "Documento_traducido")
         val cleanExt = if (isPdf) "pdf" else "epub"
@@ -3003,178 +3045,105 @@ class BackgroundTaskManager(
         }
 
         try {
-            val skipTranslationForDeliveryRetry = task.translationCanRetryDeliveryOnly && (
-                (isPdf && checkpoint.translatedDocumentSections.isNotEmpty()) ||
-                    (!isPdf && checkpoint.translatedNovelChapters.isNotEmpty())
-                )
+            val sourceMeta = task.existingMangaId?.let { eid ->
+                repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == eid }
+            }
+            val canReuseExistingOutput = task.translationCanRetryDeliveryOnly &&
+                cleanOutFile.exists() && cleanOutFile.length() > 128L
 
             if (isPdf) {
-                var translatedSections = checkpoint.translatedDocumentSections.toMutableList()
+                var pageCount: Int
+                var engineLabel = provider.labelEs
 
-                if (!skipTranslationForDeliveryRetry) {
+                if (!canReuseExistingOutput) {
                     val s1Start = SystemClock.elapsedRealtime()
                     updateDocStage(
                         docStage = DocumentTranslationStage.PREPARING,
                         bgStage = BackgroundTaskStage.ANALYZING_SOURCE,
-                        detail = "Preparando documento PDF y extrayendo estructura...",
+                        detail = "Preparando PDF para ${provider.labelEs}...",
                         completed = 0,
                         total = 1,
                         forcePersist = true
                     )
                     ensureTaskRunningOrThrow(taskId)
-                    val extraction = AudiobookTextExtractor.extractFromLocalFile(
-                        file = inputFile,
-                        format = SupportedFormat.PDF,
-                        fallbackTitle = outTitle
-                    )
-                    if (extraction.chapters.isEmpty()) {
-                        throw IllegalStateException(
-                            extraction.warningMessage
-                                ?: "Este PDF parece escaneado (solo imágenes). Kuro requiere texto seleccionable para traducirlo."
-                        )
-                    }
                     stageTimers[BackgroundTaskStage.ANALYZING_SOURCE.name] = SystemClock.elapsedRealtime() - s1Start
 
-                    val asNovelBlocks = extraction.chapters.mapIndexed { idx, ch ->
-                        val bodyPlain = ch.paragraphs.joinToString("\n\n")
-                        ExtractedNovelChapter(
-                            id = "pdf_sec_${idx + 1}",
-                            chapterNumber = idx + 1,
-                            title = ch.title,
-                            htmlBody = WebTextStorage.plainTextToHtmlBody(bodyPlain),
-                            plainPreview = bodyPlain.take(220),
-                            wordCount = bodyPlain.split(Regex("\\s+")).count { it.isNotBlank() },
-                            selected = true
-                        )
-                    }
-
                     val transStart = SystemClock.elapsedRealtime()
-                    val alreadyDone = translatedSections.size.coerceAtMost(asNovelBlocks.size)
-                    val pending = asNovelBlocks.drop(alreadyDone)
-
-                    if (pending.isNotEmpty()) {
-                        updateDocStage(
-                            docStage = DocumentTranslationStage.SENDING,
-                            bgStage = BackgroundTaskStage.TRANSLATING,
-                            detail = "Enviando a ${provider.labelEs} (${pending.size} secciones -> ${targetLang.uppercase()})...",
-                            completed = alreadyDone,
-                            total = asNovelBlocks.size,
-                            forcePersist = true
-                        )
-                        updateDocStage(
-                            docStage = DocumentTranslationStage.WAITING,
-                            bgStage = BackgroundTaskStage.TRANSLATING,
-                            detail = "Esperando traducción de ${provider.labelEs}...",
-                            completed = alreadyDone,
-                            total = asNovelBlocks.size,
-                            forcePersist = false
-                        )
-                        WebTranslatorService.translateChaptersAsGroupedDocument(
-                            chapters = pending,
-                            sourceLang = task.sourceLang,
-                            targetLang = targetLang,
-                            batchCharLimit = freshProfile.translationBatchChars,
-                            maxConcurrency = freshProfile.translationConcurrency,
-                            config = translatorConfig,
-                            onProgress = { p ->
-                                if (isTokenActive(taskId)) {
-                                    scope.launch {
-                                        updateDocStage(
-                                            docStage = DocumentTranslationStage.TRANSLATING,
-                                            bgStage = BackgroundTaskStage.TRANSLATING,
-                                            detail = "Traduciendo sección ${alreadyDone + p.currentChapter}/${asNovelBlocks.size} (${provider.labelEs})...",
-                                            completed = (alreadyDone + p.currentChapter - 1).coerceAtLeast(0),
-                                            total = asNovelBlocks.size
-                                        )
-                                    }
-                                }
-                            },
-                            onBatchComplete = { report ->
-                                ensureTaskRunningOrThrow(taskId)
-                                report.batchChapters.forEach { ch ->
-                                    val paras = AudiobookTextExtractor.htmlToCleanParagraphs(ch.htmlBody)
-                                    translatedSections.add(
-                                        SerializedDocSection(
-                                            chapterIndex = translatedSections.size,
-                                            title = ch.title,
-                                            paragraphs = paras
-                                        )
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.SENDING,
+                        bgStage = BackgroundTaskStage.TRANSLATING,
+                        detail = "Conectando invisiblemente con ${provider.labelEs} (${targetLang.uppercase(Locale.ROOT)})...",
+                        completed = 0,
+                        total = 1,
+                        forcePersist = true
+                    )
+                    val pdfResult = DocumentWebTranslatorEngine.translatePdfInvisible(
+                        context = context,
+                        sourcePdf = inputFile,
+                        outputTitle = outTitle,
+                        author = task.author,
+                        sourceLang = task.sourceLang,
+                        targetLang = targetLang,
+                        provider = provider,
+                        adGuardEnabled = adGuardEnabled,
+                        isCancelledOrPaused = { !isTokenActive(taskId) },
+                        onStatus = { msg, done, tot ->
+                            if (isTokenActive(taskId)) {
+                                scope.launch {
+                                    updateDocStage(
+                                        docStage = DocumentTranslationStage.TRANSLATING,
+                                        bgStage = BackgroundTaskStage.TRANSLATING,
+                                        detail = msg,
+                                        completed = done,
+                                        total = tot.coerceAtLeast(1)
                                     )
                                 }
-                                checkpoint = checkpoint.copy(translatedDocumentSections = translatedSections.toList())
-                                saveCheckpoint(checkpoint)
-                                updateDocStage(
-                                    docStage = DocumentTranslationStage.TRANSLATING,
-                                    bgStage = BackgroundTaskStage.TRANSLATING,
-                                    detail = "Sección ${translatedSections.size}/${asNovelBlocks.size} traducida",
-                                    completed = translatedSections.size,
-                                    total = asNovelBlocks.size,
-                                    forcePersist = true
-                                )
                             }
-                        )
-                    }
+                        }
+                    )
+                    ensureTaskRunningOrThrow(taskId)
                     stageTimers[BackgroundTaskStage.TRANSLATING.name] = SystemClock.elapsedRealtime() - transStart
+
+                    val recvStart = SystemClock.elapsedRealtime()
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.RECEIVING,
+                        bgStage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                        detail = "Descargando PDF traducido en Kuro...",
+                        completed = pdfResult.pageCount,
+                        total = pdfResult.pageCount,
+                        forcePersist = true
+                    )
+                    if (pdfResult.pdfFile.absolutePath != cleanOutFile.absolutePath) {
+                        pdfResult.pdfFile.copyTo(cleanOutFile, overwrite = true)
+                    }
+                    pageCount = pdfResult.pageCount
+                    engineLabel = pdfResult.engineUsedLabel
+                    stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - recvStart
+                } else {
+                    pageCount = PdfDocumentBuilder.validateAndCountPdfPages(cleanOutFile)
                 }
 
-                ensureTaskRunningOrThrow(taskId)
-                // Mark checkpoint safe for delivery-only retry
                 updateTask(taskId, forcePersist = true) {
-                    it.copy(translationCanRetryDeliveryOnly = true)
-                }
-
-                val buildStart = SystemClock.elapsedRealtime()
-                updateDocStage(
-                    docStage = DocumentTranslationStage.RECEIVING,
-                    bgStage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-                    detail = "Recibiendo y generando archivo PDF en kuro_translations...",
-                    completed = 0,
-                    total = translatedSections.size.coerceAtLeast(1),
-                    forcePersist = true
-                )
-                val domainSections = translatedSections.mapIndexed { idx, s ->
-                    AudiobookChapterText(
-                        chapterIndex = idx,
-                        title = s.title,
-                        paragraphs = s.paragraphs
+                    it.copy(
+                        translationOutputPath = cleanOutFile.absolutePath,
+                        translationCanRetryDeliveryOnly = true
                     )
                 }
-                val sourceMeta = task.existingMangaId?.let { eid ->
-                    repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == eid }
-                }
-                val created = PdfDocumentBuilder.createTranslatedPdfMangaItem(
-                    context = context,
-                    outputBaseName = outTitle,
-                    displayTitle = outTitle,
-                    author = task.author,
-                    description = "${task.summary.ifBlank { "Documento traducido" }} · Traducido (${targetLang.uppercase()}) vía ${provider.labelEs}.",
-                    coverPath = sourceMeta?.coverPath.orEmpty(),
-                    seriesId = task.seriesId,
-                    targetLang = targetLang,
-                    sections = domainSections,
-                    isCancelledOrPaused = { !isTokenActive(taskId) }
-                )
-                val internalPdf = created.internalFilePath?.let { File(it) }
-                    ?: throw IllegalStateException("No se generó la ruta interna del PDF traducido.")
-                internalPdf.copyTo(cleanOutFile, overwrite = true)
-                updateTask(taskId, forcePersist = true) {
-                    it.copy(translationOutputPath = cleanOutFile.absolutePath)
-                }
-                stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
 
                 val valStart = SystemClock.elapsedRealtime()
                 updateDocStage(
                     docStage = DocumentTranslationStage.VALIDATING,
                     bgStage = BackgroundTaskStage.VALIDATING_FINAL,
-                    detail = "Validando documento PDF generado...",
-                    completed = 1,
-                    total = 1,
+                    detail = "Validando PDF descargado...",
+                    completed = pageCount.coerceAtLeast(1),
+                    total = pageCount.coerceAtLeast(1),
                     forcePersist = true
                 )
                 val validPages = PdfDocumentBuilder.validateAndCountPdfPages(cleanOutFile)
                 if (validPages <= 0) {
-                    throw IllegalStateException("El PDF traducido no superó la validación de integridad.")
+                    throw IllegalStateException("El PDF descargado no superó la validación de integridad.")
                 }
+                pageCount = validPages
                 stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
 
                 copyFileToSafTreeIfConfigured(cleanOutFile, task.translationExportTreeUri, "application/pdf")
@@ -3184,10 +3153,54 @@ class BackgroundTaskManager(
                     updateDocStage(
                         docStage = DocumentTranslationStage.IMPORTING,
                         bgStage = BackgroundTaskStage.SAVING_OFFLINE,
-                        detail = "Importando documento PDF a Biblioteca Kuro...",
-                        completed = created.pageCount,
-                        total = created.pageCount,
+                        detail = "Importando PDF traducido a Biblioteca Kuro...",
+                        completed = pageCount,
+                        total = pageCount,
                         forcePersist = true
+                    )
+                    val newId = "manga_tr_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+                    val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
+                    val kuroPdf = File(filesDir, "${newId}_${cleanOutputName}.pdf")
+                    cleanOutFile.copyTo(kuroPdf, overwrite = true)
+
+                    val extractedToc = runCatching {
+                        AudiobookTextExtractor.extractFromLocalFile(kuroPdf, SupportedFormat.PDF, outTitle)
+                    }.getOrNull()
+                    val pdfChapters = if (extractedToc != null && extractedToc.chapters.size > 1) {
+                        extractedToc.chapters.mapIndexed { idx, ch ->
+                            MangaChapter(
+                                id = "${newId}_ch${idx + 1}",
+                                mangaId = newId,
+                                title = ch.title.ifBlank { "Sección ${idx + 1}" },
+                                chapterNumber = idx + 1,
+                                pageCount = 1,
+                                currentPage = 1
+                            )
+                        }
+                    } else emptyList()
+
+                    val created = MangaItem(
+                        id = newId,
+                        title = outTitle,
+                        originalFilename = "${cleanOutputName}.pdf",
+                        author = task.author.ifBlank { sourceMeta?.author ?: "Autor desconocido" },
+                        description = "${task.summary.ifBlank { "Documento traducido" }} · Traducido (${targetLang.uppercase(Locale.ROOT)}) vía $engineLabel.",
+                        format = SupportedFormat.PDF,
+                        coverPath = sourceMeta?.coverPath.orEmpty(),
+                        pageCount = pageCount,
+                        currentPage = 1,
+                        addedDate = System.currentTimeMillis(),
+                        status = ReadingStatus.PLAN_TO_READ,
+                        collections = listOf("manga"),
+                        tags = listOf("PDF", "Traducido", engineLabel),
+                        readingDirection = ReadingDirection.LTR,
+                        fileSize = kuroPdf.length(),
+                        chapters = pdfChapters,
+                        seriesId = task.seriesId,
+                        storageType = StorageType.INTERNAL,
+                        isAvailable = true,
+                        fileUri = null,
+                        internalFilePath = kuroPdf.absolutePath
                     )
                     repository.saveManga(created)
                     task.seriesId?.let { sid -> repository.addTomeToSeries(sid, created.id) }
@@ -3207,9 +3220,9 @@ class BackgroundTaskManager(
                         resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
                         translationStage = DocumentTranslationStage.COMPLETED,
                         status = BackgroundTaskStatus.COMPLETED,
-                        statusDetail = "PDF traducido (${created.pageCount} págs.) · ${cleanOutFile.name}",
-                        completedUnits = created.pageCount,
-                        totalUnits = created.pageCount,
+                        statusDetail = "PDF traducido con $engineLabel ($pageCount págs.) · ${cleanOutFile.name}",
+                        completedUnits = pageCount,
+                        totalUnits = pageCount,
                         createdMangaId = importedId,
                         translationOutputPath = cleanOutFile.absolutePath,
                         translationCanRetryDeliveryOnly = true,
@@ -3218,134 +3231,99 @@ class BackgroundTaskManager(
                         stageDurationsMs = stageTimers.toMap()
                     )
                 }
-                onNotifyMessage("PDF traducido listo: \"${cleanOutFile.name}\" (${created.pageCount} págs.)")
+                onNotifyMessage("PDF traducido guardado en Kuro: \"${cleanOutFile.name}\" ($pageCount págs.)")
             } else {
-                // EPUB automated internal translation with checkpointing
-                var translatedSoFar = checkpoint.translatedNovelChapters.toMutableList()
+                var epubChapters: List<ExtractedNovelChapter>
                 var pkgSummary = task.summary
                 var pkgAuthor = task.author
                 var coverBytesSaved: ByteArray? = null
+                var engineLabel = provider.labelEs
 
-                if (!skipTranslationForDeliveryRetry) {
+                if (!canReuseExistingOutput) {
                     val s1Start = SystemClock.elapsedRealtime()
                     updateDocStage(
                         docStage = DocumentTranslationStage.PREPARING,
                         bgStage = BackgroundTaskStage.ANALYZING_SOURCE,
-                        detail = "Preparando y analizando capítulos del EPUB...",
+                        detail = "Preparando EPUB para ${provider.labelEs}...",
                         completed = 0,
                         total = 1,
                         forcePersist = true
                     )
                     ensureTaskRunningOrThrow(taskId)
-                    val pkg = DocxConverter.extractPackageFromEpubFile(inputFile)
-                    pkgSummary = pkg.summary.ifBlank { task.summary }
-                    pkgAuthor = pkg.author.ifBlank { task.author }
-                    coverBytesSaved = pkg.coverBytes
                     stageTimers[BackgroundTaskStage.ANALYZING_SOURCE.name] = SystemClock.elapsedRealtime() - s1Start
 
                     val transStart = SystemClock.elapsedRealtime()
-                    val alreadyDone = translatedSoFar.size.coerceAtMost(pkg.chapters.size)
-                    val remaining = pkg.chapters.drop(alreadyDone)
-
-                    if (remaining.isNotEmpty()) {
-                        updateDocStage(
-                            docStage = DocumentTranslationStage.SENDING,
-                            bgStage = BackgroundTaskStage.TRANSLATING,
-                            detail = "Enviando a ${provider.labelEs} (${remaining.size} cap. -> ${targetLang.uppercase()})...",
-                            completed = alreadyDone,
-                            total = pkg.chapters.size,
-                            forcePersist = true
-                        )
-                        updateDocStage(
-                            docStage = DocumentTranslationStage.WAITING,
-                            bgStage = BackgroundTaskStage.TRANSLATING,
-                            detail = "Esperando traducción de ${provider.labelEs}...",
-                            completed = alreadyDone,
-                            total = pkg.chapters.size,
-                            forcePersist = false
-                        )
-                        WebTranslatorService.translateChaptersAsGroupedDocument(
-                            chapters = remaining,
-                            sourceLang = task.sourceLang,
-                            targetLang = targetLang,
-                            batchCharLimit = freshProfile.translationBatchChars,
-                            maxConcurrency = freshProfile.translationConcurrency,
-                            config = translatorConfig,
-                            onProgress = { p ->
-                                if (isTokenActive(taskId)) {
-                                    scope.launch {
-                                        updateDocStage(
-                                            docStage = DocumentTranslationStage.TRANSLATING,
-                                            bgStage = BackgroundTaskStage.TRANSLATING,
-                                            detail = "Traduciendo ${alreadyDone + p.currentChapter}/${pkg.chapters.size} · ${p.chapterTitle}",
-                                            completed = (alreadyDone + p.currentChapter - 1).coerceAtLeast(0),
-                                            total = pkg.chapters.size
-                                        )
-                                    }
-                                }
-                            },
-                            onBatchComplete = { batchReport ->
-                                ensureTaskRunningOrThrow(taskId)
-                                batchReport.batchChapters.forEach { ch ->
-                                    translatedSoFar.add(
-                                        SerializedNovelChapterCheckpoint(
-                                            id = ch.id,
-                                            chapterNumber = translatedSoFar.size + 1,
-                                            title = ch.title,
-                                            htmlBody = ch.htmlBody,
-                                            plainPreview = ch.plainPreview,
-                                            wordCount = ch.wordCount
-                                        )
+                    updateDocStage(
+                        docStage = DocumentTranslationStage.SENDING,
+                        bgStage = BackgroundTaskStage.TRANSLATING,
+                        detail = "Conectando invisiblemente con ${provider.labelEs} (${targetLang.uppercase(Locale.ROOT)})...",
+                        completed = 0,
+                        total = 1,
+                        forcePersist = true
+                    )
+                    val epubResult = DocumentWebTranslatorEngine.translateEpubInvisible(
+                        context = context,
+                        sourceEpub = inputFile,
+                        outputTitle = outTitle,
+                        author = task.author,
+                        summary = task.summary,
+                        sourceLang = task.sourceLang,
+                        targetLang = targetLang,
+                        provider = provider,
+                        adGuardEnabled = adGuardEnabled,
+                        isCancelledOrPaused = { !isTokenActive(taskId) },
+                        onStatus = { msg, done, tot ->
+                            if (isTokenActive(taskId)) {
+                                scope.launch {
+                                    updateDocStage(
+                                        docStage = DocumentTranslationStage.TRANSLATING,
+                                        bgStage = BackgroundTaskStage.TRANSLATING,
+                                        detail = msg,
+                                        completed = done,
+                                        total = tot.coerceAtLeast(1)
                                     )
                                 }
-                                checkpoint = checkpoint.copy(translatedNovelChapters = translatedSoFar.toList())
-                                saveCheckpoint(checkpoint)
-                                updateDocStage(
-                                    docStage = DocumentTranslationStage.TRANSLATING,
-                                    bgStage = BackgroundTaskStage.TRANSLATING,
-                                    detail = "Lote ${batchReport.batchIndex}/${batchReport.totalBatches} recibido (${translatedSoFar.size}/${pkg.chapters.size} cap.)",
-                                    completed = translatedSoFar.size,
-                                    total = pkg.chapters.size,
-                                    forcePersist = true
-                                )
                             }
-                        )
-                    }
+                        }
+                    )
+                    ensureTaskRunningOrThrow(taskId)
                     stageTimers[BackgroundTaskStage.TRANSLATING.name] = SystemClock.elapsedRealtime() - transStart
-                } else {
-                    runCatching {
-                        val pkg = DocxConverter.extractPackageFromEpubFile(inputFile)
-                        pkgSummary = pkg.summary.ifBlank { task.summary }
-                        pkgAuthor = pkg.author.ifBlank { task.author }
-                        coverBytesSaved = pkg.coverBytes
+
+                    epubChapters = epubResult.chapters
+                    pkgSummary = epubResult.summary.ifBlank { task.summary }
+                    pkgAuthor = epubResult.author.ifBlank { task.author }
+                    coverBytesSaved = epubResult.coverBytes
+                    engineLabel = epubResult.engineUsedLabel
+
+                    if (epubResult.epubFile.absolutePath != cleanOutFile.absolutePath) {
+                        epubResult.epubFile.copyTo(cleanOutFile, overwrite = true)
                     }
+                } else {
+                    val reusedPkg = DocxConverter.extractPackageFromEpubFile(cleanOutFile)
+                    epubChapters = reusedPkg.chapters
+                    pkgSummary = reusedPkg.summary.ifBlank { task.summary }
+                    pkgAuthor = reusedPkg.author.ifBlank { task.author }
+                    coverBytesSaved = reusedPkg.coverBytes
                 }
 
                 ensureTaskRunningOrThrow(taskId)
                 updateTask(taskId, forcePersist = true) {
-                    it.copy(translationCanRetryDeliveryOnly = true)
+                    it.copy(
+                        translationOutputPath = cleanOutFile.absolutePath,
+                        translationCanRetryDeliveryOnly = true
+                    )
                 }
 
                 val buildStart = SystemClock.elapsedRealtime()
                 updateDocStage(
                     docStage = DocumentTranslationStage.RECEIVING,
                     bgStage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
-                    detail = "Recibiendo y empaquetando EPUB (${translatedSoFar.size} cap.)...",
-                    completed = 0,
-                    total = translatedSoFar.size.coerceAtLeast(1),
+                    detail = "Guardando EPUB traducido (${epubChapters.size} cap.)...",
+                    completed = epubChapters.size,
+                    total = epubChapters.size.coerceAtLeast(1),
                     forcePersist = true
                 )
-                val domainTranslated = translatedSoFar.mapIndexed { idx, c ->
-                    ExtractedNovelChapter(
-                        id = c.id,
-                        chapterNumber = idx + 1,
-                        title = c.title,
-                        htmlBody = c.htmlBody,
-                        plainPreview = c.plainPreview,
-                        wordCount = c.wordCount,
-                        selected = true
-                    )
-                }
+
                 val created = if (task.translationAutoImport) {
                     repository.createNovelEpubFromWeb(
                         title = outTitle,
@@ -3353,7 +3331,7 @@ class BackgroundTaskManager(
                         summary = pkgSummary,
                         sourceUrl = "",
                         seriesId = task.seriesId,
-                        chapters = domainTranslated
+                        chapters = epubChapters
                     ).also { item ->
                         coverBytesSaved?.takeIf { it.isNotEmpty() }?.let { cb ->
                             if (item.coverPath.isNotBlank()) {
@@ -3363,19 +3341,7 @@ class BackgroundTaskManager(
                         item.internalFilePath?.let { File(it).copyTo(cleanOutFile, overwrite = true) }
                     }
                 } else {
-                    val tempEpub = File(File(tasksDir, taskId), "staging_translated.epub")
-                    EpubBuilder.buildEpub(
-                        outputFile = tempEpub,
-                        title = outTitle,
-                        author = pkgAuthor,
-                        summary = pkgSummary,
-                        chapters = domainTranslated
-                    )
-                    tempEpub.copyTo(cleanOutFile, overwrite = true)
                     null
-                }
-                updateTask(taskId, forcePersist = true) {
-                    it.copy(translationOutputPath = cleanOutFile.absolutePath)
                 }
                 stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
 
@@ -3383,9 +3349,9 @@ class BackgroundTaskManager(
                 updateDocStage(
                     docStage = DocumentTranslationStage.VALIDATING,
                     bgStage = BackgroundTaskStage.VALIDATING_FINAL,
-                    detail = "Validando archivo EPUB traducido...",
-                    completed = domainTranslated.size,
-                    total = domainTranslated.size,
+                    detail = "Validando EPUB traducido...",
+                    completed = epubChapters.size,
+                    total = epubChapters.size.coerceAtLeast(1),
                     forcePersist = true
                 )
                 val checkManga = created ?: MangaItem(
@@ -3414,9 +3380,8 @@ class BackgroundTaskManager(
                         forcePersist = true
                     )
                     offlineStatusStore.recordComplete(created.id, created.pageCount, "")
-                    if (!task.keepOriginal && !task.existingMangaId.isNullOrBlank() && task.existingMangaId != created.id) {
-                        val orig = repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == task.existingMangaId }
-                        if (orig != null) runCatching { repository.deleteManga(orig.id, internalOnly = false) }
+                    if (!task.keepOriginal && sourceMeta != null && sourceMeta.id != created.id) {
+                        runCatching { repository.deleteManga(sourceMeta.id, internalOnly = false) }
                     }
                 }
                 onRefreshStats()
@@ -3428,9 +3393,9 @@ class BackgroundTaskManager(
                         resumeFromStage = BackgroundTaskStage.SAVING_OFFLINE,
                         translationStage = DocumentTranslationStage.COMPLETED,
                         status = BackgroundTaskStatus.COMPLETED,
-                        statusDetail = "EPUB traducido (${domainTranslated.size} cap.) · ${cleanOutFile.name}",
-                        completedUnits = domainTranslated.size,
-                        totalUnits = domainTranslated.size,
+                        statusDetail = "EPUB traducido con $engineLabel (${epubChapters.size} cap.) · ${cleanOutFile.name}",
+                        completedUnits = epubChapters.size,
+                        totalUnits = epubChapters.size.coerceAtLeast(1),
                         createdMangaId = created?.id,
                         translationOutputPath = cleanOutFile.absolutePath,
                         translationCanRetryDeliveryOnly = true,
@@ -3439,7 +3404,7 @@ class BackgroundTaskManager(
                         stageDurationsMs = stageTimers.toMap()
                     )
                 }
-                onNotifyMessage("EPUB traducido guardado: \"${cleanOutFile.name}\" (${domainTranslated.size} cap.)")
+                onNotifyMessage("EPUB traducido guardado en Kuro: \"${cleanOutFile.name}\" (${epubChapters.size} cap.)")
             }
         } catch (ce: CancellationException) {
             scope.launch {

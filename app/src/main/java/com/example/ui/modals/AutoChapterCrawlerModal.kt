@@ -129,8 +129,8 @@ fun AutoChapterCrawlerModal(
 
     var title by remember { mutableStateOf(draft.seriesTitle) }
     var author by remember { mutableStateOf(draft.author) }
-    var targetType by remember { mutableStateOf(draft.suggestedType) }
-    var direction by remember { mutableStateOf(defaultDirection) }
+    val targetType = CrawlTargetType.NOVEL
+    val direction = defaultDirection
     var selectedSeriesId by remember { mutableStateOf<String?>(null) }
 
     // Canonical-URL keyed selection set for the active TOC page; prevents positional index swaps
@@ -192,9 +192,9 @@ fun AutoChapterCrawlerModal(
             targetType,
             direction,
             selectedSeriesId,
-            if (targetType == CrawlTargetType.NOVEL && translateEnabled) translateTargetLang else null,
-            targetType == CrawlTargetType.NOVEL && openEditorBeforeSave,
-            !(targetType == CrawlTargetType.NOVEL && openEditorBeforeSave)
+            if (translateEnabled) translateTargetLang else null,
+            openEditorBeforeSave,
+            !openEditorBeforeSave
         )
     }
 
@@ -503,137 +503,84 @@ fun AutoChapterCrawlerModal(
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
-                                Text("Modo de extracción", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    listOf(
-                                        CrawlTargetType.NOVEL to Pair("Novela / Texto (EPUB)", Icons.AutoMirrored.Filled.MenuBook),
-                                        CrawlTargetType.MANGA to Pair("Manga / Imágenes (Capítulos)", Icons.Default.Collections)
-                                    ).forEach { (type, pair) ->
-                                        val sel = targetType == type
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
-                                                .clickable(enabled = !isRunning) { targetType = type }
-                                                .padding(vertical = 10.dp, horizontal = 12.dp)
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Traducir capítulos al descargar", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
+                                    }
+                                    Switch(
+                                        checked = translateEnabled,
+                                        enabled = !isRunning,
+                                        onCheckedChange = { translateEnabled = it },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                                    )
+                                }
+                                if (translateEnabled) {
+                                    Box {
+                                        val dstLabel = SUPPORTED_TRANSLATION_LANGUAGES.firstOrNull { it.code == translateTargetLang }?.labelEs ?: translateTargetLang
+                                        OutlinedButton(
+                                            enabled = !isRunning,
+                                            onClick = { showLangMenu = true },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Icon(pair.second, null, tint = if (sel) kuro.accent else kuro.textMuted, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(pair.first, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
+                                            Text("Idioma destino: $dstLabel", color = kuro.accent)
                                         }
+                                        DropdownMenu(
+                                            expanded = showLangMenu,
+                                            onDismissRequest = { showLangMenu = false },
+                                            containerColor = kuro.bgCard
+                                        ) {
+                                            SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { lang ->
+                                                DropdownMenuItem(
+                                                    text = { Text(lang.labelEs, color = kuro.textPrimary) },
+                                                    onClick = {
+                                                        translateTargetLang = lang.code
+                                                        showLangMenu = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(kuro.infoAccent.copy(alpha = 0.10f))
+                                            .border(1.dp, kuro.infoAccent.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            "Traducción agrupada por lotes · extracción paralela y reanudable",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary
+                                        )
                                     }
                                 }
-
-                                if (targetType == CrawlTargetType.MANGA) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        ReadingDirection.entries.forEach { dir ->
-                                            val sel = direction == dir
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = !isRunning) { direction = dir }
-                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(dir.label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1, softWrap = false)
-                                            }
-                                        }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Default.EditNote, null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Abrir en Editor largo antes de guardar", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
                                     }
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Traducir capítulos al descargar", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
-                                        }
-                                        Switch(
-                                            checked = translateEnabled,
-                                            enabled = !isRunning,
-                                            onCheckedChange = { translateEnabled = it },
-                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
-                                        )
-                                    }
-                                    if (translateEnabled) {
-                                        Box {
-                                            val dstLabel = SUPPORTED_TRANSLATION_LANGUAGES.firstOrNull { it.code == translateTargetLang }?.labelEs ?: translateTargetLang
-                                            OutlinedButton(
-                                                enabled = !isRunning,
-                                                onClick = { showLangMenu = true },
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text("Idioma destino: $dstLabel", color = kuro.accent)
-                                            }
-                                            DropdownMenu(
-                                                expanded = showLangMenu,
-                                                onDismissRequest = { showLangMenu = false },
-                                                containerColor = kuro.bgCard
-                                            ) {
-                                                SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { lang ->
-                                                    DropdownMenuItem(
-                                                        text = { Text(lang.labelEs, color = kuro.textPrimary) },
-                                                        onClick = {
-                                                            translateTargetLang = lang.code
-                                                            showLangMenu = false
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(kuro.infoAccent.copy(alpha = 0.10f))
-                                                .border(1.dp, kuro.infoAccent.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(14.dp))
-                                            Text(
-                                                "Traducción agrupada por lotes · extracción paralela y reanudable",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textSecondary
-                                            )
-                                        }
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                            Icon(Icons.Default.EditNote, null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
-                                            Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Abrir en Editor largo antes de guardar", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
-                                        }
-                                        Switch(
-                                            checked = openEditorBeforeSave,
-                                            enabled = !isRunning,
-                                            onCheckedChange = { openEditorBeforeSave = it },
-                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accentSecondary)
-                                        )
-                                    }
+                                    Switch(
+                                        checked = openEditorBeforeSave,
+                                        enabled = !isRunning,
+                                        onCheckedChange = { openEditorBeforeSave = it },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accentSecondary)
+                                    )
                                 }
 
                                 if (seriesList.isNotEmpty()) {
@@ -1016,7 +963,7 @@ fun AutoChapterCrawlerModal(
                             Button(
                                 enabled = combinedCount > 0 && !isLoadingNextPage,
                                 onClick = {
-                                    if (targetType == CrawlTargetType.NOVEL && translateEnabled) {
+                                    if (translateEnabled) {
                                         showTranslationConsent = true
                                     } else {
                                         launchDownloadPipeline()
@@ -1032,7 +979,7 @@ fun AutoChapterCrawlerModal(
                                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (targetType == CrawlTargetType.NOVEL && openEditorBeforeSave) {
+                                    text = if (openEditorBeforeSave) {
                                         "Finalizar selección ($combinedCount) y editar"
                                     } else {
                                         "Finalizar selección y descargar ($combinedCount)"
@@ -1146,138 +1093,6 @@ fun AutoChapterCrawlerModal(
             }
         )
     }
-}
-
-@Composable
-fun DirectMangaUrlDialog(
-    initialUrl: String,
-    isDiscovering: Boolean,
-    errorMessage: String?,
-    onDetectChapters: (String) -> Unit,
-    onOpenInWebBrowser: (String) -> Unit,
-    onCancelDiscovery: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val kuro = LocalKuroColors.current
-    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!isDiscovering) onDismiss()
-        },
-        containerColor = kuro.bgCard,
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(Icons.Default.Collections, null, tint = kuro.accent)
-                Text(
-                    text = "Descargar manga por URL",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.textPrimary
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Pega la URL de la página índice del manga. Kuro detectará todos sus capítulos y usará el motor unificado «Capturar Imágenes» automáticamente en cada uno.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = kuro.textSecondary
-                )
-                OutlinedTextField(
-                    value = urlInput,
-                    onValueChange = { urlInput = it },
-                    label = { Text("URL del índice del manga") },
-                    placeholder = { Text("https://sitio.com/manga/titulo/") },
-                    enabled = !isDiscovering,
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("direct_manga_url_input")
-                )
-                if (isDiscovering) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        CircularProgressIndicator(
-                            color = kuro.accent,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Analizando índice y extrayendo enlaces de capítulos...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.accent
-                        )
-                    }
-                }
-                if (!errorMessage.isNullOrBlank()) {
-                    Surface(
-                        color = kuro.danger.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, kuro.danger.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(10.dp)
-                        ) {
-                            Text(
-                                text = errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = kuro.danger
-                            )
-                            val trimmed = urlInput.trim()
-                            if (trimmed.isNotBlank() && !isDiscovering) {
-                                TextButton(
-                                    onClick = { onOpenInWebBrowser(trimmed) },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                    modifier = Modifier.testTag("direct_manga_open_browser_btn")
-                                ) {
-                                    Text(
-                                        text = "Abrir en Navegador Web (si requiere Cloudflare/sesión)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onDetectChapters(urlInput.trim()) },
-                enabled = !isDiscovering && urlInput.trim().isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("direct_manga_detect_btn")
-            ) {
-                Text("Detectar capítulos", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    if (isDiscovering) onCancelDiscovery() else onDismiss()
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text(
-                    text = if (isDiscovering) "Cancelar detección" else "Cerrar",
-                    color = kuro.textMuted
-                )
-            }
-        }
-    )
 }
 
 

@@ -41,9 +41,17 @@ import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.sync.withPermit
 import kotlin.coroutines.resume
 
 object WebSeriesCrawler {
+
+    init {
+        runCatching {
+            System.setProperty("http.keepAlive", "true")
+            System.setProperty("http.maxConnections", "24")
+        }
+    }
 
     fun normalizeChapterUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim().substringBefore('#')
@@ -1298,7 +1306,9 @@ object WebSeriesCrawler {
             stage = "WEBVIEW_FALLBACK",
             message = "Usando fallback WebView para ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
         )
-        return extractSingleNovelChapterOffscreen(context, chapterLink, adGuardEnabled)
+        return offscreenWebViewSemaphore.withPermit {
+            extractSingleNovelChapterOffscreen(context, chapterLink, adGuardEnabled)
+        }
     }
 
     private fun tryExtractNovelViaHttp(chapterLink: DiscoveredChapterLink): CrawledChapterNovelResult? {
@@ -1311,13 +1321,40 @@ object WebSeriesCrawler {
             val partMatch = Regex("""wattpad\.com/(?:story/\d+/part/)?(\d{5,})""", RegexOption.IGNORE_CASE).find(url)
             val partId = partMatch?.groupValues?.getOrNull(1)
             if (!partId.isNullOrBlank()) {
-                // Quick check part metadata if available to confirm paywall status cleanly
+                var resolvedTitle = chapterLink.title.trim()
+                val hasUsefulTitle = resolvedTitle.isNotBlank() &&
+                    !resolvedTitle.startsWith("Parte", ignoreCase = true) &&
+                    !resolvedTitle.startsWith("Capítulo", ignoreCase = true)
+
+                if (hasUsefulTitle) {
+                    val fastStoryHtml = httpGetText(
+                        "https://www.wattpad.com/apiv2/storytext?id=$partId",
+                        cookies = cookies,
+                        referer = url
+                    )
+                    if (!fastStoryHtml.isNullOrBlank()) {
+                        val lowerFast = fastStoryHtml.lowercase()
+                        if (lowerFast.contains("coin-wall") || lowerFast.contains("paid-story-badge") || lowerFast.contains("part-locked")) {
+                            return CrawledChapterNovelResult(null, "LOCKED:Capítulo de pago bloqueado en Wattpad.")
+                        }
+                        val fastParsed = buildChapterFromRawHtmlFragment(
+                            fragmentHtml = fastStoryHtml,
+                            chapterIndex = chapterLink.index,
+                            chapterTitle = resolvedTitle,
+                            minWords = 12
+                        )
+                        if (fastParsed != null) {
+                            return CrawledChapterNovelResult(chapter = fastParsed)
+                        }
+                    }
+                }
+
+                // Metadata + fallback fetch when title is missing/generic or storytext was locked/empty
                 val metaJson = httpGetText(
                     "https://www.wattpad.com/api/v3/parts/$partId?fields=id,title,isPaywalled,text_url",
                     cookies = cookies,
                     referer = url
                 )
-                var resolvedTitle = chapterLink.title
                 if (!metaJson.isNullOrBlank()) {
                     val metaObj = runCatching { JSONObject(metaJson) }.getOrNull()
                     if (metaObj != null) {
@@ -1325,7 +1362,7 @@ object WebSeriesCrawler {
                             return CrawledChapterNovelResult(null, "LOCKED:Este capítulo de Wattpad es de pago o requiere autorización de cuenta.")
                         }
                         val apiTitle = metaObj.optString("title", "").trim()
-                        if (apiTitle.isNotBlank() && (resolvedTitle.isBlank() || resolvedTitle.startsWith("Parte"))) {
+                        if (apiTitle.isNotBlank() && !hasUsefulTitle) {
                             resolvedTitle = apiTitle
                         }
                     }
@@ -1399,12 +1436,13 @@ object WebSeriesCrawler {
             val urlObj = URL(current)
             val conn = (urlObj.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 8_000
-                readTimeout = 12_000
+                connectTimeout = 6_000
+                readTimeout = 10_000
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", settingsUserAgentFallback(null))
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
                 setRequestProperty("Accept-Encoding", "gzip")
+                setRequestProperty("Connection", "keep-alive")
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
                 if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
             }
@@ -1562,7 +1600,7 @@ object WebSeriesCrawler {
         )
     }
 
-    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(2)
+    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(3)
 
     /**
      * Ejecuta exactamente el mismo motor de captura manual que «Capturar Imágenes (Manga)»
@@ -1900,8 +1938,8 @@ object WebSeriesCrawler {
             )
             if (!res.rawJson.isNullOrBlank() && res.rawJson != "null") return res
             lastOutcome = res
-            // Avoid redundant second attempt on hard 404 or explicit challenge if already tried once after waiting
-            if (res.errorReason?.contains("404") == true) break
+            // Avoid redundant second attempt on hard 403/404
+            if (res.errorReason?.contains("404") == true || res.errorReason?.contains("403") == true) break
         }
         return lastOutcome
     }
@@ -2203,10 +2241,11 @@ object WebSeriesCrawler {
                             } else {
                                 webView.postDelayed({
                                     if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                                }, 220L)
+                                }, 110L)
                             }
                         } else {
-                            webView.postDelayed({ pollReadinessAndExtract(activeGen, attempt + 1) }, 260L)
+                            val nextPollMs = if (allowImagesAndLazyScroll) 240L else 140L
+                            webView.postDelayed({ pollReadinessAndExtract(activeGen, attempt + 1) }, nextPollMs)
                         }
                     }
                 }
@@ -2251,7 +2290,8 @@ object WebSeriesCrawler {
                         pendingPollRunnable?.let { view?.removeCallbacks(it) }
                         val runnable = Runnable { pollReadinessAndExtract(activeGen, 0) }
                         pendingPollRunnable = runnable
-                        view?.postDelayed(runnable, 350L)
+                        val startDelayMs = if (allowImagesAndLazyScroll) 300L else 150L
+                        view?.postDelayed(runnable, startDelayMs)
                     }
 
                     override fun onReceivedHttpError(

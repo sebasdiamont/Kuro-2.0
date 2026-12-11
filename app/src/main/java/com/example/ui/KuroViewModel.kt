@@ -73,7 +73,7 @@ import com.example.data.repository.FileDiagnosticsReport
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineCompletenessRecord
 import com.example.data.repository.OfflineStatusStore
-import com.example.data.web.TranslatorConfig
+import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.repository.RestoreSummary
 import com.example.data.repository.StorageUsageStats
 import com.example.data.system.AdaptiveResourceManager
@@ -182,10 +182,6 @@ data class KuroUiState(
     val crawlExtractionReport: CrawlExtractionReport? = null,
     val isAutoCrawling: Boolean = false,
     val autoCrawlProgressText: String? = null,
-    val showDirectMangaUrlModal: Boolean = false,
-    val directMangaInitialUrl: String = "",
-    val isDiscoveringMangaUrl: Boolean = false,
-    val directMangaUrlError: String? = null,
     val showBackgroundTasksModal: Boolean = false,
     val activeChapterMonitorTaskId: String? = null,
     val isTranslatingWeb: Boolean = false,
@@ -270,7 +266,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val tabHistory = ArrayDeque<NavTab>()
     private var translationJob: Job? = null
     private var autoCrawlJob: Job? = null
-    private var directMangaDiscoverJob: Job? = null
     private var pendingUndoAction: (() -> Unit)? = null
 
     val mangas: StateFlow<List<MangaItem>> = repository.mangasFlow
@@ -2599,185 +2594,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Automatic Multi-Chapter URL Crawler (Novels & Mangas)
-    fun openDirectMangaUrlModal(initialUrl: String = "") {
-        _uiState.update {
-            it.copy(
-                showDirectMangaUrlModal = true,
-                directMangaInitialUrl = initialUrl.ifBlank { it.webCurrentUrl.orEmpty() },
-                directMangaUrlError = null
-            )
-        }
-    }
-
-    fun dismissDirectMangaUrlModal() {
-        directMangaDiscoverJob?.cancel()
-        directMangaDiscoverJob = null
-        _uiState.update {
-            it.copy(
-                showDirectMangaUrlModal = false,
-                isDiscoveringMangaUrl = false,
-                directMangaUrlError = null
-            )
-        }
-    }
-
-    fun cancelDirectMangaUrlDiscovery() {
-        directMangaDiscoverJob?.cancel()
-        directMangaDiscoverJob = null
-        _uiState.update {
-            it.copy(
-                isDiscoveringMangaUrl = false,
-                directMangaUrlError = null
-            )
-        }
-    }
-
-    fun discoverMangaChaptersFromDirectUrl(rawInput: String) {
-        val trimmed = rawInput.trim()
-        if (trimmed.isBlank()) {
-            _uiState.update { it.copy(directMangaUrlError = "Introduce una URL válida del índice del manga.") }
-            return
-        }
-        val normalizedUrl = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
-        val ctx = getApplication<Application>()
-        val adGuard = settings.value.adGuardDnsEnabled
-        directMangaDiscoverJob?.cancel()
-        directMangaDiscoverJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isDiscoveringMangaUrl = true,
-                    directMangaUrlError = null,
-                    directMangaInitialUrl = normalizedUrl
-                )
-            }
-
-            val directFileImport = withContext(Dispatchers.IO) {
-                runCatching { tryImportDirectArchiveOrDocumentUrl(ctx, normalizedUrl) }.getOrNull()
-            }
-            if (directFileImport != null) {
-                refreshStorageStats()
-                _uiState.update {
-                    it.copy(
-                        showDirectMangaUrlModal = false,
-                        isDiscoveringMangaUrl = false,
-                        directMangaUrlError = null
-                    )
-                }
-                showSnackbar("Importado a tu biblioteca: ${directFileImport.title}")
-                return@launch
-            }
-
-            runCatching {
-                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, normalizedUrl, adGuard)
-            }.onSuccess { draft ->
-                if (draft == null || draft.chapters.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            isDiscoveringMangaUrl = false,
-                            directMangaUrlError = "No se detectaron capítulos en esta URL. Verifica el enlace o ábrelo en el navegador de Kuro si requiere sesión o Cloudflare."
-                        )
-                    }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            showDirectMangaUrlModal = false,
-                            isDiscoveringMangaUrl = false,
-                            directMangaUrlError = null,
-                            autoCrawlDraft = draft.copy(suggestedType = CrawlTargetType.MANGA),
-                            crawlBatchQueue = emptyList(),
-                            crawlExtractionReport = null
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) return@onFailure
-                _uiState.update {
-                    it.copy(
-                        isDiscoveringMangaUrl = false,
-                        directMangaUrlError = err.message?.takeIf { msg -> msg.isNotBlank() }
-                            ?: "No se pudo analizar la página del índice."
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun tryImportDirectArchiveOrDocumentUrl(
-        ctx: android.content.Context,
-        urlStr: String
-    ): MangaItem? {
-        val pathLower = runCatching { URI(urlStr).path?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
-        val directExtFromUrl = listOf("cbz", "cbr", "zip", "epub", "pdf")
-            .firstOrNull { pathLower.endsWith(".$it") }
-
-        var resolvedUrl = urlStr
-        var ext = directExtFromUrl
-        var fileNameHint = pathLower.substringAfterLast('/').takeIf { it.contains('.') }
-        if (ext == null) {
-            val headInfo = runCatching {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    requestMethod = "HEAD"
-                    connectTimeout = 5_000
-                    readTimeout = 5_000
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
-                }
-                try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val ct = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
-                    val disp = conn.getHeaderField("Content-Disposition").orEmpty()
-                    val dispName = Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)"?""", RegexOption.IGNORE_CASE)
-                        .find(disp)?.groupValues?.getOrNull(1)?.trim()
-                    val detectedExt = when {
-                        ct.contains("epub") || dispName?.endsWith(".epub", true) == true -> "epub"
-                        ct.contains("pdf") || dispName?.endsWith(".pdf", true) == true -> "pdf"
-                        ct.contains("comicbook+zip") || dispName?.endsWith(".cbz", true) == true -> "cbz"
-                        ct.contains("comicbook-rar") || dispName?.endsWith(".cbr", true) == true -> "cbr"
-                        ct.contains("application/zip") || dispName?.endsWith(".zip", true) == true -> "zip"
-                        else -> null
-                    }
-                    Triple(conn.url.toString(), detectedExt, dispName)
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
-            if (headInfo?.second == null) return null
-            resolvedUrl = headInfo.first
-            ext = headInfo.second
-            fileNameHint = headInfo.third ?: fileNameHint
-        }
-
-        val safeName = (fileNameHint ?: "descarga_${System.currentTimeMillis()}.$ext")
-            .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-        val stageFile = File(ctx.cacheDir, "direct_url_$safeName")
-        val cookies = runCatching { CookieManager.getInstance().getCookie(resolvedUrl).orEmpty() }.getOrDefault("")
-        val conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 10_000
-            readTimeout = 30_000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
-            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-        }
-        return try {
-            if (conn.responseCode !in 200..299) return null
-            AdaptiveResourceManager.writeFileAtomically(stageFile) { tmp ->
-                conn.inputStream.use { inp ->
-                    FileOutputStream(tmp).use { out -> inp.copyTo(out) }
-                }
-            }
-            if (!stageFile.exists() || stageFile.length() < 256L) return null
-            repository.importFromUri(Uri.fromFile(stageFile), StorageType.INTERNAL, null)
-        } finally {
-            conn.disconnect()
-            runCatching { stageFile.delete() }
-        }
-    }
-
     fun openAutoChapterCrawler(draft: WebSeriesCrawlDraft) {
         _uiState.update {
             it.copy(
@@ -2941,7 +2757,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         targetLang: String,
         seriesId: String?,
         keepOriginal: Boolean,
-        provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
+        provider: DocumentTranslationProvider = DocumentTranslationProvider.GOOGLE_DOCS,
         exportTreeUri: String? = null,
         autoImportToLibrary: Boolean = true,
         closeTranslatorModal: Boolean = false
@@ -3755,40 +3571,40 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
         viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true) }
-            val profile = AdaptiveResourceManager.recommendProfile(getApplication())
+            val curSettings = settings.value
+            val prov = DocumentTranslationProvider.fromId(curSettings.translatorProviderId)
             runCatching {
-                val curSettings = settings.value
-                val prov = DocumentTranslationProvider.fromId(curSettings.translatorProviderId)
-                val translatorCfg = TranslatorConfig(
-                    provider = prov,
-                    apiKey = when (prov) {
-                        DocumentTranslationProvider.LIBRETRANSLATE -> curSettings.libreTranslateApiKey
-                        DocumentTranslationProvider.DEEPL_API -> curSettings.deeplApiKey
-                        DocumentTranslationProvider.GOOGLE_CLOUD -> curSettings.googleCloudTranslateKey
-                        DocumentTranslationProvider.KURO_AUTO -> ""
-                    },
-                    customBaseUrl = curSettings.libreTranslateUrl
-                )
-                val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
-                    chapters = acq.chapters,
+                val res = DocumentWebTranslatorEngine.translateEpubInvisible(
+                    context = getApplication(),
+                    sourceEpub = acq.epubFile,
+                    outputTitle = workDirTitle,
+                    author = acq.author,
+                    summary = acq.summary,
                     sourceLang = "auto",
                     targetLang = targetLang,
-                    batchCharLimit = profile.translationBatchChars,
-                    maxConcurrency = profile.translationConcurrency,
-                    config = translatorCfg,
-                    onProgress = { p ->
+                    provider = prov,
+                    adGuardEnabled = curSettings.adGuardDnsEnabled,
+                    onStatus = { msg, done, tot ->
                         _uiState.update { st ->
-                            st.copy(translationProgress = p)
+                            st.copy(
+                                translationProgress = TranslationProgress(
+                                    currentChapter = done.coerceAtLeast(1),
+                                    totalChapters = tot.coerceAtLeast(1),
+                                    currentChunk = done.coerceAtLeast(1),
+                                    totalChunks = tot.coerceAtLeast(1),
+                                    chapterTitle = msg
+                                )
+                            )
                         }
                     }
                 )
                 repository.createNovelEpubFromWeb(
                     title = workDirTitle,
-                    author = acq.author,
-                    summary = acq.summary,
+                    author = res.author,
+                    summary = res.summary,
                     sourceUrl = "",
                     seriesId = null,
-                    chapters = translatedChapters
+                    chapters = res.chapters
                 )
             }.onSuccess { created ->
                 refreshStorageStats()

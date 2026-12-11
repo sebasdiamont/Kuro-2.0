@@ -726,38 +726,26 @@ enum class DocumentTranslationProvider(
     val descriptionEs: String,
     val requiresApiKey: Boolean
 ) {
-    @SerialName("kuro_auto")
-    KURO_AUTO(
-        id = "kuro_auto",
-        labelEs = "Kuro Directo (Integrado)",
-        descriptionEs = "Motor nativo integrado sin navegador ni clave externa (GTX + MyMemory).",
+    @SerialName("google_docs")
+    GOOGLE_DOCS(
+        id = "google_docs",
+        labelEs = "Google Translator (Documentos)",
+        descriptionEs = "Traduce documentos EPUB/PDF con Google Translate de forma invisible y descarga el libro dentro de Kuro.",
         requiresApiKey = false
     ),
-    @SerialName("libretranslate")
-    LIBRETRANSLATE(
-        id = "libretranslate",
-        labelEs = "LibreTranslate API",
-        descriptionEs = "Servidor LibreTranslate oficial o autoalojado compatible con API HTTP.",
+    @SerialName("wordbridge")
+    WORDBRIDGE(
+        id = "wordbridge",
+        labelEs = "WordBridge",
+        descriptionEs = "Traduce documentos usando wordbridge-traduction.lovable.app de forma invisible y los descarga directo en la app.",
         requiresApiKey = false
-    ),
-    @SerialName("deepl_api")
-    DEEPL_API(
-        id = "deepl_api",
-        labelEs = "DeepL API (Free / Pro)",
-        descriptionEs = "API oficial de DeepL usando tu clave personal configurada en Kuro.",
-        requiresApiKey = true
-    ),
-    @SerialName("google_cloud")
-    GOOGLE_CLOUD(
-        id = "google_cloud",
-        labelEs = "Google Cloud Translation API",
-        descriptionEs = "API oficial v2 de Google Cloud usando tu clave de proyecto.",
-        requiresApiKey = true
     );
 
     companion object {
-        fun fromId(id: String?): DocumentTranslationProvider =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: KURO_AUTO
+        fun fromId(id: String?): DocumentTranslationProvider = when {
+            id.equals("wordbridge", ignoreCase = true) -> WORDBRIDGE
+            else -> GOOGLE_DOCS
+        }
     }
 }
 
@@ -932,11 +920,7 @@ data class AppSettings(
     val ttsSpeechRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
     val privateVaultAutoLockSeconds: Int = 180,
-    val translatorProviderId: String = "kuro_auto",
-    val deeplApiKey: String = "",
-    val googleCloudTranslateKey: String = "",
-    val libreTranslateUrl: String = "https://libretranslate.com",
-    val libreTranslateApiKey: String = ""
+    val translatorProviderId: String = "google_docs"
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

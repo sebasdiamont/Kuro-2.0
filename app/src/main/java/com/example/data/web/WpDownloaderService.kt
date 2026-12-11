@@ -20,12 +20,10 @@ import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
@@ -36,7 +34,9 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 
 enum class NovelAcquisitionSource(val id: String, val label: String, val shortLabel: String) {
@@ -109,7 +109,51 @@ object WpDownloaderService {
             return directEpub
         }
 
-        // 1. WP Downloader (for WPD_ONLY or WPD-supported platforms in AUTO mode)
+        // 1. AO3 Official EPUB fast-path (try immediately for AO3 links instead of waiting on wpd.my)
+        val ao3Match = Regex("""archiveofourown\.org/works/(\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)
+        val ao3Id = ao3Match?.groupValues?.getOrNull(1)
+        if (preferredSource == NovelAcquisitionSource.AO3_OFFICIAL && ao3Id.isNullOrBlank()) {
+            throw IllegalStateException("La fuente AO3 EPUB Oficial requiere un enlace válido de archiveofourown.org/works/ID.")
+        }
+        if (!ao3Id.isNullOrBlank() &&
+            (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY ||
+                preferredSource == NovelAcquisitionSource.AO3_OFFICIAL)
+        ) {
+            onStatus("Descargando EPUB oficial de AO3...")
+            val ao3Attempt = runCatching {
+                val cookies = runCatching { CookieManager.getInstance().getCookie(cleanUrl).orEmpty() }.getOrDefault("")
+                val ao3Item = repository.downloadAo3OfficialEpub(
+                    workId = ao3Id,
+                    fallbackTitle = "AO3_$ao3Id",
+                    seriesId = seriesId,
+                    userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
+                    cookies = cookies
+                )
+                val path = ao3Item.internalFilePath ?: error("Archivo AO3 vacío")
+                val file = File(path)
+                val pkg = DocxConverter.extractPackageFromEpubFile(file)
+                NovelEpubAcquisitionResult(
+                    sourceUsed = "AO3 EPUB Oficial",
+                    epubFile = file,
+                    title = pkg.title,
+                    author = pkg.author,
+                    summary = pkg.summary,
+                    coverBytes = pkg.coverBytes,
+                    chapters = pkg.chapters,
+                    expectedChapterCount = pkg.chapters.size,
+                    isComplete = true
+                )
+            }
+            val ao3Result = ao3Attempt.getOrNull()
+            if (ao3Result != null) return ao3Result
+            if (preferredSource == NovelAcquisitionSource.AO3_OFFICIAL) {
+                throw IllegalStateException(
+                    "Falló AO3 EPUB Oficial: ${ao3Attempt.exceptionOrNull()?.message ?: "error de red"}. Cambia de fuente manualmente si deseas probar otro extractor."
+                )
+            }
+        }
+
+        // 2. WP Downloader (for WPD_ONLY or WPD-supported platforms in AUTO mode)
         val isWpdSupportedPlatform = platform in setOf("Wattpad", "WebNovel", "RoyalRoad", "ScribbleHub", "AO3") ||
             cleanUrl.contains("inkitt.com", ignoreCase = true)
         if (preferredSource == NovelAcquisitionSource.WPD_ONLY ||
@@ -161,53 +205,6 @@ object WpDownloaderService {
             if (preferredSource == NovelAcquisitionSource.WPD_ONLY) {
                 throw IllegalStateException(
                     "Solo WP Downloader seleccionado: $wpdFailureReason. Cambia la fuente manualmente a Automático o Extractor Nativo Kuro si deseas usar otra fuente."
-                )
-            }
-        }
-
-        // 2. AO3 Official EPUB (when explicitly chosen or in auto priority mode)
-        val ao3Match = Regex("""archiveofourown\.org/works/(\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)
-        val ao3Id = ao3Match?.groupValues?.getOrNull(1)
-        if (preferredSource == NovelAcquisitionSource.AO3_OFFICIAL && ao3Id.isNullOrBlank()) {
-            throw IllegalStateException("La fuente AO3 EPUB Oficial requiere un enlace válido de archiveofourown.org/works/ID.")
-        }
-        if (!ao3Id.isNullOrBlank() &&
-            (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY ||
-                preferredSource == NovelAcquisitionSource.AO3_OFFICIAL)
-        ) {
-            onStatus("Descargando EPUB oficial de AO3...")
-            val ao3Attempt = runCatching {
-                val cookies = runCatching { CookieManager.getInstance().getCookie(cleanUrl).orEmpty() }.getOrDefault("")
-                val ao3Item = repository.downloadAo3OfficialEpub(
-                    workId = ao3Id,
-                    fallbackTitle = "AO3_$ao3Id",
-                    seriesId = seriesId,
-                    userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
-                    cookies = cookies
-                )
-                val path = ao3Item.internalFilePath ?: error("Archivo AO3 vacío")
-                val file = File(path)
-                val pkg = DocxConverter.extractPackageFromEpubFile(file)
-                NovelEpubAcquisitionResult(
-                    sourceUsed = "AO3 EPUB Oficial",
-                    epubFile = file,
-                    title = pkg.title,
-                    author = pkg.author,
-                    summary = pkg.summary,
-                    coverBytes = pkg.coverBytes,
-                    chapters = pkg.chapters,
-                    expectedChapterCount = pkg.chapters.size,
-                    isComplete = true,
-                    warningMessage = if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && wpdFailureReason != null) {
-                        "Respaldo automático: WP Downloader no disponible ($wpdFailureReason); se usó AO3 EPUB Oficial."
-                    } else null
-                )
-            }
-            val ao3Result = ao3Attempt.getOrNull()
-            if (ao3Result != null) return ao3Result
-            if (preferredSource == NovelAcquisitionSource.AO3_OFFICIAL) {
-                throw IllegalStateException(
-                    "Falló AO3 EPUB Oficial: ${ao3Attempt.exceptionOrNull()?.message ?: "error de red"}. Cambia de fuente manualmente si deseas probar otro extractor."
                 )
             }
         }
@@ -277,21 +274,31 @@ object WpDownloaderService {
             )
         }
 
-        val concurrency = AdaptiveResourceManager.recommendProfile(context).novelExtractConcurrency.coerceIn(2, 6)
-        val sem = Semaphore(concurrency)
+        val concurrency = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context).coerceIn(4, 14)
+        val workerCount = concurrency.coerceAtMost(unlocked.size.coerceAtLeast(1))
+        val channel = Channel<Pair<Int, DiscoveredChapterLink>>(unlocked.size)
+        unlocked.forEachIndexed { idx, link -> channel.trySend(idx to link) }
+        channel.close()
+        val resultsMap = ConcurrentHashMap<Int, ExtractedNovelChapter?>()
         val doneCounter = AtomicInteger(0)
-        val extractedPairs = coroutineScope {
-            unlocked.mapIndexed { idx, link ->
-                async(Dispatchers.IO) {
-                    sem.withPermit {
+        val lastUiReportMs = AtomicLong(0L)
+        coroutineScope {
+            repeat(workerCount) {
+                launch(Dispatchers.IO) {
+                    for ((idx, link) in channel) {
                         val res = WebSeriesCrawler.extractSingleNovelChapterFast(context, link, adGuardEnabled)
+                        resultsMap[idx] = res.chapter
                         val done = doneCounter.incrementAndGet()
-                        onStatus("Extrayendo nativo $done/${unlocked.size}: ${link.title}")
-                        idx to res.chapter
+                        val now = System.currentTimeMillis()
+                        val prev = lastUiReportMs.get()
+                        if (done == unlocked.size || (now - prev >= 220L && lastUiReportMs.compareAndSet(prev, now))) {
+                            onStatus("Extrayendo nativo (${workerCount}x) $done/${unlocked.size}: ${link.title}")
+                        }
                     }
                 }
-            }.awaitAll()
-        }.sortedBy { it.first }
+            }
+        }
+        val extractedPairs = (0 until unlocked.size).map { idx -> idx to resultsMap[idx] }
 
         val extractedChapters = mutableListOf<ExtractedNovelChapter>()
         var failedCount = 0
@@ -421,33 +428,23 @@ object WpDownloaderService {
     ): File? = withTimeoutOrNull(22_000L) {
         val capturedDownloadUrl = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine<Pair<String?, ByteArray?>> { cont ->
-                val webView = WebView(context)
+                val attached = HiddenWebViewHost.createAndAttachWebView(
+                    context = context,
+                    allowImages = false
+                )
+                val webView = attached.webView
+                val mainHandler = Handler(Looper.getMainLooper())
                 var finished = false
                 fun finish(urlOrNull: String?, bytesOrNull: ByteArray?) {
                     if (finished) return
                     finished = true
-                    Handler(Looper.getMainLooper()).post {
-                        runCatching {
-                            webView.stopLoading()
-                            webView.destroy()
-                        }
+                    mainHandler.post {
+                        attached.cleanup()
                     }
                     if (cont.isActive) cont.resume(urlOrNull to bytesOrNull)
                 }
 
                 cont.invokeOnCancellation { finish(null, null) }
-
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(webView, true)
-                }
-
-                webView.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                }
 
                 class WpdBridge {
                     @JavascriptInterface
@@ -551,7 +548,7 @@ object WpDownloaderService {
                 var injected = false
                 fun pollLoop(step: Int) {
                     if (finished || !cont.isActive) return
-                    if (step > 18) {
+                    if (step > 26) {
                         finish(null, null)
                         return
                     }
@@ -569,7 +566,25 @@ object WpDownloaderService {
                             val link = unwrapped.removePrefix("FOUND:")
                             finish(link, null)
                         } else {
-                            Handler(Looper.getMainLooper()).postDelayed({ pollLoop(step + 1) }, 900L)
+                            val delayMs = if (step < 10) 400L else 650L
+                            mainHandler.postDelayed({ pollLoop(step + 1) }, delayMs)
+                        }
+                    }
+                }
+
+                fun trySubmitWithReadiness(attempt: Int) {
+                    if (finished || !cont.isActive) return
+                    webView.evaluateJavascript(submitJs) { submitStatus ->
+                        if (finished) return@evaluateJavascript
+                        when {
+                            submitStatus?.contains("SUBMITTED") == true -> {
+                                onStatus("WP Downloader generando EPUB...")
+                                pollLoop(0)
+                            }
+                            submitStatus?.contains("NO_INPUT") == true && attempt < 16 -> {
+                                mainHandler.postDelayed({ trySubmitWithReadiness(attempt + 1) }, 160L)
+                            }
+                            else -> finish(null, null)
                         }
                     }
                 }
@@ -587,16 +602,7 @@ object WpDownloaderService {
                         if (finished || injected) return
                         injected = true
                         onStatus("Enviando enlace a WP Downloader (wpd.my)...")
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            view?.evaluateJavascript(submitJs) { submitStatus ->
-                                if (submitStatus?.contains("SUBMITTED") == true) {
-                                    onStatus("WP Downloader generando EPUB...")
-                                    pollLoop(0)
-                                } else {
-                                    finish(null, null)
-                                }
-                            }
-                        }, 800L)
+                        mainHandler.postDelayed({ trySubmitWithReadiness(0) }, 140L)
                     }
 
                     override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {

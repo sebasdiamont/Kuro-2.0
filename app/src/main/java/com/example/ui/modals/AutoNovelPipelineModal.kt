@@ -69,17 +69,16 @@ import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.parser.FileParserService
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineStatusStore
-import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
+import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
-import com.example.data.web.TranslatorConfig
-import com.example.data.web.WebTranslatorService
 import com.example.data.web.WpDownloaderService
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 private enum class PipelinePhase {
     INPUT,
@@ -125,29 +124,6 @@ fun AutoNovelPipelineModal(
     var savedOriginalItem by remember { mutableStateOf<MangaItem?>(null) }
     var builtTranslatedItem by remember { mutableStateOf<MangaItem?>(null) }
 
-    fun buildTranslatorConfig(): TranslatorConfig {
-        return when (selectedProvider) {
-            DocumentTranslationProvider.KURO_AUTO -> TranslatorConfig(provider = selectedProvider)
-            DocumentTranslationProvider.LIBRETRANSLATE -> TranslatorConfig(
-                provider = selectedProvider,
-                apiKey = settings.libreTranslateApiKey,
-                customBaseUrl = settings.libreTranslateUrl.ifBlank { "https://libretranslate.com" }
-            )
-            DocumentTranslationProvider.DEEPL_API -> {
-                if (settings.deeplApiKey.isBlank()) {
-                    error("Configura tu clave API de DeepL en Ajustes o selecciona Kuro Directo.")
-                }
-                TranslatorConfig(provider = selectedProvider, apiKey = settings.deeplApiKey)
-            }
-            DocumentTranslationProvider.GOOGLE_CLOUD -> {
-                if (settings.googleCloudTranslateKey.isBlank()) {
-                    error("Configura tu clave API de Google Cloud en Ajustes o selecciona Kuro Directo.")
-                }
-                TranslatorConfig(provider = selectedProvider, apiKey = settings.googleCloudTranslateKey)
-            }
-        }
-    }
-
     fun startPipeline() {
         val rawInput = novelUrl.trim()
         if (rawInput.isBlank() || (!rawInput.contains('.') && !rawInput.startsWith("http", ignoreCase = true))) {
@@ -168,8 +144,6 @@ fun AutoNovelPipelineModal(
 
         scope.launch {
             try {
-                val translatorCfg = if (translateEnabled) buildTranslatorConfig() else TranslatorConfig()
-
                 val acq = WpDownloaderService.acquireNovelAsValidatedEpub(
                     context = context,
                     repository = repository,
@@ -214,31 +188,42 @@ fun AutoNovelPipelineModal(
 
                 phase = PipelinePhase.TRANSLATING_INTERNAL
                 progressRatio = 0f
-                statusText = "Traduciendo ${acq.chapters.size} capítulos internamente con ${selectedProvider.labelEs}..."
-                val profile = AdaptiveResourceManager.recommendProfile(context)
-                val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
-                    chapters = acq.chapters,
+                statusText = "Traduciendo ${acq.chapters.size} capítulos de forma invisible con ${selectedProvider.labelEs}..."
+                val translatedTitle = "${acq.title} (${targetLang.uppercase()})"
+                val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
+                    context = context,
+                    sourceEpub = acq.epubFile,
+                    outputTitle = translatedTitle,
+                    author = acq.author,
+                    summary = acq.summary,
                     sourceLang = "auto",
                     targetLang = targetLang,
-                    batchCharLimit = profile.translationBatchChars,
-                    maxConcurrency = profile.translationConcurrency,
-                    config = translatorCfg,
-                    onProgress = { p ->
-                        progressRatio = (p.currentChapter.toFloat() / p.totalChapters.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                        statusText = "Traduciendo ${p.currentChapter}/${p.totalChapters} · ${p.chapterTitle}"
+                    provider = selectedProvider,
+                    adGuardEnabled = settings.adGuardDnsEnabled,
+                    onStatus = { msg, done, tot ->
+                        statusText = msg
+                        if (tot > 0) {
+                            progressRatio = (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f)
+                        }
                     }
                 )
 
                 phase = PipelinePhase.REBUILDING_EPUB
-                statusText = "Empaquetando y validando EPUB traducido..."
+                statusText = "Guardando y validando EPUB traducido..."
                 val created = repository.createNovelEpubFromWeb(
-                    title = "${acq.title} (${targetLang.uppercase()})",
-                    author = acq.author,
-                    summary = acq.summary,
+                    title = translatedTitle,
+                    author = translatedRes.author,
+                    summary = translatedRes.summary,
                     sourceUrl = "",
                     seriesId = null,
-                    chapters = translatedChapters
-                )
+                    chapters = translatedRes.chapters
+                ).also { item ->
+                    translatedRes.coverBytes?.takeIf { it.isNotEmpty() }?.let { cb ->
+                        if (item.coverPath.isNotBlank()) {
+                            runCatching { File(item.coverPath).writeBytes(cb) }
+                        }
+                    }
+                }
                 val valid = withContext(Dispatchers.IO) {
                     FileParserService.openEpubSession(context, created)?.chapters?.isNotEmpty() == true
                 }
@@ -293,7 +278,7 @@ fun AutoNovelPipelineModal(
                             color = kuro.textPrimary
                         )
                         Text(
-                            "WP Downloader / Extractor Kuro · Traducción interna directa",
+                            "WP Downloader / Extractor Kuro · Traducción invisible en la app",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
                         )
@@ -356,9 +341,9 @@ fun AutoNovelPipelineModal(
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Traducir novela internamente", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                    Text("Traducir novela en la app", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
                                     Text(
-                                        "Sin navegadores externos: Kuro traduce todos los capítulos con el motor elegido.",
+                                        "Proceso invisible en Kuro con Google Translator (Documentos) o WordBridge, guardado directo en tu biblioteca.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )

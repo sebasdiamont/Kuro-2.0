@@ -14,6 +14,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -67,6 +70,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.KuroMonoFont
@@ -84,6 +88,7 @@ private data class OnboardingSlide(
     val highlights: List<String>
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     currentLanguagePref: String,
@@ -118,9 +123,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.FolderCopy,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Internal Copy", "Direct Reference", "File Diagnostics")
+                    listOf("1. Open Chapter", "2. Capture Images", "3. + Add Chapter", "4. Finish Manga")
                 } else {
-                    listOf("Copia Interna", "Referencia Directa", "Diagnóstico")
+                    listOf("1. Abrir Capítulo", "2. Capturar Imágenes", "3. + Añadir capítulo", "4. Finalizar manga")
                 }
             ),
             OnboardingSlide(
@@ -265,149 +270,167 @@ fun OnboardingScreen(
                     .fillMaxWidth()
             ) { index ->
                 val slide = slides[index]
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 12.dp)
                 ) {
-                    // Hero Emblem Card
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .size(148.dp)
-                            .clip(RoundedCornerShape(34.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(
-                                        kuro.accent.copy(alpha = 0.28f),
-                                        kuro.bgCard
+                            .widthIn(max = 560.dp)
+                            .fillMaxWidth()
+                    ) {
+                        // Hero Emblem Card
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(124.dp)
+                                .clip(RoundedCornerShape(30.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            kuro.accent.copy(alpha = 0.28f),
+                                            kuro.bgCard
+                                        )
                                     )
                                 )
-                            )
-                            .border(
-                                1.5.dp,
-                                Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary.copy(alpha = 0.35f))),
-                                RoundedCornerShape(34.dp)
-                            )
-                    ) {
-                        if (slide.glyphText != null) {
-                            Text(
-                                text = slide.glyphText,
-                                fontSize = 68.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary
-                            )
-                        } else if (slide.icon != null) {
-                            Icon(
-                                imageVector = slide.icon,
-                                contentDescription = slide.title,
-                                tint = kuro.accent,
-                                modifier = Modifier.size(64.dp)
-                            )
+                                .border(
+                                    1.5.dp,
+                                    Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary.copy(alpha = 0.35f))),
+                                    RoundedCornerShape(30.dp)
+                                )
+                        ) {
+                            if (slide.glyphText != null) {
+                                Text(
+                                    text = slide.glyphText,
+                                    fontSize = 58.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                            } else if (slide.icon != null) {
+                                Icon(
+                                    imageVector = slide.icon,
+                                    contentDescription = slide.title,
+                                    tint = kuro.accent,
+                                    modifier = Modifier.size(54.dp)
+                                )
+                            }
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(26.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
 
-                    // Subtitle Pill
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(kuro.accentSubtle)
-                            .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = slide.badge,
-                            fontFamily = KuroMonoFont,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.accent,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    Text(
-                        text = slide.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Surface(
-                        color = kuro.bgCard.copy(alpha = 0.86f),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(18.dp)
+                        // Subtitle Pill
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(kuro.accentSubtle)
+                                .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = slide.body,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = kuro.textSecondary,
+                                text = slide.badge,
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                modifier = Modifier.fillMaxWidth()
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = slide.title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Surface(
+                            color = kuro.bgCard.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
                             ) {
-                                slide.highlights.forEach { tag ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(kuro.bgElevated)
-                                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                                    ) {
-                                        Text(
-                                            text = tag,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textPrimary
-                                        )
+                                Text(
+                                    text = slide.body,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    lineHeight = 22.sp,
+                                    color = kuro.textSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    slide.highlights.forEach { tag ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(kuro.bgElevated)
+                                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = tag,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (index == 0) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(
-                                "system" to s.languageAuto,
-                                "es" to "Español",
-                                "en" to "English"
-                            ).forEach { (code, label) ->
-                                val selected = currentLanguagePref.equals(code, ignoreCase = true)
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-                                        .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                        .clickable { onSelectLanguage(code) }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) kuro.accent else kuro.textSecondary
-                                    )
+                        if (index == 0) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(
+                                    "system" to s.languageAuto,
+                                    "es" to "Español",
+                                    "en" to "English"
+                                ).forEach { (code, label) ->
+                                    val selected = currentLanguagePref.equals(code, ignoreCase = true)
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .heightIn(min = 40.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) kuro.accentSubtle else kuro.bgCard)
+                                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onSelectLanguage(code) }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) kuro.accent else kuro.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }

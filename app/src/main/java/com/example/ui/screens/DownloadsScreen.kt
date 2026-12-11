@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -86,7 +85,6 @@ fun DownloadsScreen(
     onOpenCreatedBook: (String) -> Unit,
     onClearFinished: () -> Unit,
     onOpenAutoNovel: () -> Unit,
-    onOpenDirectMangaUrl: () -> Unit = {},
     onTranslateExternalBook: () -> Unit = {},
     onPauseAllTasks: () -> Unit = {},
     onResumeAllTasks: () -> Unit = {},
@@ -242,27 +240,16 @@ fun DownloadsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Button(
-                                onClick = onOpenDirectMangaUrl,
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("downloads_manga_by_url_btn")
-                            ) {
-                                Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Descargar manga por URL", maxLines = 1, softWrap = false)
-                            }
-                            OutlinedButton(
                                 onClick = onOpenAutoNovel,
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("downloads_novel_by_url_btn")
                             ) {
-                                Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Descargar novela por enlace", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                Text("Descargar novela por enlace", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = onTranslateExternalBook,
