@@ -717,6 +717,49 @@ object WebMangaCreator {
         )
     }
 
+    fun saveRawImageBytesToDiskStaged(
+        bytes: ByteArray,
+        contentType: String,
+        urlUsed: String,
+        baseFileWithoutExt: File,
+        isCancelledOrPaused: () -> Boolean = { false }
+    ): DiskStagedImageResult {
+        if (isCancelledOrPaused()) {
+            return DiskStagedImageResult(error = "Pausado")
+        }
+        val normalized = validateAndNormalizeImage(bytes, contentType, urlUsed)
+            ?: return DiskStagedImageResult(error = detectRejectionReason(bytes, contentType))
+        val (finalBytes, finalExt, dims) = normalized
+        val (w, h) = dims
+        if (w <= 4 || h <= 4) {
+            return DiskStagedImageResult(error = "Imagen demasiado pequeña (${w}x${h})")
+        }
+        baseFileWithoutExt.parentFile?.mkdirs()
+        val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.$finalExt")
+        AdaptiveResourceManager.writeFileAtomically(
+            targetFile = destFile,
+            validateStaging = { f -> f.exists() && f.length() > 0L }
+        ) { tmp ->
+            BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { bos ->
+                bos.write(finalBytes)
+                bos.flush()
+            }
+        }
+        val maxDim = maxOf(w, h)
+        val minDim = minOf(w, h)
+        val isThumb = maxDim < 550 || minDim < 320
+        return DiskStagedImageResult(
+            file = destFile,
+            ext = finalExt,
+            urlUsed = urlUsed,
+            width = w,
+            height = h,
+            byteSize = finalBytes.size.toLong(),
+            isThumbnailWarning = isThumb,
+            candidatesTested = 1
+        )
+    }
+
     suspend fun packageDiskImagesToCbzAtomically(
         context: Context,
         title: String,
@@ -1022,7 +1065,10 @@ object WebMangaCreator {
      */
     private fun normalizeFetchUrl(raw: String, baseReferer: String = ""): String {
         val trimmed = raw.trim()
-        if (trimmed.isBlank() || trimmed.startsWith("data:", ignoreCase = true)) return trimmed
+        if (trimmed.isBlank() ||
+            trimmed.startsWith("data:", ignoreCase = true) ||
+            trimmed.startsWith("blob:", ignoreCase = true)
+        ) return trimmed
         val escaped = trimmed.replace(" ", "%20")
         val resolved = when {
             escaped.startsWith("http://", ignoreCase = true) ||
@@ -1265,8 +1311,15 @@ object WebMangaCreator {
             if (commaIdx <= 0) return null
             val header = normalizedRaw.substring(0, commaIdx).lowercase()
             val payload = normalizedRaw.substring(commaIdx + 1)
-            val bytes = Base64.decode(payload, Base64.DEFAULT)
+            val bytes = if (header.contains(";base64")) {
+                Base64.decode(payload, Base64.DEFAULT)
+            } else {
+                java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+            }
             return Triple(bytes, header, normalizedRaw)
+        }
+        if (normalizedRaw.startsWith("blob:", ignoreCase = true)) {
+            throw HttpStatusException(403, "Recurso blob requiere navegador WebView")
         }
 
         var currentUrl = normalizedRaw

@@ -724,40 +724,28 @@ enum class DocumentTranslationProvider(
     val id: String,
     val labelEs: String,
     val descriptionEs: String,
-    val requiresApiKey: Boolean
+    val portalUrl: String
 ) {
-    @SerialName("kuro_auto")
-    KURO_AUTO(
-        id = "kuro_auto",
-        labelEs = "Kuro Directo (Integrado)",
-        descriptionEs = "Motor nativo integrado sin navegador ni clave externa (GTX + MyMemory).",
-        requiresApiKey = false
+    @SerialName("google_docs")
+    GOOGLE_DOCS(
+        id = "google_docs",
+        labelEs = "Google Traductor (Documentos)",
+        descriptionEs = "Traduce tu PDF o EPUB de forma invisible usando Google Translate Documents y lo descarga dentro de Kuro.",
+        portalUrl = "https://translate.google.com/?op=docs"
     ),
-    @SerialName("libretranslate")
-    LIBRETRANSLATE(
-        id = "libretranslate",
-        labelEs = "LibreTranslate API",
-        descriptionEs = "Servidor LibreTranslate oficial o autoalojado compatible con API HTTP.",
-        requiresApiKey = false
-    ),
-    @SerialName("deepl_api")
-    DEEPL_API(
-        id = "deepl_api",
-        labelEs = "DeepL API (Free / Pro)",
-        descriptionEs = "API oficial de DeepL usando tu clave personal configurada en Kuro.",
-        requiresApiKey = true
-    ),
-    @SerialName("google_cloud")
-    GOOGLE_CLOUD(
-        id = "google_cloud",
-        labelEs = "Google Cloud Translation API",
-        descriptionEs = "API oficial v2 de Google Cloud usando tu clave de proyecto.",
-        requiresApiKey = true
+    @SerialName("wordbridge")
+    WORDBRIDGE(
+        id = "wordbridge",
+        labelEs = "WordBridge",
+        descriptionEs = "Traduce tu libro de forma invisible en wordbridge-traduction.lovable.app y descarga el resultado en tu biblioteca.",
+        portalUrl = "https://wordbridge-traduction.lovable.app"
     );
 
     companion object {
-        fun fromId(id: String?): DocumentTranslationProvider =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: KURO_AUTO
+        fun fromId(id: String?): DocumentTranslationProvider = when {
+            id.equals(WORDBRIDGE.id, ignoreCase = true) -> WORDBRIDGE
+            else -> GOOGLE_DOCS
+        }
     }
 }
 
@@ -932,7 +920,7 @@ data class AppSettings(
     val ttsSpeechRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
     val privateVaultAutoLockSeconds: Int = 180,
-    val translatorProviderId: String = "kuro_auto",
+    val translatorProviderId: String = "google_docs",
     val deeplApiKey: String = "",
     val googleCloudTranslateKey: String = "",
     val libreTranslateUrl: String = "https://libretranslate.com",

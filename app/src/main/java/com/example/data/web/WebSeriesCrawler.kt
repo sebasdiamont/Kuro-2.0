@@ -3,7 +3,9 @@ package com.example.data.web
 import android.annotation.SuppressLint
 import android.content.Context
 import android.text.Html
+import android.util.Base64
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -20,7 +22,11 @@ import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -32,6 +38,8 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import kotlin.coroutines.resume
 
@@ -255,7 +263,9 @@ object WebSeriesCrawler {
               var anchors = document.querySelectorAll('a[href]');
               var chapPattern = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|reader|read|leer|ver)/i;
               var numTailRe = /\/(?:c|ch|cap)?\d+(?:[._-]\d+)?\/?$/i;
-              var candidates = [];
+              var junkPathRe = /\/(genre|genres|genero|tag|tags|author|autor|login|register|signup|search|buscar|user|profile|privacy|dmca|contact|comment|comments|manga-list|library)(\/|$|\?)/i;
+              var cleanCandidates = [];
+              var chromeCandidates = [];
               var candSeen = {};
               for (var aIdx = 0; aIdx < anchors.length; aIdx++) {
                 var anc = anchors[aIdx];
@@ -266,17 +276,20 @@ object WebSeriesCrawler {
                 if (!label || label.length > 100) continue;
                 var hPath = '';
                 try { hPath = new URL(href2).pathname; } catch (ep) {}
+                if (junkPathRe.test(hPath)) continue;
                 var isChildSlug = curPath.length > 1 && hPath.indexOf(curPath + '/') === 0 && numTailRe.test(hPath);
                 if (chapPattern.test(href2) || isChildSlug || /^(cap|ch|ep|#|capitulo|chapter|parte|tomo|\d+)/i.test(label)) {
                   candSeen[href2] = true;
                   var isLk = !!anc.querySelector('[class*="lock"], svg[class*="lock"]') || /lock|vip|premium/i.test(anc.className);
-                  candidates.push({ title: label, url: href2, locked: isLk });
+                  var isChrome = anc.closest && !!anc.closest('header, nav, footer, aside, .sidebar, #sidebar, .widget, .related, .popular, .recommended, .latest-updates, .breadcrumb, .menu, .navbar');
+                  var entry = { title: label, url: href2, locked: isLk };
+                  if (isChrome) chromeCandidates.push(entry);
+                  else cleanCandidates.push(entry);
                 }
               }
-              if (candidates.length >= 2) {
-                for (var ci = 0; ci < candidates.length; ci++) {
-                  addChapter(candidates[ci].title, candidates[ci].url, candidates[ci].locked, candidates[ci].locked ? 'Bloqueado' : '');
-                }
+              var pickedCandidates = cleanCandidates.length >= 2 ? cleanCandidates : (cleanCandidates.length + chromeCandidates.length >= 2 ? cleanCandidates.concat(chromeCandidates) : []);
+              for (var ci = 0; ci < pickedCandidates.length; ci++) {
+                addChapter(pickedCandidates[ci].title, pickedCandidates[ci].url, pickedCandidates[ci].locked, pickedCandidates[ci].locked ? 'Bloqueado' : '');
               }
             }
 
@@ -290,7 +303,7 @@ object WebSeriesCrawler {
                 var sm = stxt.match(chapJsonRe);
                 if (sm && sm.length >= 2) {
                   for (var sj = 0; sj < sm.length && items.length < 400; sj++) {
-                    addChapter('Capítulo ' + (items.length + 1), sm[sj], false, '');
+                    addChapter('Capítulo ' + (items.length + 1), sm[sj].replace(/\\+$/, ''), false, '');
                   }
                 }
               }
@@ -490,33 +503,48 @@ object WebSeriesCrawler {
         url: String,
         adGuardEnabled: Boolean
     ): WebSeriesCrawlDraft? {
-        val fastHttp = withContext(Dispatchers.IO) {
-            runCatching { tryDiscoverChaptersViaHttp(url) }.getOrNull()
+        // 1. Solo APIs estructuradas oficiales (MangaDex, Wattpad, AO3, RoyalRoad, ScribbleHub)
+        // para no saltarse el navegador real en sitios web/SPAs de manga.
+        val structuredApiDraft = withContext(Dispatchers.IO) {
+            runCatching { tryDiscoverChaptersViaHttp(url, allowGenericHtmlFallback = false) }.getOrNull()
         }
-        if (fastHttp != null && fastHttp.chapters.isNotEmpty()) {
+        if (structuredApiDraft != null && structuredApiDraft.chapters.isNotEmpty()) {
             KuroDiagnostics.record(
                 operation = "chapter_discovery",
-                stage = "HTTP_FAST_OK",
-                message = "Índice HTTP/API (${fastHttp.chapters.size} cap., ${fastHttp.suggestedType}) en ${KuroDiagnostics.sanitizeUrl(url)}"
+                stage = "API_FAST_OK",
+                message = "Índice API (${structuredApiDraft.chapters.size} cap., ${structuredApiDraft.suggestedType}) en ${KuroDiagnostics.sanitizeUrl(url)}"
             )
-            return fastHttp
+            return structuredApiDraft
         }
 
+        // 2. Navegador WebView real (adjunto a Window e invisible) ejecutando exactamente CHAPTER_DISCOVERY_JS
         val raw = runOffscreenScriptWithRetry(
             context = context,
             targetUrl = url,
             script = CHAPTER_DISCOVERY_JS,
-            adGuardEnabled = adGuardEnabled
+            adGuardEnabled = adGuardEnabled,
+            allowImagesAndLazyScroll = false
         )
         val webDraft = parseDiscoveredChaptersJson(raw, url, "")
-        return if (webDraft != null && (webDraft.chapters.isNotEmpty() || fastHttp == null)) {
-            webDraft
+        if (webDraft != null && webDraft.chapters.isNotEmpty()) {
+            return webDraft
+        }
+
+        // 3. Último recurso si WebView no pudo extraer enlaces
+        val genericFallback = withContext(Dispatchers.IO) {
+            runCatching { tryDiscoverChaptersViaHttp(url, allowGenericHtmlFallback = true) }.getOrNull()
+        }
+        return if (genericFallback != null && genericFallback.chapters.isNotEmpty()) {
+            genericFallback
         } else {
-            fastHttp ?: webDraft
+            webDraft ?: genericFallback
         }
     }
 
-    private fun tryDiscoverChaptersViaHttp(rawUrl: String): WebSeriesCrawlDraft? {
+    private fun tryDiscoverChaptersViaHttp(
+        rawUrl: String,
+        allowGenericHtmlFallback: Boolean = true
+    ): WebSeriesCrawlDraft? {
         val url = rawUrl.trim()
         val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
         val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
@@ -707,7 +735,11 @@ object WebSeriesCrawler {
             }
         }
 
-        // 4c. WordPress Madara AJAX chapter list when series page uses lazy chapter holder
+        if (!allowGenericHtmlFallback) {
+            return null
+        }
+
+        // 4c. WordPress Madara AJAX chapter list (fallback only when WebView returned nothing)
         var enrichedHtml = html
         if (html.contains("wp-manga", ignoreCase = true) || html.contains("manga-chapters-holder", ignoreCase = true)) {
             val hasChaptersInHtml = Regex("""class=["'][^"']*wp-manga-chapter""", RegexOption.IGNORE_CASE).containsMatchIn(html)
@@ -1530,12 +1562,14 @@ object WebSeriesCrawler {
         )
     }
 
-    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+    private val offscreenWebViewSemaphore = kotlinx.coroutines.sync.Semaphore(2)
 
     /**
-     * Ejecuta exactamente el mismo motor de captura que «Capturar Imágenes (Manga)»
+     * Ejecuta exactamente el mismo motor de captura manual que «Capturar Imágenes (Manga)»
      * en WebBrowserScreen (`WebPageImageScanner.PAGE_IMAGE_SCANNER_JS` + `parseScannedImagesJson`),
-     * cargando cada enlace de capítulo en un WebView con JavaScript, cookies, AdGuard DNS y desplazamiento progresivo.
+     * abriendo automáticamente cada enlace de capítulo en un WebView real adjunto a ventana (invisible),
+     * con User-Agent real de navegador, cookies, AdGuard DNS + anti-redirección y scroll progresivo.
+     * Solo MangaDex usa primero su API oficial @home/server.
      */
     suspend fun extractSingleMangaChapterFast(
         context: Context,
@@ -1548,7 +1582,7 @@ object WebSeriesCrawler {
 
         val t0 = android.os.SystemClock.elapsedRealtime()
         val fastHttpResult = withContext(Dispatchers.IO) {
-            runCatching { tryExtractMangaViaHttp(chapterLink) }.getOrNull()
+            runCatching { tryExtractMangaViaHttp(chapterLink, context) }.getOrNull()
         }
         if (fastHttpResult != null && fastHttpResult.stagedChapter != null) {
             val elapsedFast = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
@@ -1580,12 +1614,15 @@ object WebSeriesCrawler {
         return result
     }
 
-    private fun tryExtractMangaViaHttp(chapterLink: DiscoveredChapterLink): CrawledChapterMangaResult? {
+    private fun tryExtractMangaViaHttp(
+        chapterLink: DiscoveredChapterLink,
+        context: Context? = null
+    ): CrawledChapterMangaResult? {
         val url = chapterLink.url.trim()
         val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
-        val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
 
-        // 1. MangaDex official @home server JSON (no WebView needed!)
+        // 1. Solo MangaDex official @home server JSON (no scraping HTML genérico:
+        // el resto de sitios entran siempre al WebView real idéntico a «Capturar Imágenes (Manga)»).
         if (host.contains("mangadex.org")) {
             val chId = Regex("""mangadex\.org/chapter/([0-9a-fA-F-]{36})""").find(url)?.groupValues?.getOrNull(1)
             if (!chId.isNullOrBlank()) {
@@ -1599,7 +1636,7 @@ object WebSeriesCrawler {
                                 chapterNumber = chapterLink.index,
                                 title = chapterLink.title.ifBlank { "Capítulo ${chapterLink.index}" },
                                 pageUrl = url,
-                                userAgent = settingsUserAgentFallback(null),
+                                userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
                                 cookies = "",
                                 images = imgs
                             )
@@ -1608,34 +1645,7 @@ object WebSeriesCrawler {
                 }
             }
         }
-
-        // 2. HTML HTTP fast path (Themesia ts_reader, Madara .reading-content, script arrays)
-        val html = httpGetText(url, cookies, url) ?: return null
-        val lower = html.lowercase()
-        if (lower.contains("cf-browser-verification") || lower.contains("checking your browser") ||
-            lower.contains("just a moment...") || lower.contains("__cf_chl_")
-        ) {
-            return null // Fallback to WebView
-        }
-
-        val images = parseThemesiaReaderScriptImages(html, url)
-            .ifEmpty { parseGenericHtmlMangaImages(html, url) }
-        if (images.size < 2) return null
-
-        val pageTitle = extractTitleTag(html).ifBlank { "Capítulo ${chapterLink.index}" }
-        return CrawledChapterMangaResult(
-            stagedChapter = StagedWebChapter(
-                id = "crawl_http_${chapterLink.index}_${System.currentTimeMillis()}",
-                chapterNumber = chapterLink.index,
-                title = chapterLink.title.ifBlank { pageTitle },
-                pageUrl = url,
-                userAgent = settingsUserAgentFallback(null),
-                cookies = cookies,
-                images = images.mapIndexed { idx, img ->
-                    img.copy(id = "cimg_${chapterLink.index}_$idx", selected = true)
-                }
-            )
-        )
+        return null
     }
 
     fun parseMangaDexAtHomeImages(atHomeJson: String, chapterUrl: String): List<ExtractedWebImage> {
@@ -1754,6 +1764,35 @@ object WebSeriesCrawler {
         val errorReason: String? = null
     )
 
+    data class WebViewFetchedImage(
+        val bytes: ByteArray,
+        val mimeType: String
+    )
+
+    private class BlobResolveBridge(
+        private val onResolved: (String) -> Unit
+    ) {
+        @JavascriptInterface
+        fun resolveDone(updatedJson: String) {
+            onResolved(updatedJson)
+        }
+    }
+
+    private class ImageBatchFetchBridge(
+        private val onItem: (index: Int, mime: String, base64Data: String, error: String) -> Unit,
+        private val onComplete: () -> Unit
+    ) {
+        @JavascriptInterface
+        fun onImageData(index: Int, mimeType: String, base64Data: String, error: String) {
+            onItem(index, mimeType, base64Data, error)
+        }
+
+        @JavascriptInterface
+        fun onBatchFinished() {
+            onComplete()
+        }
+    }
+
     suspend fun extractSingleMangaChapterOffscreen(
         context: Context,
         chapterLink: DiscoveredChapterLink,
@@ -1765,7 +1804,7 @@ object WebSeriesCrawler {
         KuroDiagnostics.record(
             operation = "manga_extract",
             stage = "WEBVIEW_UNIFIED_SCAN",
-            message = "Escaneando capítulo ${chapterLink.index} con motor WebPageImageScanner: ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
+            message = "Escaneando capítulo ${chapterLink.index} con WebView real (Capturar Imágenes): ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
         )
         val outcome = runOffscreenScriptWithRetryOutcome(
             context = context,
@@ -1782,16 +1821,19 @@ object WebSeriesCrawler {
             )
         }
 
-        val cookies = runCatching {
-            CookieManager.getInstance().getCookie(chapterLink.url).orEmpty()
-        }.getOrDefault("")
-
-        val draft = WebPageImageScanner.parseScannedImagesJson(
+        val initialDraft = WebPageImageScanner.parseScannedImagesJson(
             raw = raw,
             fallbackUrl = chapterLink.url,
             fallbackTitle = chapterLink.title,
-            cookies = cookies
+            cookies = ""
         )
+        val resolvedPageUrl = initialDraft?.pageUrl?.ifBlank { chapterLink.url } ?: chapterLink.url
+        val cookies = runCatching {
+            CookieManager.getInstance().getCookie(resolvedPageUrl).orEmpty()
+                .ifBlank { CookieManager.getInstance().getCookie(chapterLink.url).orEmpty() }
+        }.getOrDefault("")
+
+        val draft = initialDraft?.copy(cookies = cookies)
         val capturedImages = draft?.images
             ?.filter { it.selected }
             ?.ifEmpty { draft.images }
@@ -1815,8 +1857,9 @@ object WebSeriesCrawler {
                 id = "crawl_m_${chapterLink.index}_${System.currentTimeMillis()}",
                 chapterNumber = chapterLink.index,
                 title = chapterLink.title.ifBlank { draft.pageTitle.ifBlank { "Capítulo ${chapterLink.index}" } },
-                pageUrl = draft.pageUrl.ifBlank { chapterLink.url },
-                userAgent = draft.userAgent.ifBlank { settingsUserAgentFallback(null) },
+                pageUrl = resolvedPageUrl,
+                userAgent = HiddenWebViewHost.stripWebViewToken(draft.userAgent)
+                    .ifBlank { HiddenWebViewHost.resolveBrowserUserAgent(context) },
                 cookies = cookies,
                 images = capturedImages
             )
@@ -1863,28 +1906,22 @@ object WebSeriesCrawler {
         return lastOutcome
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private suspend fun runOffscreenScript(
         context: Context,
         targetUrl: String,
         script: String,
         adGuardEnabled: Boolean,
         allowImagesAndLazyScroll: Boolean = false
-    ): OffscreenScriptOutcome = withTimeoutOrNull(42_000L) {
+    ): OffscreenScriptOutcome = withTimeoutOrNull(45_000L) {
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont: CancellableContinuation<OffscreenScriptOutcome> ->
-                val webView = WebView(context)
-                // Give offscreen WebView a real mobile viewport so IntersectionObserver,
-                // getBoundingClientRect() and lazy-loading scripts trigger accurately.
-                val vw = 1080
+                val attached = HiddenWebViewHost.createAndAttachWebView(
+                    context = context,
+                    allowImages = allowImagesAndLazyScroll
+                )
+                val webView = attached.webView
                 val vh = 1920
-                runCatching {
-                    webView.measure(
-                        android.view.View.MeasureSpec.makeMeasureSpec(vw, android.view.View.MeasureSpec.EXACTLY),
-                        android.view.View.MeasureSpec.makeMeasureSpec(vh, android.view.View.MeasureSpec.EXACTLY)
-                    )
-                    webView.layout(0, 0, vw, vh)
-                }
 
                 var destroyed = false
                 var hasCompletedExtraction = false
@@ -1892,16 +1929,15 @@ object WebSeriesCrawler {
                 var generation = 0
                 var lastMainHttpErrorCode: Int? = null
                 var lastMainNetworkError: String? = null
+                var blobResolutionCallback: ((String) -> Unit)? = null
 
                 fun cleanup() {
                     if (destroyed) return
                     destroyed = true
+                    blobResolutionCallback = null
                     pendingPollRunnable?.let { webView.removeCallbacks(it) }
                     pendingPollRunnable = null
-                    runCatching {
-                        webView.stopLoading()
-                        webView.destroy()
-                    }
+                    attached.cleanup()
                 }
 
                 fun finishWith(outcome: OffscreenScriptOutcome) {
@@ -1915,22 +1951,14 @@ object WebSeriesCrawler {
                     webView.post { cleanup() }
                 }
 
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(webView, true)
-                }
-
-                webView.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    loadsImagesAutomatically = allowImagesAndLazyScroll
-                    useWideViewPort = true
-                    loadWithOverviewMode = true
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    userAgentString = settingsUserAgentFallback(this.userAgentString)
-                }
-                runCatching { webView.setInitialScale(100) }
+                webView.addJavascriptInterface(
+                    BlobResolveBridge { updatedJson ->
+                        webView.post {
+                            blobResolutionCallback?.invoke(updatedJson)
+                        }
+                    },
+                    "__kuroBlobBridge"
+                )
 
                 val readinessProbeJs = if (allowImagesAndLazyScroll) {
                     """
@@ -1985,6 +2013,7 @@ object WebSeriesCrawler {
                         window.scrollTo(0, targetY);
                         try { window.dispatchEvent(new Event('scroll')); } catch (e1) {}
                         try { document.dispatchEvent(new Event('scroll')); } catch (e2) {}
+                        try { window.dispatchEvent(new Event('resize')); } catch (e3) {}
                         var scrollers = document.querySelectorAll('div, main, section');
                         for (var i = 0; i < scrollers.length && i < 20; i++) {
                           var s = scrollers[i];
@@ -2004,20 +2033,108 @@ object WebSeriesCrawler {
                     })
                 """.trimIndent()
 
+                fun buildErrorReason(challengeStuck: Boolean): String? = when {
+                    challengeStuck -> "Protección Cloudflare / anti-bot bloqueó la carga automática"
+                    lastMainHttpErrorCode == 403 -> "Acceso denegado (HTTP 403) en el capítulo"
+                    lastMainHttpErrorCode == 404 -> "Capítulo no encontrado (HTTP 404)"
+                    lastMainHttpErrorCode == 429 -> "Límite temporal de peticiones (HTTP 429)"
+                    lastMainHttpErrorCode != null && lastMainHttpErrorCode!! >= 500 -> "Error del servidor remoto (HTTP $lastMainHttpErrorCode)"
+                    !lastMainNetworkError.isNullOrBlank() -> lastMainNetworkError
+                    else -> null
+                }
+
+                fun resolveBlobsAndFinish(rawValue: String?, errReason: String?) {
+                    if (hasCompletedExtraction || destroyed) return
+                    val unwrapped = rawValue?.let { raw ->
+                        runCatching {
+                            when (val tok = JSONTokener(raw).nextValue()) {
+                                is String -> tok
+                                is JSONObject -> tok.toString()
+                                else -> raw
+                            }
+                        }.getOrDefault(raw)
+                    }
+                    if (!allowImagesAndLazyScroll || unwrapped.isNullOrBlank() || !unwrapped.contains("blob:")) {
+                        finishWith(OffscreenScriptOutcome(rawValue, errReason))
+                        return
+                    }
+                    var completedBlobStep = false
+                    val timeoutRunnable = Runnable {
+                        if (!completedBlobStep && !hasCompletedExtraction) {
+                            completedBlobStep = true
+                            blobResolutionCallback = null
+                            finishWith(OffscreenScriptOutcome(rawValue, errReason))
+                        }
+                    }
+                    blobResolutionCallback = { updatedJson ->
+                        if (!completedBlobStep && !hasCompletedExtraction) {
+                            completedBlobStep = true
+                            webView.removeCallbacks(timeoutRunnable)
+                            blobResolutionCallback = null
+                            finishWith(OffscreenScriptOutcome(updatedJson, errReason))
+                        }
+                    }
+                    webView.postDelayed(timeoutRunnable, 6_500L)
+                    val blobResolverJs = """
+                        (async function(payload) {
+                          try {
+                            function blobToDataUrl(blob) {
+                              return new Promise(function(resolve) {
+                                try {
+                                  var r = new FileReader();
+                                  r.onloadend = function() { resolve(r.result || ''); };
+                                  r.onerror = function() { resolve(''); };
+                                  r.readAsDataURL(blob);
+                                } catch (e) { resolve(''); }
+                              });
+                            }
+                            async function toDataUri(url) {
+                              if (!url || url.indexOf('blob:') !== 0) return url;
+                              try {
+                                var resp = await fetch(url, { credentials: 'include' });
+                                var b = await resp.blob();
+                                var d = await blobToDataUrl(b);
+                                if (d && d.indexOf('data:image/') === 0) return d;
+                              } catch (e) {}
+                              try {
+                                var imgs = document.querySelectorAll('img');
+                                for (var i = 0; i < imgs.length; i++) {
+                                  if ((imgs[i].currentSrc === url || imgs[i].src === url) && imgs[i].naturalWidth > 0) {
+                                    var cv = document.createElement('canvas');
+                                    cv.width = imgs[i].naturalWidth;
+                                    cv.height = imgs[i].naturalHeight;
+                                    cv.getContext('2d').drawImage(imgs[i], 0, 0);
+                                    return cv.toDataURL('image/png');
+                                  }
+                                }
+                              } catch (e2) {}
+                              return url;
+                            }
+                            var imgs = payload.images || [];
+                            for (var j = 0; j < imgs.length; j++) {
+                              var item = imgs[j];
+                              if (item.url && item.url.indexOf('blob:') === 0) {
+                                item.url = await toDataUri(item.url);
+                              }
+                              if (item.highResUrl && item.highResUrl.indexOf('blob:') === 0) {
+                                item.highResUrl = await toDataUri(item.highResUrl);
+                              }
+                            }
+                            window.__kuroBlobBridge && window.__kuroBlobBridge.resolveDone(JSON.stringify(payload));
+                          } catch (err) {
+                            window.__kuroBlobBridge && window.__kuroBlobBridge.resolveDone(JSON.stringify(payload));
+                          }
+                        })($unwrapped);
+                    """.trimIndent()
+                    webView.evaluateJavascript(blobResolverJs, null)
+                }
+
                 fun runFinalExtraction(challengeStuck: Boolean) {
                     if (!cont.isActive || destroyed || hasCompletedExtraction) return
                     webView.evaluateJavascript(script) { value ->
                         if (hasCompletedExtraction) return@evaluateJavascript
-                        val err = when {
-                            challengeStuck -> "Protección Cloudflare / anti-bot bloqueó la carga automática"
-                            lastMainHttpErrorCode == 403 -> "Acceso denegado (HTTP 403) en el capítulo"
-                            lastMainHttpErrorCode == 404 -> "Capítulo no encontrado (HTTP 404)"
-                            lastMainHttpErrorCode == 429 -> "Límite temporal de peticiones (HTTP 429)"
-                            lastMainHttpErrorCode != null && lastMainHttpErrorCode!! >= 500 -> "Error del servidor remoto (HTTP $lastMainHttpErrorCode)"
-                            !lastMainNetworkError.isNullOrBlank() -> lastMainNetworkError
-                            else -> null
-                        }
-                        finishWith(OffscreenScriptOutcome(value, err))
+                        val err = buildErrorReason(challengeStuck)
+                        resolveBlobsAndFinish(value, err)
                     }
                 }
 
@@ -2047,7 +2164,7 @@ object WebSeriesCrawler {
                             webView.evaluateJavascript("try{window.scrollTo(0,0);}catch(e){}", null)
                             webView.postDelayed({
                                 if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                            }, 520L)
+                            }, 650L)
                         } else {
                             webView.postDelayed({
                                 performProgressiveLazyScroll(
@@ -2056,7 +2173,7 @@ object WebSeriesCrawler {
                                     lastImgCount = maxOf(lastImgCount, imgCount),
                                     unchangedAtBottomCount = stableCount
                                 )
-                            }, 220L)
+                            }, 230L)
                         }
                     }
                 }
@@ -2086,7 +2203,7 @@ object WebSeriesCrawler {
                             } else {
                                 webView.postDelayed({
                                     if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                                }, 200L)
+                                }, 220L)
                             }
                         } else {
                             webView.postDelayed({ pollReadinessAndExtract(activeGen, attempt + 1) }, 260L)
@@ -2097,6 +2214,21 @@ object WebSeriesCrawler {
                 var hasAnyMainPageFinished = false
                 webView.webChromeClient = WebChromeClient()
                 webView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        val reqUrl = request?.url?.toString().orEmpty()
+                        if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) {
+                            return true
+                        }
+                        val host = request?.url?.host?.lowercase().orEmpty()
+                        if (adGuardEnabled && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)) {
+                            return true
+                        }
+                        return false
+                    }
+
                     override fun shouldInterceptRequest(
                         view: WebView?,
                         request: WebResourceRequest?
@@ -2110,6 +2242,9 @@ object WebSeriesCrawler {
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         if (destroyed || hasCompletedExtraction) return
+                        CoroutineScope(Dispatchers.IO).launch {
+                            runCatching { CookieManager.getInstance().flush() }
+                        }
                         hasAnyMainPageFinished = true
                         generation++
                         val activeGen = generation
@@ -2148,7 +2283,317 @@ object WebSeriesCrawler {
         }
     } ?: OffscreenScriptOutcome(null, "Tiempo de espera agotado al cargar el capítulo")
 
+    private data class PendingWebImageRequest(
+        val url: String,
+        val deferred: CompletableDeferred<WebViewFetchedImage?>
+    )
+
+    private val coalescedImageQueues = ConcurrentHashMap<String, MutableList<PendingWebImageRequest>>()
+    private val coalescedLeaderFlags = ConcurrentHashMap<String, AtomicBoolean>()
+
+    /**
+     * Descarga imágenes bloqueadas por Cloudflare / hotlink / blob usando una única sesión WebView
+     * real adjunta a ventana por capítulo (agrupando peticiones simultáneas del mismo [pageReferer]).
+     */
+    suspend fun fetchImageViaWebViewCoalesced(
+        context: Context,
+        imageUrl: String,
+        pageReferer: String,
+        adGuardEnabled: Boolean
+    ): WebViewFetchedImage? {
+        val cleanUrl = imageUrl.trim()
+        if (cleanUrl.isBlank()) return null
+        val refererKey = normalizeChapterUrl(pageReferer).ifBlank { pageReferer }.ifBlank { cleanUrl }
+        val deferred = CompletableDeferred<WebViewFetchedImage?>()
+        val queue = coalescedImageQueues.computeIfAbsent(refererKey) {
+            java.util.Collections.synchronizedList(mutableListOf())
+        }
+        queue.add(PendingWebImageRequest(cleanUrl, deferred))
+
+        val isLeader = coalescedLeaderFlags.computeIfAbsent(refererKey) { AtomicBoolean(false) }
+            .compareAndSet(false, true)
+
+        if (isLeader) {
+            try {
+                // Breve ventana para agrupar imágenes del mismo capítulo que fallen a la vez
+                delay(180L)
+                var semAcquired = false
+                val batch: List<PendingWebImageRequest> = synchronized(queue) {
+                    val copy = queue.toList()
+                    queue.clear()
+                    coalescedLeaderFlags.remove(refererKey)
+                    copy
+                }
+                if (batch.isNotEmpty()) {
+                    try {
+                        offscreenWebViewSemaphore.acquire()
+                        semAcquired = true
+                        executeWebViewImageBatch(
+                            context = context,
+                            pageReferer = pageReferer.ifBlank { cleanUrl },
+                            requests = batch,
+                            adGuardEnabled = adGuardEnabled
+                        )
+                    } catch (_: Throwable) {
+                        batch.forEach { it.deferred.complete(null) }
+                    } finally {
+                        if (semAcquired) offscreenWebViewSemaphore.release()
+                    }
+                }
+            } finally {
+                coalescedLeaderFlags.remove(refererKey)
+                deferred.complete(null)
+            }
+        }
+
+        return withTimeoutOrNull(45_000L) {
+            deferred.await()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    private suspend fun executeWebViewImageBatch(
+        context: Context,
+        pageReferer: String,
+        requests: List<PendingWebImageRequest>,
+        adGuardEnabled: Boolean
+    ) {
+        withTimeoutOrNull(42_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val attached = HiddenWebViewHost.createAndAttachWebView(
+                        context = context,
+                        allowImages = true
+                    )
+                    val webView = attached.webView
+                    var destroyed = false
+                    var finished = false
+                    var generation = 0
+                    var fetchStarted = false
+                    var pendingPollRunnable: Runnable? = null
+
+                    fun cleanup() {
+                        if (destroyed) return
+                        destroyed = true
+                        pendingPollRunnable?.let { webView.removeCallbacks(it) }
+                        pendingPollRunnable = null
+                        attached.cleanup()
+                    }
+
+                    fun finishBatch() {
+                        if (finished) return
+                        finished = true
+                        requests.forEach { it.deferred.complete(null) }
+                        cleanup()
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+
+                    cont.invokeOnCancellation {
+                        webView.post {
+                            requests.forEach { it.deferred.complete(null) }
+                            cleanup()
+                        }
+                    }
+
+                    webView.addJavascriptInterface(
+                        ImageBatchFetchBridge(
+                            onItem = { index, mime, b64, error ->
+                                val req = requests.getOrNull(index) ?: return@ImageBatchFetchBridge
+                                if (error.isBlank() && b64.isNotBlank()) {
+                                    val decoded = runCatching {
+                                        Base64.decode(b64, Base64.DEFAULT)
+                                    }.getOrNull()
+                                    if (decoded != null && decoded.size >= 16) {
+                                        req.deferred.complete(
+                                            WebViewFetchedImage(
+                                                bytes = decoded,
+                                                mimeType = mime.ifBlank { "image/jpeg" }
+                                            )
+                                        )
+                                        return@ImageBatchFetchBridge
+                                    }
+                                }
+                                req.deferred.complete(null)
+                            },
+                            onComplete = {
+                                webView.post { finishBatch() }
+                            }
+                        ),
+                        "__kuroImgBatchBridge"
+                    )
+
+                    val urlArrayJson = JSONArray().apply {
+                        requests.forEach { put(it.url) }
+                    }.toString()
+
+                    fun runBatchFetchInPage() {
+                        if (fetchStarted || destroyed || finished) return
+                        fetchStarted = true
+                        val fetchScript = """
+                            (async function(urls) {
+                              function blobToBase64(blob) {
+                                return new Promise(function(resolve) {
+                                  try {
+                                    var reader = new FileReader();
+                                    reader.onloadend = function() {
+                                      var res = reader.result || '';
+                                      var comma = res.indexOf(',');
+                                      if (comma > 0) {
+                                        var header = res.substring(0, comma);
+                                        var mime = (header.match(/data:([^;]+)/) || [])[1] || blob.type || 'image/jpeg';
+                                        resolve({ mime: mime, b64: res.substring(comma + 1) });
+                                      } else {
+                                        resolve(null);
+                                      }
+                                    };
+                                    reader.onerror = function() { resolve(null); };
+                                    reader.readAsDataURL(blob);
+                                  } catch (e) { resolve(null); }
+                                });
+                              }
+                              async function fetchOne(targetUrl) {
+                                try {
+                                  var resp = await fetch(targetUrl, { credentials: 'include' });
+                                  if (resp && resp.ok) {
+                                    var blob = await resp.blob();
+                                    if (blob && blob.size > 32) {
+                                      var parsed = await blobToBase64(blob);
+                                      if (parsed && parsed.b64) return parsed;
+                                    }
+                                  }
+                                } catch (e) {}
+                                return await new Promise(function(resolve) {
+                                  try {
+                                    var img = new Image();
+                                    img.crossOrigin = 'anonymous';
+                                    var timer = setTimeout(function() { resolve(null); }, 7000);
+                                    img.onload = function() {
+                                      clearTimeout(timer);
+                                      try {
+                                        var cv = document.createElement('canvas');
+                                        cv.width = img.naturalWidth || img.width;
+                                        cv.height = img.naturalHeight || img.height;
+                                        if (cv.width > 0 && cv.height > 0) {
+                                          cv.getContext('2d').drawImage(img, 0, 0);
+                                          var dataUrl = cv.toDataURL('image/png');
+                                          var comma = dataUrl.indexOf(',');
+                                          if (comma > 0) {
+                                            resolve({ mime: 'image/png', b64: dataUrl.substring(comma + 1) });
+                                            return;
+                                          }
+                                        }
+                                      } catch (ce) {}
+                                      resolve(null);
+                                    };
+                                    img.onerror = function() { clearTimeout(timer); resolve(null); };
+                                    img.src = targetUrl;
+                                  } catch (e2) { resolve(null); }
+                                });
+                              }
+                              var concurrency = 4;
+                              var cursor = 0;
+                              async function worker() {
+                                while (cursor < urls.length) {
+                                  var idx = cursor++;
+                                  var out = await fetchOne(urls[idx]);
+                                  if (out && out.b64) {
+                                    window.__kuroImgBatchBridge && window.__kuroImgBatchBridge.onImageData(idx, out.mime || 'image/jpeg', out.b64, '');
+                                  } else {
+                                    window.__kuroImgBatchBridge && window.__kuroImgBatchBridge.onImageData(idx, '', '', 'fetch_failed');
+                                  }
+                                }
+                              }
+                              var workers = [];
+                              for (var w = 0; w < Math.min(concurrency, urls.length); w++) workers.push(worker());
+                              await Promise.all(workers);
+                              window.__kuroImgBatchBridge && window.__kuroImgBatchBridge.onBatchFinished();
+                            })($urlArrayJson);
+                        """.trimIndent()
+                        webView.evaluateJavascript(fetchScript, null)
+                    }
+
+                    val probeJs = """
+                        (function() {
+                          var t = document.body ? (document.body.innerText || '').toLowerCase() : '';
+                          if ((t.indexOf('just a moment') !== -1 || t.indexOf('checking your browser') !== -1) &&
+                              (document.images ? document.images.length : 0) < 3) return 'CHALLENGE';
+                          return document.readyState === 'complete' ? 'READY' : 'WAIT';
+                        })();
+                    """.trimIndent()
+
+                    fun pollReady(activeGen: Int, attempt: Int) {
+                        if (destroyed || finished || fetchStarted || activeGen != generation) return
+                        webView.evaluateJavascript(probeJs) { status ->
+                            if (destroyed || finished || fetchStarted || activeGen != generation) return@evaluateJavascript
+                            val challenge = status?.contains("CHALLENGE") == true
+                            val ready = status?.contains("READY") == true
+                            if (challenge && attempt < 26) {
+                                webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 350L)
+                            } else if (ready || attempt >= 20) {
+                                runBatchFetchInPage()
+                            } else {
+                                webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 240L)
+                            }
+                        }
+                    }
+
+                    webView.webChromeClient = WebChromeClient()
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
+                            val host = request?.url?.host?.lowercase().orEmpty()
+                            if (adGuardEnabled && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)) return true
+                            return false
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            if (!adGuardEnabled) return null
+                            val host = request?.url?.host?.lowercase() ?: return null
+                            return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            } else null
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (destroyed || finished || fetchStarted) return
+                            CoroutineScope(Dispatchers.IO).launch {
+                                runCatching { CookieManager.getInstance().flush() }
+                            }
+                            generation++
+                            val activeGen = generation
+                            pendingPollRunnable?.let { view?.removeCallbacks(it) }
+                            val r = Runnable { pollReady(activeGen, 0) }
+                            pendingPollRunnable = r
+                            view?.postDelayed(r, 250L)
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            if (request?.isForMainFrame == true && !fetchStarted && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
+                                finishBatch()
+                            }
+                        }
+                    }
+                    webView.loadUrl(pageReferer)
+                }
+            }
+        } ?: run {
+            requests.forEach { it.deferred.complete(null) }
+        }
+    }
+
     private fun settingsUserAgentFallback(current: String?): String =
-        current?.takeIf { it.isNotBlank() }
-            ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        HiddenWebViewHost.stripWebViewToken(current).ifBlank {
+            HiddenWebViewHost.resolveBrowserUserAgent(null)
+        }
 }

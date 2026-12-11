@@ -99,6 +99,7 @@ import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.web.BackgroundTaskStatus
+import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.KuroDownloadWorker
 import com.example.ui.KuroViewModel
 import com.example.ui.NavTab
@@ -108,15 +109,11 @@ import com.example.ui.components.KuroNavigationHubSheet
 import com.example.ui.components.KuroNavigationRail
 import com.example.ui.modals.AddToCollectionModal
 import com.example.ui.modals.AudiobookPlayerSheet
-import com.example.ui.modals.AutoChapterCrawlerModal
-import com.example.ui.modals.AutoNovelPipelineModal
 import com.example.ui.modals.BackgroundTaskMiniBanner
 import com.example.ui.modals.BackgroundTasksModal
 import com.example.ui.modals.ChapterDownloadMonitorSheet
 import com.example.ui.modals.ChapterManagerModal
-import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
-import com.example.ui.modals.DirectMangaUrlDialog
 import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.LibraryTranslateModal
@@ -161,6 +158,7 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HiddenWebViewHost.attachActivity(this)
         if (intent?.getStringExtra(KuroDownloadWorker.EXTRA_OPEN_TAB) == KuroDownloadWorker.TAB_DOWNLOADS) {
             pendingLaunchTab = NavTab.DOWNLOADS
         }
@@ -173,6 +171,16 @@ class MainActivity : ComponentActivity() {
                 onConsumeLaunchTab = { pendingLaunchTab = null }
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        HiddenWebViewHost.attachActivity(this)
+    }
+
+    override fun onDestroy() {
+        HiddenWebViewHost.detachActivity(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -222,7 +230,6 @@ fun KuroLibraryApp(
     val bookNotes by viewModel.bookNotes.collectAsStateWithLifecycle()
     val bookBookmarks by viewModel.bookBookmarks.collectAsStateWithLifecycle()
     val readingTimeStats by viewModel.readingTimeStats.collectAsStateWithLifecycle()
-    val savedCrawlBatches by viewModel.savedCrawlBatches.collectAsStateWithLifecycle()
     val incompleteMangaIds = remember(offlineStatuses) {
         offlineStatuses.filterValues { !it.isComplete }.keys
     }
@@ -429,12 +436,9 @@ fun KuroLibraryApp(
     val shouldInterceptBack = uiState.activeVideo != null ||
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
-        uiState.showAutoNovelPipelineModal ||
         uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
-        uiState.crawlExtractionReport != null ||
         uiState.webCaptureRetryManga != null ||
-        uiState.autoCrawlDraft != null ||
         uiState.webTextEditorPayload != null ||
         uiState.webNovelDraft != null ||
         uiState.webCaptureDraft != null ||
@@ -701,7 +705,6 @@ fun KuroLibraryApp(
                                                 )
                                             },
                                             onTranslatePageToEditor = viewModel::translateAndOpenTextEditor,
-                                            onChaptersDiscovered = viewModel::openAutoChapterCrawler,
                                             onFinalizeStagedManga = viewModel::finalizeStagedWebManga,
                                             onOpenStagedMangaReview = viewModel::openStagedMangaReview,
                                             onDiscardStagedManga = viewModel::clearStagedWebChapters,
@@ -718,9 +721,7 @@ fun KuroLibraryApp(
                                                 it.status == BackgroundTaskStatus.RUNNING ||
                                                     it.status == BackgroundTaskStatus.QUEUED
                                             },
-                                            onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
-                                            onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
-                                            onOpenDirectMangaUrl = { url -> viewModel.openDirectMangaUrlModal(url) }
+                                            onOpenBackgroundTasks = viewModel::openBackgroundTasksModal
                                         )
                                     }
                                 }
@@ -824,8 +825,6 @@ fun KuroLibraryApp(
                                                 onSwitchSource = viewModel::switchBackgroundTaskSource,
                                                 onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
                                                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
-                                                onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
-                                                onOpenDirectMangaUrl = { viewModel.openDirectMangaUrlModal() },
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
@@ -1236,87 +1235,6 @@ fun KuroLibraryApp(
             )
         }
 
-        val crawlDraft = uiState.autoCrawlDraft
-        if (crawlDraft != null) {
-            AutoChapterCrawlerModal(
-                draft = crawlDraft,
-                seriesList = seriesList,
-                defaultDirection = settings.defaultReadingDirection,
-                isRunning = uiState.isAutoCrawling,
-                progressText = uiState.autoCrawlProgressText,
-                batchQueue = uiState.crawlBatchQueue,
-                savedBatches = savedCrawlBatches,
-                isLoadingNextPage = uiState.isLoadingNextCrawlPage,
-                onAddSelectionToBatch = viewModel::addSelectionToCrawlBatch,
-                onRemoveFromBatch = viewModel::removeFromCrawlBatch,
-                onClearBatch = viewModel::clearCrawlBatch,
-                onSaveNamedBatch = { batchName, type, links ->
-                    viewModel.saveNamedCrawlBatch(
-                        sourceUrl = crawlDraft.sourceUrl,
-                        seriesTitle = crawlDraft.seriesTitle,
-                        batchName = batchName,
-                        targetType = type,
-                        chapters = links
-                    )
-                },
-                onLoadSavedBatch = viewModel::loadNamedCrawlBatchIntoQueue,
-                onRenameSavedBatch = viewModel::renameNamedCrawlBatch,
-                onDeleteSavedBatch = viewModel::deleteNamedCrawlBatch,
-                onLoadNextPage = viewModel::loadNextCrawlTocPage,
-                onDownloadAo3Official = { workId, title, sid, openAfter ->
-                    viewModel.downloadAo3OfficialEpub(
-                        workId = workId,
-                        fallbackTitle = title,
-                        seriesId = sid,
-                        userAgent = "",
-                        cookies = "",
-                        openAfter = openAfter
-                    )
-                },
-                onStartCrawl = { title, author, links, type, dir, sid, translateLang, openEditor, openReader ->
-                    viewModel.startAutoChapterCrawl(
-                        draft = crawlDraft,
-                        title = title,
-                        author = author,
-                        selectedLinks = links,
-                        targetType = type,
-                        readingDirection = dir,
-                        seriesId = sid,
-                        translateTargetLang = translateLang,
-                        openEditorBeforeSave = openEditor,
-                        openReaderAfter = openReader
-                    )
-                },
-                onCancelCrawl = viewModel::cancelAutoChapterCrawl,
-                onDismiss = viewModel::dismissAutoChapterCrawler
-            )
-        }
-
-        if (uiState.showDirectMangaUrlModal) {
-            DirectMangaUrlDialog(
-                initialUrl = uiState.directMangaInitialUrl,
-                isDiscovering = uiState.isDiscoveringMangaUrl,
-                errorMessage = uiState.directMangaUrlError,
-                onDetectChapters = viewModel::discoverMangaChaptersFromDirectUrl,
-                onOpenInWebBrowser = { url ->
-                    viewModel.dismissDirectMangaUrlModal()
-                    viewModel.openWebUrl(url)
-                    viewModel.navigateToTab(NavTab.WEB)
-                },
-                onCancelDiscovery = viewModel::cancelDirectMangaUrlDiscovery,
-                onDismiss = viewModel::dismissDirectMangaUrlModal
-            )
-        }
-
-        uiState.crawlExtractionReport?.let { report ->
-            CrawlExtractionReportDialog(
-                report = report,
-                onRetryFailed = { viewModel.retryFailedCrawlChapters(report) },
-                onOpenPartial = { viewModel.dismissCrawlReport(openCreatedManga = true) },
-                onDismiss = { viewModel.dismissCrawlReport(openCreatedManga = false) }
-            )
-        }
-
         val retryManga = uiState.webCaptureRetryManga
         if (retryManga != null && (uiState.webCaptureFailedImages.isNotEmpty() || uiState.webCaptureSmallOnlyCount > 0)) {
             WebCaptureRetryDialog(
@@ -1525,22 +1443,6 @@ fun KuroLibraryApp(
                 controller = viewModel.audiobookController,
                 onPersistVoicePrefs = viewModel::persistAudiobookPrefs,
                 onDismiss = viewModel::dismissAudiobookSheet
-            )
-        }
-
-        if (uiState.showAutoNovelPipelineModal) {
-            AutoNovelPipelineModal(
-                initialUrl = uiState.autoNovelInitialUrl,
-                settings = settings,
-                repository = viewModel.repository,
-                offlineStatusStore = viewModel.offlineStatusStore,
-                onOriginalSaved = viewModel::notifyAutoNovelOriginalSaved,
-                onTranslatedCreated = viewModel::notifyAutoNovelTranslatedCreated,
-                onReadCreated = { created ->
-                    viewModel.dismissAutoNovelPipelineModal()
-                    viewModel.openMangaReader(created)
-                },
-                onDismiss = viewModel::dismissAutoNovelPipelineModal
             )
         }
 

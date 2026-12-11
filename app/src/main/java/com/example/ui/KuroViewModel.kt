@@ -15,8 +15,6 @@ import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.Bookmark
 import com.example.data.model.Collection
-import com.example.data.model.CrawlExtractionReport
-import com.example.data.model.CrawlFailedChapter
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.DocumentTranslationProvider
@@ -43,7 +41,6 @@ import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebHistoryItem
 import com.example.data.model.WebNovelDraft
-import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.audio.AudiobookPlaybackState
 import com.example.data.audio.AudiobookTextExtractor
 import com.example.data.audio.AudiobookTtsController
@@ -53,14 +50,11 @@ import com.example.data.model.BookReadingProfile
 import com.example.data.model.CapturedImageDiagnostic
 import com.example.data.model.DEFAULT_BOOK_PROFILES
 import com.example.data.model.DEFAULT_MANGA_PROFILES
-import com.example.data.model.DiscoveredChapterStatus
 import com.example.data.model.MangaReadingProfile
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
 import com.example.data.model.ReadingTimeStats
-import com.example.data.model.SavedBatchChapterEntry
-import com.example.data.model.SavedCrawlBatch
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
@@ -73,7 +67,6 @@ import com.example.data.repository.FileDiagnosticsReport
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineCompletenessRecord
 import com.example.data.repository.OfflineStatusStore
-import com.example.data.web.TranslatorConfig
 import com.example.data.repository.RestoreSummary
 import com.example.data.repository.StorageUsageStats
 import com.example.data.system.AdaptiveResourceManager
@@ -85,17 +78,11 @@ import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
 import com.example.data.web.BackgroundTaskManagerRegistry
-import com.example.data.web.CrawlBatchStore
-import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.TranslationProgress
-import com.example.data.web.WebSeriesCrawler
 import com.example.data.web.WebTextStorage
 import com.example.data.web.WebTranslatorService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -105,17 +92,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URI
-import java.net.URL
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 
 enum class NavTab(val label: String) {
     HOME("Inicio"),
@@ -144,10 +124,8 @@ data class KuroUiState(
     // Video & Private Vault Active Playback
     val activeVideo: VideoItem? = null,
     val activePrivateItemId: String? = null,
-    // Audiobook & Auto-Novel Pipeline
+    // Audiobook
     val showAudiobookSheet: Boolean = false,
-    val showAutoNovelPipelineModal: Boolean = false,
-    val autoNovelInitialUrl: String = "",
     // Web Browser & Capture (Multi-Tab)
     val webTabs: List<WebTabState> = listOf(WebTabState(id = "tab_main")),
     val activeWebTabId: String = "tab_main",
@@ -176,16 +154,6 @@ data class KuroUiState(
     val stagedNovelSourceUrl: String = "",
     val stagedNovelSeriesId: String? = null,
     val webTextEditorPayload: EditableWebBookPayload? = null,
-    val autoCrawlDraft: WebSeriesCrawlDraft? = null,
-    val crawlBatchQueue: List<DiscoveredChapterLink> = emptyList(),
-    val isLoadingNextCrawlPage: Boolean = false,
-    val crawlExtractionReport: CrawlExtractionReport? = null,
-    val isAutoCrawling: Boolean = false,
-    val autoCrawlProgressText: String? = null,
-    val showDirectMangaUrlModal: Boolean = false,
-    val directMangaInitialUrl: String = "",
-    val isDiscoveringMangaUrl: Boolean = false,
-    val directMangaUrlError: String? = null,
     val showBackgroundTasksModal: Boolean = false,
     val activeChapterMonitorTaskId: String? = null,
     val isTranslatingWeb: Boolean = false,
@@ -237,7 +205,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val videoLibraryManager = VideoLibraryManager(application)
     private val privateVaultManager = PrivateVaultManager(application)
     private val bookNotesStore = BookNotesStore(application)
-    private val crawlBatchStore = CrawlBatchStore(application)
     val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
 
     val videos: StateFlow<List<VideoItem>> = videoLibraryManager.videos
@@ -249,7 +216,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val bookNotes: StateFlow<List<BookNote>> = bookNotesStore.notes
     val bookBookmarks: StateFlow<List<BookBookmark>> = bookNotesStore.bookmarks
     val readingTimeStats: StateFlow<Map<String, ReadingTimeStats>> = bookNotesStore.stats
-    val savedCrawlBatches: StateFlow<List<SavedCrawlBatch>> = crawlBatchStore.batches
     val audiobookState: StateFlow<AudiobookPlaybackState> = audiobookController.state
 
     private val backgroundTaskManager = BackgroundTaskManagerRegistry.getOrCreate(
@@ -269,8 +235,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     private val tabHistory = ArrayDeque<NavTab>()
     private var translationJob: Job? = null
-    private var autoCrawlJob: Job? = null
-    private var directMangaDiscoverJob: Job? = null
     private var pendingUndoAction: (() -> Unit)? = null
 
     val mangas: StateFlow<List<MangaItem>> = repository.mangasFlow
@@ -423,10 +387,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             dismissAudiobookSheet()
             return true
         }
-        if (st.showAutoNovelPipelineModal) {
-            dismissAutoNovelPipelineModal()
-            return true
-        }
         if (st.translateTargetMangaId != null) {
             dismissLibraryTranslate()
             return true
@@ -443,10 +403,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(showBackgroundTasksModal = false) }
             return true
         }
-        if (st.crawlExtractionReport != null) {
-            _uiState.update { it.copy(crawlExtractionReport = null) }
-            return true
-        }
         if (st.webCaptureRetryManga != null) {
             _uiState.update {
                 it.copy(
@@ -460,12 +416,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         if (st.webTextEditorPayload != null) {
             if (!st.isCreatingWebManga && !st.isTranslatingWeb) {
                 _uiState.update { it.copy(webTextEditorPayload = null) }
-            }
-            return true
-        }
-        if (st.autoCrawlDraft != null) {
-            if (!st.isAutoCrawling) {
-                _uiState.update { it.copy(autoCrawlDraft = null, crawlBatchQueue = emptyList()) }
             }
             return true
         }
@@ -2599,313 +2549,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Automatic Multi-Chapter URL Crawler (Novels & Mangas)
-    fun openDirectMangaUrlModal(initialUrl: String = "") {
-        _uiState.update {
-            it.copy(
-                showDirectMangaUrlModal = true,
-                directMangaInitialUrl = initialUrl.ifBlank { it.webCurrentUrl.orEmpty() },
-                directMangaUrlError = null
-            )
-        }
-    }
-
-    fun dismissDirectMangaUrlModal() {
-        directMangaDiscoverJob?.cancel()
-        directMangaDiscoverJob = null
-        _uiState.update {
-            it.copy(
-                showDirectMangaUrlModal = false,
-                isDiscoveringMangaUrl = false,
-                directMangaUrlError = null
-            )
-        }
-    }
-
-    fun cancelDirectMangaUrlDiscovery() {
-        directMangaDiscoverJob?.cancel()
-        directMangaDiscoverJob = null
-        _uiState.update {
-            it.copy(
-                isDiscoveringMangaUrl = false,
-                directMangaUrlError = null
-            )
-        }
-    }
-
-    fun discoverMangaChaptersFromDirectUrl(rawInput: String) {
-        val trimmed = rawInput.trim()
-        if (trimmed.isBlank()) {
-            _uiState.update { it.copy(directMangaUrlError = "Introduce una URL válida del índice del manga.") }
-            return
-        }
-        val normalizedUrl = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            trimmed
-        } else {
-            "https://$trimmed"
-        }
-        val ctx = getApplication<Application>()
-        val adGuard = settings.value.adGuardDnsEnabled
-        directMangaDiscoverJob?.cancel()
-        directMangaDiscoverJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isDiscoveringMangaUrl = true,
-                    directMangaUrlError = null,
-                    directMangaInitialUrl = normalizedUrl
-                )
-            }
-
-            val directFileImport = withContext(Dispatchers.IO) {
-                runCatching { tryImportDirectArchiveOrDocumentUrl(ctx, normalizedUrl) }.getOrNull()
-            }
-            if (directFileImport != null) {
-                refreshStorageStats()
-                _uiState.update {
-                    it.copy(
-                        showDirectMangaUrlModal = false,
-                        isDiscoveringMangaUrl = false,
-                        directMangaUrlError = null
-                    )
-                }
-                showSnackbar("Importado a tu biblioteca: ${directFileImport.title}")
-                return@launch
-            }
-
-            runCatching {
-                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, normalizedUrl, adGuard)
-            }.onSuccess { draft ->
-                if (draft == null || draft.chapters.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            isDiscoveringMangaUrl = false,
-                            directMangaUrlError = "No se detectaron capítulos en esta URL. Verifica el enlace o ábrelo en el navegador de Kuro si requiere sesión o Cloudflare."
-                        )
-                    }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            showDirectMangaUrlModal = false,
-                            isDiscoveringMangaUrl = false,
-                            directMangaUrlError = null,
-                            autoCrawlDraft = draft.copy(suggestedType = CrawlTargetType.MANGA),
-                            crawlBatchQueue = emptyList(),
-                            crawlExtractionReport = null
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                if (err is kotlinx.coroutines.CancellationException) return@onFailure
-                _uiState.update {
-                    it.copy(
-                        isDiscoveringMangaUrl = false,
-                        directMangaUrlError = err.message?.takeIf { msg -> msg.isNotBlank() }
-                            ?: "No se pudo analizar la página del índice."
-                    )
-                }
-            }
-        }
-    }
-
-    private suspend fun tryImportDirectArchiveOrDocumentUrl(
-        ctx: android.content.Context,
-        urlStr: String
-    ): MangaItem? {
-        val pathLower = runCatching { URI(urlStr).path?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
-        val directExtFromUrl = listOf("cbz", "cbr", "zip", "epub", "pdf")
-            .firstOrNull { pathLower.endsWith(".$it") }
-
-        var resolvedUrl = urlStr
-        var ext = directExtFromUrl
-        var fileNameHint = pathLower.substringAfterLast('/').takeIf { it.contains('.') }
-        if (ext == null) {
-            val headInfo = runCatching {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    requestMethod = "HEAD"
-                    connectTimeout = 5_000
-                    readTimeout = 5_000
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
-                }
-                try {
-                    if (conn.responseCode !in 200..299) return@runCatching null
-                    val ct = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
-                    val disp = conn.getHeaderField("Content-Disposition").orEmpty()
-                    val dispName = Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)"?""", RegexOption.IGNORE_CASE)
-                        .find(disp)?.groupValues?.getOrNull(1)?.trim()
-                    val detectedExt = when {
-                        ct.contains("epub") || dispName?.endsWith(".epub", true) == true -> "epub"
-                        ct.contains("pdf") || dispName?.endsWith(".pdf", true) == true -> "pdf"
-                        ct.contains("comicbook+zip") || dispName?.endsWith(".cbz", true) == true -> "cbz"
-                        ct.contains("comicbook-rar") || dispName?.endsWith(".cbr", true) == true -> "cbr"
-                        ct.contains("application/zip") || dispName?.endsWith(".zip", true) == true -> "zip"
-                        else -> null
-                    }
-                    Triple(conn.url.toString(), detectedExt, dispName)
-                } finally {
-                    conn.disconnect()
-                }
-            }.getOrNull()
-            if (headInfo?.second == null) return null
-            resolvedUrl = headInfo.first
-            ext = headInfo.second
-            fileNameHint = headInfo.third ?: fileNameHint
-        }
-
-        val safeName = (fileNameHint ?: "descarga_${System.currentTimeMillis()}.$ext")
-            .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-        val stageFile = File(ctx.cacheDir, "direct_url_$safeName")
-        val cookies = runCatching { CookieManager.getInstance().getCookie(resolvedUrl).orEmpty() }.getOrDefault("")
-        val conn = (URL(resolvedUrl).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 10_000
-            readTimeout = 30_000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) Chrome/120.0 Mobile Safari/537.36")
-            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-        }
-        return try {
-            if (conn.responseCode !in 200..299) return null
-            AdaptiveResourceManager.writeFileAtomically(stageFile) { tmp ->
-                conn.inputStream.use { inp ->
-                    FileOutputStream(tmp).use { out -> inp.copyTo(out) }
-                }
-            }
-            if (!stageFile.exists() || stageFile.length() < 256L) return null
-            repository.importFromUri(Uri.fromFile(stageFile), StorageType.INTERNAL, null)
-        } finally {
-            conn.disconnect()
-            runCatching { stageFile.delete() }
-        }
-    }
-
-    fun openAutoChapterCrawler(draft: WebSeriesCrawlDraft) {
-        _uiState.update {
-            it.copy(
-                autoCrawlDraft = draft,
-                crawlBatchQueue = emptyList(),
-                crawlExtractionReport = null
-            )
-        }
-    }
-
-    fun dismissAutoChapterCrawler() {
-        if (!_uiState.value.isAutoCrawling && !_uiState.value.isLoadingNextCrawlPage) {
-            _uiState.update {
-                it.copy(
-                    autoCrawlDraft = null,
-                    autoCrawlProgressText = null,
-                    crawlBatchQueue = emptyList()
-                )
-            }
-        }
-    }
-
-    fun addSelectionToCrawlBatch(selectedLinks: List<DiscoveredChapterLink>) {
-        val clean = selectedLinks.filter { !it.isLocked }
-        if (clean.isEmpty()) {
-            showSnackbar("Selecciona al menos un capítulo válido para añadir al lote")
-            return
-        }
-        _uiState.update { st ->
-            val merged = (st.crawlBatchQueue + clean)
-                .distinctBy { it.canonicalUrl.ifBlank { it.url } }
-                .mapIndexed { idx, link ->
-                    link.copy(
-                        id = link.canonicalUrl.ifBlank { link.url },
-                        canonicalUrl = link.canonicalUrl.ifBlank { link.url },
-                        index = idx + 1,
-                        selected = true,
-                        status = DiscoveredChapterStatus.IN_BATCH
-                    )
-                }
-            val addedCount = merged.size - st.crawlBatchQueue.size
-            st.copy(
-                crawlBatchQueue = merged,
-                snackbarMessage = if (addedCount > 0) {
-                    "$addedCount capítulo(s) guardados en el lote (Total: ${merged.size})"
-                } else {
-                    "Los capítulos seleccionados ya estaban en el lote (Total: ${merged.size})"
-                }
-            )
-        }
-    }
-
-    fun removeFromCrawlBatch(canonicalUrl: String) {
-        _uiState.update { st ->
-            val updated = st.crawlBatchQueue
-                .filterNot { it.canonicalUrl == canonicalUrl || it.url == canonicalUrl }
-                .mapIndexed { idx, link -> link.copy(index = idx + 1) }
-            st.copy(crawlBatchQueue = updated)
-        }
-    }
-
-    fun clearCrawlBatch() {
-        _uiState.update { it.copy(crawlBatchQueue = emptyList()) }
-    }
-
-    fun loadNextCrawlTocPage(nextUrl: String) {
-        val currentDraft = _uiState.value.autoCrawlDraft ?: return
-        if (_uiState.value.isLoadingNextCrawlPage || _uiState.value.isAutoCrawling) return
-        val ctx = getApplication<Application>()
-        val adGuard = settings.value.adGuardDnsEnabled
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingNextCrawlPage = true) }
-            runCatching {
-                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, nextUrl, adGuard)
-            }.onSuccess { nextDraft ->
-                if (nextDraft == null || nextDraft.chapters.isEmpty()) {
-                    _uiState.update {
-                        it.copy(
-                            isLoadingNextCrawlPage = false,
-                            snackbarMessage = "No se encontraron más capítulos en la siguiente página del índice."
-                        )
-                    }
-                } else {
-                    _uiState.update { st ->
-                        val existingKeys = st.crawlBatchQueue.map { it.canonicalUrl.ifBlank { it.url } }.toSet()
-                        val preservedChapters = nextDraft.chapters.map { ch ->
-                            val key = ch.canonicalUrl.ifBlank { ch.url }
-                            if (key in existingKeys) {
-                                ch.copy(selected = false, status = DiscoveredChapterStatus.IN_BATCH)
-                            } else ch
-                        }
-                        st.copy(
-                            isLoadingNextCrawlPage = false,
-                            autoCrawlDraft = nextDraft.copy(
-                                seriesTitle = currentDraft.seriesTitle.ifBlank { nextDraft.seriesTitle },
-                                author = currentDraft.author.ifBlank { nextDraft.author },
-                                summary = currentDraft.summary.ifBlank { nextDraft.summary },
-                                ao3WorkId = currentDraft.ao3WorkId ?: nextDraft.ao3WorkId,
-                                suggestedType = currentDraft.suggestedType,
-                                chapters = preservedChapters
-                            ),
-                            snackbarMessage = "Cargada página siguiente (${preservedChapters.size} capítulos)"
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isLoadingNextCrawlPage = false,
-                        snackbarMessage = err.message ?: "No se pudo cargar la página siguiente del índice"
-                    )
-                }
-            }
-        }
-    }
-
-    fun cancelAutoChapterCrawl() {
-        autoCrawlJob?.cancel()
-        autoCrawlJob = null
-        _uiState.update {
-            it.copy(
-                isAutoCrawling = false,
-                autoCrawlProgressText = null,
-                snackbarMessage = "Detección/descarga automática cancelada"
-            )
-        }
-    }
-
     fun openBackgroundTasksModal() = _uiState.update { it.copy(showBackgroundTasksModal = true) }
     fun dismissBackgroundTasksModal() = _uiState.update { it.copy(showBackgroundTasksModal = false) }
     fun pauseBackgroundTask(taskId: String) = backgroundTaskManager.pauseTask(taskId)
@@ -2941,7 +2584,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         targetLang: String,
         seriesId: String?,
         keepOriginal: Boolean,
-        provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
+        provider: DocumentTranslationProvider = DocumentTranslationProvider.GOOGLE_DOCS,
         exportTreeUri: String? = null,
         autoImportToLibrary: Boolean = true,
         closeTranslatorModal: Boolean = false
@@ -3003,505 +2646,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             openMangaReader(target, startPage.coerceAtLeast(1))
         } else {
             showSnackbar("El libro todavía no está disponible en la biblioteca.")
-        }
-    }
-
-    fun dismissCrawlReport(openCreatedManga: Boolean = false) {
-        val report = _uiState.value.crawlExtractionReport
-        val targetManga = if (openCreatedManga && report?.createdMangaId != null) {
-            mangas.value.firstOrNull { it.id == report.createdMangaId }
-        } else null
-        _uiState.update {
-            it.copy(
-                crawlExtractionReport = null,
-                activeReaderManga = targetManga ?: it.activeReaderManga,
-                readerStartPage = if (targetManga != null) 1 else it.readerStartPage,
-                isReaderMinimized = if (targetManga != null) false else it.isReaderMinimized
-            )
-        }
-    }
-
-    fun retryFailedCrawlChapters(report: CrawlExtractionReport) {
-        if (report.failedChapters.isEmpty() || _uiState.value.isAutoCrawling) return
-        val retryLinks = report.failedChapters.mapIndexed { idx, fc ->
-            fc.link.copy(index = idx + 1, selected = true, isLocked = false)
-        }
-        _uiState.update { it.copy(crawlExtractionReport = null, crawlBatchQueue = emptyList()) }
-        startAutoChapterCrawl(
-            draft = report.draft,
-            title = report.title,
-            author = report.author,
-            selectedLinks = retryLinks,
-            targetType = report.targetType,
-            readingDirection = report.readingDirection,
-            seriesId = report.seriesId,
-            translateTargetLang = report.translateTargetLang,
-            openEditorBeforeSave = false,
-            openReaderAfter = true,
-            appendToExistingMangaId = report.createdMangaId
-        )
-    }
-
-    fun startAutoChapterCrawl(
-        draft: WebSeriesCrawlDraft,
-        title: String,
-        author: String,
-        selectedLinks: List<DiscoveredChapterLink>,
-        targetType: CrawlTargetType,
-        readingDirection: ReadingDirection,
-        seriesId: String?,
-        translateTargetLang: String?,
-        openEditorBeforeSave: Boolean,
-        openReaderAfter: Boolean,
-        appendToExistingMangaId: String? = null
-    ) {
-        val combinedQueue = (_uiState.value.crawlBatchQueue + selectedLinks)
-            .distinctBy { it.canonicalUrl.ifBlank { it.url } }
-            .mapIndexed { idx, link -> link.copy(index = idx + 1) }
-        if (combinedQueue.isEmpty()) return
-
-        // Route automated full downloads directly to non-blocking 9-stage BackgroundTaskManager unless opening text editor
-        if (!openEditorBeforeSave && appendToExistingMangaId == null) {
-            val workTitle = title.ifBlank { draft.seriesTitle }
-            val workAuthor = author.ifBlank { draft.author }
-            val createdTask = backgroundTaskManager.enqueueBookCrawlTask(
-                title = workTitle,
-                author = workAuthor,
-                summary = draft.summary,
-                sourceUrl = draft.sourceUrl,
-                siteName = draft.siteName,
-                ao3WorkId = draft.ao3WorkId,
-                targetType = targetType,
-                readingDirection = readingDirection,
-                seriesId = seriesId,
-                translateTargetLang = translateTargetLang,
-                links = combinedQueue,
-                adGuardEnabled = settings.value.adGuardDnsEnabled
-            )
-            _uiState.update {
-                it.copy(
-                    autoCrawlDraft = null,
-                    crawlBatchQueue = emptyList(),
-                    isAutoCrawling = false,
-                    autoCrawlProgressText = null,
-                    activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
-                    snackbarMessage = "Descarga por capítulos iniciada (${combinedQueue.size} cap.)."
-                )
-            }
-            return
-        }
-
-        if (_uiState.value.isAutoCrawling) return
-
-        val ctx = getApplication<Application>()
-        val adGuard = settings.value.adGuardDnsEnabled
-        val workTitle = title.ifBlank { draft.seriesTitle }
-        val workAuthor = author.ifBlank { draft.author }
-
-        autoCrawlJob?.cancel()
-        autoCrawlJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isAutoCrawling = true,
-                    autoCrawlProgressText = "Preparando ${combinedQueue.size} capítulos..."
-                )
-            }
-            runCatching {
-                val lockedSkipped = mutableListOf<CrawlFailedChapter>()
-                val failedChapters = mutableListOf<CrawlFailedChapter>()
-
-                if (targetType == CrawlTargetType.NOVEL) {
-                    val resourceProfile = AdaptiveResourceManager.recommendProfile(ctx)
-                    val sem = Semaphore(resourceProfile.novelExtractConcurrency)
-                    val doneCounter = AtomicInteger(0)
-                    val outcomes = coroutineScope {
-                        combinedQueue.mapIndexed { idx, link ->
-                            async {
-                                if (link.isLocked) {
-                                    Triple(idx, link, WebSeriesCrawler.CrawledChapterNovelResult(null, "LOCKED:" + link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }))
-                                } else {
-                                    sem.withPermit {
-                                        val res = WebSeriesCrawler.extractSingleNovelChapterFast(ctx, link, adGuard)
-                                        val done = doneCounter.incrementAndGet()
-                                        _uiState.update {
-                                            it.copy(autoCrawlProgressText = "Extracción rápida (${resourceProfile.novelExtractConcurrency}x) $done/${combinedQueue.size}: ${link.title}")
-                                        }
-                                        Triple(idx, link, res)
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                    }.sortedBy { it.first }
-
-                    val extracted = mutableListOf<ExtractedNovelChapter>()
-                    outcomes.forEach { (_, link, res) ->
-                        if (link.isLocked || res.skippedReason?.startsWith("LOCKED:") == true) {
-                            lockedSkipped.add(
-                                CrawlFailedChapter(link, res.skippedReason?.removePrefix("LOCKED:") ?: link.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
-                            )
-                        } else if (res.chapter != null) {
-                            extracted.add(res.chapter.copy(chapterNumber = extracted.size + 1))
-                        } else {
-                            failedChapters.add(
-                                CrawlFailedChapter(link, res.skippedReason ?: "Error al extraer HTML")
-                            )
-                        }
-                    }
-
-                    if (extracted.isEmpty()) {
-                        val failReport = CrawlExtractionReport(
-                            draft = draft,
-                            targetType = targetType,
-                            title = workTitle,
-                            author = workAuthor,
-                            readingDirection = readingDirection,
-                            seriesId = seriesId,
-                            translateTargetLang = translateTargetLang,
-                            totalDetected = draft.chapters.size,
-                            totalSelected = combinedQueue.size,
-                            succeededCount = 0,
-                            lockedSkipped = lockedSkipped,
-                            failedChapters = failedChapters,
-                            createdMangaId = appendToExistingMangaId,
-                            isPartialSuccess = false
-                        )
-                        _uiState.update {
-                            it.copy(
-                                isAutoCrawling = false,
-                                autoCrawlProgressText = null,
-                                autoCrawlDraft = null,
-                                crawlBatchQueue = emptyList(),
-                                crawlExtractionReport = failReport,
-                                snackbarMessage = "0/${combinedQueue.size} capítulos extraídos."
-                            )
-                        }
-                        return@launch
-                    }
-
-                    val finalChapters = if (!translateTargetLang.isNullOrBlank()) {
-                        WebTranslatorService.translateChaptersAsGroupedDocument(
-                            chapters = extracted,
-                            sourceLang = "auto",
-                            targetLang = translateTargetLang,
-                            batchCharLimit = resourceProfile.translationBatchChars,
-                            maxConcurrency = resourceProfile.translationConcurrency,
-                            onProgress = { p ->
-                                _uiState.update {
-                                    it.copy(autoCrawlProgressText = "Traducción agrupada ${p.currentChapter}/${p.totalChapters}: ${p.chapterTitle}")
-                                }
-                            }
-                        )
-                    } else {
-                        extracted
-                    }
-
-                    if (openEditorBeforeSave) {
-                        val payload = EditableWebBookPayload(
-                            mangaId = null,
-                            title = workTitle,
-                            author = workAuthor,
-                            summary = draft.summary,
-                            sourceUrl = draft.sourceUrl,
-                            seriesId = seriesId,
-                            chapters = WebTextStorage.fromExtractedChapters(finalChapters)
-                        )
-                        val hasIssues = failedChapters.isNotEmpty() || lockedSkipped.isNotEmpty()
-                        _uiState.update {
-                            it.copy(
-                                isAutoCrawling = false,
-                                autoCrawlProgressText = null,
-                                autoCrawlDraft = null,
-                                crawlBatchQueue = emptyList(),
-                                webTextEditorPayload = payload,
-                                crawlExtractionReport = if (hasIssues) {
-                                    CrawlExtractionReport(
-                                        draft = draft,
-                                        targetType = targetType,
-                                        title = workTitle,
-                                        author = workAuthor,
-                                        readingDirection = readingDirection,
-                                        seriesId = seriesId,
-                                        translateTargetLang = translateTargetLang,
-                                        totalDetected = draft.chapters.size,
-                                        totalSelected = combinedQueue.size,
-                                        succeededCount = finalChapters.size,
-                                        lockedSkipped = lockedSkipped,
-                                        failedChapters = failedChapters,
-                                        createdMangaId = null,
-                                        isPartialSuccess = true
-                                    )
-                                } else null,
-                                snackbarMessage = "${finalChapters.size}/${combinedQueue.size} cap. listos en el editor"
-                            )
-                        }
-                        return@launch
-                    }
-
-                    _uiState.update { it.copy(autoCrawlProgressText = "Construyendo EPUB...") }
-                    val existingPartial = appendToExistingMangaId?.let { eid ->
-                        mangas.value.firstOrNull { it.id == eid }
-                    }
-                    val existingEditable = existingPartial?.let { repository.loadEditableBookPayload(it) }
-                    val created = if (existingPartial != null && existingEditable != null) {
-                        val appendedEditable = existingEditable.chapters + WebTextStorage.fromExtractedChapters(finalChapters)
-                        val renumbered = appendedEditable.mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) }
-                        repository.saveEditedWebTextBook(
-                            existingManga = existingPartial,
-                            title = existingPartial.title,
-                            author = existingPartial.author,
-                            summary = existingEditable.summary,
-                            sourceUrl = existingEditable.sourceUrl,
-                            seriesId = existingPartial.seriesId,
-                            editableChapters = renumbered
-                        )
-                    } else {
-                        repository.createNovelEpubFromWeb(
-                            title = workTitle,
-                            author = workAuthor,
-                            summary = draft.summary,
-                            sourceUrl = draft.sourceUrl,
-                            seriesId = seriesId,
-                            chapters = finalChapters
-                        )
-                    }
-                    refreshStorageStats()
-                    val hasIssues = failedChapters.isNotEmpty() || lockedSkipped.isNotEmpty()
-                    if (hasIssues) {
-                        offlineStatusStore.recordPartial(
-                            mangaId = created.id,
-                            savedUnits = finalChapters.size,
-                            expectedUnits = combinedQueue.size,
-                            failedItems = failedChapters.mapIndexed { idx, fc ->
-                                FailedOfflineItem(
-                                    index = fc.link.index.takeIf { it > 0 } ?: (idx + 1),
-                                    title = fc.link.title,
-                                    url = fc.link.url,
-                                    reason = fc.reason,
-                                    isChapter = true
-                                )
-                            },
-                            sourceUrl = draft.sourceUrl
-                        )
-                    } else {
-                        offlineStatusStore.recordComplete(created.id, created.pageCount, draft.sourceUrl)
-                    }
-                    val report = if (hasIssues) {
-                        CrawlExtractionReport(
-                            draft = draft,
-                            targetType = targetType,
-                            title = created.title,
-                            author = created.author,
-                            readingDirection = readingDirection,
-                            seriesId = seriesId,
-                            translateTargetLang = translateTargetLang,
-                            totalDetected = draft.chapters.size,
-                            totalSelected = combinedQueue.size,
-                            succeededCount = finalChapters.size,
-                            lockedSkipped = lockedSkipped,
-                            failedChapters = failedChapters,
-                            createdMangaId = created.id,
-                            isPartialSuccess = true
-                        )
-                    } else null
-                    _uiState.update {
-                        it.copy(
-                            isAutoCrawling = false,
-                            autoCrawlProgressText = null,
-                            autoCrawlDraft = null,
-                            crawlBatchQueue = emptyList(),
-                            crawlExtractionReport = report,
-                            snackbarMessage = if (hasIssues) {
-                                "EPUB parcial: ${finalChapters.size}/${combinedQueue.size} cap. guardados (${failedChapters.size} fallidos, ${lockedSkipped.size} VIP)."
-                            } else {
-                                "EPUB completo: \"${created.title}\" (${created.pageCount} cap.)"
-                            },
-                            activeReaderManga = if (openReaderAfter && !hasIssues) created else it.activeReaderManga,
-                            readerStartPage = if (openReaderAfter && !hasIssues) 1 else it.readerStartPage,
-                            isReaderMinimized = if (openReaderAfter && !hasIssues) false else it.isReaderMinimized
-                        )
-                    }
-                } else {
-                    val netConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(ctx, 1).coerceIn(2, 3)
-                    val sem = Semaphore(netConc)
-                    val doneCounter = AtomicInteger(0)
-                    val outcomes = coroutineScope {
-                        combinedQueue.mapIndexed { idx, link ->
-                            async {
-                                if (link.isLocked) {
-                                    Triple(idx, link, WebSeriesCrawler.CrawledChapterMangaResult(null, link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }))
-                                } else {
-                                    sem.withPermit {
-                                        val res = WebSeriesCrawler.extractSingleMangaChapterFast(ctx, link, adGuard)
-                                        val done = doneCounter.incrementAndGet()
-                                        _uiState.update {
-                                            it.copy(autoCrawlProgressText = "Escaneando imágenes $done/${combinedQueue.size}: ${link.title}")
-                                        }
-                                        Triple(idx, link, res)
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                    }.sortedBy { it.first }
-
-                    val stagedList = mutableListOf<StagedWebChapter>()
-                    outcomes.forEach { (_, link, res) ->
-                        if (link.isLocked || res.skippedReason?.startsWith("LOCKED:") == true) {
-                            lockedSkipped.add(
-                                CrawlFailedChapter(link, res.skippedReason?.removePrefix("LOCKED:") ?: link.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
-                            )
-                        } else if (res.stagedChapter != null) {
-                            stagedList.add(res.stagedChapter.copy(chapterNumber = stagedList.size + 1))
-                        } else {
-                            failedChapters.add(
-                                CrawlFailedChapter(link, res.skippedReason ?: "Sin imágenes descargables")
-                            )
-                        }
-                    }
-
-                    if (stagedList.isEmpty()) {
-                        val failReport = CrawlExtractionReport(
-                            draft = draft,
-                            targetType = targetType,
-                            title = workTitle,
-                            author = workAuthor,
-                            readingDirection = readingDirection,
-                            seriesId = seriesId,
-                            translateTargetLang = translateTargetLang,
-                            totalDetected = draft.chapters.size,
-                            totalSelected = combinedQueue.size,
-                            succeededCount = 0,
-                            lockedSkipped = lockedSkipped,
-                            failedChapters = failedChapters,
-                            createdMangaId = null,
-                            isPartialSuccess = false
-                        )
-                        _uiState.update {
-                            it.copy(
-                                isAutoCrawling = false,
-                                autoCrawlProgressText = null,
-                                autoCrawlDraft = null,
-                                crawlBatchQueue = emptyList(),
-                                crawlExtractionReport = failReport,
-                                snackbarMessage = "0/${combinedQueue.size} capítulos de manga extraídos."
-                            )
-                        }
-                        return@launch
-                    }
-
-                    val totalImgs = stagedList.sumOf { it.images.size }
-                    val finalTitle = if (appendToExistingMangaId != null) {
-                        "$workTitle (Recuperados)"
-                    } else workTitle
-                    val buildResult = repository.createMultiChapterMangaFromWebWithReport(
-                        title = finalTitle,
-                        author = workAuthor,
-                        readingDirection = readingDirection,
-                        seriesId = seriesId,
-                        chapters = stagedList,
-                        onProgress = { done, tot ->
-                            _uiState.update {
-                                it.copy(autoCrawlProgressText = "Descargando páginas $done/$tot (de $totalImgs)...")
-                            }
-                        }
-                    )
-                    val created = buildResult.manga
-                        ?: throw IllegalStateException("No se pudo descargar ninguna imagen de los capítulos.")
-                    refreshStorageStats()
-                    val hasChapterIssues = failedChapters.isNotEmpty() || lockedSkipped.isNotEmpty()
-                    val hasImageIssues = buildResult.failedImages.isNotEmpty()
-                    val firstCh = stagedList.first()
-                    if (hasChapterIssues || hasImageIssues) {
-                        val failedItems = failedChapters.mapIndexed { idx, fc ->
-                            FailedOfflineItem(
-                                index = fc.link.index.takeIf { it > 0 } ?: (idx + 1),
-                                title = fc.link.title,
-                                url = fc.link.url,
-                                reason = fc.reason,
-                                isChapter = true
-                            )
-                        } + buildResult.failedImages.mapIndexed { idx, img ->
-                            FailedOfflineItem(
-                                index = idx + 1,
-                                title = img.alt.ifBlank { "Página fallida ${idx + 1}" },
-                                url = img.highResUrl ?: img.url,
-                                reason = img.lastError ?: "No descargada",
-                                isChapter = false
-                            )
-                        }
-                        offlineStatusStore.recordPartial(
-                            mangaId = created.id,
-                            savedUnits = buildResult.savedCount,
-                            expectedUnits = buildResult.requestedCount,
-                            failedItems = failedItems,
-                            sourceUrl = draft.sourceUrl,
-                            originalResCount = buildResult.originalResCount,
-                            smallOnlyCount = buildResult.smallOnlyCount,
-                            referer = firstCh.pageUrl,
-                            userAgent = firstCh.userAgent,
-                            cookies = firstCh.cookies
-                        )
-                    } else {
-                        offlineStatusStore.recordComplete(
-                            mangaId = created.id,
-                            expectedUnits = created.pageCount,
-                            sourceUrl = draft.sourceUrl,
-                            originalResCount = buildResult.originalResCount,
-                            smallOnlyCount = buildResult.smallOnlyCount
-                        )
-                    }
-                    val report = if (hasChapterIssues) {
-                        CrawlExtractionReport(
-                            draft = draft,
-                            targetType = targetType,
-                            title = created.title,
-                            author = created.author,
-                            readingDirection = readingDirection,
-                            seriesId = seriesId,
-                            translateTargetLang = translateTargetLang,
-                            totalDetected = draft.chapters.size,
-                            totalSelected = combinedQueue.size,
-                            succeededCount = stagedList.size,
-                            lockedSkipped = lockedSkipped,
-                            failedChapters = failedChapters,
-                            createdMangaId = created.id,
-                            isPartialSuccess = true
-                        )
-                    } else null
-                    _uiState.update {
-                        it.copy(
-                            isAutoCrawling = false,
-                            autoCrawlProgressText = null,
-                            autoCrawlDraft = null,
-                            crawlBatchQueue = emptyList(),
-                            crawlExtractionReport = report,
-                            webCaptureRetryManga = if (!hasChapterIssues && hasImageIssues) created else it.webCaptureRetryManga,
-                            webCaptureFailedImages = if (!hasChapterIssues && hasImageIssues) buildResult.failedImages else it.webCaptureFailedImages,
-                            webCaptureDiagnostics = if (!hasChapterIssues && hasImageIssues) buildResult.diagnostics else it.webCaptureDiagnostics,
-                            webCaptureOriginalResCount = if (!hasChapterIssues && hasImageIssues) buildResult.originalResCount else it.webCaptureOriginalResCount,
-                            webCaptureSmallOnlyCount = if (!hasChapterIssues && hasImageIssues) buildResult.smallOnlyCount else it.webCaptureSmallOnlyCount,
-                            webCaptureRetryReferer = if (!hasChapterIssues && hasImageIssues) firstCh.pageUrl else it.webCaptureRetryReferer,
-                            webCaptureRetryUserAgent = if (!hasChapterIssues && hasImageIssues) firstCh.userAgent else it.webCaptureRetryUserAgent,
-                            webCaptureRetryCookies = if (!hasChapterIssues && hasImageIssues) firstCh.cookies else it.webCaptureRetryCookies,
-                            snackbarMessage = if (hasChapterIssues || hasImageIssues) {
-                                "Manga parcial: ${stagedList.size}/${combinedQueue.size} cap. · ${buildResult.savedCount}/${buildResult.requestedCount} imágenes."
-                            } else {
-                                "Manga completo: \"${created.title}\" (${created.chapters.size} cap.)"
-                            },
-                            activeReaderManga = if (openReaderAfter && !hasChapterIssues && !hasImageIssues) created else it.activeReaderManga,
-                            readerStartPage = if (openReaderAfter && !hasChapterIssues && !hasImageIssues) 1 else it.readerStartPage,
-                            isReaderMinimized = if (openReaderAfter && !hasChapterIssues && !hasImageIssues) false else it.isReaderMinimized
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isAutoCrawling = false,
-                        autoCrawlProgressText = null,
-                        snackbarMessage = err.message ?: "Error al descargar los capítulos"
-                    )
-                }
-            }
         }
     }
 
@@ -3612,81 +2756,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Persistent Named Crawl Batches + Dedicated Manga/Novel Crawler Triggers
-    fun saveNamedCrawlBatch(
-        sourceUrl: String,
-        seriesTitle: String,
-        batchName: String,
-        targetType: CrawlTargetType,
-        chapters: List<DiscoveredChapterLink>
-    ) {
-        val entries = chapters.map { ch ->
-            SavedBatchChapterEntry(
-                title = ch.title,
-                url = ch.url,
-                canonicalUrl = ch.canonicalUrl.ifBlank { ch.url },
-                originalIndex = ch.discoveryOrder,
-                isLocked = ch.isLocked
-            )
-        }
-        val saved = crawlBatchStore.saveBatch(
-            sourceUrl = sourceUrl,
-            seriesTitle = seriesTitle,
-            batchName = batchName,
-            targetType = targetType.name,
-            chapters = entries
-        )
-        showSnackbar("Lote \"${saved.name}\" guardado (${saved.chapters.size} cap.)")
-    }
-
-    fun loadNamedCrawlBatchIntoQueue(batch: SavedCrawlBatch) {
-        val restoredLinks = batch.chapters.mapIndexed { idx, entry ->
-            DiscoveredChapterLink(
-                id = entry.canonicalUrl.ifBlank { entry.url },
-                index = idx + 1,
-                title = entry.title,
-                url = entry.url,
-                canonicalUrl = entry.canonicalUrl.ifBlank { entry.url },
-                discoveryOrder = entry.originalIndex,
-                isLocked = entry.isLocked,
-                selected = !entry.isLocked,
-                status = if (entry.isLocked) DiscoveredChapterStatus.LOCKED else DiscoveredChapterStatus.IN_BATCH
-            )
-        }
-        _uiState.update { st ->
-            val merged = (st.crawlBatchQueue + restoredLinks)
-                .distinctBy { it.canonicalUrl.ifBlank { it.url } }
-                .mapIndexed { i, l -> l.copy(index = i + 1) }
-            st.copy(
-                crawlBatchQueue = merged,
-                snackbarMessage = "Lote \"${batch.name}\" cargado en la cola (${merged.size} cap.)"
-            )
-        }
-    }
-
-    fun renameNamedCrawlBatch(batchId: String, newName: String) {
-        crawlBatchStore.renameBatch(batchId, newName)
-    }
-
-    fun deleteNamedCrawlBatch(batchId: String) {
-        crawlBatchStore.deleteBatch(batchId)
-        showSnackbar("Lote guardado eliminado")
-    }
-
-    // Automated Novel Link Pipeline (WP Downloader -> DOCX -> Translate Docs -> Dual EPUB)
-    fun openAutoNovelPipelineModal(initialUrl: String = "") {
-        _uiState.update {
-            it.copy(
-                showAutoNovelPipelineModal = true,
-                autoNovelInitialUrl = initialUrl
-            )
-        }
-    }
-
-    fun dismissAutoNovelPipelineModal() {
-        _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
-    }
-
     fun openLibraryTranslate(mangaId: String) {
         _uiState.update {
             it.copy(
@@ -3737,81 +2806,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 isReaderMinimized = if (openAfter) false else it.isReaderMinimized,
                 snackbarMessage = "Traducción guardada: \"${created.title}\""
             )
-        }
-    }
-
-    fun notifyAutoNovelOriginalSaved(item: MangaItem) {
-        refreshStorageStats()
-        showSnackbar("EPUB original guardado: \"${item.title}\"")
-    }
-
-    fun notifyAutoNovelTranslatedCreated(item: MangaItem) {
-        refreshStorageStats()
-        showSnackbar("EPUB traducido guardado: \"${item.title}\"")
-    }
-
-    fun fallbackKuroChunkTranslateNovel(acq: NovelEpubAcquisitionResult, targetLang: String) {
-        val workDirTitle = "${acq.title} ($targetLang)"
-        _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCreatingWebManga = true) }
-            val profile = AdaptiveResourceManager.recommendProfile(getApplication())
-            runCatching {
-                val curSettings = settings.value
-                val prov = DocumentTranslationProvider.fromId(curSettings.translatorProviderId)
-                val translatorCfg = TranslatorConfig(
-                    provider = prov,
-                    apiKey = when (prov) {
-                        DocumentTranslationProvider.LIBRETRANSLATE -> curSettings.libreTranslateApiKey
-                        DocumentTranslationProvider.DEEPL_API -> curSettings.deeplApiKey
-                        DocumentTranslationProvider.GOOGLE_CLOUD -> curSettings.googleCloudTranslateKey
-                        DocumentTranslationProvider.KURO_AUTO -> ""
-                    },
-                    customBaseUrl = curSettings.libreTranslateUrl
-                )
-                val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
-                    chapters = acq.chapters,
-                    sourceLang = "auto",
-                    targetLang = targetLang,
-                    batchCharLimit = profile.translationBatchChars,
-                    maxConcurrency = profile.translationConcurrency,
-                    config = translatorCfg,
-                    onProgress = { p ->
-                        _uiState.update { st ->
-                            st.copy(translationProgress = p)
-                        }
-                    }
-                )
-                repository.createNovelEpubFromWeb(
-                    title = workDirTitle,
-                    author = acq.author,
-                    summary = acq.summary,
-                    sourceUrl = "",
-                    seriesId = null,
-                    chapters = translatedChapters
-                )
-            }.onSuccess { created ->
-                refreshStorageStats()
-                offlineStatusStore.recordComplete(created.id, created.pageCount, "")
-                _uiState.update {
-                    it.copy(
-                        isCreatingWebManga = false,
-                        translationProgress = null,
-                        snackbarMessage = "Traducción de respaldo completada: \"${created.title}\"",
-                        activeReaderManga = created,
-                        readerStartPage = 1,
-                        isReaderMinimized = false
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isCreatingWebManga = false,
-                        translationProgress = null,
-                        snackbarMessage = err.message ?: "Error en traducción de respaldo"
-                    )
-                }
-            }
         }
     }
 

@@ -1332,32 +1332,20 @@ private fun SettingsSectionCard(
 private fun SettingsDocumentTranslatorCard(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
-    onShowMessage: (String) -> Unit
+    @Suppress("UNUSED_PARAMETER") onShowMessage: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
     val selectedProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
-    var libreUrl by remember(settings.libreTranslateUrl) {
-        mutableStateOf(settings.libreTranslateUrl.ifBlank { "https://libretranslate.com" })
-    }
-    var libreKey by remember(settings.libreTranslateApiKey) {
-        mutableStateOf(settings.libreTranslateApiKey)
-    }
-    var deeplKey by remember(settings.deeplApiKey) {
-        mutableStateOf(settings.deeplApiKey)
-    }
-    var googleKey by remember(settings.googleCloudTranslateKey) {
-        mutableStateOf(settings.googleCloudTranslateKey)
-    }
 
-    SettingsSectionCard(title = "Traductor interno de documentos", icon = Icons.Default.Translate) {
+    SettingsSectionCard(title = "Traductor de documentos", icon = Icons.Default.Translate) {
         Text(
-            text = "Motor nativo integrado sin páginas externas ni WebViews. Elige el proveedor predeterminado y guarda tus credenciales opcionales.",
+            text = "Elige el traductor invisible predeterminado para traducir tus libros EPUB o PDF y descargarlos directamente dentro de Kuro.",
             style = MaterialTheme.typography.bodySmall,
             color = kuro.textSecondary
         )
         Spacer(modifier = Modifier.height(10.dp))
 
-        Text("Proveedor predeterminado", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Text("Traductor predeterminado", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1393,76 +1381,6 @@ private fun SettingsDocumentTranslatorCard(
                     onClick = { onUpdateSettings { it.copy(webTranslationTargetLang = lang.code) } },
                     label = { Text(lang.labelEs, maxLines = 1, softWrap = false) }
                 )
-            }
-        }
-
-        if (selectedProvider != DocumentTranslationProvider.KURO_AUTO) {
-            Spacer(modifier = Modifier.height(12.dp))
-            when (selectedProvider) {
-                DocumentTranslationProvider.LIBRETRANSLATE -> {
-                    OutlinedTextField(
-                        value = libreUrl,
-                        onValueChange = { libreUrl = it },
-                        label = { Text("URL de instancia LibreTranslate") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = libreKey,
-                        onValueChange = { libreKey = it },
-                        label = { Text("API Key (si tu instancia la requiere)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                DocumentTranslationProvider.DEEPL_API -> {
-                    OutlinedTextField(
-                        value = deeplKey,
-                        onValueChange = { deeplKey = it },
-                        label = { Text("DeepL Auth Key (Free :fx o Pro)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                DocumentTranslationProvider.GOOGLE_CLOUD -> {
-                    OutlinedTextField(
-                        value = googleKey,
-                        onValueChange = { googleKey = it },
-                        label = { Text("Google Cloud Translation v2 API Key") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                DocumentTranslationProvider.KURO_AUTO -> Unit
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    onUpdateSettings {
-                        it.copy(
-                            libreTranslateUrl = libreUrl.trim().ifBlank { "https://libretranslate.com" },
-                            libreTranslateApiKey = libreKey.trim(),
-                            deeplApiKey = deeplKey.trim(),
-                            googleCloudTranslateKey = googleKey.trim()
-                        )
-                    }
-                    onShowMessage("Credenciales del traductor guardadas")
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("settings_save_translator_creds")
-            ) {
-                Text("Guardar credenciales", maxLines = 1, softWrap = false)
             }
         }
     }

@@ -40,9 +40,7 @@ data class GroupedBatchCheckpointUpdate(
 )
 
 data class TranslatorConfig(
-    val provider: DocumentTranslationProvider = DocumentTranslationProvider.KURO_AUTO,
-    val apiKey: String = "",
-    val customBaseUrl: String = ""
+    val sourceHint: String = "auto"
 )
 
 object WebTranslatorService {
@@ -424,45 +422,10 @@ object WebTranslatorService {
         chunk: String,
         sourceLang: String,
         targetLang: String,
-        config: TranslatorConfig = TranslatorConfig()
+        @Suppress("UNUSED_PARAMETER") config: TranslatorConfig = TranslatorConfig()
     ): String {
         if (chunk.isBlank()) return chunk
         coroutineContext.ensureActive()
-
-        when (config.provider) {
-            DocumentTranslationProvider.LIBRETRANSLATE -> {
-                return callLibreTranslate(
-                    text = chunk,
-                    sourceLang = sourceLang,
-                    targetLang = targetLang,
-                    baseUrl = config.customBaseUrl.ifBlank { "https://libretranslate.com" },
-                    apiKey = config.apiKey
-                )
-            }
-            DocumentTranslationProvider.DEEPL_API -> {
-                if (config.apiKey.isBlank()) {
-                    throw IllegalStateException("Falta la clave API de DeepL. Configúrala en Ajustes -> Traductor o en el modal de traducción.")
-                }
-                return callDeepLTranslate(
-                    text = chunk,
-                    sourceLang = sourceLang,
-                    targetLang = targetLang,
-                    apiKey = config.apiKey
-                )
-            }
-            DocumentTranslationProvider.GOOGLE_CLOUD -> {
-                if (config.apiKey.isBlank()) {
-                    throw IllegalStateException("Falta la clave API de Google Cloud Translation. Configúrala en Ajustes -> Traductor.")
-                }
-                return callGoogleCloudTranslateV2(
-                    text = chunk,
-                    sourceLang = sourceLang,
-                    targetLang = targetLang,
-                    apiKey = config.apiKey
-                )
-            }
-            DocumentTranslationProvider.KURO_AUTO -> Unit
-        }
 
         val gtxResult = runCatching { callGoogleGtxTranslate(chunk, sourceLang, targetLang) }
         if (gtxResult.isSuccess && !gtxResult.getOrNull().isNullOrBlank()) {

@@ -148,20 +148,6 @@ fun LibraryTranslateModal(
         mutableStateOf("${manga.title} ($initLang)")
     }
     var exportTreeUri by remember { mutableStateOf<String?>(null) }
-    var showApiConfig by remember { mutableStateOf(false) }
-
-    var libreUrlInput by remember(settings.libreTranslateUrl) {
-        mutableStateOf(settings.libreTranslateUrl.ifBlank { "https://libretranslate.com" })
-    }
-    var libreKeyInput by remember(settings.libreTranslateApiKey) {
-        mutableStateOf(settings.libreTranslateApiKey)
-    }
-    var deeplKeyInput by remember(settings.deeplApiKey) {
-        mutableStateOf(settings.deeplApiKey)
-    }
-    var googleKeyInput by remember(settings.googleCloudTranslateKey) {
-        mutableStateOf(settings.googleCloudTranslateKey)
-    }
 
     var activeTaskId by remember(manga.id) {
         mutableStateOf(
@@ -240,43 +226,10 @@ fun LibraryTranslateModal(
         dest
     }
 
-    fun persistProviderInputs(provider: DocumentTranslationProvider) {
-        onUpdateSettings { st ->
-            st.copy(
-                translatorProviderId = provider.id,
-                libreTranslateUrl = libreUrlInput.trim().ifBlank { "https://libretranslate.com" },
-                libreTranslateApiKey = libreKeyInput.trim(),
-                deeplApiKey = deeplKeyInput.trim(),
-                googleCloudTranslateKey = googleKeyInput.trim()
-            )
-        }
-    }
-
-    fun validateProviderReady(provider: DocumentTranslationProvider): String? {
-        return when (provider) {
-            DocumentTranslationProvider.KURO_AUTO -> null
-            DocumentTranslationProvider.LIBRETRANSLATE -> {
-                if (libreUrlInput.trim().isBlank()) "Indica la URL de tu servidor LibreTranslate." else null
-            }
-            DocumentTranslationProvider.DEEPL_API -> {
-                if (deeplKeyInput.trim().isBlank()) "Introduce tu clave API de DeepL para traducir." else null
-            }
-            DocumentTranslationProvider.GOOGLE_CLOUD -> {
-                if (googleKeyInput.trim().isBlank()) "Introduce tu clave API de Google Cloud Translation." else null
-            }
-        }
-    }
-
     fun launchInternalTranslation() {
-        val errMsg = validateProviderReady(selectedProvider)
-        if (errMsg != null) {
-            prepError = errMsg
-            showApiConfig = true
-            return
-        }
         prepError = null
         localActionFeedback = null
-        persistProviderInputs(selectedProvider)
+        onUpdateSettings { st -> st.copy(translatorProviderId = selectedProvider.id) }
         isMaterializingSource = true
         scope.launch {
             runCatching {
@@ -361,7 +314,7 @@ fun LibraryTranslateModal(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    // Honest explanation of internal architecture (replaces external webviews)
+                    // Invisible in-app portal translation summary
                     Surface(
                         color = kuro.accentSubtle.copy(alpha = 0.35f),
                         shape = RoundedCornerShape(12.dp),
@@ -376,7 +329,7 @@ fun LibraryTranslateModal(
                         ) {
                             Icon(Icons.Default.Info, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "Proceso 100% interno en Kuro: los portales web externos (Google Docs / WordBridge) requieren navegador y CAPTCHA. Kuro envía bloques directamente al servicio configurado, genera el ${formatExt.uppercase(Locale.ROOT)} localmente y lo importa sin salir de la app.",
+                                text = "Traducción invisible dentro de Kuro: elige Google Traductor de Documentos o WordBridge. La app sube tu ${formatExt.uppercase(Locale.ROOT)}, procesa la traducción sin abrir ventanas externas y descarga el libro directamente en tu biblioteca.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
@@ -636,22 +589,8 @@ fun LibraryTranslateModal(
                         }
                     }
 
-                    // 1. Translation Service Selection
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Servicio de traducción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                        TextButton(
-                            onClick = { showApiConfig = !showApiConfig },
-                            modifier = Modifier.heightIn(min = 40.dp)
-                        ) {
-                            Icon(Icons.Default.Key, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (showApiConfig) "Ocultar claves" else "Configurar API", color = kuro.accent)
-                        }
-                    }
+                    // 1. Translation Engine Selection (Google Translate Docs vs WordBridge)
+                    Text("Traductor invisible", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -680,79 +619,6 @@ fun LibraryTranslateModal(
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textMuted
                     )
-
-                    if (showApiConfig || selectedProvider != DocumentTranslationProvider.KURO_AUTO) {
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(12.dp)
-                            ) {
-                                when (selectedProvider) {
-                                    DocumentTranslationProvider.LIBRETRANSLATE -> {
-                                        OutlinedTextField(
-                                            value = libreUrlInput,
-                                            onValueChange = { libreUrlInput = it },
-                                            label = { Text("URL servidor LibreTranslate") },
-                                            singleLine = true,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        OutlinedTextField(
-                                            value = libreKeyInput,
-                                            onValueChange = { libreKeyInput = it },
-                                            label = { Text("API Key (opcional según servidor)") },
-                                            singleLine = true,
-                                            visualTransformation = PasswordVisualTransformation(),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    DocumentTranslationProvider.DEEPL_API -> {
-                                        OutlinedTextField(
-                                            value = deeplKeyInput,
-                                            onValueChange = { deeplKeyInput = it },
-                                            label = { Text("Clave API DeepL (Free :fx o Pro)") },
-                                            singleLine = true,
-                                            visualTransformation = PasswordVisualTransformation(),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    DocumentTranslationProvider.GOOGLE_CLOUD -> {
-                                        OutlinedTextField(
-                                            value = googleKeyInput,
-                                            onValueChange = { googleKeyInput = it },
-                                            label = { Text("Clave API Google Cloud Translation v2") },
-                                            singleLine = true,
-                                            visualTransformation = PasswordVisualTransformation(),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    DocumentTranslationProvider.KURO_AUTO -> {
-                                        Text(
-                                            text = "Kuro Directo funciona automáticamente sin clave API ni cuentas externas.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = kuro.textSecondary
-                                        )
-                                    }
-                                }
-                                if (selectedProvider != DocumentTranslationProvider.KURO_AUTO) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            persistProviderInputs(selectedProvider)
-                                            localActionFeedback = "Configuración de ${selectedProvider.labelEs} guardada."
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    ) {
-                                        Text("Guardar credenciales en Ajustes")
-                                    }
-                                }
-                            }
-                        }
-                    }
 
                     // 2. Output Name & Series
                     OutlinedTextField(

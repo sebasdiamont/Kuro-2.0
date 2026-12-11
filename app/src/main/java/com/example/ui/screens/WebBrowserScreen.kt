@@ -64,7 +64,6 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -151,7 +150,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.model.AppSettings
-import com.example.data.model.CrawlTargetType
 import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
@@ -159,14 +157,12 @@ import com.example.data.model.SavedWebPage
 import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebNovelDraft
-import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.model.WebTabState
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.InPageWebTranslator
 import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.WebNovelExtractor
-import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -352,7 +348,6 @@ fun WebBrowserScreen(
     onNovelCaptured: (WebNovelDraft) -> Unit,
     onOpenNovelInTextEditor: (WebNovelDraft) -> Unit = {},
     onTranslatePageToEditor: (WebNovelDraft, sourceLang: String, targetLang: String) -> Unit = { _, _, _ -> },
-    onChaptersDiscovered: (WebSeriesCrawlDraft) -> Unit = {},
     onFinalizeStagedManga: (Boolean) -> Unit,
     onOpenStagedMangaReview: () -> Unit = { onFinalizeStagedManga(true) },
     onDiscardStagedManga: () -> Unit,
@@ -367,9 +362,7 @@ fun WebBrowserScreen(
     onCloseTab: (String) -> Unit = {},
     onUpdateTabMeta: (title: String?, url: String?, scrollY: Int?, isTranslated: Boolean?) -> Unit = { _, _, _, _ -> },
     activeBackgroundTasksCount: Int = 0,
-    onOpenBackgroundTasks: () -> Unit = {},
-    onOpenAutoNovelPipeline: (String) -> Unit = {},
-    onOpenDirectMangaUrl: (String) -> Unit = {}
+    onOpenBackgroundTasks: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -969,8 +962,6 @@ fun WebBrowserScreen(
                 onSaveOrUpdatePage = onSaveOrUpdatePage,
                 onDeleteSavedPage = onDeleteSavedPage,
                 onMoveSavedPage = onMoveSavedPage,
-                onOpenAutoNovelPipeline = onOpenAutoNovelPipeline,
-                onOpenDirectMangaUrl = onOpenDirectMangaUrl,
                 modifier = Modifier.weight(1f)
             )
         } else {
@@ -1171,51 +1162,6 @@ fun WebBrowserScreen(
                                 showTranslateLangPicker = true
                             },
                             modifier = Modifier.testTag("capture_mode_translate")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("URL de capítulos de manga", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
-                            leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
-                            onClick = {
-                                showCaptureMenu = false
-                                isScanning = true
-                                webView.evaluateJavascript(WebSeriesCrawler.CHAPTER_DISCOVERY_JS) { raw ->
-                                    isScanning = false
-                                    val crawlDraft = WebSeriesCrawler.parseDiscoveredChaptersJson(raw, activeLoadedUrl, pageTitle)
-                                    if (crawlDraft == null) {
-                                        onShowMessage("No se pudo analizar la página actual para capítulos de manga")
-                                    } else {
-                                        onChaptersDiscovered(crawlDraft.copy(suggestedType = CrawlTargetType.MANGA))
-                                    }
-                                }
-                            },
-                            modifier = Modifier.testTag("capture_mode_manga_crawl")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Novela por enlace (Auto EPUB + Traducción)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.success) },
-                            onClick = {
-                                showCaptureMenu = false
-                                onOpenAutoNovelPipeline(activeLoadedUrl)
-                            },
-                            modifier = Modifier.testTag("capture_mode_auto_novel_pipeline")
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Detectar Capítulos (URL)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
-                            leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent) },
-                            onClick = {
-                                showCaptureMenu = false
-                                isScanning = true
-                                webView.evaluateJavascript(WebSeriesCrawler.CHAPTER_DISCOVERY_JS) { raw ->
-                                    isScanning = false
-                                    val crawlDraft = WebSeriesCrawler.parseDiscoveredChaptersJson(raw, activeLoadedUrl, pageTitle)
-                                    if (crawlDraft == null) {
-                                        onShowMessage("No se pudo analizar la página actual")
-                                    } else {
-                                        onChaptersDiscovered(crawlDraft)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.testTag("capture_mode_auto_crawl")
                         )
                     }
                 }
@@ -1861,8 +1807,6 @@ private fun WebStartPortal(
     onSaveOrUpdatePage: (id: String?, title: String, url: String, category: String, notes: String) -> Unit,
     onDeleteSavedPage: (String) -> Unit,
     onMoveSavedPage: (String, Int) -> Unit,
-    onOpenAutoNovelPipeline: (String) -> Unit = {},
-    onOpenDirectMangaUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -2052,44 +1996,6 @@ private fun WebStartPortal(
                                     )
                                 }
                             }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-                        val prefillUrl = query.trim().takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()
-                        Button(
-                            onClick = { onOpenDirectMangaUrl(prefillUrl) },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("portal_direct_manga_url_button")
-                        ) {
-                            Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Manga por URL (Detectar capítulos)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = { onOpenAutoNovelPipeline(prefillUrl) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("portal_auto_novel_pipeline_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Novela por enlace (WP Downloader · AO3 · Traducción)",
-                                color = kuro.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                     }
                 }
