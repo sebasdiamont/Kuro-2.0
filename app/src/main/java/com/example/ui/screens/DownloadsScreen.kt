@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
@@ -83,7 +85,9 @@ fun DownloadsScreen(
     onOpenCreatedBook: (String) -> Unit,
     onClearFinished: () -> Unit,
     onOpenAutoNovel: () -> Unit,
-    onTranslateExternalBook: () -> Unit = {}
+    onTranslateExternalBook: () -> Unit = {},
+    onPauseAllTasks: () -> Unit = {},
+    onResumeAllTasks: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
@@ -250,6 +254,35 @@ fun DownloadsScreen(
                                 Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Traducir EPUB / PDF externo", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                            }
+                            if (activeTasks.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onPauseAllTasks,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("downloads_pause_all_btn")
+                                ) {
+                                    Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Pausar todo", color = kuro.warning, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            val resumableCount = tasks.count {
+                                it.status == BackgroundTaskStatus.PAUSED || it.status == BackgroundTaskStatus.FAILED
+                            }
+                            if (resumableCount > 0) {
+                                OutlinedButton(
+                                    onClick = onResumeAllTasks,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("downloads_resume_all_btn")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, null, tint = kuro.success, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reanudar todo ($resumableCount)", color = kuro.success, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }

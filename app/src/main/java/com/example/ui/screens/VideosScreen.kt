@@ -87,11 +87,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -116,10 +129,17 @@ fun VideosScreen(
     onMoveVideos: (Set<String>, String?) -> Unit,
     onDeleteVideos: (Set<String>) -> Unit,
     onSwitchShelf: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    vaultConfigured: Boolean = false,
+    vaultUnlocked: Boolean = false,
+    vaultFolders: List<PrivateVaultFolder> = emptyList(),
+    onMoveVideosToVault: (Set<String>, String?) -> Unit = { _, _ -> },
+    onUnlockVault: suspend (CharArray) -> Boolean = { false },
+    onGoToPrivateVault: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     BackHandler(onBack = onBack)
 
@@ -306,7 +326,7 @@ fun VideosScreen(
                                         onClick = { showMoveDialog = true },
                                         modifier = Modifier.size(48.dp)
                                     ) {
-                                        Icon(Icons.Default.DriveFileMove, "Mover a carpeta", tint = kuro.accent)
+                                        Icon(Icons.Default.DriveFileMove, "Mover a", tint = kuro.accent)
                                     }
                                     IconButton(
                                         enabled = selectedIds.isNotEmpty(),
@@ -651,8 +671,8 @@ fun VideosScreen(
                                                         }
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Mover a carpeta") },
-                                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                                        text = { Text("Mover a") },
+                                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accent) },
                                                         onClick = {
                                                             itemMenu = false
                                                             selectedIds = setOf(video.id)
@@ -835,12 +855,28 @@ fun VideosScreen(
     }
 
     if (showMoveDialog) {
+        var inlineVaultPass by remember { mutableStateOf("") }
+        var inlineVaultError by remember { mutableStateOf(false) }
+        var inlineShowPass by remember { mutableStateOf(false) }
+
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Mover a carpeta", color = kuro.textPrimary) },
+            title = { Text("Mover ${selectedIds.size} vídeo(s) a...", color = kuro.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        "Carpetas de Vídeos",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textSecondary
+                    )
                     Surface(
                         color = kuro.bgElevated,
                         shape = RoundedCornerShape(10.dp),
@@ -854,7 +890,7 @@ fun VideosScreen(
                             }
                     ) {
                         Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text("Sin carpeta (Raíz)", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                            Text("Vídeos · Sin carpeta (Raíz)", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     folders.forEach { f ->
@@ -877,6 +913,149 @@ fun VideosScreen(
                             ) {
                                 Icon(Icons.Default.Folder, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Text(f.name, color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Baúl Privado (Cifrado AES-256-GCM)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.accent
+                    )
+                    when {
+                        !vaultConfigured -> {
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        "El Baúl Privado aún no tiene contraseña configurada. Configúralo en Privado para cifrar y trasladar vídeos aquí.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            showMoveDialog = false
+                                            onGoToPrivateVault()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Configurar Privado")
+                                    }
+                                }
+                            }
+                        }
+
+                        !vaultUnlocked -> {
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        "Desbloquea el baúl privado para elegir carpeta privada de destino:",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                    OutlinedTextField(
+                                        value = inlineVaultPass,
+                                        onValueChange = { inlineVaultPass = it; inlineVaultError = false },
+                                        label = { Text("Contraseña privada") },
+                                        singleLine = true,
+                                        visualTransformation = if (inlineShowPass) VisualTransformation.None else PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                        trailingIcon = {
+                                            IconButton(onClick = { inlineShowPass = !inlineShowPass }, modifier = Modifier.size(48.dp)) {
+                                                Icon(if (inlineShowPass) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (inlineVaultError) {
+                                        Text("Contraseña incorrecta.", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                val ok = onUnlockVault(inlineVaultPass.toCharArray())
+                                                if (!ok) inlineVaultError = true else inlineVaultPass = ""
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Desbloquear baúl")
+                                    }
+                                }
+                            }
+                        }
+
+                        else -> {
+                            Surface(
+                                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onMoveVideosToVault(selectedIds, null)
+                                        showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                    }
+                                    .testTag("move_video_to_vault_root")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Text("Baúl Privado (Raíz)", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            vaultFolders.forEach { vf ->
+                                Surface(
+                                    color = kuro.accentSubtle.copy(alpha = 0.32f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onMoveVideosToVault(selectedIds, vf.id)
+                                            showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Text("Privado · ${vf.name}", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
                             }
                         }
                     }

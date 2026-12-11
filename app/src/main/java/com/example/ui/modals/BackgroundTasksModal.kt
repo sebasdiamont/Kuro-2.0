@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CrawlTargetType
 import com.example.data.web.BackgroundBookTask
+import com.example.data.web.BackgroundTaskKind
 import com.example.data.web.BackgroundTaskStage
 import com.example.data.web.BackgroundTaskStatus
 import com.example.data.web.KuroDownloadWorker
@@ -242,7 +243,17 @@ fun TaskTelemetryCard(
                         text = buildString {
                             append(task.siteName)
                             append(" · ")
-                            append(if (task.targetType == CrawlTargetType.NOVEL) "EPUB" else "Manga CBZ")
+                            append(
+                                when (task.taskKind) {
+                                    BackgroundTaskKind.DOCUMENT_TRANSLATION -> {
+                                        if (task.docFormat.equals("pdf", true)) "PDF Traducido" else "EPUB Traducido"
+                                    }
+                                    BackgroundTaskKind.MANUAL_MANGA -> "Manga Manual CBZ"
+                                    BackgroundTaskKind.BOOK_CRAWL -> {
+                                        if (task.targetType == CrawlTargetType.NOVEL) "EPUB" else "Manga CBZ"
+                                    }
+                                }
+                            )
                             if (task.activeSourceLabel.isNotBlank()) {
                                 append(" · ${task.activeSourceLabel}")
                             }
@@ -548,6 +559,8 @@ fun BackgroundTasksModal(
     onResumeTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
     onRemoveTask: (String) -> Unit,
+    onPauseAll: () -> Unit = {},
+    onResumeAll: () -> Unit = {},
     onSwitchSource: (String, String) -> Unit = { _, _ -> },
     onOpenCreatedBook: (String) -> Unit,
     onClearFinished: () -> Unit,
@@ -613,7 +626,48 @@ fun BackgroundTasksModal(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val activeCount = tasks.count { it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED }
+            val resumableCount = tasks.count { it.status == BackgroundTaskStatus.PAUSED || it.status == BackgroundTaskStatus.FAILED }
+            if (activeCount > 0 || resumableCount > 0) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    if (activeCount > 0) {
+                        OutlinedButton(
+                            onClick = onPauseAll,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("modal_pause_all_btn")
+                        ) {
+                            Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Pausar todo ($activeCount)", color = kuro.warning, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (resumableCount > 0) {
+                        Button(
+                            onClick = onResumeAll,
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("modal_resume_all_btn")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reanudar todo ($resumableCount)", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
 
             if (tasks.isEmpty()) {
                 Surface(

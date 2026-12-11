@@ -213,12 +213,17 @@ class ReaderDocumentSession(
         }
 
         val maxDim = if (lowRam) 1600 else 2200
+        val maxPixels = if (lowRam) 8_000_000L else 16_000_000L
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
 
         if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
             var inSampleSize = 1
-            while (boundsOpts.outWidth / inSampleSize > maxDim || boundsOpts.outHeight / inSampleSize > maxDim) {
+            while (
+                boundsOpts.outWidth / inSampleSize > maxDim ||
+                ((boundsOpts.outWidth.toLong() * boundsOpts.outHeight.toLong()) /
+                    (inSampleSize.toLong() * inSampleSize.toLong())) > maxPixels
+            ) {
                 inSampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply {
@@ -247,9 +252,17 @@ class ReaderDocumentSession(
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     val w = info.size.width
                     val h = info.size.height
-                    if (w > maxDim || h > maxDim) {
-                        val ratio = maxOf(w.toFloat() / maxDim, h.toFloat() / maxDim).coerceAtLeast(1f)
-                        decoder.setTargetSize((w / ratio).toInt().coerceAtLeast(1), (h / ratio).toInt().coerceAtLeast(1))
+                    val totalPx = w.toLong() * h.toLong()
+                    if (w > maxDim || totalPx > maxPixels) {
+                        val widthRatio = if (w > maxDim) w.toFloat() / maxDim else 1f
+                        val areaRatio = if (totalPx > maxPixels) {
+                            kotlin.math.sqrt(totalPx.toDouble() / maxPixels.toDouble()).toFloat()
+                        } else 1f
+                        val ratio = maxOf(widthRatio, areaRatio).coerceAtLeast(1f)
+                        decoder.setTargetSize(
+                            (w / ratio).toInt().coerceAtLeast(1),
+                            (h / ratio).toInt().coerceAtLeast(1)
+                        )
                     }
                 }
             }.getOrNull()

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.data.model.PrivateVaultItemMeta
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
@@ -68,17 +69,22 @@ class VideoLibraryManager(private val context: Context) {
                 var finalSize = reportedSize
                 if (mode == VideoStorageMode.INTERNAL) {
                     val dest = File(filesDir, "${id}_$safeName")
-                    val buf = ByteArray(64 * 1024)
-                    context.contentResolver.openInputStream(uri)?.use { inp ->
-                        FileOutputStream(dest).use { out ->
-                            var n = inp.read(buf)
-                            while (n >= 0) {
-                                out.write(buf, 0, n)
-                                n = inp.read(buf)
+                    val buf = ByteArray(128 * 1024)
+                    AdaptiveResourceManager.writeFileAtomically(
+                        targetFile = dest,
+                        validateStaging = { f -> f.exists() && f.length() > 0L }
+                    ) { tmp ->
+                        context.contentResolver.openInputStream(uri)?.use { inp ->
+                            FileOutputStream(tmp).buffered(128 * 1024).use { out ->
+                                var n = inp.read(buf)
+                                while (n >= 0) {
+                                    out.write(buf, 0, n)
+                                    n = inp.read(buf)
+                                }
+                                out.flush()
                             }
-                        }
-                    } ?: error("No se pudo abrir el vídeo seleccionado.")
-                    if (!dest.exists() || dest.length() == 0L) error("El archivo de vídeo quedó vacío.")
+                        } ?: error("No se pudo abrir el vídeo seleccionado.")
+                    }
                     internalPath = dest.absolutePath
                     finalSize = dest.length()
                 }
@@ -191,6 +197,77 @@ class VideoLibraryManager(private val context: Context) {
         synchronized(lock) {
             _videos.value = _videos.value.filterNot { it.id in videoIds }
             saveLocked()
+        }
+    }
+
+    suspend fun registerRestoredVideo(
+        item: PrivateVaultItemMeta,
+        targetFolderId: String?,
+        decryptTo: suspend (destVideoFile: File, destThumbFile: File?) -> Result<PrivateVaultItemMeta>
+    ): Result<VideoItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val id = "vid_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val ext = item.formatExt.ifBlank { "mp4" }
+            val safeBase = item.originalFilename
+                .ifBlank { "${item.title}.$ext" }
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "$id.$ext" }
+            val destFile = File(filesDir, "${id}_$safeBase")
+            val thumbFile = File(thumbsDir, "${id}.jpg")
+
+            val res = decryptTo(destFile, thumbFile)
+            if (res.isFailure) {
+                runCatching { destFile.delete() }
+                runCatching { thumbFile.delete() }
+                throw res.exceptionOrNull() ?: IllegalStateException("No se pudo descifrar el vídeo.")
+            }
+            require(destFile.exists() && destFile.length() > 0L) {
+                "El archivo de vídeo restaurado resultó vacío."
+            }
+
+            val meta = if (!thumbFile.exists() || thumbFile.length() == 0L) {
+                extractVideoMetadata(uri = Uri.fromFile(destFile), internalFile = destFile, thumbDest = thumbFile)
+            } else {
+                extractVideoDimensionsOnly(destFile, item.durationMs)
+            }
+
+            val restored = VideoItem(
+                id = id,
+                title = item.title.ifBlank { safeBase.substringBeforeLast('.') },
+                originalFilename = item.originalFilename.ifBlank { safeBase },
+                folderId = targetFolderId,
+                storageMode = VideoStorageMode.INTERNAL,
+                fileUri = null,
+                internalPath = destFile.absolutePath,
+                thumbnailPath = if (thumbFile.exists() && thumbFile.length() > 0L) thumbFile.absolutePath else null,
+                durationMs = if (item.durationMs > 0L) item.durationMs else meta.durationMs,
+                lastPositionMs = item.lastPositionMs,
+                width = meta.width,
+                height = meta.height,
+                fileSize = destFile.length()
+            )
+            synchronized(lock) {
+                _videos.value = listOf(restored) + _videos.value
+                saveLocked()
+            }
+            restored
+        }.onFailure { err ->
+            KuroDiagnostics.recordError("video_restore", "RESTORE_VIDEO", err)
+        }
+    }
+
+    private fun extractVideoDimensionsOnly(internalFile: File, fallbackDur: Long): VideoMeta {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(internalFile.absolutePath)
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: fallbackDur
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            VideoMeta(dur, w, h)
+        } catch (_: Throwable) {
+            VideoMeta(fallbackDur, 0, 0)
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 

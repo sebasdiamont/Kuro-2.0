@@ -6,7 +6,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
@@ -18,8 +20,8 @@ import kotlinx.coroutines.CancellationException
 
 /**
  * Persistent background execution worker backed by WorkManager + Android DataSync ForegroundService.
- * Keeps active book/manga downloads alive when the app moves to background or screen locks, showing
- * one consolidated ongoing notification with live progress, measured speed, tap-to-open, and Cancel.
+ * Holds PARTIAL_WAKE_LOCK + high-performance WifiLock while active so transfers stay fast
+ * when switching apps or turning off the screen, releasing both safely in finally.
  */
 class KuroDownloadWorker(
     appContext: Context,
@@ -56,6 +58,28 @@ class KuroDownloadWorker(
 
         runCatching { setForeground(buildForegroundInfo(initialTask)) }
 
+        val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KuroLibrary:DownloadLock_$taskId")?.apply {
+                setReferenceCounted(false)
+                acquire(4L * 60L * 60L * 1000L)
+            }
+        }.getOrNull()
+
+        @Suppress("DEPRECATION")
+        val wifiLockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        val wifiManager = applicationContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifiLock = runCatching {
+            wifiManager?.createWifiLock(wifiLockMode, "KuroLibrary:WifiDownloadLock_$taskId")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+
         return try {
             var lastNotifMs = 0L
             val finalStatus = manager.executeTaskBlockingForWorker(
@@ -76,6 +100,9 @@ class KuroDownloadWorker(
         } catch (_: CancellationException) {
             manager.onWorkerCancelled(taskId)
             Result.success()
+        } finally {
+            runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
         }
     }
 

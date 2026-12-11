@@ -107,6 +107,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -152,6 +153,7 @@ data class KuroUiState(
     val stagedMangaAuthor: String = "",
     val stagedMangaDirection: ReadingDirection? = null,
     val stagedMangaSeriesId: String? = null,
+    val showStagedMangaReviewDialog: Boolean = false,
     val webCaptureRetryManga: MangaItem? = null,
     val webCaptureFailedImages: List<ExtractedWebImage> = emptyList(),
     val webCaptureDiagnostics: List<CapturedImageDiagnostic> = emptyList(),
@@ -1371,8 +1373,35 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val updated = st.stagedWebChapters
                 .filterNot { it.id == chapterId }
                 .mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) }
-            st.copy(stagedWebChapters = updated)
+            st.copy(
+                stagedWebChapters = updated,
+                showStagedMangaReviewDialog = if (updated.isEmpty()) false else st.showStagedMangaReviewDialog
+            )
         }
+    }
+
+    fun reorderStagedWebChapter(fromIdx: Int, toIdx: Int) {
+        _uiState.update { st ->
+            val cur = st.stagedWebChapters.toMutableList()
+            if (fromIdx !in cur.indices || toIdx !in cur.indices || fromIdx == toIdx) return@update st
+            val moved = cur.removeAt(fromIdx)
+            cur.add(toIdx, moved)
+            st.copy(stagedWebChapters = cur.mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) })
+        }
+    }
+
+    fun openStagedMangaReview() {
+        val st = _uiState.value
+        if (st.stagedWebChapters.isEmpty()) {
+            showSnackbar("No hay capítulos preparados todavía. Captura al menos un capítulo primero.")
+            return
+        }
+        _uiState.update { it.copy(showStagedMangaReviewDialog = true) }
+    }
+
+    fun dismissStagedMangaReview() {
+        if (_uiState.value.isCreatingWebManga) return
+        _uiState.update { it.copy(showStagedMangaReviewDialog = false) }
     }
 
     fun clearStagedWebChapters() {
@@ -1382,16 +1411,88 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 stagedMangaTitle = "",
                 stagedMangaAuthor = "",
                 stagedMangaDirection = null,
-                stagedMangaSeriesId = null
+                stagedMangaSeriesId = null,
+                showStagedMangaReviewDialog = false
             )
         }
     }
 
+    fun enqueueStagedWebMangaToBackground(
+        title: String,
+        author: String,
+        direction: ReadingDirection,
+        seriesId: String?
+    ) {
+        val st = _uiState.value
+        if (st.stagedWebChapters.isEmpty()) {
+            showSnackbar("No hay capítulos capturados para enviar a Descargas.")
+            return
+        }
+        val selectedPages = st.stagedWebChapters.sumOf { ch -> ch.images.count { it.selected } }
+        if (selectedPages <= 0) {
+            showSnackbar("Los capítulos acumulados no tienen imágenes seleccionadas.")
+            return
+        }
+        runCatching {
+            val task = backgroundTaskManager.enqueueManualMangaTask(
+                title = title.trim().ifBlank { st.stagedMangaTitle.ifBlank { "Manga Web" } },
+                author = author.trim().ifBlank { st.stagedMangaAuthor.ifBlank { "Web" } },
+                readingDirection = direction,
+                seriesId = seriesId,
+                chapters = st.stagedWebChapters,
+                adGuardEnabled = settings.value.adGuardDnsEnabled
+            )
+            _uiState.update {
+                it.copy(
+                    stagedWebChapters = emptyList(),
+                    stagedMangaTitle = "",
+                    stagedMangaAuthor = "",
+                    stagedMangaDirection = null,
+                    stagedMangaSeriesId = null,
+                    showStagedMangaReviewDialog = false,
+                    snackbarMessage = "Manga enviado a Descargas y Tareas: \"${task.title}\""
+                )
+            }
+        }.onFailure { err ->
+            showSnackbar(err.message ?: "No se pudo encolar la captura manual.")
+        }
+    }
+
+    fun finalizeStagedWebMangaWithMeta(
+        title: String,
+        author: String,
+        direction: ReadingDirection,
+        seriesId: String?,
+        openAfter: Boolean = false
+    ) {
+        _uiState.update {
+            it.copy(
+                stagedMangaTitle = title.trim().ifBlank { it.stagedMangaTitle.ifBlank { "Manga Web" } },
+                stagedMangaAuthor = author.trim().ifBlank { it.stagedMangaAuthor.ifBlank { "Web" } },
+                stagedMangaDirection = direction,
+                stagedMangaSeriesId = seriesId
+            )
+        }
+        finalizeStagedWebManga(openAfter = openAfter)
+    }
+
     fun finalizeStagedWebManga(openAfter: Boolean = false) {
         val st = _uiState.value
-        if (st.stagedWebChapters.isEmpty() || st.isCreatingWebManga) return
-        val total = st.stagedWebChapters.sumOf { ch -> ch.images.count { it.selected } }
-        val firstCh = st.stagedWebChapters.first()
+        if (st.stagedWebChapters.isEmpty()) {
+            showSnackbar("No hay capítulos preparados para construir el manga.")
+            return
+        }
+        if (st.isCreatingWebManga) {
+            showSnackbar("Ya se está construyendo el manga. Espera a que finalice.")
+            return
+        }
+        val validChapters = st.stagedWebChapters.filter { ch -> ch.images.any { it.selected } }
+        if (validChapters.isEmpty()) {
+            showSnackbar("Ninguno de los capítulos preparados contiene imágenes seleccionadas.")
+            return
+        }
+        val total = validChapters.sumOf { ch -> ch.images.count { it.selected } }
+        val firstCh = validChapters.first()
         viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
             runCatching {
@@ -1400,7 +1501,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     author = st.stagedMangaAuthor.ifBlank { "Web" },
                     readingDirection = st.stagedMangaDirection ?: settings.value.defaultReadingDirection,
                     seriesId = st.stagedMangaSeriesId,
-                    chapters = st.stagedWebChapters,
+                    chapters = validChapters,
                     onProgress = { done, tot -> _uiState.update { s -> s.copy(webCreateProgress = done to tot) } }
                 )
             }.onSuccess { result ->
@@ -1458,6 +1559,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         stagedMangaAuthor = "",
                         stagedMangaDirection = null,
                         stagedMangaSeriesId = null,
+                        showStagedMangaReviewDialog = false,
                         webCaptureRetryManga = if (showDiagnosticModal) created else null,
                         webCaptureFailedImages = result.failedImages,
                         webCaptureDiagnostics = result.diagnostics,
@@ -2613,6 +2715,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun openBackgroundTasksModal() = _uiState.update { it.copy(showBackgroundTasksModal = true) }
     fun dismissBackgroundTasksModal() = _uiState.update { it.copy(showBackgroundTasksModal = false) }
     fun pauseBackgroundTask(taskId: String) = backgroundTaskManager.pauseTask(taskId)
+    fun pauseAllBackgroundTasks() {
+        val pausedCount = backgroundTaskManager.pauseAllTasks()
+        if (pausedCount > 0) {
+            showSnackbar("$pausedCount tarea(s) pausadas con punto de guardado.")
+        }
+    }
     fun switchBackgroundTaskSource(taskId: String, sourceId: String) =
         backgroundTaskManager.switchTaskSource(taskId, sourceId)
 
@@ -2620,6 +2728,45 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         backgroundTaskManager.resumeOrRetryTask(taskId, settings.value.adGuardDnsEnabled) { id ->
             mangas.value.firstOrNull { it.id == id }
         }
+    }
+    fun resumeAllBackgroundTasks() {
+        val resumedCount = backgroundTaskManager.resumeAllTasks(settings.value.adGuardDnsEnabled) { id ->
+            mangas.value.firstOrNull { it.id == id }
+        }
+        if (resumedCount > 0) {
+            showSnackbar("Reanudando $resumedCount tarea(s) en segundo plano.")
+        }
+    }
+    fun enqueueDocumentTranslationTask(
+        sourceManga: MangaItem,
+        inputFileCopy: java.io.File,
+        outputDisplayName: String,
+        author: String,
+        description: String,
+        sourceLang: String,
+        targetLang: String,
+        seriesId: String?,
+        keepOriginal: Boolean
+    ): com.example.data.web.BackgroundBookTask {
+        val task = backgroundTaskManager.enqueueDocumentTranslationTask(
+            sourceManga = sourceManga,
+            inputFileCopy = inputFileCopy,
+            outputDisplayName = outputDisplayName,
+            author = author,
+            description = description,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            seriesId = seriesId,
+            keepOriginal = keepOriginal,
+            adGuardEnabled = settings.value.adGuardDnsEnabled
+        )
+        _uiState.update {
+            it.copy(
+                translateTargetMangaId = null,
+                snackbarMessage = "Traducción encolada en Descargas: \"${task.title}\""
+            )
+        }
+        return task
     }
     fun cancelBackgroundTask(taskId: String) = backgroundTaskManager.cancelTask(taskId)
     fun removeBackgroundTask(taskId: String) = backgroundTaskManager.removeTask(taskId)
@@ -3671,14 +3818,158 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveVideosToPrivateVault(videoIds: Set<String>, vaultFolderId: String?) {
+        if (videoIds.isEmpty()) return
+        if (!privateVaultManager.isConfigured.value) {
+            showSnackbar("Configura primero tu contraseña en Privado para mover vídeos allí.")
+            return
+        }
+        if (!privateVaultManager.isVaultUnlockedNow) {
+            showSnackbar("Desbloquea primero el Baúl Privado para mover vídeos.")
+            return
+        }
+        viewModelScope.launch {
+            val selectedVideos = videos.value.filter { it.id in videoIds }
+            if (selectedVideos.isEmpty()) return@launch
+            val movedIds = mutableSetOf<String>()
+            var lastError: String? = null
+            for (v in selectedVideos) {
+                val res = privateVaultManager.transferVideoItemToVault(v, vaultFolderId)
+                if (res.isSuccess) {
+                    movedIds.add(v.id)
+                } else {
+                    lastError = res.exceptionOrNull()?.message
+                }
+            }
+            if (movedIds.isNotEmpty()) {
+                // Only remove from normal Vídeos library AFTER encrypted vault copy & catalog commit succeeded
+                videoLibraryManager.deleteVideos(movedIds)
+                refreshStorageStats()
+            }
+            when {
+                movedIds.size == selectedVideos.size ->
+                    showSnackbar("${movedIds.size} vídeo(s) movido(s) de forma segura al Baúl Privado")
+                movedIds.isNotEmpty() ->
+                    showSnackbar("${movedIds.size}/${selectedVideos.size} movidos al baúl. ${lastError.orEmpty()}")
+                else ->
+                    showSnackbar(lastError ?: "No se pudo mover el vídeo al Baúl Privado")
+            }
+        }
+    }
+
+    fun moveVaultItemsOutToNormal(itemIds: Set<String>, targetVideoFolderId: String?) {
+        if (itemIds.isEmpty()) return
+        if (!privateVaultManager.isVaultUnlockedNow) {
+            showSnackbar("Desbloquea el Baúl Privado primero.")
+            return
+        }
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val targets = vaultItems.value.filter { it.id in itemIds }
+            val succeededIds = mutableSetOf<String>()
+            var videoCount = 0
+            var libraryCount = 0
+            var lastError: String? = null
+
+            val stagingDir = File(ctx.cacheDir, "vault_restore_stage").apply { mkdirs() }
+            try {
+                for (item in targets) {
+                    if (item.contentType == PrivateContentType.VIDEO) {
+                        val res = videoLibraryManager.registerRestoredVideo(
+                            item = item,
+                            targetFolderId = targetVideoFolderId
+                        ) { destVideoFile, destThumbFile ->
+                            privateVaultManager.exportItemOutToPermanentFile(item.id, destVideoFile, destThumbFile)
+                        }
+                        if (res.isSuccess) {
+                            succeededIds.add(item.id)
+                            videoCount++
+                        } else {
+                            lastError = res.exceptionOrNull()?.message
+                        }
+                    } else {
+                        val ext = item.formatExt.ifBlank { "bin" }
+                        val safeName = item.originalFilename.ifBlank { "${item.title}.$ext" }
+                            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        val stageFile = File(stagingDir, "${item.id}_$safeName")
+                        val decRes = privateVaultManager.exportItemOutToPermanentFile(item.id, stageFile, null)
+                        if (decRes.isSuccess && stageFile.exists() && stageFile.length() > 0L) {
+                            val impRes = runCatching {
+                                repository.importFromUri(Uri.fromFile(stageFile), StorageType.INTERNAL, null)
+                            }
+                            runCatching { stageFile.delete() }
+                            if (impRes.isSuccess) {
+                                succeededIds.add(item.id)
+                                libraryCount++
+                            } else {
+                                lastError = impRes.exceptionOrNull()?.message
+                            }
+                        } else {
+                            runCatching { stageFile.delete() }
+                            lastError = decRes.exceptionOrNull()?.message
+                        }
+                    }
+                }
+            } finally {
+                runCatching { stagingDir.deleteRecursively() }
+            }
+
+            if (succeededIds.isNotEmpty()) {
+                // Only remove from vault after normal persistence succeeded
+                privateVaultManager.deleteItems(succeededIds)
+                refreshStorageStats()
+            }
+            when {
+                succeededIds.size == targets.size -> {
+                    val detail = buildString {
+                        if (videoCount > 0) append("$videoCount vídeo(s) a Vídeos")
+                        if (videoCount > 0 && libraryCount > 0) append(" y ")
+                        if (libraryCount > 0) append("$libraryCount elemento(s) a Biblioteca")
+                    }.ifBlank { "${succeededIds.size} elemento(s)" }
+                    showSnackbar("Movido fuera del baúl: $detail")
+                }
+                succeededIds.isNotEmpty() ->
+                    showSnackbar("${succeededIds.size}/${targets.size} movido(s) fuera del baúl. ${lastError.orEmpty()}")
+                else ->
+                    showSnackbar(lastError ?: "No se pudo mover el contenido fuera del Baúl Privado")
+            }
+        }
+    }
+
     fun importUrisToVault(uris: List<Uri>, folderId: String?) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val imported = privateVaultManager.importUrisToVault(uris, folderId)
-            if (imported.isNotEmpty()) {
-                showSnackbar("${imported.size} archivo(s) cifrado(s) en la biblioteca privada")
+            val ctx = getApplication<Application>()
+            val videoExts = setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v")
+            val nonVideoUris = mutableListOf<Uri>()
+            var skippedVideos = 0
+            for (uri in uris) {
+                val mime = ctx.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+                val ext = FileParserService.queryUriDisplayNameAndSize(ctx, uri).first
+                    .substringAfterLast('.', "")
+                    .lowercase(Locale.ROOT)
+                if (mime.startsWith("video/") || ext in videoExts) {
+                    skippedVideos++
+                } else {
+                    nonVideoUris.add(uri)
+                }
+            }
+
+            val imported = if (nonVideoUris.isNotEmpty()) {
+                privateVaultManager.importUrisToVault(nonVideoUris, folderId)
             } else {
-                showSnackbar("No se pudieron cifrar los archivos seleccionados")
+                emptyList()
+            }
+
+            when {
+                skippedVideos > 0 && imported.isEmpty() ->
+                    showSnackbar("Importa los vídeos primero en la pestaña Vídeos y usa «Mover a -> Baúl Privado».")
+                skippedVideos > 0 && imported.isNotEmpty() ->
+                    showSnackbar("${imported.size} archivo(s) cifrado(s). Para vídeos, impórtalos en Vídeos y muévelos aquí con «Mover a».")
+                imported.isNotEmpty() ->
+                    showSnackbar("${imported.size} archivo(s) cifrado(s) en la biblioteca privada")
+                else ->
+                    showSnackbar("No se pudieron cifrar los archivos seleccionados")
             }
         }
     }

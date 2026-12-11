@@ -10,6 +10,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
+import com.example.data.model.VideoItem
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
@@ -152,12 +155,21 @@ class PrivateVaultManager(private val context: Context) {
                 val mime = context.contentResolver.getType(uri).orEmpty()
                 val ext = displayName.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 val contentType = detectContentType(ext, mime)
+                if (reportedSize > 0L) {
+                    val space = AdaptiveResourceManager.ensureFreeSpace(context, reportedSize + 1024L * 1024L)
+                    if (!space.hasEnoughSpace) {
+                        error("Espacio insuficiente para cifrar $displayName.")
+                    }
+                }
                 val id = "pv_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
                 val encName = "${id}.enc"
                 val destEncFile = File(dataDir, encName)
 
                 var plainSize = 0L
-                AdaptiveResourceManager.writeFileAtomically(destEncFile) { tmpEnc ->
+                AdaptiveResourceManager.writeFileAtomically(
+                    targetFile = destEncFile,
+                    validateStaging = ::isValidEncryptedVaultFile
+                ) { tmpEnc ->
                     plainSize = context.contentResolver.openInputStream(uri)?.use { inp ->
                         PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
                     } ?: error("No se pudo leer el archivo seleccionado.")
@@ -168,7 +180,7 @@ class PrivateVaultManager(private val context: Context) {
                 val thumbResult = runCatching {
                     when (contentType) {
                         PrivateContentType.VIDEO -> {
-                            val (thumb, dur) = extractVideoThumbAndDuration(uri)
+                            val (thumb, dur) = extractVideoThumbAndDurationSafe(localFile = null, uri = uri)
                             durationMs = dur
                             thumb
                         }
@@ -211,6 +223,146 @@ class PrivateVaultManager(private val context: Context) {
             }
         }
         imported
+    }
+
+    suspend fun transferVideoItemToVault(
+        video: VideoItem,
+        folderId: String? = null
+    ): Result<PrivateVaultItemMeta> = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = activeKey ?: error("El baúl privado está bloqueado.")
+            val localFile = video.internalPath?.let { File(it) }?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            val sourceUri = video.fileUri?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            if (localFile == null && sourceUri == null) {
+                error("No se encontró el archivo físico ni un URI accesible para \"${video.title}\".")
+            }
+
+            val expectedBytes = localFile?.length() ?: video.fileSize.coerceAtLeast(1024L * 1024L)
+            val spaceCheck = AdaptiveResourceManager.ensureFreeSpace(context, expectedBytes + 2L * 1024L * 1024L)
+            if (!spaceCheck.hasEnoughSpace) {
+                error("Espacio insuficiente para mover \"${video.title}\" al baúl privado.")
+            }
+
+            val ext = video.originalFilename.substringAfterLast('.', "").lowercase(Locale.ROOT).ifBlank { "mp4" }
+            val mime = guessVideoMimeFromExt(ext)
+            val id = "pv_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val encName = "${id}.enc"
+            val destEncFile = File(dataDir, encName)
+
+            var plainSize = 0L
+            AdaptiveResourceManager.writeFileAtomically(
+                targetFile = destEncFile,
+                validateStaging = ::isValidEncryptedVaultFile
+            ) { tmpEnc ->
+                if (localFile != null) {
+                    FileInputStream(localFile).use { inp ->
+                        plainSize = PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
+                    }
+                } else {
+                    context.contentResolver.openInputStream(sourceUri!!)?.use { inp ->
+                        plainSize = PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
+                    } ?: error("El sistema ya no permite leer el vídeo seleccionado.")
+                }
+            }
+
+            // Reuse existing JPEG thumbnail first to avoid risky SAF codec calls; otherwise extract safely on local file.
+            var durationMs = video.durationMs
+            val existingThumbBytes = video.thumbnailPath
+                ?.takeIf { it.isNotBlank() }
+                ?.let { File(it) }
+                ?.takeIf { it.exists() && it.length() > 0L }
+                ?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+
+            val thumbBytes = if (existingThumbBytes != null && existingThumbBytes.isNotEmpty()) {
+                existingThumbBytes
+            } else {
+                val (extractedThumb, dur) = extractVideoThumbAndDurationSafe(localFile = localFile, uri = sourceUri)
+                if (durationMs <= 0L && dur > 0L) durationMs = dur
+                extractedThumb
+            }
+
+            var encThumbName: String? = null
+            if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                val tName = "${id}.tenc"
+                val encThumb = PrivateVaultCrypto.encryptBytes(thumbBytes, key)
+                AdaptiveResourceManager.writeFileAtomically(File(thumbDir, tName)) { tmpThumb ->
+                    FileOutputStream(tmpThumb).use { it.write(encThumb) }
+                }
+                encThumbName = tName
+            }
+
+            val meta = PrivateVaultItemMeta(
+                id = id,
+                title = video.title.ifBlank { video.originalFilename.substringBeforeLast('.').ifBlank { "Vídeo privado" } },
+                originalFilename = video.originalFilename.ifBlank { "${video.title}.$ext" },
+                mimeType = mime,
+                contentType = PrivateContentType.VIDEO,
+                formatExt = ext,
+                folderId = folderId,
+                encryptedFileName = encName,
+                encryptedThumbName = encThumbName,
+                originalSizeBytes = if (plainSize > 0L) plainSize else expectedBytes,
+                durationMs = durationMs,
+                lastPositionMs = video.lastPositionMs
+            )
+
+            synchronized(lock) {
+                _items.value = listOf(meta) + _items.value
+                saveCatalogEncryptedLocked(key)
+            }
+            KuroDiagnostics.record("private_vault", "VIDEO_MOVED_IN", "Vídeo '${meta.title}' cifrado y movido al baúl.")
+            meta
+        }.onFailure { err ->
+            KuroDiagnostics.recordError("private_vault", "VIDEO_MOVE_IN_ERROR", err)
+        }
+    }
+
+    suspend fun exportItemOutToPermanentFile(
+        itemId: String,
+        destFile: File,
+        destThumbFile: File? = null
+    ): Result<PrivateVaultItemMeta> = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = activeKey ?: error("Debes desbloquear el baúl privado.")
+            val item = _items.value.firstOrNull { it.id == itemId }
+                ?: error("Elemento privado no encontrado.")
+            val encFile = File(dataDir, item.encryptedFileName)
+            require(encFile.exists() && encFile.length() > 8L) { "Archivo cifrado faltante en el baúl." }
+
+            val requiredBytes = item.originalSizeBytes.coerceAtLeast(encFile.length()) + 1024L * 1024L
+            val space = AdaptiveResourceManager.ensureFreeSpace(context, requiredBytes)
+            if (!space.hasEnoughSpace) {
+                error("Espacio insuficiente en almacenamiento interno para restaurar \"${item.title}\".")
+            }
+
+            destFile.parentFile?.mkdirs()
+            AdaptiveResourceManager.writeFileAtomically(
+                targetFile = destFile,
+                validateStaging = { staged -> staged.exists() && staged.length() > 0L }
+            ) { tmpOut ->
+                FileOutputStream(tmpOut).use { out ->
+                    PrivateVaultCrypto.decryptFileToStream(encFile, out, key)
+                }
+            }
+
+            if (destThumbFile != null && !item.encryptedThumbName.isNullOrBlank()) {
+                val encThumb = File(thumbDir, item.encryptedThumbName)
+                if (encThumb.exists()) {
+                    runCatching {
+                        val plainThumb = PrivateVaultCrypto.decryptBytes(encThumb.readBytes(), key)
+                        if (plainThumb.isNotEmpty()) {
+                            destThumbFile.parentFile?.mkdirs()
+                            AdaptiveResourceManager.writeFileAtomically(destThumbFile) { tmpThumb ->
+                                FileOutputStream(tmpThumb).use { it.write(plainThumb) }
+                            }
+                        }
+                    }
+                }
+            }
+            item
+        }.onFailure { err ->
+            KuroDiagnostics.recordError("private_vault", "MOVE_OUT_ERROR", err)
+        }
     }
 
     suspend fun decryptItemThumbBytes(item: PrivateVaultItemMeta): ByteArray? = withContext(Dispatchers.IO) {
@@ -351,16 +503,39 @@ class PrivateVaultManager(private val context: Context) {
         }
     }
 
-    private fun extractVideoThumbAndDuration(uri: Uri): Pair<ByteArray?, Long> {
+    private fun isValidEncryptedVaultFile(file: File): Boolean = runCatching {
+        if (!file.exists() || file.length() < 8L) return@runCatching false
+        DataInputStream(FileInputStream(file)).use { dis ->
+            dis.readInt() == 0x4B564C31 // "KVL1"
+        }
+    }.getOrDefault(false)
+
+    private fun guessVideoMimeFromExt(ext: String): String = when (ext.lowercase(Locale.ROOT)) {
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "avi" -> "video/x-msvideo"
+        "mov" -> "video/quicktime"
+        "3gp" -> "video/3gpp"
+        "m4v" -> "video/x-m4v"
+        else -> "video/mp4"
+    }
+
+    private fun extractVideoThumbAndDurationSafe(localFile: File?, uri: Uri?): Pair<ByteArray?, Long> {
         val retriever = MediaMetadataRetriever()
         return try {
-            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
-            if (pfd != null) {
-                pfd.use {
-                    retriever.setDataSource(it.fileDescriptor)
+            if (localFile != null && localFile.exists()) {
+                retriever.setDataSource(localFile.absolutePath)
+            } else if (uri != null) {
+                val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                if (pfd != null) {
+                    pfd.use {
+                        retriever.setDataSource(it.fileDescriptor)
+                    }
+                } else {
+                    retriever.setDataSource(context, uri)
                 }
             } else {
-                retriever.setDataSource(context, uri)
+                return null to 0L
             }
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val timeUs = if (dur > 2_000L) 1_000_000L else 0L

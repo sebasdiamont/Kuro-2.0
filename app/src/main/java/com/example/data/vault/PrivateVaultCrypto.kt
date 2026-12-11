@@ -131,18 +131,23 @@ object PrivateVaultCrypto {
     @Throws(IOException::class, GeneralSecurityException::class)
     fun encryptStreamToFile(input: InputStream, destFile: File, key: SecretKey): Long {
         var totalPlain = 0L
-        DataOutputStream(FileOutputStream(destFile).buffered()).use { dos ->
+        DataOutputStream(FileOutputStream(destFile).buffered(128 * 1024)).use { dos ->
             dos.writeInt(MAGIC)
             val plainBuf = ByteArray(CHUNK_SIZE)
+            val iv = ByteArray(IV_BYTES)
+            val aadBytes = ByteArray(8)
+            val aadBuffer = ByteBuffer.wrap(aadBytes)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             var chunkIndex = 0L
             while (true) {
                 val read = readFullyChunk(input, plainBuf)
                 if (read <= 0) break
                 totalPlain += read
-                val iv = ByteArray(IV_BYTES).apply { secureRandom.nextBytes(this) }
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                secureRandom.nextBytes(iv)
+                aadBuffer.clear()
+                aadBuffer.putLong(chunkIndex)
                 cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-                cipher.updateAAD(longToBytes(chunkIndex))
+                cipher.updateAAD(aadBytes)
                 val encrypted = cipher.doFinal(plainBuf, 0, read)
                 dos.write(iv)
                 dos.writeInt(encrypted.size)
@@ -150,17 +155,21 @@ object PrivateVaultCrypto {
                 chunkIndex++
             }
             dos.writeInt(-1) // EOF sentinel verified on decrypt
+            dos.flush()
         }
         return totalPlain
     }
 
     @Throws(IOException::class, GeneralSecurityException::class)
     fun decryptFileToStream(encFile: File, output: OutputStream, key: SecretKey) {
-        DataInputStream(FileInputStream(encFile).buffered()).use { dis ->
+        DataInputStream(FileInputStream(encFile).buffered(128 * 1024)).use { dis ->
             val magic = dis.readInt()
             if (magic != MAGIC) throw IOException("Cabecera criptográfica de baúl no válida.")
             var chunkIndex = 0L
             val iv = ByteArray(IV_BYTES)
+            val aadBytes = ByteArray(8)
+            val aadBuffer = ByteBuffer.wrap(aadBytes)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             while (true) {
                 val firstRead = readUpTo(dis, iv, 4)
                 if (firstRead < 4) throw IOException("Archivo cifrado truncado.")
@@ -173,9 +182,10 @@ object PrivateVaultCrypto {
                 }
                 val cipherBytes = ByteArray(cipherLen)
                 dis.readFully(cipherBytes)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                aadBuffer.clear()
+                aadBuffer.putLong(chunkIndex)
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-                cipher.updateAAD(longToBytes(chunkIndex))
+                cipher.updateAAD(aadBytes)
                 val plain = cipher.doFinal(cipherBytes)
                 output.write(plain)
                 chunkIndex++

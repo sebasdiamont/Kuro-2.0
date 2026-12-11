@@ -1409,7 +1409,7 @@ private fun ReaderPageSlot(
     }
 
     val bitmap = (pageState as ReaderPageDecodeResult.Loaded).bitmap
-    val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0.35f, 2.5f)
+    val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0.02f, 20f)
 
     Box(
         contentAlignment = Alignment.Center,

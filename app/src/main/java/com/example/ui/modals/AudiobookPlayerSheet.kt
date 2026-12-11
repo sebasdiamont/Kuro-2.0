@@ -42,16 +42,17 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -75,6 +76,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.AudiobookTtsController
+import com.example.data.model.TtsVoiceInfo
 import com.example.ui.theme.LocalKuroColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -345,33 +347,26 @@ fun AudiobookPlayerSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(modifier = Modifier.widthIn(min = 160.dp, max = 240.dp)) {
-                            OutlinedButton(
-                                onClick = { showVoicePicker = true },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    state.selectedVoiceName.ifBlank { "Voz del sistema" }.take(18),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            DropdownMenu(expanded = showVoicePicker, onDismissRequest = { showVoicePicker = false }) {
-                                state.availableVoices.take(40).forEach { voice ->
-                                    val offlineTag = if (voice.isNetworkRequired) " (Red)" else " (Offline)"
-                                    DropdownMenuItem(
-                                        text = { Text("${voice.displayLocale} · ${voice.name.take(18)}$offlineTag") },
-                                        onClick = {
-                                            controller.selectVoice(voice.name)
-                                            onPersistVoicePrefs(state.selectedEnginePackage, voice.name, state.speechRate, state.pitch)
-                                            showVoicePicker = false
-                                        }
-                                    )
-                                }
-                            }
+                        val selectedInfo = state.availableVoices.firstOrNull { it.name == state.selectedVoiceName }
+                        val selectedLabel = selectedInfo?.let {
+                            if (it.isSpanish()) "${it.spanishRegionLabel()} · ${it.name.take(14)}" else "${it.localeTag} · ${it.name.take(14)}"
+                        } ?: state.selectedVoiceName.ifBlank { "Elegir voz (ES / Sistema)" }
+
+                        OutlinedButton(
+                            onClick = { showVoicePicker = true },
+                            modifier = Modifier
+                                .widthIn(min = 180.dp, max = 270.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("audiobook_voice_picker_btn")
+                        ) {
+                            Icon(Icons.Default.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                selectedLabel,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         OutlinedButton(
                             onClick = { controller.speakSample() },
@@ -396,6 +391,225 @@ fun AudiobookPlayerSheet(
                             modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                         ) {
                             Icon(Icons.Default.Refresh, "Recargar voces", tint = kuro.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showVoicePicker) {
+        TtsVoicePickerDialog(
+            controller = controller,
+            onPersistVoicePrefs = onPersistVoicePrefs,
+            onDismiss = { showVoicePicker = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TtsVoicePickerDialog(
+    controller: AudiobookTtsController,
+    onPersistVoicePrefs: (enginePkg: String, voiceName: String, rate: Float, pitch: Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val state by controller.state.collectAsStateWithLifecycle()
+
+    var filterMode by remember {
+        mutableStateOf(if (state.availableVoices.any { it.isSpanish() }) "es" else "all")
+    }
+    var onlyInstalled by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredVoices = remember(state.availableVoices, filterMode, onlyInstalled, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        state.availableVoices.filter { v ->
+            val matchLang = when (filterMode) {
+                "es" -> v.isSpanish()
+                else -> true
+            }
+            val matchInst = !onlyInstalled || v.isInstalled
+            val matchQuery = q.isEmpty() ||
+                v.name.lowercase().contains(q) ||
+                v.localeTag.lowercase().contains(q) ||
+                v.displayLocale.lowercase().contains(q) ||
+                v.spanishRegionLabel().lowercase().contains(q)
+            matchLang && matchInst && matchQuery
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = kuro.bgSurface,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(14.dp)
+                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                .testTag("tts_voice_picker_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Icon(Icons.Default.RecordVoiceOver, null, tint = kuro.accent)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Selector de voces TTS", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        val esCount = state.availableVoices.count { it.isSpanish() }
+                        Text(
+                            "$esCount voces en español · ${state.availableVoices.size} totales",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.accent
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.defaultMinSize(48.dp, 48.dp)) {
+                        Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted)
+                    }
+                }
+                HorizontalDivider(color = kuro.border)
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    if (state.availableEngines.isNotEmpty()) {
+                        Text("Motor TTS del dispositivo", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.availableEngines.forEach { eng ->
+                                FilterChip(
+                                    selected = state.selectedEnginePackage == eng.packageName,
+                                    onClick = {
+                                        controller.initTts(eng.packageName, "", state.speechRate, state.pitch)
+                                        onPersistVoicePrefs(eng.packageName, "", state.speechRate, state.pitch)
+                                    },
+                                    label = { Text(eng.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Buscar España, México, es-ES, nombre...") },
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val esCount = state.availableVoices.count { it.isSpanish() }
+                        FilterChip(
+                            selected = filterMode == "es",
+                            onClick = { filterMode = "es" },
+                            label = { Text("Español ($esCount)", maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("tts_filter_spanish")
+                        )
+                        FilterChip(
+                            selected = filterMode == "all",
+                            onClick = { filterMode = "all" },
+                            label = { Text("Todas (${state.availableVoices.size})", maxLines = 1, softWrap = false) },
+                            modifier = Modifier.testTag("tts_filter_all")
+                        )
+                        FilterChip(
+                            selected = onlyInstalled,
+                            onClick = { onlyInstalled = !onlyInstalled },
+                            label = { Text("Solo instaladas", maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = kuro.border)
+
+                if (filteredVoices.isEmpty()) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp)
+                    ) {
+                        Text(
+                            text = if (filterMode == "es") {
+                                "No se detectaron voces en español en este filtro/motor."
+                            } else {
+                                "Ninguna voz coincide con la búsqueda."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = kuro.textSecondary
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (filterMode == "es") {
+                                OutlinedButton(onClick = { filterMode = "all" }) {
+                                    Text("Ver todas las voces")
+                                }
+                            }
+                            Button(onClick = { runCatching { context.startActivity(controller.openInstallTtsDataIntent()) } }) {
+                                Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Descargar voces Android")
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(14.dp)
+                    ) {
+                        itemsIndexed(filteredVoices, key = { idx, v -> "${idx}_${v.name}" }) { _, voice ->
+                            val selected = state.selectedVoiceName == voice.name
+                            val regionLabel = if (voice.isSpanish()) voice.spanishRegionLabel() else voice.displayLocale
+                            val availabilityTag = when {
+                                !voice.isInstalled -> "Falta descargar"
+                                voice.isNetworkRequired -> "Requiere red"
+                                else -> "Offline lista"
+                            }
+                            Surface(
+                                color = if (selected) kuro.accentSubtle else kuro.bgCard,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        controller.selectVoice(voice.name)
+                                        onPersistVoicePrefs(state.selectedEnginePackage, voice.name, state.speechRate, state.pitch)
+                                        onDismiss()
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "$regionLabel · ${voice.localeTag}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) kuro.accent else kuro.textPrimary
+                                        )
+                                        Text(
+                                            text = "${voice.name} · $availabilityTag",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (voice.isInstalled) kuro.textSecondary else kuro.warning,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(Icons.Default.Check, "Seleccionada", tint = kuro.accent)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

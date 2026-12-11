@@ -1086,9 +1086,6 @@ object WebSeriesCrawler {
                 allowImagesAndLazyScroll = allowImagesAndLazyScroll
             )
             if (!res.isNullOrBlank() && res != "null") return res
-            if (attempt == 0) {
-                kotlinx.coroutines.delay(450L)
-            }
         }
         return null
     }

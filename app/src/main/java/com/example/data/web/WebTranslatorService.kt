@@ -91,8 +91,9 @@ object WebTranslatorService {
         }
 
         val mid = items.size / 2
+        coroutineContext.ensureActive()
         val left = translateNodesRecursive(items.subList(0, mid), sourceLang, targetLang)
-        delay(90L)
+        coroutineContext.ensureActive()
         val right = translateNodesRecursive(items.subList(mid, items.size), sourceLang, targetLang)
         return left + right
     }
@@ -101,7 +102,7 @@ object WebTranslatorService {
         text: String,
         sourceLang: String = "auto",
         targetLang: String = "es",
-        maxConcurrency: Int = 2,
+        maxConcurrency: Int = 3,
         chunkChars: Int = MAX_CHUNK_CHARS,
         onChunkProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): String = withContext(Dispatchers.IO) {
@@ -113,11 +114,12 @@ object WebTranslatorService {
 
         val chunks = splitIntoChunks(trimmed, chunkChars.coerceIn(1200, 4200))
         if (chunks.size == 1) {
+            coroutineContext.ensureActive()
             onChunkProgress(1, 1)
             return@withContext translateChunkWithFallback(chunks.first(), sourceLang, targetLang)
         }
 
-        val sem = Semaphore(maxConcurrency.coerceIn(1, 3))
+        val sem = Semaphore(maxConcurrency.coerceIn(1, 5))
         var completedCount = 0
         val translatedChunks = coroutineScope {
             chunks.mapIndexed { idx, chunk ->
@@ -127,7 +129,6 @@ object WebTranslatorService {
                         val res = translateChunkWithFallback(chunk, sourceLang, targetLang)
                         completedCount++
                         onChunkProgress(completedCount.coerceAtMost(chunks.size), chunks.size)
-                        if (idx < chunks.lastIndex) delay(80L)
                         idx to res
                     }
                 }
@@ -293,8 +294,9 @@ object WebTranslatorService {
                 category = KuroErrorCategory.TRANSLATION
             )
             val mid = group.size / 2
+            coroutineContext.ensureActive()
             val left = translateSubGroup(group.subList(0, mid), batchIdx)
-            delay(80L)
+            coroutineContext.ensureActive()
             val right = translateSubGroup(group.subList(mid, group.size), batchIdx)
             return left + right
         }
@@ -328,9 +330,6 @@ object WebTranslatorService {
                     batchChapters = batchTranslated
                 )
             )
-            if (bIdx < batches.lastIndex) {
-                delay(90L)
-            }
         }
 
         chapters.mapIndexed { idx, orig ->
@@ -409,18 +408,25 @@ object WebTranslatorService {
         onProgress = onProgress
     )
 
+    private class RateLimitedException(val retryAfterMs: Long, message: String) : IllegalStateException(message)
+
     private suspend fun translateChunkWithFallback(
         chunk: String,
         sourceLang: String,
         targetLang: String
     ): String {
         if (chunk.isBlank()) return chunk
+        coroutineContext.ensureActive()
         val gtxResult = runCatching { callGoogleGtxTranslate(chunk, sourceLang, targetLang) }
         if (gtxResult.isSuccess && !gtxResult.getOrNull().isNullOrBlank()) {
             return gtxResult.getOrThrow()
         }
 
-        delay(420L)
+        val firstErr = gtxResult.exceptionOrNull()
+        if (firstErr is RateLimitedException && firstErr.retryAfterMs > 0L) {
+            delay(firstErr.retryAfterMs.coerceIn(500L, 6_000L))
+        }
+        coroutineContext.ensureActive()
         val retryGtx = runCatching { callGoogleGtxTranslate(chunk, sourceLang, targetLang) }
         if (retryGtx.isSuccess && !retryGtx.getOrNull().isNullOrBlank()) {
             return retryGtx.getOrThrow()
@@ -429,12 +435,13 @@ object WebTranslatorService {
         val effectiveSrc = if (sourceLang == "auto") {
             if (targetLang.equals("en", true)) "es" else "en"
         } else sourceLang
+        coroutineContext.ensureActive()
         val myMemory = runCatching { callMyMemoryTranslate(chunk, effectiveSrc, targetLang) }
         if (myMemory.isSuccess && !myMemory.getOrNull().isNullOrBlank()) {
             return myMemory.getOrThrow()
         }
 
-        throw gtxResult.exceptionOrNull()
+        throw firstErr
             ?: myMemory.exceptionOrNull()
             ?: IllegalStateException("El servicio de traducción no respondió. Intenta de nuevo en unos segundos.")
     }
@@ -458,8 +465,9 @@ object WebTranslatorService {
                 writer.flush()
             }
             val code = conn.responseCode
-            if (code == 429) {
-                throw IllegalStateException("Límite temporal del traductor alcanzado (HTTP 429).")
+            if (code == 429 || code == 503) {
+                val retryAfterSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 2L
+                throw RateLimitedException(retryAfterSec * 1000L, "Límite temporal del servidor traductor (HTTP $code).")
             }
             if (code !in 200..299) {
                 throw IllegalStateException("Error del traductor (HTTP $code).")

@@ -43,6 +43,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import android.text.Html
+import android.text.TextUtils
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.IosShare
@@ -57,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -82,9 +86,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import com.example.data.audio.AudiobookChapterText
+import com.example.data.audio.AudiobookTextExtractor
+import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingStatus
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
+import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
@@ -96,6 +104,7 @@ import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.DocxConverter
 import com.example.data.web.DocxGenerationBatchResult
 import com.example.data.web.EpubExtractedPackage
+import com.example.data.web.PdfDocumentBuilder
 import com.example.data.web.WebTranslatorService
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
@@ -120,9 +129,9 @@ private enum class TranslateModalPhase {
 }
 
 private enum class LibraryTranslateEngine(val id: String, val label: String) {
-    GOOGLE_DOCS("google_docs", "Google Translate Docs"),
-    WORDBRIDGE("wordbridge", "WordBridge (Respaldo)"),
-    KURO_BLOCKS("kuro_blocks", "Traductor por bloques Kuro")
+    KURO_BLOCKS("kuro_blocks", "Automático en Kuro"),
+    GOOGLE_DOCS("google_docs", "Google Docs (Respaldo manual)"),
+    WORDBRIDGE("wordbridge", "WordBridge (Respaldo manual)")
 }
 
 private enum class LibraryOutputMode(val id: String, val label: String) {
@@ -141,6 +150,15 @@ fun LibraryTranslateModal(
     cleanIntermediateDocxDefault: Boolean,
     repository: KuroRepository,
     offlineStatusStore: OfflineStatusStore,
+    seriesList: List<Series> = emptyList(),
+    onEnqueueBackground: (
+        outputName: String,
+        sourceLang: String,
+        targetLang: String,
+        seriesId: String?,
+        keepOriginal: Boolean,
+        localSourceFile: File
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onSavedToLibrary: (MangaItem, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -149,18 +167,27 @@ fun LibraryTranslateModal(
     val scope = rememberCoroutineScope()
 
     val isPdf = manga.format == SupportedFormat.PDF
-    val availableEngines = remember(isPdf) {
-        if (isPdf) {
-            listOf(LibraryTranslateEngine.GOOGLE_DOCS, LibraryTranslateEngine.WORDBRIDGE)
-        } else {
-            LibraryTranslateEngine.entries
-        }
+    val availableEngines = remember {
+        listOf(
+            LibraryTranslateEngine.KURO_BLOCKS,
+            LibraryTranslateEngine.GOOGLE_DOCS,
+            LibraryTranslateEngine.WORDBRIDGE
+        )
     }
 
+    var sourceLang by remember { mutableStateOf("auto") }
     var targetLang by remember { mutableStateOf(defaultTargetLang.takeIf { it != "auto" } ?: "es") }
-    var engine by remember(isPdf) { mutableStateOf(LibraryTranslateEngine.GOOGLE_DOCS) }
+    var engine by remember { mutableStateOf(LibraryTranslateEngine.KURO_BLOCKS) }
     var outputMode by remember { mutableStateOf(LibraryOutputMode.SAVE_TO_LIBRARY) }
+    var selectedSeriesId by remember(manga.seriesId) { mutableStateOf(manga.seriesId) }
+    var keepOriginal by remember { mutableStateOf(true) }
+    var outputNameEdited by remember { mutableStateOf(false) }
+    var outputDisplayName by remember(manga.id, defaultTargetLang) {
+        val initLang = (defaultTargetLang.takeIf { it != "auto" } ?: "es").uppercase(Locale.ROOT)
+        mutableStateOf("${manga.title} ($initLang)")
+    }
     var cleanTempDocx by remember { mutableStateOf(cleanIntermediateDocxDefault) }
+    var isScannedPdfFallbackSuggested by remember { mutableStateOf(false) }
 
     var phase by remember { mutableStateOf(TranslateModalPhase.CONFIG) }
     var statusText by remember { mutableStateOf("") }
@@ -358,8 +385,37 @@ fun LibraryTranslateModal(
         }
     }
 
-    fun startTranslationFlow() {
+    fun enqueueBackgroundTranslationFlow() {
         errorText = null
+        phase = TranslateModalPhase.PREPARING
+        statusText = "Preparando copia de trabajo para la cola en segundo plano..."
+        scope.launch {
+            runCatching {
+                val workDir = File(context.filesDir, "kuro_translate/bg_${manga.id}_${System.currentTimeMillis()}").apply { mkdirs() }
+                val localCopy = materializeSourceFile(workDir)
+                val resolvedTitle = outputDisplayName.trim().ifBlank {
+                    "${manga.title} (${targetLang.uppercase(Locale.ROOT)})"
+                }
+                onEnqueueBackground(
+                    resolvedTitle,
+                    sourceLang,
+                    targetLang,
+                    selectedSeriesId,
+                    keepOriginal,
+                    localCopy
+                )
+            }.onFailure { err ->
+                KuroDiagnostics.recordError("library_translate", "BG_QUEUE", err)
+                errorText = err.message ?: "No se pudo enviar la traducción a segundo plano."
+                phase = TranslateModalPhase.FAILED
+            }
+        }
+    }
+
+    fun startTranslationFlow(forceEngine: LibraryTranslateEngine = engine) {
+        engine = forceEngine
+        errorText = null
+        isScannedPdfFallbackSuggested = false
         phase = TranslateModalPhase.PREPARING
         statusText = "Preparando archivo original (sin modificarlo)..."
         translatedFiles.clear()
@@ -373,51 +429,164 @@ fun LibraryTranslateModal(
                 val localCopy = materializeSourceFile(workDir)
                 sourceCopyFile = localCopy
 
+                val resolvedTitle = outputDisplayName.trim().ifBlank {
+                    "${manga.title} (${targetLang.uppercase(Locale.ROOT)})"
+                }
+
                 if (isPdf) {
                     docxBatch = null
                     extractedEpubPkg = null
-                    phase = TranslateModalPhase.WEB_DOCS
-                    statusText = "PDF listo (${localCopy.length() / 1024} KB). Adjúntalo en el traductor de documentos."
-                } else {
-                    statusText = "Extrayendo estructura del EPUB..."
-                    val pkg = withContext(Dispatchers.IO) { DocxConverter.extractPackageFromEpubFile(localCopy) }
-                    extractedEpubPkg = pkg
+                    if (forceEngine == LibraryTranslateEngine.KURO_BLOCKS) {
+                        statusText = "Extrayendo texto real del PDF..."
+                        val extraction = withContext(Dispatchers.IO) {
+                            AudiobookTextExtractor.extractFromLocalFile(
+                                file = localCopy,
+                                format = SupportedFormat.PDF,
+                                fallbackTitle = manga.title
+                            )
+                        }
+                        if (extraction.isScannedImageOnlyPdf || extraction.chapters.isEmpty()) {
+                            isScannedPdfFallbackSuggested = true
+                            error(
+                                extraction.warningMessage
+                                    ?: "Este PDF no contiene texto seleccionable (parece escaneado como imagen). Puedes traducirlo usando el respaldo manual de Google Docs."
+                            )
+                        }
 
-                    if (engine == LibraryTranslateEngine.KURO_BLOCKS) {
+                        val chaptersToTranslate = extraction.chapters.mapIndexed { idx, ch ->
+                            val htmlBody = ch.paragraphs.joinToString("\n") { para ->
+                                "<p>${TextUtils.htmlEncode(para)}</p>"
+                            }
+                            ExtractedNovelChapter(
+                                id = "pdf_sec_${idx + 1}",
+                                chapterNumber = idx + 1,
+                                title = ch.title.ifBlank { "Sección ${idx + 1}" },
+                                htmlBody = htmlBody,
+                                plainPreview = ch.paragraphs.firstOrNull().orEmpty().take(160),
+                                wordCount = ch.paragraphs.sumOf { it.split(' ').size },
+                                selected = true
+                            )
+                        }
+
                         phase = TranslateModalPhase.TRANSLATING_BLOCKS
                         blockProgress = 0f
                         val profile = AdaptiveResourceManager.recommendProfile(context)
                         val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
-                            chapters = pkg.chapters,
-                            sourceLang = "auto",
+                            chapters = chaptersToTranslate,
+                            sourceLang = sourceLang,
                             targetLang = targetLang,
                             batchCharLimit = profile.translationBatchChars,
                             maxConcurrency = profile.translationConcurrency,
                             onProgress = { p ->
                                 val tot = p.totalChapters.coerceAtLeast(1)
                                 blockProgress = (p.currentChapter.toFloat() / tot).coerceIn(0f, 1f)
-                                statusText = "Traduciendo bloque ${p.currentChapter}/${p.totalChapters}: ${p.chapterTitle}"
+                                statusText = "Traduciendo sección ${p.currentChapter}/${p.totalChapters}: ${p.chapterTitle}"
+                            }
+                        )
+
+                        phase = TranslateModalPhase.REBUILDING
+                        statusText = "Generando PDF UTF-8 en ${targetLang.uppercase(Locale.ROOT)}..."
+                        val translatedSections = translatedChapters.mapIndexed { idx, tr ->
+                            val decoded = Html.fromHtml(tr.htmlBody, Html.FROM_HTML_MODE_COMPACT)
+                                .toString()
+                                .split('\n')
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                            AudiobookChapterText(
+                                chapterIndex = idx,
+                                title = tr.title,
+                                paragraphs = if (decoded.isNotEmpty()) decoded else listOf(tr.plainPreview.ifBlank { tr.title })
+                            )
+                        }
+
+                        val created = PdfDocumentBuilder.createTranslatedPdfMangaItem(
+                            context = context,
+                            outputBaseName = resolvedTitle,
+                            displayTitle = resolvedTitle,
+                            author = manga.author,
+                            description = manga.description,
+                            coverPath = manga.coverPath,
+                            seriesId = selectedSeriesId,
+                            targetLang = targetLang,
+                            sections = translatedSections,
+                            onProgress = { done, tot ->
+                                statusText = "Maquetando PDF ($done/$tot secciones)..."
+                            }
+                        )
+                        val createdFile = created.internalFilePath?.let { File(it) }
+                        if (createdFile == null || !createdFile.exists() || createdFile.length() <= 128L) {
+                            error("El archivo PDF traducido resultó vacío.")
+                        }
+                        finalOutputFile = createdFile
+
+                        if (outputMode == LibraryOutputMode.SAVE_TO_LIBRARY) {
+                            repository.saveManga(created)
+                            offlineStatusStore.recordComplete(created.id, created.pageCount, "")
+                            if (!keepOriginal && created.id != manga.id) {
+                                repository.deleteManga(manga.id, internalOnly = true)
+                            }
+                            savedLibraryItem = created
+                            onSavedToLibrary(created, false)
+                            statusText = if (keepOriginal) {
+                                "PDF traducido y guardado (${created.pageCount} págs.). Original conservado."
+                            } else {
+                                "PDF traducido guardado (${created.pageCount} págs.) reemplazando el original."
+                            }
+                        } else {
+                            if (outputMode == LibraryOutputMode.SHARE) {
+                                triggerShareFile(createdFile)
+                                statusText = "PDF traducido listo para compartir."
+                            } else {
+                                statusText = "PDF traducido listo. Pulsa Exportar para guardarlo en tu dispositivo."
+                            }
+                        }
+                        phase = TranslateModalPhase.DONE
+                    } else {
+                        phase = TranslateModalPhase.WEB_DOCS
+                        statusText = "PDF listo (${localCopy.length() / 1024} KB). Adjúntalo en el traductor web manual."
+                    }
+                } else {
+                    statusText = "Extrayendo estructura del EPUB..."
+                    val pkg = withContext(Dispatchers.IO) { DocxConverter.extractPackageFromEpubFile(localCopy) }
+                    extractedEpubPkg = pkg
+
+                    if (forceEngine == LibraryTranslateEngine.KURO_BLOCKS) {
+                        phase = TranslateModalPhase.TRANSLATING_BLOCKS
+                        blockProgress = 0f
+                        val profile = AdaptiveResourceManager.recommendProfile(context)
+                        val translatedChapters = WebTranslatorService.translateChaptersAsGroupedDocument(
+                            chapters = pkg.chapters,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            batchCharLimit = profile.translationBatchChars,
+                            maxConcurrency = profile.translationConcurrency,
+                            onProgress = { p ->
+                                val tot = p.totalChapters.coerceAtLeast(1)
+                                blockProgress = (p.currentChapter.toFloat() / tot).coerceIn(0f, 1f)
+                                statusText = "Traduciendo capítulo ${p.currentChapter}/${p.totalChapters}: ${p.chapterTitle}"
                             }
                         )
                         phase = TranslateModalPhase.REBUILDING
                         statusText = "Empaquetando EPUB traducido..."
                         val created = repository.createNovelEpubFromWeb(
-                            title = "${pkg.title.ifBlank { manga.title }} (${targetLang.uppercase(Locale.ROOT)})",
+                            title = resolvedTitle,
                             author = pkg.author.ifBlank { manga.author },
                             summary = pkg.summary.ifBlank { manga.description },
                             sourceUrl = "",
-                            seriesId = manga.seriesId,
+                            seriesId = selectedSeriesId,
                             chapters = translatedChapters
                         )
                         val createdFile = created.internalFilePath?.let { File(it) }
                         finalOutputFile = createdFile
                         if (outputMode == LibraryOutputMode.SAVE_TO_LIBRARY) {
                             offlineStatusStore.recordComplete(created.id, created.pageCount, "")
+                            if (!keepOriginal && created.id != manga.id) {
+                                repository.deleteManga(manga.id, internalOnly = true)
+                            }
                             savedLibraryItem = created
                             onSavedToLibrary(created, false)
                             statusText = "EPUB traducido y guardado (${created.chapters.size} cap.)."
                         } else {
-                            // Remove DB entry when user only wanted export/share without polluting library
                             repository.deleteManga(created.id, internalOnly = false)
                             if (createdFile != null && createdFile.exists() && outputMode == LibraryOutputMode.SHARE) {
                                 triggerShareFile(createdFile)
@@ -559,14 +728,41 @@ fun LibraryTranslateModal(
                             ) {
                                 Text(
                                     text = if (isPdf) {
-                                        "Los PDF con texto seleccionable o PDFs escaneados se suben directamente a Google Translate Docs o WordBridge. El archivo original de tu biblioteca se mantiene intacto."
+                                        "Kuro extrae el texto real del PDF y lo reconstruye automáticamente en un PDF UTF-8 legible en tu biblioteca o en segundo plano. Si el PDF es solo imagen escaneada, puedes usar Google Docs como respaldo manual."
                                     } else {
-                                        "Puedes traducir el EPUB completo mediante DOCX en Google Translate Docs / WordBridge o en bloques automáticos dentro de Kuro. Siempre se conserva el original sin sobrescribirlo."
+                                        "Traduce el EPUB completo de forma automática en Kuro (directo o en segundo plano en Descargas) manteniendo intacto el archivo original."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary,
                                     modifier = Modifier.padding(12.dp)
                                 )
+                            }
+
+                            OutlinedTextField(
+                                value = outputDisplayName,
+                                onValueChange = {
+                                    outputNameEdited = true
+                                    outputDisplayName = it
+                                },
+                                label = { Text("Nombre del libro traducido") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("lib_translate_filename_input")
+                            )
+
+                            Text("Idioma de origen", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SUPPORTED_TRANSLATION_LANGUAGES.take(6).forEach { opt ->
+                                    FilterChip(
+                                        selected = sourceLang == opt.code,
+                                        onClick = { sourceLang = opt.code },
+                                        label = { Text(opt.labelEs, maxLines = 1, softWrap = false) }
+                                    )
+                                }
                             }
 
                             Text("Idioma de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
@@ -577,14 +773,19 @@ fun LibraryTranslateModal(
                                 SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
                                     FilterChip(
                                         selected = targetLang == opt.code,
-                                        onClick = { targetLang = opt.code },
+                                        onClick = {
+                                            targetLang = opt.code
+                                            if (!outputNameEdited) {
+                                                outputDisplayName = "${manga.title} (${opt.code.uppercase(Locale.ROOT)})"
+                                            }
+                                        },
                                         label = { Text(opt.labelEs, maxLines = 1, softWrap = false) },
                                         modifier = Modifier.testTag("lib_translate_lang_${opt.code}")
                                     )
                                 }
                             }
 
-                            Text("Motor de traducción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                            Text("Modo / Motor de traducción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -599,6 +800,27 @@ fun LibraryTranslateModal(
                                 }
                             }
 
+                            if (seriesList.isNotEmpty() && outputMode == LibraryOutputMode.SAVE_TO_LIBRARY) {
+                                Text("Serie de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = selectedSeriesId == null,
+                                        onClick = { selectedSeriesId = null },
+                                        label = { Text("Individual", maxLines = 1, softWrap = false) }
+                                    )
+                                    seriesList.forEach { ser ->
+                                        FilterChip(
+                                            selected = selectedSeriesId == ser.id,
+                                            onClick = { selectedSeriesId = ser.id },
+                                            label = { Text(ser.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                        )
+                                    }
+                                }
+                            }
+
                             Text("Resultado y destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -610,6 +832,36 @@ fun LibraryTranslateModal(
                                         onClick = { outputMode = mode },
                                         label = { Text(mode.label, maxLines = 1, softWrap = false) },
                                         modifier = Modifier.testTag("lib_translate_output_${mode.id}")
+                                    )
+                                }
+                            }
+
+                            if (outputMode == LibraryOutputMode.SAVE_TO_LIBRARY) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.bgCard)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            "Conservar archivo original sin modificar",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            if (keepOriginal) "Se creará una copia nueva traducida." else "Se reemplazará el original tras completar.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary
+                                        )
+                                    }
+                                    Switch(
+                                        checked = keepOriginal,
+                                        onCheckedChange = { keepOriginal = it }
                                     )
                                 }
                             }
@@ -638,30 +890,55 @@ fun LibraryTranslateModal(
                             }
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Text("Cancelar", maxLines = 1, softWrap = false)
+                            if (engine == LibraryTranslateEngine.KURO_BLOCKS && outputMode == LibraryOutputMode.SAVE_TO_LIBRARY) {
+                                OutlinedButton(
+                                    onClick = ::enqueueBackgroundTranslationFlow,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lib_translate_background_btn")
+                                ) {
+                                    Icon(Icons.Default.CloudDownload, contentDescription = null, tint = kuro.accent)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Traducir en segundo plano (Descargas)",
+                                        color = kuro.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Button(
-                                onClick = ::startTranslationFlow,
-                                modifier = Modifier
-                                    .weight(1.6f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("lib_translate_start_btn")
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Translate, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Traducir ahora", maxLines = 1, softWrap = false)
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                ) {
+                                    Text("Cancelar", maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = { startTranslationFlow(engine) },
+                                    modifier = Modifier
+                                        .weight(1.6f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lib_translate_start_btn")
+                                ) {
+                                    Icon(Icons.Default.Translate, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Traducir ahora", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -1019,6 +1296,14 @@ fun LibraryTranslateModal(
                             Text("No se pudo traducir", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                             Text(errorText ?: "Error inesperado", style = MaterialTheme.typography.bodySmall, color = kuro.danger)
                             Spacer(Modifier.weight(1f))
+                            if (isScannedPdfFallbackSuggested) {
+                                Button(
+                                    onClick = { startTranslationFlow(LibraryTranslateEngine.GOOGLE_DOCS) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Text("Abrir respaldo manual Google Docs (OCR)")
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Text("Cerrar", maxLines = 1, softWrap = false)
@@ -1027,7 +1312,7 @@ fun LibraryTranslateModal(
                                     onClick = { phase = TranslateModalPhase.CONFIG; errorText = null },
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
-                                    Text("Reintentar", maxLines = 1, softWrap = false)
+                                    Text("Configurar", maxLines = 1, softWrap = false)
                                 }
                             }
                         }

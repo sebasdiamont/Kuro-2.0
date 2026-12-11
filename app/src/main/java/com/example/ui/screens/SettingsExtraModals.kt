@@ -71,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.audio.AudiobookTtsController
 import com.example.data.model.AppSettings
 import com.example.data.model.PrivateVaultItemMeta
+import com.example.ui.modals.TtsVoicePickerDialog
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.launch
@@ -464,16 +465,25 @@ fun SettingsTtsAudiobookCard(
             val ttsState by controller.state.collectAsStateWithLifecycle()
             var rateDraft by remember(ttsState.speechRate) { mutableFloatStateOf(ttsState.speechRate) }
             var pitchDraft by remember(ttsState.pitch) { mutableFloatStateOf(ttsState.pitch) }
+            var showAllVoicesDialog by remember { mutableStateOf(false) }
+
+            val spanishVoicesCount = remember(ttsState.availableVoices) {
+                ttsState.availableVoices.count { it.isSpanish() }
+            }
 
             Text(
                 text = if (ttsState.isReady) {
-                    "Motores disponibles: ${ttsState.availableEngines.size} · Voces detectadas: ${ttsState.availableVoices.size}"
+                    "Motores: ${ttsState.availableEngines.size} · Voces en español: $spanishVoicesCount · Totales: ${ttsState.availableVoices.size}"
                 } else {
                     ttsState.statusMessage ?: "Motor TTS inicializándose o no disponible en el dispositivo."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = kuro.textSecondary
             )
+            if (ttsState.isReady && !ttsState.statusMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(ttsState.statusMessage!!, style = MaterialTheme.typography.bodySmall, color = kuro.warning)
+            }
 
             if (ttsState.availableEngines.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -495,21 +505,52 @@ fun SettingsTtsAudiobookCard(
 
             if (ttsState.availableVoices.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Voz preferida (Offline / Red)", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
-                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (spanishVoicesCount > 0) "Voces en español y destacadas" else "Voces disponibles",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = kuro.textPrimary
+                    )
+                    TextButton(onClick = { showAllVoicesDialog = true }) {
+                        Text("Ver todas (${ttsState.availableVoices.size})", color = kuro.accent)
+                    }
+                }
+                val highlightedVoices = remember(ttsState.availableVoices, ttsState.selectedVoiceName) {
+                    val spanish = ttsState.availableVoices.filter { it.isSpanish() }
+                    val selected = ttsState.availableVoices.firstOrNull { it.name == ttsState.selectedVoiceName }
+                    val base = if (spanish.isNotEmpty()) spanish else ttsState.availableVoices
+                    if (selected != null && base.none { it.name == selected.name }) listOf(selected) + base else base
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                    ttsState.availableVoices.take(24).forEach { voice ->
-                        val offlineTag = if (voice.isNetworkRequired) "Red" else "Offline"
+                    highlightedVoices.forEach { voice ->
+                        val offlineTag = when {
+                            !voice.isInstalled -> "Descarga"
+                            voice.isNetworkRequired -> "Red"
+                            else -> "Offline"
+                        }
+                        val regionLabel = if (voice.isSpanish()) voice.spanishRegionLabel() else voice.localeTag
                         FilterChip(
                             selected = ttsState.selectedVoiceName == voice.name,
                             onClick = {
                                 controller.selectVoice(voice.name)
                                 onPersistTtsPrefs(ttsState.selectedEnginePackage, voice.name, rateDraft, pitchDraft)
                             },
-                            label = { Text("${voice.localeTag} ($offlineTag)", maxLines = 1) }
+                            label = { Text("$regionLabel (${voice.localeTag} · $offlineTag)", maxLines = 1) }
                         )
                     }
                 }
+            }
+
+            if (showAllVoicesDialog) {
+                TtsVoicePickerDialog(
+                    controller = controller,
+                    onPersistVoicePrefs = onPersistTtsPrefs,
+                    onDismiss = { showAllVoicesDialog = false }
+                )
             }
 
             Spacer(modifier = Modifier.height(8.dp))

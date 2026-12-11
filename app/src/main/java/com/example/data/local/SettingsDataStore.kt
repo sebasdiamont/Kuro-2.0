@@ -22,6 +22,24 @@ class SettingsDataStore(private val context: Context) {
         private val KEY_APP_SETTINGS = stringPreferencesKey("app_settings_json")
         private val KEY_SEEDED = booleanPreferencesKey("has_seeded_samples")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("has_completed_onboarding")
+        private val KEY_MANGA_GAP_ZERO_MIGRATED = booleanPreferencesKey("migrated_manga_gap_zero_v1")
+    }
+
+    private fun normalizeLegacyMangaGap(settings: AppSettings, alreadyMigrated: Boolean): AppSettings {
+        if (alreadyMigrated) return settings
+        val migratedProfiles = settings.mangaProfiles.map { profile ->
+            if (profile.isBuiltIn && (profile.pageGapDp == 6 || profile.pageGapDp == 8)) {
+                profile.copy(pageGapDp = 0)
+            } else {
+                profile
+            }
+        }
+        val legacyGap = settings.readerSettings.mangaPageGapDp
+        val nextGap = if (legacyGap == 6 || legacyGap == 8) 0 else legacyGap
+        return settings.copy(
+            readerSettings = settings.readerSettings.copy(mangaPageGapDp = nextGap),
+            mangaProfiles = migratedProfiles
+        )
     }
 
     val onboardingCompletedFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
@@ -40,11 +58,12 @@ class SettingsDataStore(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val raw = prefs[KEY_APP_SETTINGS]
-        if (raw.isNullOrBlank()) {
+        val base = if (raw.isNullOrBlank()) {
             AppSettings()
         } else {
             runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
         }
+        normalizeLegacyMangaGap(base, prefs[KEY_MANGA_GAP_ZERO_MIGRATED] == true)
     }
 
     suspend fun getSettings(): AppSettings = settingsFlow.first()
@@ -52,11 +71,13 @@ class SettingsDataStore(private val context: Context) {
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings): AppSettings {
         var next = AppSettings()
         context.dataStore.edit { prefs ->
-            val current = prefs[KEY_APP_SETTINGS]?.let {
+            val currentRaw = prefs[KEY_APP_SETTINGS]?.let {
                 runCatching { json.decodeFromString<AppSettings>(it) }.getOrNull()
             } ?: AppSettings()
+            val current = normalizeLegacyMangaGap(currentRaw, prefs[KEY_MANGA_GAP_ZERO_MIGRATED] == true)
             next = transform(current)
             prefs[KEY_APP_SETTINGS] = json.encodeToString(next)
+            prefs[KEY_MANGA_GAP_ZERO_MIGRATED] = true
         }
         return next
     }
@@ -64,6 +85,7 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setSettings(settings: AppSettings) {
         context.dataStore.edit { prefs ->
             prefs[KEY_APP_SETTINGS] = json.encodeToString(settings)
+            prefs[KEY_MANGA_GAP_ZERO_MIGRATED] = true
         }
     }
 

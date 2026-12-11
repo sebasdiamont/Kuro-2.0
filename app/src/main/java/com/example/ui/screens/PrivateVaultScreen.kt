@@ -101,9 +101,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.VideoLibrary
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
+import com.example.data.model.VideoFolder
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
@@ -129,7 +131,10 @@ fun PrivateVaultScreen(
     loadThumbBytes: suspend (PrivateVaultItemMeta) -> ByteArray?,
     onSwitchShelf: (String) -> Unit,
     onBack: () -> Unit,
-    onMoveItems: (Set<String>, String?) -> Unit = { _, _ -> }
+    onMoveItems: (Set<String>, String?) -> Unit = { _, _ -> },
+    videoFolders: List<VideoFolder> = emptyList(),
+    onMoveVaultItemsToNormal: (Set<String>, String?) -> Unit = { _, _ -> },
+    onGoToVideos: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
@@ -149,6 +154,17 @@ fun PrivateVaultScreen(
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    val vaultDocMimeTypes = remember {
+        arrayOf(
+            "application/pdf",
+            "application/epub+zip",
+            "application/zip",
+            "application/x-cbz",
+            "application/vnd.comicbook+zip",
+            "image/*"
+        )
+    }
 
     val anyFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -437,12 +453,12 @@ fun PrivateVaultScreen(
                                 }
                                 Text("Baúl privado vacío", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                                 Text(
-                                    "Añade vídeos, mangas, cómics CBZ, libros EPUB, PDF o imágenes para cifrarlos localmente y ocultarlos de la biblioteca principal.",
+                                    "Añade libros EPUB, PDF, cómics CBZ o imágenes cifradas aquí. Para vídeos privados, impórtalos primero en Vídeos y muévelos usando «Mover a -> Baúl Privado».",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
                                 )
                                 Button(
-                                    onClick = { anyFilePicker.launch(arrayOf("*/*")) },
+                                    onClick = { anyFilePicker.launch(vaultDocMimeTypes) },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
@@ -451,7 +467,16 @@ fun PrivateVaultScreen(
                                 ) {
                                     Icon(Icons.Default.Add, null)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Añadir contenido privado", maxLines = 1, softWrap = false)
+                                    Text("Añadir docs o cómics", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = onGoToVideos,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Ir a Vídeos", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -622,8 +647,8 @@ fun PrivateVaultScreen(
                                                         }
                                                     )
                                                     DropdownMenuItem(
-                                                        text = { Text("Mover a carpeta") },
-                                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                                        text = { Text("Mover a") },
+                                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accent) },
                                                         onClick = {
                                                             menuOpen = false
                                                             selectedIds = setOf(item.id)
@@ -649,7 +674,7 @@ fun PrivateVaultScreen(
                 }
 
                 FloatingActionButton(
-                    onClick = { anyFilePicker.launch(arrayOf("*/*")) },
+                    onClick = { anyFilePicker.launch(vaultDocMimeTypes) },
                     containerColor = kuro.accent,
                     contentColor = Color.White,
                     shape = RoundedCornerShape(16.dp),
@@ -659,7 +684,7 @@ fun PrivateVaultScreen(
                         .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
                         .testTag("vault_fab_import")
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Añadir al baúl privado")
+                    Icon(Icons.Default.Add, contentDescription = "Añadir documento al baúl privado")
                 }
             }
         }
@@ -759,12 +784,23 @@ fun PrivateVaultScreen(
     }
 
     if (showMoveDialog) {
+        val selectedItems = items.filter { it.id in selectedIds }
+        val hasVideoItems = selectedItems.any { it.contentType == PrivateContentType.VIDEO }
+        val hasLibraryDocs = selectedItems.any { it.contentType != PrivateContentType.VIDEO }
+
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
             containerColor = kuro.bgCard,
-            title = { Text("Mover a carpeta privada", color = kuro.textPrimary) },
+            title = { Text("Mover ${selectedIds.size} elemento(s) a...", color = kuro.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text("Carpetas privadas", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.accent)
                     Surface(
                         color = kuro.bgElevated,
                         shape = RoundedCornerShape(10.dp),
@@ -778,7 +814,7 @@ fun PrivateVaultScreen(
                             }
                     ) {
                         Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Text("Sin carpeta (Raíz)", color = kuro.textPrimary)
+                            Text("Baúl Privado · Sin carpeta (Raíz)", color = kuro.textPrimary)
                         }
                     }
                     folders.forEach { f ->
@@ -801,6 +837,85 @@ fun PrivateVaultScreen(
                             ) {
                                 Icon(Icons.Default.Folder, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Text(f.name, color = kuro.textPrimary)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+                    Text("Mover fuera del baúl (Biblioteca normal)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
+
+                    if (hasVideoItems) {
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onMoveVaultItemsToNormal(selectedIds, null)
+                                    showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                }
+                                .testTag("vault_move_out_videos_root")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Text(
+                                    if (hasLibraryDocs) "Biblioteca normal (Vídeos Raíz + Lecturas)" else "Vídeos normal (Sin carpeta)",
+                                    color = kuro.textPrimary
+                                )
+                            }
+                        }
+                        videoFolders.forEach { vf ->
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onMoveVaultItemsToNormal(selectedIds, vf.id)
+                                        showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Text("Vídeos · ${vf.name}", color = kuro.textPrimary)
+                                }
+                            }
+                        }
+                    } else if (hasLibraryDocs) {
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onMoveVaultItemsToNormal(selectedIds, null)
+                                    showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Text("Mover a Biblioteca normal", color = kuro.textPrimary)
                             }
                         }
                     }

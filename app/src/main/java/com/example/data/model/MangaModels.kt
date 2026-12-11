@@ -198,7 +198,7 @@ data class ReaderSettings(
     val autoHideControls: Boolean = true,
     val orientationLock: String = "auto", // auto, portrait, landscape
     // Manga advanced prefs
-    val mangaPageGapDp: Int = 6,
+    val mangaPageGapDp: Int = 0,
     val mangaRotationDeg: Int = 0, // 0, 90, 180, 270
     val mangaCustomBgHex: String = "#000000",
     val autoPageAdvanceEnabled: Boolean = false,
@@ -261,7 +261,7 @@ data class MangaReadingProfile(
     val isDoubleSpread: Boolean = false,
     val backgroundColor: ReaderBackgroundColor = ReaderBackgroundColor.BLACK,
     val customBgHex: String = "#000000",
-    val pageGapDp: Int = 6,
+    val pageGapDp: Int = 0,
     val brightness: Int = 100,
     val invertColors: Boolean = false,
     val autoPageAdvanceSeconds: Int = 8,
@@ -340,7 +340,7 @@ val DEFAULT_MANGA_PROFILES = listOf(
         readingDirection = ReadingDirection.WEBTOON,
         scaleMode = ScaleMode.FIT_WIDTH,
         backgroundColor = ReaderBackgroundColor.CHARCOAL,
-        pageGapDp = 8
+        pageGapDp = 0
     ),
     MangaReadingProfile(
         id = "manga_rapido",
@@ -478,8 +478,31 @@ data class TtsVoiceInfo(
     val localeTag: String,
     val displayLocale: String,
     val isNetworkRequired: Boolean,
-    val quality: Int
-)
+    val quality: Int,
+    val isInstalled: Boolean = true
+) {
+    fun isSpanish(): Boolean {
+        val tag = localeTag.lowercase()
+        return tag == "es" || tag.startsWith("es-") || tag.startsWith("es_")
+    }
+
+    fun spanishRegionLabel(): String {
+        val tag = localeTag.lowercase().replace('_', '-')
+        return when {
+            tag == "es-es" -> "España"
+            tag == "es-419" -> "Latinoamérica"
+            tag == "es-mx" -> "México"
+            tag == "es-ar" -> "Argentina"
+            tag == "es-co" -> "Colombia"
+            tag == "es-cl" -> "Chile"
+            tag == "es-pe" -> "Perú"
+            tag == "es-us" -> "EE. UU. (LatAm)"
+            tag.startsWith("es-") -> "Español (${tag.removePrefix("es-").uppercase()})"
+            tag == "es" -> "Español"
+            else -> displayLocale
+        }
+    }
+}
 
 @Serializable
 data class TtsEngineInfo(

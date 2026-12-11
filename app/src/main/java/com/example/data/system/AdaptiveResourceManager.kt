@@ -71,25 +71,25 @@ object AdaptiveResourceManager {
 
         when {
             isLowRam || totalRamMb <= 2600L || availRamMb < 420L || jvmFreeHeapMb < 48L -> {
-                baseNovelConc = 2
-                baseMangaConc = 2
-                baseTransConc = 1
-                batchChars = 2800
-                maxImageDim = 1400
+                baseNovelConc = 3
+                baseMangaConc = 4
+                baseTransConc = 2
+                batchChars = 3200
+                maxImageDim = 1600
             }
             totalRamMb >= 5600L && availRamMb >= 1400L && jvmMaxHeapMb >= 256L -> {
-                baseNovelConc = 6
-                baseMangaConc = 6
-                baseTransConc = 2
-                batchChars = 4100
+                baseNovelConc = 8
+                baseMangaConc = 12
+                baseTransConc = 4
+                batchChars = 4200
                 maxImageDim = 2200
             }
             else -> {
-                baseNovelConc = 4
-                baseMangaConc = 4
-                baseTransConc = 2
-                batchChars = 3600
-                maxImageDim = 1800
+                baseNovelConc = 6
+                baseMangaConc = 8
+                baseTransConc = 3
+                batchChars = 3800
+                maxImageDim = 2000
             }
         }
 
@@ -99,9 +99,9 @@ object AdaptiveResourceManager {
             totalRamMb = totalRamMb,
             jvmMaxHeapMb = jvmMaxHeapMb,
             freeStorageBytes = freeStorageBytes,
-            novelExtractConcurrency = (baseNovelConc / loadDivisor).coerceAtLeast(1),
-            mangaImageConcurrency = (baseMangaConc / loadDivisor).coerceAtLeast(1),
-            translationConcurrency = if (loadDivisor > 1) 1 else baseTransConc,
+            novelExtractConcurrency = (baseNovelConc / loadDivisor).coerceAtLeast(2),
+            mangaImageConcurrency = (baseMangaConc / loadDivisor).coerceAtLeast(2),
+            translationConcurrency = if (loadDivisor > 1) (baseTransConc / loadDivisor).coerceAtLeast(1) else baseTransConc,
             translationBatchChars = batchChars,
             imageDecodeMaxDim = maxImageDim,
             shouldAggressiveTrimCaches = isLowRam || availRamMb < 480L || jvmFreeHeapMb < 56L
@@ -123,14 +123,14 @@ object AdaptiveResourceManager {
                 recentSuccessStreak = 0
                 adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(4)
             }
-            durationMs < 1_800L -> {
+            durationMs < 2_400L -> {
                 recentSuccessStreak++
-                if (recentSuccessStreak >= 4 && adaptivePenaltyLevel > 0) {
+                if (recentSuccessStreak >= 3 && adaptivePenaltyLevel > 0) {
                     adaptivePenaltyLevel--
                     recentSuccessStreak = 0
                 }
             }
-            durationMs > 8_500L -> {
+            durationMs > 10_000L -> {
                 recentSuccessStreak = 0
                 adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(3)
             }
@@ -140,12 +140,12 @@ object AdaptiveResourceManager {
     fun recommendAdaptiveNetConcurrency(context: Context, activeHeavyOperations: Int = 1): Int {
         val profile = recommendProfile(context, activeHeavyOperations)
         val ceiling = when {
-            profile.isLowRamDevice -> 3
-            profile.totalRamMb >= 5600L -> 10
-            else -> 6
+            profile.isLowRamDevice -> 4
+            profile.totalRamMb >= 5600L -> 12
+            else -> 8
         }
         val adjusted = (ceiling - adaptivePenaltyLevel * 2) / activeHeavyOperations.coerceIn(1, 3)
-        return adjusted.coerceIn(1, 10)
+        return adjusted.coerceIn(2, 12)
     }
 
     fun ensureFreeSpace(

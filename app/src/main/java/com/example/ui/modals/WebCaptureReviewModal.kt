@@ -844,3 +844,361 @@ private fun WebImageThumbnail(
         )
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WebCaptureFinalizeDialog(
+    stagedChapters: List<StagedWebChapter>,
+    initialTitle: String,
+    initialAuthor: String,
+    initialDirection: ReadingDirection?,
+    initialSeriesId: String?,
+    seriesList: List<Series>,
+    defaultDirection: ReadingDirection,
+    isCreating: Boolean,
+    progress: Pair<Int, Int>?,
+    onMoveChapter: (fromIdx: Int, toIdx: Int) -> Unit,
+    onRemoveChapter: (String) -> Unit,
+    onBuildNow: (
+        title: String,
+        author: String,
+        direction: ReadingDirection,
+        seriesId: String?,
+        openAfter: Boolean
+    ) -> Unit,
+    onEnqueueBackground: (
+        title: String,
+        author: String,
+        direction: ReadingDirection,
+        seriesId: String?
+    ) -> Unit,
+    onDiscardAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val s = LocalKuroStrings.current
+
+    var title by remember(initialTitle) { mutableStateOf(initialTitle.trim().ifBlank { "Manga Web" }) }
+    var author by remember(initialAuthor) { mutableStateOf(initialAuthor.trim().ifBlank { "Web" }) }
+    var direction by remember(initialDirection) { mutableStateOf(initialDirection ?: defaultDirection) }
+    var selectedSeriesId by remember(initialSeriesId) { mutableStateOf(initialSeriesId) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val totalPages = stagedChapters.sumOf { ch -> ch.images.count { it.selected } }
+    val canBuild = !isCreating && stagedChapters.isNotEmpty() && totalPages > 0
+
+    Dialog(
+        onDismissRequest = { if (!isCreating) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = kuro.bgBase,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .testTag("web_finalize_review_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(kuro.bgSurface)
+                        .border(0.5.dp, kuro.border)
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        IconButton(
+                            enabled = !isCreating,
+                            onClick = onDismiss,
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
+                        }
+                        Column {
+                            Text(
+                                text = "Revisar y finalizar manga",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = "${stagedChapters.size} capítulo(s) · $totalPages página(s) válidas",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        }
+                    }
+                    if (stagedChapters.isNotEmpty() && !isCreating) {
+                        OutlinedButton(
+                            onClick = {
+                                if (confirmDiscard) {
+                                    onDiscardAll()
+                                } else {
+                                    confirmDiscard = true
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text(
+                                text = if (confirmDiscard) "¿Confirmar?" else "Descartar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.danger
+                            )
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    item {
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = title,
+                                    onValueChange = { title = it },
+                                    label = { Text(s.captureTitleLabel) },
+                                    singleLine = true,
+                                    enabled = !isCreating,
+                                    modifier = Modifier.fillMaxWidth().testTag("finalize_title_input")
+                                )
+                                OutlinedTextField(
+                                    value = author,
+                                    onValueChange = { author = it },
+                                    label = { Text(s.captureAuthorLabel) },
+                                    singleLine = true,
+                                    enabled = !isCreating,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("Dirección de lectura", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ReadingDirection.entries.forEach { dir ->
+                                        val sel = direction == dir
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isCreating) { direction = dir }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = dir.localizedLabel(s),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (sel) kuro.accent else kuro.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                                if (seriesList.isNotEmpty()) {
+                                    Text("${s.tabSeries}:", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable(enabled = !isCreating) { selectedSeriesId = null }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = "Individual",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selectedSeriesId == null) kuro.accent else kuro.textSecondary
+                                            )
+                                        }
+                                        seriesList.forEach { ser ->
+                                            val sel = selectedSeriesId == ser.id
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                    .clickable(enabled = !isCreating) { selectedSeriesId = ser.id }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = ser.title,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (sel) kuro.accent else kuro.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "Capítulos preparados (${stagedChapters.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                    }
+
+                    itemsIndexed(stagedChapters, key = { _, ch -> ch.id }) { idx, ch ->
+                        val pageCount = ch.images.count { it.selected }
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${ch.title}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$pageCount página(s) seleccionadas · ${ch.pageUrl}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    enabled = !isCreating && idx > 0,
+                                    onClick = { onMoveChapter(idx, idx - 1) },
+                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, "Subir capítulo", tint = if (idx > 0) kuro.textPrimary else kuro.textMuted)
+                                }
+                                IconButton(
+                                    enabled = !isCreating && idx < stagedChapters.lastIndex,
+                                    onClick = { onMoveChapter(idx, idx + 1) },
+                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                ) {
+                                    Icon(Icons.Default.ArrowDownward, "Bajar capítulo", tint = if (idx < stagedChapters.lastIndex) kuro.textPrimary else kuro.textMuted)
+                                }
+                                IconButton(
+                                    enabled = !isCreating,
+                                    onClick = { onRemoveChapter(ch.id) },
+                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, "Quitar capítulo", tint = kuro.danger)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Surface(
+                    color = kuro.bgSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(0.5.dp, kuro.border)
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        if (isCreating) {
+                            val fraction = if (progress != null && progress.second > 0) {
+                                (progress.first.toFloat() / progress.second).coerceIn(0f, 1f)
+                            } else 0f
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
+                            )
+                            Text(
+                                text = if (progress != null) "Empaquetando CBZ (${progress.first}/${progress.second} imágenes)..." else "Generando manga CBZ...",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        }
+
+                        OutlinedButton(
+                            enabled = canBuild,
+                            onClick = { onEnqueueBackground(title, author, direction, selectedSeriesId) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("finalize_enqueue_background_btn")
+                        ) {
+                            Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Enviar a Descargas y Tareas (2º plano)",
+                                color = kuro.accent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                enabled = canBuild,
+                                onClick = { onBuildNow(title, author, direction, selectedSeriesId, false) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("finalize_build_save_btn")
+                            ) {
+                                Text("Construir ($totalPages)", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                enabled = canBuild,
+                                onClick = { onBuildNow(title, author, direction, selectedSeriesId, true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("finalize_build_and_read_btn")
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Construir y leer", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

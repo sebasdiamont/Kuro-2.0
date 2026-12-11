@@ -75,35 +75,93 @@ class AudiobookTtsController private constructor(private val context: Context) {
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@OnInitListener
                 val engines = engine.engines.map { TtsEngineInfo(it.name, it.label ?: it.name) }
-                val voices = runCatching {
-                    engine.voices.orEmpty()
-                        .sortedWith(compareBy<android.speech.tts.Voice> { it.locale.language }.thenBy { it.isNetworkConnectionRequired }.thenBy { it.name })
-                        .map { v ->
-                            TtsVoiceInfo(
-                                name = v.name,
-                                localeTag = v.locale.toLanguageTag(),
-                                displayLocale = v.locale.displayName,
-                                isNetworkRequired = v.isNetworkConnectionRequired,
-                                quality = v.quality
-                            )
+                val rawVoices = runCatching { engine.voices.orEmpty().toList() }.getOrDefault(emptyList())
+                val voiceInfos = rawVoices.map { v ->
+                    val missingFeature = v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+                    val langAvail = runCatching { engine.isLanguageAvailable(v.locale) }.getOrDefault(TextToSpeech.LANG_AVAILABLE)
+                    val installed = !missingFeature && langAvail >= TextToSpeech.LANG_AVAILABLE
+                    TtsVoiceInfo(
+                        name = v.name,
+                        localeTag = v.locale.toLanguageTag(),
+                        displayLocale = v.locale.displayName,
+                        isNetworkRequired = v.isNetworkConnectionRequired,
+                        quality = v.quality,
+                        isInstalled = installed
+                    )
+                }.sortedWith(
+                    compareBy<TtsVoiceInfo> { if (it.isSpanish()) 0 else 1 }
+                        .thenBy {
+                            val tag = it.localeTag.lowercase().replace('_', '-')
+                            when {
+                                tag == "es-es" -> 0
+                                tag.startsWith("es-419") || tag.startsWith("es-mx") || tag.startsWith("es-ar") || tag.startsWith("es-co") || tag.startsWith("es-us") -> 1
+                                tag.startsWith("es") -> 2
+                                else -> 3
+                            }
                         }
-                }.getOrDefault(emptyList())
+                        .thenBy { if (it.isInstalled) 0 else 1 }
+                        .thenBy { it.isNetworkRequired }
+                        .thenByDescending { it.quality }
+                        .thenBy { it.displayLocale }
+                )
 
                 val chosenVoice = preferredVoiceName.ifBlank { _state.value.selectedVoiceName }
+                var initStatusMessage: String? = null
                 if (chosenVoice.isNotBlank()) {
-                    engine.voices?.firstOrNull { it.name == chosenVoice }?.let { engine.voice = it }
+                    val matched = rawVoices.firstOrNull { it.name == chosenVoice }
+                    val matchedInfo = voiceInfos.firstOrNull { it.name == chosenVoice }
+                    if (matched != null) {
+                        val res = runCatching { engine.setVoice(matched) }.getOrDefault(TextToSpeech.ERROR)
+                        if (res != TextToSpeech.SUCCESS) {
+                            initStatusMessage = "La voz seleccionada no pudo activarse en este motor TTS."
+                        } else if (matchedInfo?.isInstalled == false) {
+                            initStatusMessage = "La voz seleccionada requiere descarga o conexión de red."
+                        }
+                    } else {
+                        initStatusMessage = "La voz guardada ya no está disponible en el motor actual."
+                    }
                 } else {
-                    val esLocal = engine.voices?.firstOrNull { it.locale.language.equals("es", true) && !it.isNetworkConnectionRequired }
-                        ?: engine.voices?.firstOrNull { it.locale.language.equals("es", true) }
-                    if (esLocal != null) engine.voice = esLocal else engine.language = Locale.getDefault()
+                    val bestSpanishInstalled = voiceInfos.firstOrNull { it.isSpanish() && it.isInstalled && !it.isNetworkRequired }
+                        ?: voiceInfos.firstOrNull { it.isSpanish() && it.isInstalled }
+                        ?: voiceInfos.firstOrNull { it.isSpanish() }
+                    val targetRaw = bestSpanishInstalled?.let { info -> rawVoices.firstOrNull { it.name == info.name } }
+                    if (targetRaw != null) {
+                        engine.setVoice(targetRaw)
+                    } else {
+                        val esLocale = Locale("es", "ES")
+                        val esSupport = runCatching { engine.isLanguageAvailable(esLocale) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                        if (esSupport >= TextToSpeech.LANG_AVAILABLE) {
+                            engine.language = esLocale
+                        } else {
+                            engine.language = Locale.getDefault()
+                            initStatusMessage = "No se detectó paquete de voz en español instalado. Pulsa 'Voces offline' para descargarlo."
+                        }
+                    }
                 }
                 engine.setSpeechRate(rate.coerceIn(0.5f, 2.5f))
                 engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
 
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
+                    @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         KuroDiagnostics.record("audiobook_tts", "UTTERANCE_ERR", "Error en locución $utteranceId")
+                        mainHandler.post {
+                            _state.value = _state.value.copy(
+                                isPlaying = false,
+                                statusMessage = "Error de síntesis TTS al reproducir. Verifica si la voz elegida está descargada."
+                            )
+                        }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        KuroDiagnostics.record("audiobook_tts", "UTTERANCE_ERR", "Error TTS ($errorCode) en $utteranceId")
+                        mainHandler.post {
+                            _state.value = _state.value.copy(
+                                isPlaying = false,
+                                statusMessage = "Error TTS (código $errorCode). Prueba otra voz o descarga datos de voz en español."
+                            )
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
@@ -112,15 +170,23 @@ class AudiobookTtsController private constructor(private val context: Context) {
                     }
                 })
 
+                val spanishCount = voiceInfos.count { it.isSpanish() }
+                val defaultMsg = when {
+                    initStatusMessage != null -> initStatusMessage
+                    voiceInfos.isEmpty() -> "Motor TTS activo (sin catálogo de voces detallado)."
+                    spanishCount == 0 -> "No hay voces en español en este motor. Cambia de motor o descarga voces offline."
+                    else -> null
+                }
+
                 _state.value = _state.value.copy(
                     isReady = true,
                     speechRate = rate,
                     pitch = pitch,
                     selectedEnginePackage = preferredEnginePackage.ifBlank { engine.defaultEngine.orEmpty() },
-                    selectedVoiceName = engine.voice?.name ?: chosenVoice,
+                    selectedVoiceName = runCatching { engine.voice?.name }.getOrNull() ?: chosenVoice,
                     availableEngines = engines,
-                    availableVoices = voices,
-                    statusMessage = if (voices.isEmpty()) "Motor TTS activo (sin catálogo de voces detallado)." else null
+                    availableVoices = voiceInfos,
+                    statusMessage = defaultMsg
                 )
             } else {
                 _state.value = _state.value.copy(
@@ -276,17 +342,34 @@ class AudiobookTtsController private constructor(private val context: Context) {
 
     fun selectVoice(voiceName: String) {
         val engine = tts ?: return
-        engine.voices?.firstOrNull { it.name == voiceName }?.let { v ->
-            engine.voice = v
-            _state.value = _state.value.copy(selectedVoiceName = v.name)
+        val matched = engine.voices?.firstOrNull { it.name == voiceName }
+        if (matched == null) {
+            _state.value = _state.value.copy(statusMessage = "La voz seleccionada no pertenece al motor TTS activo.")
+            return
+        }
+        val res = runCatching { engine.setVoice(matched) }.getOrDefault(TextToSpeech.ERROR)
+        if (res == TextToSpeech.SUCCESS) {
+            val info = _state.value.availableVoices.firstOrNull { it.name == voiceName }
+            val warn = if (info?.isInstalled == false) {
+                "Voz seleccionada (${info.spanishRegionLabel()}). Requiere descarga o conexión si falla al reproducir."
+            } else null
+            _state.value = _state.value.copy(selectedVoiceName = matched.name, statusMessage = warn)
             if (_state.value.isPlaying) speakCurrentParagraph()
+        } else {
+            _state.value = _state.value.copy(statusMessage = "El motor TTS rechazó la voz seleccionada.")
         }
     }
 
     fun speakSample(sampleText: String = "Hola, esta es una muestra de lectura en voz alta en Kuro Library.") {
         val engine = tts ?: return
-        if (!_state.value.isReady) return
-        engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, Bundle(), "sample_${UUID.randomUUID()}")
+        if (!_state.value.isReady) {
+            _state.value = _state.value.copy(statusMessage = "Motor TTS no está listo.")
+            return
+        }
+        val speakRes = engine.speak(sampleText, TextToSpeech.QUEUE_FLUSH, Bundle(), "sample_${UUID.randomUUID()}")
+        if (speakRes != TextToSpeech.SUCCESS) {
+            _state.value = _state.value.copy(statusMessage = "No se pudo iniciar la prueba de voz. Descarga datos TTS del sistema.")
+        }
     }
 
     fun setSleepTimerMinutes(minutes: Int, atChapterEnd: Boolean = false) {

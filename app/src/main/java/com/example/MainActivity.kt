@@ -119,6 +119,7 @@ import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.LibraryTranslateModal
 import com.example.ui.modals.MangaDetailsModal
+import com.example.ui.modals.WebCaptureFinalizeDialog
 import com.example.ui.modals.WebCaptureRetryDialog
 import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.modals.WebNovelCaptureModal
@@ -660,6 +661,7 @@ fun KuroLibraryApp(
                                             settings = settings,
                                             adGuardBlockedCount = uiState.adGuardBlockedCount,
                                             stagedWebChaptersCount = uiState.stagedWebChapters.size,
+                                            stagedWebPagesCount = uiState.stagedWebChapters.sumOf { ch -> ch.images.count { it.selected } },
                                             stagedMangaTitle = uiState.stagedMangaTitle,
                                             stagedNovelChaptersCount = uiState.stagedNovelChapters.size,
                                             stagedNovelTitle = uiState.stagedNovelTitle,
@@ -698,6 +700,7 @@ fun KuroLibraryApp(
                                             onTranslatePageToEditor = viewModel::translateAndOpenTextEditor,
                                             onChaptersDiscovered = viewModel::openAutoChapterCrawler,
                                             onFinalizeStagedManga = viewModel::finalizeStagedWebManga,
+                                            onOpenStagedMangaReview = viewModel::openStagedMangaReview,
                                             onDiscardStagedManga = viewModel::clearStagedWebChapters,
                                             onFinalizeStagedNovel = viewModel::finalizeStagedNovelEpub,
                                             onDiscardStagedNovel = viewModel::clearStagedNovelChapters,
@@ -814,32 +817,40 @@ fun KuroLibraryApp(
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
-                                                }
+                                                },
+                                                onPauseAllTasks = viewModel::pauseAllBackgroundTasks,
+                                                onResumeAllTasks = viewModel::resumeAllBackgroundTasks
                                             )
 
                                             NavTab.VIDEOS -> VideosScreen(
-                                                videos = videos,
-                                                folders = videoFolders,
-                                                totalInternalBytes = remember(videos) { viewModel.totalVideoInternalBytes() },
-                                                onImportVideos = viewModel::importVideos,
-                                                onPlayVideo = viewModel::playVideo,
-                                                onCreateFolder = viewModel::createVideoFolder,
-                                                onDeleteFolder = viewModel::deleteVideoFolder,
-                                                onRenameVideo = viewModel::renameVideo,
-                                                onMoveVideos = viewModel::moveVideosToFolder,
-                                                onDeleteVideos = viewModel::deleteVideos,
-                                                onSwitchShelf = { shelf ->
-                                                    when (shelf) {
-                                                        "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
-                                                        "videos" -> Unit
-                                                        else -> {
-                                                            viewModel.setLibraryMediaShelf(shelf)
-                                                            viewModel.navigateToTab(NavTab.LIBRARY)
-                                                        }
-                                                    }
-                                                },
-                                                onBack = { viewModel.handleBackPressed() }
-                                            )
+                                                 videos = videos,
+                                                 folders = videoFolders,
+                                                 totalInternalBytes = remember(videos) { viewModel.totalVideoInternalBytes() },
+                                                 onImportVideos = viewModel::importVideos,
+                                                 onPlayVideo = viewModel::playVideo,
+                                                 onCreateFolder = viewModel::createVideoFolder,
+                                                 onDeleteFolder = viewModel::deleteVideoFolder,
+                                                 onRenameVideo = viewModel::renameVideo,
+                                                 onMoveVideos = viewModel::moveVideosToFolder,
+                                                 onDeleteVideos = viewModel::deleteVideos,
+                                                 onSwitchShelf = { shelf ->
+                                                     when (shelf) {
+                                                         "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                         "videos" -> Unit
+                                                         else -> {
+                                                             viewModel.setLibraryMediaShelf(shelf)
+                                                             viewModel.navigateToTab(NavTab.LIBRARY)
+                                                         }
+                                                     }
+                                                 },
+                                                 onBack = { viewModel.handleBackPressed() },
+                                                 vaultConfigured = vaultConfigured,
+                                                 vaultUnlocked = vaultUnlocked,
+                                                 vaultFolders = vaultFolders,
+                                                 onMoveVideosToVault = viewModel::moveVideosToPrivateVault,
+                                                 onUnlockVault = viewModel::unlockVault,
+                                                 onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
+                                             )
 
                                             NavTab.PRIVATE -> PrivateVaultScreen(
                                                 isConfigured = vaultConfigured,
@@ -867,7 +878,10 @@ fun KuroLibraryApp(
                                                     }
                                                 },
                                                 onBack = { viewModel.handleBackPressed() },
-                                                onMoveItems = viewModel::moveVaultItemsToFolder
+                                                onMoveItems = viewModel::moveVaultItemsToFolder,
+                                                videoFolders = videoFolders,
+                                                onMoveVaultItemsToNormal = viewModel::moveVaultItemsOutToNormal,
+                                                onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) }
                                             )
 
                                             NavTab.WEB -> Unit
@@ -1125,6 +1139,30 @@ fun KuroLibraryApp(
             )
         }
 
+        if (uiState.showStagedMangaReviewDialog && uiState.stagedWebChapters.isNotEmpty()) {
+            WebCaptureFinalizeDialog(
+                stagedChapters = uiState.stagedWebChapters,
+                initialTitle = uiState.stagedMangaTitle,
+                initialAuthor = uiState.stagedMangaAuthor,
+                initialDirection = uiState.stagedMangaDirection,
+                initialSeriesId = uiState.stagedMangaSeriesId,
+                seriesList = seriesList,
+                defaultDirection = settings.defaultReadingDirection,
+                isCreating = uiState.isCreatingWebManga,
+                progress = uiState.webCreateProgress,
+                onMoveChapter = viewModel::reorderStagedWebChapter,
+                onRemoveChapter = viewModel::removeStagedWebChapter,
+                onBuildNow = { title, author, dir, sid, openAfter ->
+                    viewModel.finalizeStagedWebMangaWithMeta(title, author, dir, sid, openAfter)
+                },
+                onEnqueueBackground = { title, author, dir, sid ->
+                    viewModel.enqueueStagedWebMangaToBackground(title, author, dir, sid)
+                },
+                onDiscardAll = viewModel::clearStagedWebChapters,
+                onDismiss = viewModel::dismissStagedMangaReview
+            )
+        }
+
         val novelDraft = uiState.webNovelDraft
         if (novelDraft != null) {
             WebNovelCaptureModal(
@@ -1260,9 +1298,13 @@ fun KuroLibraryApp(
         if (uiState.showBackgroundTasksModal) {
             BackgroundTasksModal(
                 tasks = backgroundTasks,
+                onPauseTask = viewModel::pauseBackgroundTask,
                 onResumeTask = viewModel::resumeBackgroundTask,
                 onCancelTask = viewModel::cancelBackgroundTask,
                 onRemoveTask = viewModel::removeBackgroundTask,
+                onPauseAll = viewModel::pauseAllBackgroundTasks,
+                onResumeAll = viewModel::resumeAllBackgroundTasks,
+                onSwitchSource = viewModel::switchBackgroundTaskSource,
                 onOpenCreatedBook = viewModel::openBookFromBackgroundTask,
                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
                 onDismiss = viewModel::dismissBackgroundTasksModal
@@ -1442,6 +1484,20 @@ fun KuroLibraryApp(
                 cleanIntermediateDocxDefault = settings.cleanIntermediateDocxAfterEpub,
                 repository = viewModel.repository,
                 offlineStatusStore = viewModel.offlineStatusStore,
+                seriesList = seriesList,
+                onEnqueueBackground = { outputName, sourceLang, targetLang, sid, keepOriginal, localCopy ->
+                    viewModel.enqueueDocumentTranslationTask(
+                        sourceManga = translateManga,
+                        inputFileCopy = localCopy,
+                        outputDisplayName = outputName,
+                        author = translateManga.author,
+                        description = translateManga.description,
+                        sourceLang = sourceLang,
+                        targetLang = targetLang,
+                        seriesId = sid,
+                        keepOriginal = keepOriginal
+                    )
+                },
                 onSavedToLibrary = viewModel::onTranslatedMangaSaved,
                 onDismiss = viewModel::dismissLibraryTranslate
             )

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -495,6 +496,7 @@ fun WebBrowserScreen(
     settings: AppSettings,
     adGuardBlockedCount: Int,
     stagedWebChaptersCount: Int = 0,
+    stagedWebPagesCount: Int = 0,
     stagedMangaTitle: String = "",
     stagedNovelChaptersCount: Int = 0,
     stagedNovelTitle: String = "",
@@ -524,6 +526,7 @@ fun WebBrowserScreen(
     onTranslatePageToEditor: (WebNovelDraft, sourceLang: String, targetLang: String) -> Unit = { _, _, _ -> },
     onChaptersDiscovered: (WebSeriesCrawlDraft) -> Unit = {},
     onFinalizeStagedManga: (Boolean) -> Unit,
+    onOpenStagedMangaReview: () -> Unit = { onFinalizeStagedManga(true) },
     onDiscardStagedManga: () -> Unit,
     onFinalizeStagedNovel: (Boolean) -> Unit,
     onDiscardStagedNovel: () -> Unit,
@@ -1037,34 +1040,35 @@ fun WebBrowserScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
+                    val pagesSuffix = if (stagedWebPagesCount > 0) " ($stagedWebPagesCount págs.)" else ""
                     Text(
-                        text = "${stagedMangaTitle.ifBlank { "Manga Web" }} · $stagedWebChaptersCount cap. listos",
+                        text = "${stagedMangaTitle.ifBlank { "Manga Web" }} · $stagedWebChaptersCount cap.$pagesSuffix",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = kuro.accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = onDiscardStagedManga,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(32.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                         ) {
                             Text(if (s.isEnglish) "Discard" else "Descartar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
                         }
                         Button(
-                            onClick = { onFinalizeStagedManga(true) },
+                            onClick = onOpenStagedMangaReview,
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .defaultMinSize(minHeight = 40.dp)
                                 .testTag("web_finalize_staged_manga_button")
                         ) {
-                            Text(if (s.isEnglish) "Finish & Save" else "Finalizar manga", style = MaterialTheme.typography.labelSmall)
+                            Text(if (s.isEnglish) "Review & Finish" else "Finalizar manga", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
