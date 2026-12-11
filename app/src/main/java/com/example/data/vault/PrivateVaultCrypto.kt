@@ -162,7 +162,7 @@ object PrivateVaultCrypto {
             var chunkIndex = 0L
             val iv = ByteArray(IV_BYTES)
             while (true) {
-                val firstRead = dis.read(iv, 0, 4)
+                val firstRead = readUpTo(dis, iv, 4)
                 if (firstRead < 4) throw IOException("Archivo cifrado truncado.")
                 val maybeSentinel = ByteBuffer.wrap(iv, 0, 4).int
                 if (maybeSentinel == -1) break
@@ -205,6 +205,16 @@ object PrivateVaultCrypto {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
         return cipher.doFinal(cipherText)
+    }
+
+    private fun readUpTo(input: InputStream, buf: ByteArray, length: Int): Int {
+        var total = 0
+        while (total < length) {
+            val n = input.read(buf, total, length - total)
+            if (n < 0) break
+            total += n
+        }
+        return total
     }
 
     private fun readFullyChunk(input: InputStream, buf: ByteArray): Int {

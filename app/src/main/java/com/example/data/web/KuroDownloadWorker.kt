@@ -1,0 +1,139 @@
+package com.example.data.web
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.work.CoroutineWorker
+import androidx.work.ForegroundInfo
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.MainActivity
+import com.example.R
+import kotlinx.coroutines.CancellationException
+
+/**
+ * Persistent background execution worker backed by WorkManager + Android DataSync ForegroundService.
+ * Keeps active book/manga downloads alive when the app moves to background or screen locks, showing
+ * one consolidated ongoing notification with live progress, measured speed, tap-to-open, and Cancel.
+ */
+class KuroDownloadWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    companion object {
+        const val CHANNEL_ID = "kuro_downloads"
+        const val NOTIFICATION_ID = 4401
+        const val KEY_TASK_ID = "task_id"
+        const val KEY_AD_GUARD = "ad_guard"
+        const val EXTRA_OPEN_TAB = "open_tab"
+        const val TAB_DOWNLOADS = "DOWNLOADS"
+
+        fun formatSpeedBytesPerSec(bps: Long): String {
+            if (bps <= 0L) return ""
+            val kb = bps / 1024.0
+            return if (kb >= 1024.0) {
+                String.format("%.1f MB/s", kb / 1024.0)
+            } else {
+                String.format("%.0f KB/s", kb.coerceAtLeast(1.0))
+            }
+        }
+    }
+
+    override suspend fun doWork(): Result {
+        val taskId = inputData.getString(KEY_TASK_ID) ?: return Result.failure()
+        val adGuardEnabled = inputData.getBoolean(KEY_AD_GUARD, true)
+        ensureChannel()
+
+        val manager = BackgroundTaskManagerRegistry.getOrCreate(applicationContext)
+        val initialTask = manager.tasks.value.firstOrNull { it.id == taskId }
+            ?: return Result.success()
+
+        runCatching { setForeground(buildForegroundInfo(initialTask)) }
+
+        return try {
+            var lastNotifMs = 0L
+            val finalStatus = manager.executeTaskBlockingForWorker(
+                taskId = taskId,
+                adGuardEnabled = adGuardEnabled,
+                onTaskUpdated = { updated ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotifMs >= 650L || updated.status != BackgroundTaskStatus.RUNNING) {
+                        lastNotifMs = now
+                        runCatching { setForegroundAsync(buildForegroundInfo(updated)) }
+                    }
+                }
+            )
+            when (finalStatus) {
+                BackgroundTaskStatus.FAILED -> Result.failure()
+                else -> Result.success()
+            }
+        } catch (_: CancellationException) {
+            manager.onWorkerCancelled(taskId)
+            Result.success()
+        }
+    }
+
+    private fun ensureChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Descargas y conversiones Kuro",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Progreso de descargas de mangas, novelas y traducciones en segundo plano"
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun buildForegroundInfo(task: BackgroundBookTask): ForegroundInfo {
+        val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_TAB, TAB_DOWNLOADS)
+        }
+        val openPi = PendingIntent.getActivity(
+            applicationContext,
+            4401,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cancelPi = WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)
+
+        val pct = (task.progressFraction * 100f).toInt().coerceIn(0, 100)
+        val speedStr = formatSpeedBytesPerSec(task.currentSpeedBytesPerSec)
+        val subLine = buildString {
+            append("Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs}")
+            if (speedStr.isNotBlank()) {
+                append(" · $speedStr")
+            }
+        }
+
+        val notif = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(task.title.ifBlank { "Descarga Kuro" })
+            .setContentText(subLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$subLine\n${task.statusDetail}"))
+            .setProgress(100, pct, task.totalUnits <= 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancelar", cancelPi)
+            .build()
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(NOTIFICATION_ID, notif)
+        }
+    }
+}

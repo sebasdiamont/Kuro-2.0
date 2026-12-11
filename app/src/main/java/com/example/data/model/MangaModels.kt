@@ -503,7 +503,8 @@ data class CustomThemeColors(
 data class WebBookmark(
     val id: String,
     val title: String,
-    val url: String
+    val url: String,
+    val folder: String = "General"
 )
 
 @Serializable
@@ -646,16 +647,20 @@ data class LocalBookChapterDraft(
 )
 
 val DEFAULT_WEB_BOOKMARKS = listOf(
-    WebBookmark("bm_mangadex", "MangaDex", "https://mangadex.org"),
-    WebBookmark("bm_webtoon", "WEBTOON", "https://www.webtoons.com"),
-    WebBookmark("bm_mangaplus", "MANGA Plus", "https://mangaplus.shueisha.co.jp"),
-    WebBookmark("bm_ao3", "AO3 (Novelas)", "https://archiveofourown.org"),
-    WebBookmark("bm_wattpad", "Wattpad", "https://www.wattpad.com"),
-    WebBookmark("bm_webnovel", "Webnovel", "https://www.webnovel.com"),
-    WebBookmark("bm_archive", "Internet Archive", "https://archive.org/details/comics"),
-    WebBookmark("bm_ddg", "DuckDuckGo", "https://duckduckgo.com"),
-    WebBookmark("bm_google", "Google", "https://www.google.com")
+    WebBookmark("bm_mangadex", "MangaDex", "https://mangadex.org", "Manga"),
+    WebBookmark("bm_webtoon", "WEBTOON", "https://www.webtoons.com", "Manga"),
+    WebBookmark("bm_mangaplus", "MANGA Plus", "https://mangaplus.shueisha.co.jp", "Manga"),
+    WebBookmark("bm_ao3", "AO3 (Novelas)", "https://archiveofourown.org", "Novelas"),
+    WebBookmark("bm_wattpad", "Wattpad", "https://www.wattpad.com", "Novelas"),
+    WebBookmark("bm_webnovel", "Webnovel", "https://www.webnovel.com", "Novelas"),
+    WebBookmark("bm_archive", "Internet Archive", "https://archive.org/details/comics", "Archivo"),
+    WebBookmark("bm_ddg", "DuckDuckGo", "https://duckduckgo.com", "Buscadores"),
+    WebBookmark("bm_google", "Google", "https://www.google.com", "Buscadores")
 )
+
+val DEFAULT_WEB_BOOKMARK_IDS: Set<String> = DEFAULT_WEB_BOOKMARKS.map { it.id }.toSet()
+
+fun isProtectedDefaultBookmark(id: String): Boolean = id in DEFAULT_WEB_BOOKMARK_IDS
 
 data class ExtractedWebImage(
     val id: String,

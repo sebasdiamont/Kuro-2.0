@@ -79,8 +79,10 @@ import com.example.data.system.DiagnosticEvent
 import com.example.data.system.KuroDiagnostics
 import com.example.data.vault.PrivateVaultManager
 import com.example.data.video.VideoLibraryManager
+import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
+import com.example.data.web.BackgroundTaskManagerRegistry
 import com.example.data.web.CrawlBatchStore
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.TranslationProgress
@@ -112,6 +114,7 @@ enum class NavTab(val label: String) {
     HOME("Inicio"),
     LIBRARY("Biblioteca"),
     WEB("Web"),
+    DOWNLOADS("Descargas"),
     VIDEOS("Vídeos"),
     PRIVATE("Privado"),
     SERIES("Series"),
@@ -185,6 +188,7 @@ data class KuroUiState(
     val collectionTargetMangaId: String? = null,
     val deleteTargetMangaId: String? = null,
     val chapterManagerMangaId: String? = null,
+    val translateTargetMangaId: String? = null,
     // Import queue
     val importQueue: List<ImportQueueItem> = emptyList(),
     val isImporting: Boolean = false,
@@ -235,7 +239,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val savedCrawlBatches: StateFlow<List<SavedCrawlBatch>> = crawlBatchStore.batches
     val audiobookState: StateFlow<AudiobookPlaybackState> = audiobookController.state
 
-    private val backgroundTaskManager = BackgroundTaskManager(
+    private val backgroundTaskManager = BackgroundTaskManagerRegistry.getOrCreate(
         context = application,
         repository = repository,
         offlineStatusStore = offlineStatusStore,
@@ -407,6 +411,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (st.showAutoNovelPipelineModal) {
             dismissAutoNovelPipelineModal()
+            return true
+        }
+        if (st.translateTargetMangaId != null) {
+            dismissLibraryTranslate()
             return true
         }
         if (st.activeReaderManga != null && !st.isReaderMinimized) {
@@ -661,6 +669,54 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     deleteTargetMangaId = null,
                     selectedDetailsMangaId = if (it.selectedDetailsMangaId == mangaId) null else it.selectedDetailsMangaId,
                     snackbarMessage = if (internalOnly) "Copia interna eliminada; el título pasó a referencia" else "Título eliminado de la biblioteca"
+                )
+            }
+        }
+    }
+
+    fun batchToggleFavorite(mangaIds: Set<String>, favorite: Boolean) {
+        if (mangaIds.isEmpty()) return
+        viewModelScope.launch {
+            val targets = mangas.value.filter { it.id in mangaIds }
+            targets.forEach { m ->
+                if (m.isFavorite != favorite) {
+                    repository.saveManga(m.copy(isFavorite = favorite))
+                }
+            }
+            showSnackbar(
+                if (favorite) "${targets.size} título(s) añadidos a favoritos"
+                else "${targets.size} título(s) quitados de favoritos"
+            )
+        }
+    }
+
+    fun batchAssignCollections(mangaIds: Set<String>, collectionIds: List<String>) {
+        if (mangaIds.isEmpty()) return
+        viewModelScope.launch {
+            val targets = mangas.value.filter { it.id in mangaIds }
+            targets.forEach { m ->
+                val merged = (m.collections + collectionIds).distinct()
+                repository.saveManga(m.copy(collections = merged))
+            }
+            showSnackbar("Colecciones aplicadas a ${targets.size} título(s)")
+        }
+    }
+
+    fun batchDeleteMangas(mangaIds: Set<String>, internalOnly: Boolean) {
+        if (mangaIds.isEmpty()) return
+        viewModelScope.launch {
+            mangaIds.forEach { id ->
+                repository.deleteManga(id, internalOnly)
+            }
+            refreshStorageStats()
+            _uiState.update { st ->
+                st.copy(
+                    selectedDetailsMangaId = if (st.selectedDetailsMangaId in mangaIds) null else st.selectedDetailsMangaId,
+                    snackbarMessage = if (internalOnly) {
+                        "Copias internas eliminadas para ${mangaIds.size} título(s)"
+                    } else {
+                        "${mangaIds.size} título(s) eliminados de la biblioteca"
+                    }
                 )
             }
         }
@@ -1909,17 +1965,28 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             var removedBookmark: WebBookmark? = null
             var removedIdx = 0
+            var blockedProtected = false
             repository.updateSettings { st ->
                 val idx = st.webBookmarks.indexOfFirst { canonicalBookmarkUrl(it.url) == targetCanon }
                 val updated = if (idx >= 0) {
-                    removedBookmark = st.webBookmarks[idx]
-                    removedIdx = idx
-                    st.webBookmarks.filterIndexed { i, _ -> i != idx }
+                    val existing = st.webBookmarks[idx]
+                    if (isProtectedDefaultBookmark(existing.id)) {
+                        blockedProtected = true
+                        st.webBookmarks
+                    } else {
+                        removedBookmark = existing
+                        removedIdx = idx
+                        st.webBookmarks.filterIndexed { i, _ -> i != idx }
+                    }
                 } else {
                     val label = title.trim().ifBlank { cleanUrl.removePrefix("https://").removePrefix("http://").substringBefore("/") }
-                    listOf(WebBookmark(id = "bm_${System.currentTimeMillis()}", title = label, url = cleanUrl)) + st.webBookmarks
+                    listOf(WebBookmark(id = "bm_${System.currentTimeMillis()}", title = label, url = cleanUrl, folder = "General")) + st.webBookmarks
                 }
                 st.copy(webBookmarks = updated)
+            }
+            if (blockedProtected) {
+                showSnackbar("Este marcador predeterminado de Kuro está protegido y no puede eliminarse.")
+                return@launch
             }
             val removed = removedBookmark
             if (removed != null) {
@@ -1943,6 +2010,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteWebBookmark(bookmarkId: String) {
+        if (isProtectedDefaultBookmark(bookmarkId)) {
+            showSnackbar("Los marcadores principales de Kuro están protegidos y no pueden eliminarse.")
+            return
+        }
         viewModelScope.launch {
             var removedBookmark: WebBookmark? = null
             var removedIdx = 0
@@ -1985,20 +2056,58 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         showSnackbar("Acción deshecha")
     }
 
-    fun editWebBookmark(id: String, title: String, url: String) {
+    fun editWebBookmark(id: String, title: String, url: String, folder: String = "General") {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) return
         val normalizedUrl = if (cleanUrl.startsWith("http://", true) || cleanUrl.startsWith("https://", true)) cleanUrl else "https://$cleanUrl"
         val cleanTitle = title.trim().ifBlank { normalizedUrl.removePrefix("https://").substringBefore("/") }
+        val cleanFolder = folder.trim().ifBlank { "General" }
         viewModelScope.launch {
             repository.updateSettings { st ->
                 st.copy(
                     webBookmarks = st.webBookmarks.map { bm ->
-                        if (bm.id == id) bm.copy(title = cleanTitle, url = normalizedUrl) else bm
+                        if (bm.id == id) bm.copy(title = cleanTitle, url = normalizedUrl, folder = cleanFolder) else bm
                     }
                 )
             }
             showSnackbar("Marcador actualizado")
+        }
+    }
+
+    fun batchAssignBookmarkFolder(ids: Set<String>, folder: String) {
+        if (ids.isEmpty()) return
+        val cleanFolder = folder.trim().ifBlank { "General" }
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                st.copy(
+                    webBookmarks = st.webBookmarks.map { bm ->
+                        if (bm.id in ids) bm.copy(folder = cleanFolder) else bm
+                    }
+                )
+            }
+            showSnackbar("${ids.size} favorito(s) movidos a \"$cleanFolder\"")
+        }
+    }
+
+    fun batchDeleteWebBookmarks(ids: Set<String>) {
+        val removableIds = ids.filterNot { isProtectedDefaultBookmark(it) }.toSet()
+        if (removableIds.isEmpty()) {
+            showSnackbar("Los marcadores predeterminados están protegidos y no pueden eliminarse.")
+            return
+        }
+        viewModelScope.launch {
+            var skippedProtected = 0
+            repository.updateSettings { st ->
+                skippedProtected = ids.count { isProtectedDefaultBookmark(it) }
+                st.copy(webBookmarks = st.webBookmarks.filterNot { it.id in removableIds })
+            }
+            showSnackbar(
+                if (skippedProtected > 0) {
+                    "${removableIds.size} favorito(s) eliminados ($skippedProtected protegido(s) conservado(s))"
+                } else {
+                    "${removableIds.size} favorito(s) eliminados"
+                }
+            )
         }
     }
 
@@ -2473,6 +2582,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openBackgroundTasksModal() = _uiState.update { it.copy(showBackgroundTasksModal = true) }
     fun dismissBackgroundTasksModal() = _uiState.update { it.copy(showBackgroundTasksModal = false) }
+    fun pauseBackgroundTask(taskId: String) = backgroundTaskManager.pauseTask(taskId)
+    fun switchBackgroundTaskSource(taskId: String, sourceId: String) =
+        backgroundTaskManager.switchTaskSource(taskId, sourceId)
+
     fun resumeBackgroundTask(taskId: String) {
         backgroundTaskManager.resumeOrRetryTask(taskId, settings.value.adGuardDnsEnabled) { id ->
             mangas.value.firstOrNull { it.id == id }
@@ -3155,6 +3268,32 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
     }
 
+    fun openLibraryTranslate(mangaId: String) {
+        _uiState.update {
+            it.copy(
+                selectedDetailsMangaId = null,
+                translateTargetMangaId = mangaId
+            )
+        }
+    }
+
+    fun dismissLibraryTranslate() {
+        _uiState.update { it.copy(translateTargetMangaId = null) }
+    }
+
+    fun onTranslatedMangaSaved(created: MangaItem, openAfter: Boolean) {
+        refreshStorageStats()
+        _uiState.update {
+            it.copy(
+                translateTargetMangaId = if (openAfter) null else it.translateTargetMangaId,
+                activeReaderManga = if (openAfter) created else it.activeReaderManga,
+                readerStartPage = if (openAfter) 1 else it.readerStartPage,
+                isReaderMinimized = if (openAfter) false else it.isReaderMinimized,
+                snackbarMessage = "Traducción guardada: \"${created.title}\""
+            )
+        }
+    }
+
     fun notifyAutoNovelOriginalSaved(item: MangaItem) {
         refreshStorageStats()
         showSnackbar("EPUB original guardado: \"${item.title}\"")
@@ -3490,6 +3629,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun createVaultFolder(name: String) = privateVaultManager.createFolder(name)
     fun deleteVaultFolder(folderId: String) = privateVaultManager.deleteFolder(folderId)
     fun renameVaultItem(itemId: String, newTitle: String) = privateVaultManager.renameItem(itemId, newTitle)
+    fun moveVaultItemsToFolder(itemIds: Set<String>, folderId: String?) {
+        if (itemIds.isEmpty()) return
+        privateVaultManager.moveItemsToFolder(itemIds, folderId)
+        showSnackbar("${itemIds.size} elemento(s) movido(s)")
+    }
+
     fun deleteVaultItems(itemIds: Set<String>) {
         viewModelScope.launch {
             privateVaultManager.deleteItems(itemIds)

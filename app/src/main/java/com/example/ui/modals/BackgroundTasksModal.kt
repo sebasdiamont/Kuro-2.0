@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -36,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +67,8 @@ import com.example.data.model.CrawlTargetType
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskStage
 import com.example.data.web.BackgroundTaskStatus
+import com.example.data.web.KuroDownloadWorker
+import com.example.data.web.NovelAcquisitionSource
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -87,6 +93,7 @@ fun BackgroundTaskMiniBanner(
     }
     val liveElapsed = (nowMs - active.startedAtMs).coerceAtLeast(active.elapsedMs)
     val eta = active.observedEtaMs()
+    val speedLabel = KuroDownloadWorker.formatSpeedBytesPerSec(active.currentSpeedBytesPerSec)
 
     Surface(
         color = kuro.bgCard,
@@ -118,6 +125,14 @@ fun BackgroundTaskMiniBanner(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (speedLabel.isNotBlank()) {
+                    Text(
+                        text = speedLabel,
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.success
+                    )
+                }
                 Text(
                     text = "${active.stage.stepIndex}/${BackgroundTaskStage.entries.size} · ${(active.progressFraction * 100).toInt()}%",
                     fontFamily = KuroMonoFont,
@@ -154,7 +169,7 @@ fun BackgroundTaskMiniBanner(
                     text = if (eta != null) {
                         "Transc. ${formatDurationShort(liveElapsed)} · Rest. ~${formatDurationShort(eta)}"
                     } else {
-                        "Transc. ${formatDurationShort(liveElapsed)} · Calculando tiempo"
+                        "Transc. ${formatDurationShort(liveElapsed)}"
                     },
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
@@ -165,13 +180,372 @@ fun BackgroundTaskMiniBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TaskTelemetryCard(
+    task: BackgroundBookTask,
+    nowMs: Long,
+    onPauseTask: (String) -> Unit,
+    onResumeTask: (String) -> Unit,
+    onCancelTask: (String) -> Unit,
+    onRemoveTask: (String) -> Unit,
+    onSwitchSource: (String, String) -> Unit,
+    onOpenCreatedBook: (String) -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val isRunning = task.status == BackgroundTaskStatus.RUNNING || task.status == BackgroundTaskStatus.QUEUED
+    val isPaused = task.status == BackgroundTaskStatus.PAUSED
+    val elapsed = if (isRunning) (nowMs - task.startedAtMs).coerceAtLeast(task.elapsedMs) else task.elapsedMs
+    val eta = task.observedEtaMs()
+    val speedLabel = KuroDownloadWorker.formatSpeedBytesPerSec(task.currentSpeedBytesPerSec)
+
+    val borderColor = when (task.status) {
+        BackgroundTaskStatus.COMPLETED -> kuro.success.copy(alpha = 0.5f)
+        BackgroundTaskStatus.FAILED -> kuro.danger.copy(alpha = 0.55f)
+        BackgroundTaskStatus.PAUSED -> kuro.warning.copy(alpha = 0.55f)
+        BackgroundTaskStatus.CANCELLED -> kuro.border
+        else -> kuro.accent.copy(alpha = 0.55f)
+    }
+
+    Surface(
+        color = kuro.bgElevated,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                when (task.status) {
+                    BackgroundTaskStatus.COMPLETED -> Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(20.dp))
+                    BackgroundTaskStatus.FAILED -> Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger, modifier = Modifier.size(20.dp))
+                    BackgroundTaskStatus.PAUSED -> Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(20.dp))
+                    BackgroundTaskStatus.CANCELLED -> Icon(Icons.Default.Cancel, null, tint = kuro.textMuted, modifier = Modifier.size(20.dp))
+                    else -> CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = task.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append(task.siteName)
+                            append(" · ")
+                            append(if (task.targetType == CrawlTargetType.NOVEL) "EPUB" else "Manga CBZ")
+                            if (task.activeSourceLabel.isNotBlank()) {
+                                append(" · ${task.activeSourceLabel}")
+                            }
+                            if (!task.translateTargetLang.isNullOrBlank()) {
+                                append(" · ${task.sourceLang.uppercase()}→${task.translateTargetLang.uppercase()}")
+                            }
+                        },
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!task.translateTargetLang.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(kuro.infoAccent.copy(alpha = 0.14f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = "${task.sourceLang.uppercase()}→${task.translateTargetLang.uppercase()}",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.infoAccent
+                            )
+                        }
+                    }
+                }
+                if (!isRunning) {
+                    IconButton(onClick = { onRemoveTask(task.id) }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Default.DeleteOutline, "Eliminar tarea", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // Stage label & speed
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs} · ${(task.progressFraction * 100).toInt()}%",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = when (task.status) {
+                        BackgroundTaskStatus.FAILED -> kuro.danger
+                        BackgroundTaskStatus.PAUSED -> kuro.warning
+                        else -> kuro.accent
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (speedLabel.isNotBlank() || task.bytesDownloaded > 0L) {
+                    Text(
+                        text = buildString {
+                            if (speedLabel.isNotBlank()) append(speedLabel)
+                            if (task.bytesDownloaded > 0L) {
+                                if (isNotEmpty()) append(" · ")
+                                append(formatBytesCompact(task.bytesDownloaded))
+                            }
+                        },
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.success
+                    )
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                BackgroundTaskStage.entries.forEach { st ->
+                    val isDone = task.status == BackgroundTaskStatus.COMPLETED || st.stepIndex < task.stage.stepIndex
+                    val isCurrent = task.status != BackgroundTaskStatus.COMPLETED && st.stepIndex == task.stage.stepIndex
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(
+                                when {
+                                    task.status == BackgroundTaskStatus.FAILED && isCurrent -> kuro.danger
+                                    isPaused && isCurrent -> kuro.warning
+                                    isDone -> kuro.success
+                                    isCurrent -> kuro.accent
+                                    else -> kuro.bgBase
+                                }
+                            )
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { task.progressFraction },
+                color = when (task.status) {
+                    BackgroundTaskStatus.COMPLETED -> kuro.success
+                    BackgroundTaskStatus.FAILED -> kuro.danger
+                    BackgroundTaskStatus.PAUSED -> kuro.warning
+                    else -> kuro.accent
+                },
+                trackColor = kuro.bgBase,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(99.dp))
+            )
+
+            Text(
+                text = task.errorMessage ?: task.statusDetail,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (task.status == BackgroundTaskStatus.FAILED) kuro.danger else kuro.textSecondary
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Unidades ${task.completedUnits}/${task.totalUnits}" +
+                        if (task.failedUnits > 0) " · ${task.failedUnits} fallidos" else "",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
+                Text(
+                    text = if (isRunning) {
+                        if (eta != null) "Transc. ${formatDurationShort(elapsed)} · Rest. ~${formatDurationShort(eta)}"
+                        else "Transc. ${formatDurationShort(elapsed)} · Calculando ETA"
+                    } else {
+                        "Duración ${formatDurationShort(elapsed)}"
+                    },
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
+            }
+
+            // Allow manual source switching when a novel task is paused or failed
+            if (task.targetType == CrawlTargetType.NOVEL &&
+                (task.status == BackgroundTaskStatus.FAILED || task.status == BackgroundTaskStatus.PAUSED)
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    NovelAcquisitionSource.entries.forEach { src ->
+                        FilterChip(
+                            selected = task.preferredSource.equals(src.id, ignoreCase = true),
+                            onClick = { onSwitchSource(task.id, src.id) },
+                            label = {
+                                Text(
+                                    src.shortLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (task.stageDurationsMs.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    task.stageDurationsMs.entries.forEach { (stageKey, durMs) ->
+                        val friendly = when (stageKey) {
+                            "ANALYZING_SOURCE" -> "Análisis"
+                            "DOWNLOADING_CONTENT" -> "Descarga"
+                            "VERIFYING_DOWNLOAD" -> "Verif."
+                            "EXTRACTING_CLEANING" -> "Extracc."
+                            "BACKING_UP_ORIGINAL" -> "Respaldo"
+                            "TRANSLATING" -> "Traducc."
+                            "BUILDING_EPUB_CBZ" -> "Empaq."
+                            "VALIDATING_FINAL" -> "Validac."
+                            "SAVING_OFFLINE" -> "Guardado"
+                            "TOTAL" -> "Total"
+                            else -> stageKey
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (stageKey == "TOTAL") kuro.accentSubtle else kuro.bgBase)
+                                .border(
+                                    0.5.dp,
+                                    if (stageKey == "TOTAL") kuro.accent.copy(alpha = 0.45f) else kuro.border,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "$friendly ${formatMsCompact(durMs)}",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (stageKey == "TOTAL") kuro.accent else kuro.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isRunning) {
+                    OutlinedButton(
+                        onClick = { onPauseTask(task.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("pause_task_${task.id}")
+                    ) {
+                        Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pausar", style = MaterialTheme.typography.labelMedium, color = kuro.warning, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = { onCancelTask(task.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cancel_task_${task.id}")
+                    ) {
+                        Icon(Icons.Default.Cancel, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Cancelar", style = MaterialTheme.typography.labelMedium, color = kuro.danger, maxLines = 1, softWrap = false)
+                    }
+                } else if (task.status == BackgroundTaskStatus.PAUSED ||
+                    task.status == BackgroundTaskStatus.FAILED ||
+                    task.status == BackgroundTaskStatus.CANCELLED
+                ) {
+                    Button(
+                        onClick = { onResumeTask(task.id) },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("resume_task_${task.id}")
+                    ) {
+                        Icon(
+                            if (isPaused) Icons.Default.PlayArrow else Icons.Default.Refresh,
+                            null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (isPaused) "Reanudar (Etapa ${task.resumeFromStage.stepIndex})"
+                            else "Reintentar (Etapa ${task.resumeFromStage.stepIndex})",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (task.status == BackgroundTaskStatus.COMPLETED && !task.createdMangaId.isNullOrBlank()) {
+                    Button(
+                        onClick = { onOpenCreatedBook(task.createdMangaId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_task_book_${task.id}")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Abrir libro offline", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackgroundTasksModal(
     tasks: List<BackgroundBookTask>,
+    onPauseTask: (String) -> Unit = {},
     onResumeTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
     onRemoveTask: (String) -> Unit,
+    onSwitchSource: (String, String) -> Unit = { _, _ -> },
     onOpenCreatedBook: (String) -> Unit,
     onClearFinished: () -> Unit,
     onDismiss: () -> Unit
@@ -217,7 +591,7 @@ fun BackgroundTasksModal(
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = "Puntos de guardado automáticos por etapa para reanudar sin perder avances",
+                            text = "Puntos de guardado por etapa · WorkManager persistente",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textMuted
                         )
@@ -267,260 +641,16 @@ fun BackgroundTasksModal(
                         .heightIn(max = 460.dp)
                 ) {
                     items(tasks, key = { it.id }) { task ->
-                        val isRunning = task.status == BackgroundTaskStatus.RUNNING || task.status == BackgroundTaskStatus.QUEUED
-                        val elapsed = if (isRunning) (nowMs - task.startedAtMs).coerceAtLeast(task.elapsedMs) else task.elapsedMs
-                        val eta = task.observedEtaMs()
-                        val borderColor = when (task.status) {
-                            BackgroundTaskStatus.COMPLETED -> kuro.success.copy(alpha = 0.5f)
-                            BackgroundTaskStatus.FAILED -> kuro.danger.copy(alpha = 0.55f)
-                            BackgroundTaskStatus.CANCELLED -> kuro.border
-                            else -> kuro.accent.copy(alpha = 0.55f)
-                        }
-                        Surface(
-                            color = kuro.bgElevated,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, borderColor, RoundedCornerShape(16.dp))
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(14.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    when (task.status) {
-                                        BackgroundTaskStatus.COMPLETED -> Icon(Icons.Default.CheckCircle, null, tint = kuro.success, modifier = Modifier.size(20.dp))
-                                        BackgroundTaskStatus.FAILED -> Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger, modifier = Modifier.size(20.dp))
-                                        BackgroundTaskStatus.CANCELLED -> Icon(Icons.Default.Cancel, null, tint = kuro.textMuted, modifier = Modifier.size(20.dp))
-                                        else -> CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = task.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = buildString {
-                                                append(task.siteName)
-                                                append(" · ")
-                                                append(if (task.targetType == CrawlTargetType.NOVEL) "EPUB" else "Manga CBZ")
-                                                if (!task.translateTargetLang.isNullOrBlank()) {
-                                                    append(" · ${task.sourceLang.uppercase()} → ${task.translateTargetLang.uppercase()}")
-                                                } else if (task.useAo3OfficialEpub) {
-                                                    append(" · AO3 Oficial")
-                                                }
-                                            },
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textMuted
-                                        )
-                                    }
-                                    if (!task.translateTargetLang.isNullOrBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(kuro.infoAccent.copy(alpha = 0.14f))
-                                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(12.dp))
-                                                Text(
-                                                    text = "${task.sourceLang.uppercase()}→${task.translateTargetLang.uppercase()}",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.infoAccent
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (!isRunning) {
-                                        IconButton(onClick = { onRemoveTask(task.id) }, modifier = Modifier.size(34.dp)) {
-                                            Icon(Icons.Default.DeleteOutline, "Eliminar tarea", tint = kuro.textMuted, modifier = Modifier.size(17.dp))
-                                        }
-                                    }
-                                }
-
-                                // 9-stage segmented milestone dots + stage label
-                                Text(
-                                    text = "Etapa ${task.stage.stepIndex}/${BackgroundTaskStage.entries.size}: ${task.stage.labelEs} · ${(task.progressFraction * 100).toInt()}%",
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (task.status == BackgroundTaskStatus.FAILED) kuro.danger else kuro.accent
-                                )
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    BackgroundTaskStage.entries.forEach { st ->
-                                        val isDone = task.status == BackgroundTaskStatus.COMPLETED || st.stepIndex < task.stage.stepIndex
-                                        val isCurrent = task.status != BackgroundTaskStatus.COMPLETED && st.stepIndex == task.stage.stepIndex
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(4.dp)
-                                                .clip(RoundedCornerShape(99.dp))
-                                                .background(
-                                                    when {
-                                                        task.status == BackgroundTaskStatus.FAILED && isCurrent -> kuro.danger
-                                                        isDone -> kuro.success
-                                                        isCurrent -> kuro.accent
-                                                        else -> kuro.bgBase
-                                                    }
-                                                )
-                                        )
-                                    }
-                                }
-
-                                LinearProgressIndicator(
-                                    progress = { task.progressFraction },
-                                    color = when (task.status) {
-                                        BackgroundTaskStatus.COMPLETED -> kuro.success
-                                        BackgroundTaskStatus.FAILED -> kuro.danger
-                                        else -> kuro.accent
-                                    },
-                                    trackColor = kuro.bgBase,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(99.dp))
-                                )
-
-                                Text(
-                                    text = task.errorMessage ?: task.statusDetail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (task.status == BackgroundTaskStatus.FAILED) kuro.danger else kuro.textSecondary
-                                )
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "Procesados ${task.completedUnits}/${task.totalUnits}" +
-                                            if (task.failedUnits > 0) " · ${task.failedUnits} fallidos" else "",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
-                                    )
-                                    Text(
-                                        text = if (isRunning) {
-                                            if (eta != null) "Transc. ${formatDurationShort(elapsed)} · Rest. ~${formatDurationShort(eta)}"
-                                            else "Transc. ${formatDurationShort(elapsed)} · Calculando tiempo restante"
-                                        } else {
-                                            "Duración ${formatDurationShort(elapsed)}"
-                                        },
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
-                                    )
-                                }
-
-                                if (task.stageDurationsMs.isNotEmpty()) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                    ) {
-                                        task.stageDurationsMs.entries.forEach { (stageKey, durMs) ->
-                                            val friendly = when (stageKey) {
-                                                "ANALYZING_SOURCE" -> "Análisis"
-                                                "DOWNLOADING_CONTENT" -> "Descarga"
-                                                "VERIFYING_DOWNLOAD" -> "Verif."
-                                                "EXTRACTING_CLEANING" -> "Extracc."
-                                                "BACKING_UP_ORIGINAL" -> "Respaldo"
-                                                "TRANSLATING" -> "Traducc."
-                                                "BUILDING_EPUB_CBZ" -> "Empaq."
-                                                "VALIDATING_FINAL" -> "Validac."
-                                                "SAVING_OFFLINE" -> "Guardado"
-                                                "TOTAL" -> "Total"
-                                                else -> stageKey
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(
-                                                        if (stageKey == "TOTAL") kuro.accentSubtle
-                                                        else kuro.bgBase
-                                                    )
-                                                    .border(
-                                                        0.5.dp,
-                                                        if (stageKey == "TOTAL") kuro.accent.copy(alpha = 0.45f) else kuro.border,
-                                                        RoundedCornerShape(8.dp)
-                                                    )
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = "$friendly ${formatMsCompact(durMs)}",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (stageKey == "TOTAL") kuro.accent else kuro.textSecondary
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    if (isRunning) {
-                                        OutlinedButton(
-                                            onClick = { onCancelTask(task.id) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Default.Cancel, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Cancelar", style = MaterialTheme.typography.labelMedium, color = kuro.danger)
-                                        }
-                                    } else if (task.status == BackgroundTaskStatus.FAILED || task.status == BackgroundTaskStatus.CANCELLED) {
-                                        Button(
-                                            onClick = { onResumeTask(task.id) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("resume_task_${task.id}")
-                                        ) {
-                                            Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Reanudar desde etapa ${task.resumeFromStage.stepIndex}", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    } else if (task.status == BackgroundTaskStatus.COMPLETED && !task.createdMangaId.isNullOrBlank()) {
-                                        Button(
-                                            onClick = { onOpenCreatedBook(task.createdMangaId) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("open_task_book_${task.id}")
-                                        ) {
-                                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Abrir libro offline", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        TaskTelemetryCard(
+                            task = task,
+                            nowMs = nowMs,
+                            onPauseTask = onPauseTask,
+                            onResumeTask = onResumeTask,
+                            onCancelTask = onCancelTask,
+                            onRemoveTask = onRemoveTask,
+                            onSwitchSource = onSwitchSource,
+                            onOpenCreatedBook = onOpenCreatedBook
+                        )
                     }
                 }
             }
@@ -528,17 +658,26 @@ fun BackgroundTasksModal(
     }
 }
 
-private fun formatDurationShort(ms: Long): String {
+fun formatDurationShort(ms: Long): String {
     val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val mins = totalSec / 60L
     val secs = totalSec % 60L
     return String.format("%02d:%02d", mins, secs)
 }
 
-private fun formatMsCompact(ms: Long): String {
+fun formatMsCompact(ms: Long): String {
     return when {
         ms < 1000L -> "${ms.coerceAtLeast(0L)}ms"
         ms < 60_000L -> String.format("%.1fs", ms / 1000f)
         else -> formatDurationShort(ms)
+    }
+}
+
+fun formatBytesCompact(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b < 1024L -> "$b B"
+        b < 1024L * 1024L -> "${b / 1024L} KB"
+        else -> String.format("%.1f MB", b / (1024.0 * 1024.0))
     }
 }

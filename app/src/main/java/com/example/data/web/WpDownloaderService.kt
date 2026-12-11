@@ -32,6 +32,18 @@ import java.net.URL
 import java.util.Locale
 import kotlin.coroutines.resume
 
+enum class NovelAcquisitionSource(val id: String, val label: String, val shortLabel: String) {
+    AUTO_WPD_PRIORITY("auto", "Automático (WP prioridad)", "Auto (WP→AO3→Nativo)"),
+    WPD_ONLY("wpd", "Solo WP Downloader (wpd.my)", "WP Downloader"),
+    AO3_OFFICIAL("ao3", "AO3 EPUB Oficial", "AO3 Oficial"),
+    KURO_NATIVE("native", "Extractor Nativo Kuro", "Nativo Kuro");
+
+    companion object {
+        fun fromId(id: String?): NovelAcquisitionSource =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: AUTO_WPD_PRIORITY
+    }
+}
+
 data class NovelEpubAcquisitionResult(
     val sourceUsed: String,
     val epubFile: File,
@@ -47,8 +59,8 @@ data class NovelEpubAcquisitionResult(
 
 /**
  * Automated novel downloader prioritizing WP Downloader (https://wpd.my/webnovel-to-epub/),
- * validating the EPUB archive and chapter count, and automatically falling back to AO3 official
- * EPUB or Kuro's native multi-chapter fast extractor if unavailable or blocked.
+ * validating the EPUB archive and chapter count, and either strictly enforcing a user-chosen
+ * source or transparently reporting any automatic fallback to AO3 official / native extractor.
  */
 object WpDownloaderService {
 
@@ -74,58 +86,80 @@ object WpDownloaderService {
         seriesId: String?,
         adGuardEnabled: Boolean,
         expectedChapterCountHint: Int = 0,
+        preferredSource: NovelAcquisitionSource = NovelAcquisitionSource.AUTO_WPD_PRIORITY,
         onStatus: (String) -> Unit
     ): NovelEpubAcquisitionResult {
         val cleanUrl = novelUrl.trim()
         val platform = detectPlatform(cleanUrl)
         val workDir = File(context.filesDir, "kuro_novel_pipeline").apply { mkdirs() }
+        var wpdFailureReason: String? = null
 
-        // 1. Priority 1: WP Downloader (https://wpd.my/webnovel-to-epub/)
-        onStatus("Conectando con WP Downloader ($platform)...")
-        KuroDiagnostics.record(
-            operation = "auto_novel_acquire",
-            stage = "WPD_PRIORITY",
-            message = "Intentando descarga prioritaria en WP Downloader para $platform"
-        )
-        val wpdAttempt = runCatching {
-            tryDownloadViaWpDownloader(context, cleanUrl, workDir, adGuardEnabled, onStatus)
-        }
-        val wpdFile = wpdAttempt.getOrNull()
-        if (wpdFile != null && wpdFile.exists() && wpdFile.length() > 512L) {
-            val parsedPkg = runCatching { DocxConverter.extractPackageFromEpubFile(wpdFile) }.getOrNull()
-            if (parsedPkg != null && parsedPkg.chapters.isNotEmpty()) {
-                val expected = maxOf(expectedChapterCountHint, parsedPkg.chapters.size)
-                val complete = expectedChapterCountHint <= 0 || parsedPkg.chapters.size >= expectedChapterCountHint
-                return NovelEpubAcquisitionResult(
-                    sourceUsed = "WP Downloader (wpd.my)",
-                    epubFile = wpdFile,
-                    title = parsedPkg.title,
-                    author = parsedPkg.author,
-                    summary = parsedPkg.summary,
-                    coverBytes = parsedPkg.coverBytes,
-                    chapters = parsedPkg.chapters,
-                    expectedChapterCount = expected,
-                    isComplete = complete,
-                    warningMessage = if (!complete) {
-                        "WP Downloader incluyó ${parsedPkg.chapters.size}/$expected capítulos detectados."
-                    } else null
-                )
+        // 1. WP Downloader (when selected exclusively or in auto priority mode)
+        if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY ||
+            preferredSource == NovelAcquisitionSource.WPD_ONLY
+        ) {
+            onStatus("Conectando con WP Downloader ($platform)...")
+            KuroDiagnostics.record(
+                operation = "auto_novel_acquire",
+                stage = "WPD_PRIORITY",
+                message = "Intentando descarga en WP Downloader ($preferredSource) para $platform"
+            )
+            val wpdAttempt = runCatching {
+                tryDownloadViaWpDownloader(context, cleanUrl, workDir, adGuardEnabled, onStatus)
+            }
+            val wpdFile = wpdAttempt.getOrNull()
+            if (wpdFile != null && wpdFile.exists() && wpdFile.length() > 512L) {
+                val parsedPkg = runCatching { DocxConverter.extractPackageFromEpubFile(wpdFile) }.getOrNull()
+                if (parsedPkg != null && parsedPkg.chapters.isNotEmpty()) {
+                    val expected = maxOf(expectedChapterCountHint, parsedPkg.chapters.size)
+                    val complete = expectedChapterCountHint <= 0 || parsedPkg.chapters.size >= expectedChapterCountHint
+                    return NovelEpubAcquisitionResult(
+                        sourceUsed = "WP Downloader (wpd.my)",
+                        epubFile = wpdFile,
+                        title = parsedPkg.title,
+                        author = parsedPkg.author,
+                        summary = parsedPkg.summary,
+                        coverBytes = parsedPkg.coverBytes,
+                        chapters = parsedPkg.chapters,
+                        expectedChapterCount = expected,
+                        isComplete = complete,
+                        warningMessage = if (!complete) {
+                            "WP Downloader incluyó ${parsedPkg.chapters.size}/$expected capítulos detectados."
+                        } else null
+                    )
+                } else {
+                    wpdFile.delete()
+                    wpdFailureReason = "WP Downloader devolvió un archivo inválido o sin capítulos"
+                    KuroDiagnostics.record(
+                        operation = "auto_novel_acquire",
+                        stage = "WPD_CORRUPT",
+                        message = "El EPUB devuelto por WP Downloader no superó la validación de integridad"
+                    )
+                }
             } else {
-                wpdFile.delete()
-                KuroDiagnostics.record(
-                    operation = "auto_novel_acquire",
-                    stage = "WPD_CORRUPT",
-                    message = "El EPUB devuelto por WP Downloader no superó la validación de integridad"
+                wpdFailureReason = wpdAttempt.exceptionOrNull()?.message
+                    ?: "WP Downloader no respondió o no admite este enlace"
+            }
+
+            if (preferredSource == NovelAcquisitionSource.WPD_ONLY) {
+                throw IllegalStateException(
+                    "Solo WP Downloader seleccionado: $wpdFailureReason. Cambia la fuente manualmente a Automático o Extractor Nativo Kuro si deseas usar otra fuente."
                 )
             }
         }
 
-        // 2. Priority 2 (AO3 official EPUB when applicable)
+        // 2. AO3 Official EPUB (when explicitly chosen or in auto priority mode)
         val ao3Match = Regex("""archiveofourown\.org/works/(\d+)""", RegexOption.IGNORE_CASE).find(cleanUrl)
         val ao3Id = ao3Match?.groupValues?.getOrNull(1)
-        if (!ao3Id.isNullOrBlank()) {
+        if (preferredSource == NovelAcquisitionSource.AO3_OFFICIAL && ao3Id.isNullOrBlank()) {
+            throw IllegalStateException("La fuente AO3 EPUB Oficial requiere un enlace válido de archiveofourown.org/works/ID.")
+        }
+        if (!ao3Id.isNullOrBlank() &&
+            (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY ||
+                preferredSource == NovelAcquisitionSource.AO3_OFFICIAL)
+        ) {
             onStatus("Descargando EPUB oficial de AO3...")
-            val ao3Result = runCatching {
+            val ao3Attempt = runCatching {
                 val cookies = runCatching { CookieManager.getInstance().getCookie(cleanUrl).orEmpty() }.getOrDefault("")
                 val ao3Item = repository.downloadAo3OfficialEpub(
                     workId = ao3Id,
@@ -146,18 +180,32 @@ object WpDownloaderService {
                     coverBytes = pkg.coverBytes,
                     chapters = pkg.chapters,
                     expectedChapterCount = pkg.chapters.size,
-                    isComplete = true
+                    isComplete = true,
+                    warningMessage = if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && wpdFailureReason != null) {
+                        "Respaldo automático: WP Downloader no disponible ($wpdFailureReason); se usó AO3 EPUB Oficial."
+                    } else null
                 )
-            }.getOrNull()
+            }
+            val ao3Result = ao3Attempt.getOrNull()
             if (ao3Result != null) return ao3Result
+            if (preferredSource == NovelAcquisitionSource.AO3_OFFICIAL) {
+                throw IllegalStateException(
+                    "Falló AO3 EPUB Oficial: ${ao3Attempt.exceptionOrNull()?.message ?: "error de red"}. Cambia de fuente manualmente si deseas probar otro extractor."
+                )
+            }
         }
 
-        // 3. Priority 3: Kuro Native Fast Novel Crawler Fallback
-        onStatus("WP Downloader no disponible/incompatible. Activando extractor nativo de Kuro...")
+        // 3. Kuro Native Fast Novel Crawler
+        val fallbackNotice = if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && wpdFailureReason != null) {
+            "WP Downloader no estuvo disponible ($wpdFailureReason). Usando Extractor Nativo Kuro."
+        } else {
+            "Extrayendo capítulos con Extractor Nativo Kuro..."
+        }
+        onStatus(fallbackNotice)
         KuroDiagnostics.record(
             operation = "auto_novel_acquire",
-            stage = "NATIVE_FALLBACK",
-            message = "Fallback al extractor nativo para $platform"
+            stage = if (preferredSource == NovelAcquisitionSource.KURO_NATIVE) "NATIVE_EXPLICIT" else "NATIVE_FALLBACK",
+            message = "Extractor nativo ($preferredSource) para $platform"
         )
         val draft = WebSeriesCrawler.discoverChaptersFromUrlOffscreen(
             context = context,
@@ -191,6 +239,9 @@ object WpDownloaderService {
                 )
                 val file = File(created.internalFilePath!!)
                 val pkg = DocxConverter.extractPackageFromEpubFile(file)
+                val singleFallbackWarn = if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && wpdFailureReason != null) {
+                    "Respaldo automático: WP Downloader no disponible ($wpdFailureReason); se usó Extractor Nativo Kuro."
+                } else null
                 return NovelEpubAcquisitionResult(
                     sourceUsed = "Extractor Nativo Kuro (página directa)",
                     epubFile = file,
@@ -200,7 +251,8 @@ object WpDownloaderService {
                     coverBytes = pkg.coverBytes,
                     chapters = pkg.chapters,
                     expectedChapterCount = pkg.chapters.size,
-                    isComplete = true
+                    isComplete = true,
+                    warningMessage = singleFallbackWarn
                 )
             }
             throw IllegalStateException(
@@ -236,6 +288,14 @@ object WpDownloaderService {
         val pkg = DocxConverter.extractPackageFromEpubFile(builtFile)
         val totalExpected = maxOf(draft.chapters.size, expectedChapterCountHint)
         val complete = failedCount == 0 && draft.chapters.none { it.isLocked }
+        val nativeWarn = buildList {
+            if (preferredSource == NovelAcquisitionSource.AUTO_WPD_PRIORITY && wpdFailureReason != null) {
+                add("Respaldo automático: WP Downloader no disponible ($wpdFailureReason); se usó Extractor Nativo Kuro.")
+            }
+            if (!complete) {
+                add("Se obtuvieron ${extractedChapters.size}/$totalExpected capítulos (bloqueados o fallidos: ${totalExpected - extractedChapters.size}).")
+            }
+        }.joinToString(" ").ifBlank { null }
         return NovelEpubAcquisitionResult(
             sourceUsed = "Extractor Nativo Kuro",
             epubFile = builtFile,
@@ -246,9 +306,7 @@ object WpDownloaderService {
             chapters = pkg.chapters,
             expectedChapterCount = totalExpected,
             isComplete = complete,
-            warningMessage = if (!complete) {
-                "Se obtuvieron ${extractedChapters.size}/$totalExpected capítulos (bloqueados o fallidos: ${totalExpected - extractedChapters.size})."
-            } else null
+            warningMessage = nativeWarn
         )
     }
 

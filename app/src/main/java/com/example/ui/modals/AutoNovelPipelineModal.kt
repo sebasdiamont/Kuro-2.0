@@ -92,6 +92,7 @@ import com.example.data.system.KuroDiagnostics
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.DocxConverter
 import com.example.data.web.DocxGenerationBatchResult
+import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.WpDownloaderService
 import com.example.ui.theme.LocalKuroColors
@@ -141,6 +142,7 @@ fun AutoNovelPipelineModal(
 
     var novelUrl by remember { mutableStateOf(initialUrl.ifBlank { "" }) }
     var targetLang by remember { mutableStateOf(defaultTargetLang.takeIf { it != "auto" } ?: "es") }
+    var preferredSource by remember { mutableStateOf(NovelAcquisitionSource.AUTO_WPD_PRIORITY) }
     var translateEnabled by remember { mutableStateOf(true) }
     var deleteIntermediateDocx by remember { mutableStateOf(cleanIntermediateDocxDefault) }
 
@@ -214,6 +216,7 @@ fun AutoNovelPipelineModal(
                     novelUrl = urlClean,
                     seriesId = null,
                     adGuardEnabled = adGuardEnabled,
+                    preferredSource = preferredSource,
                     onStatus = { msg -> statusText = msg }
                 )
                 acquired = acq
@@ -414,6 +417,32 @@ fun AutoNovelPipelineModal(
                                     .fillMaxWidth()
                                     .testTag("auto_novel_url_input")
                             )
+
+                            Text(
+                                "Fuente de descarga",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = kuro.textPrimary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                NovelAcquisitionSource.entries.forEach { src ->
+                                    FilterChip(
+                                        selected = preferredSource == src,
+                                        onClick = { preferredSource = src },
+                                        label = {
+                                            Text(
+                                                src.label,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("auto_novel_src_${src.id}")
+                                    )
+                                }
+                            }
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

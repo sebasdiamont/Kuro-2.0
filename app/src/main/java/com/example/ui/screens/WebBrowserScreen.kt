@@ -50,6 +50,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -61,21 +63,27 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -147,6 +155,7 @@ import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebNovelDraft
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.model.WebTabState
+import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.InPageWebTranslator
 import com.example.data.web.KuroWebTranslatorBridge
@@ -492,7 +501,9 @@ fun WebBrowserScreen(
     onClearWebCookies: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleBookmark: (title: String, url: String) -> Unit,
-    onEditBookmark: (id: String, title: String, url: String) -> Unit = { _, _, _ -> },
+    onEditBookmark: (id: String, title: String, url: String, folder: String) -> Unit = { _, _, _, _ -> },
+    onBatchAssignBookmarkFolder: (Set<String>, String) -> Unit = { _, _ -> },
+    onBatchDeleteBookmarks: (Set<String>) -> Unit = {},
     onRecordHistory: (title: String, url: String) -> Unit = { _, _ -> },
     onDeleteHistoryItem: (id: String) -> Unit = {},
     onClearHistory: () -> Unit = {},
@@ -1111,6 +1122,8 @@ fun WebBrowserScreen(
                 onOpenBackgroundTasks = onOpenBackgroundTasks,
                 onAddBookmark = { title, url -> onToggleBookmark(title, url) },
                 onEditBookmark = onEditBookmark,
+                onBatchAssignBookmarkFolder = onBatchAssignBookmarkFolder,
+                onBatchDeleteBookmarks = onBatchDeleteBookmarks,
                 onRemoveBookmarkById = onDeleteBookmarkById,
                 onDeleteHistoryItem = onDeleteHistoryItem,
                 onClearHistory = onClearHistory,
@@ -1986,6 +1999,7 @@ fun WebBrowserScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun WebStartPortal(
     settings: AppSettings,
@@ -1996,7 +2010,9 @@ private fun WebStartPortal(
     onToggleAdGuard: (Boolean) -> Unit,
     onOpenBackgroundTasks: () -> Unit,
     onAddBookmark: (String, String) -> Unit,
-    onEditBookmark: (String, String, String) -> Unit,
+    onEditBookmark: (String, String, String, String) -> Unit,
+    onBatchAssignBookmarkFolder: (Set<String>, String) -> Unit,
+    onBatchDeleteBookmarks: (Set<String>) -> Unit,
     onRemoveBookmarkById: (String) -> Unit,
     onDeleteHistoryItem: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -2014,11 +2030,24 @@ private fun WebStartPortal(
     var savedPagesExpanded by remember { mutableStateOf(false) }
     var historyExpanded by remember { mutableStateOf(false) }
     var selectedCategoryFilter by remember { mutableStateOf("Todas") }
+    var selectedBookmarkFolder by remember { mutableStateOf("Todas") }
+    var bookmarkSelectionMode by remember { mutableStateOf(false) }
+    var selectedBookmarkIds by remember { mutableStateOf(emptySet<String>()) }
+    var showMoveBookmarkFolderDialog by remember { mutableStateOf(false) }
+    var singleMoveBookmarkTarget by remember { mutableStateOf<WebBookmark?>(null) }
 
     var editingSavedPage by remember { mutableStateOf<SavedWebPage?>(null) }
     var showCreateSavedPage by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<WebBookmark?>(null) }
     var showAddBookmark by remember { mutableStateOf(false) }
+
+    val bookmarkFolders = remember(settings.webBookmarks) {
+        listOf("Todas") + settings.webBookmarks.map { it.folder.ifBlank { "General" } }.distinct().sorted()
+    }
+    val filteredBookmarks = remember(settings.webBookmarks, selectedBookmarkFolder) {
+        if (selectedBookmarkFolder == "Todas") settings.webBookmarks
+        else settings.webBookmarks.filter { it.folder.ifBlank { "General" }.equals(selectedBookmarkFolder, ignoreCase = true) }
+    }
 
     val savedCategories = remember(settings.savedWebPages) {
         listOf("Todas") + settings.savedWebPages.map { it.category.ifBlank { "General" } }.distinct().sorted()
@@ -2123,7 +2152,7 @@ private fun WebStartPortal(
                                     .clickable { onSelectEngine(id) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -2140,7 +2169,9 @@ private fun WebStartPortal(
                                 Text(
                                     text = if (settings.adGuardDnsEnabled) "AdGuard ($adGuardBlockedCount)" else s.adGuardOff,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted
+                                    color = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -2159,7 +2190,9 @@ private fun WebStartPortal(
                                 Text(
                                     text = if (activeBackgroundTasksCount > 0) "Tareas ($activeBackgroundTasksCount)" else "Procesos",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textSecondary
+                                    color = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -2171,86 +2204,287 @@ private fun WebStartPortal(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 46.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("portal_auto_novel_pipeline_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Novela por enlace (WP Downloader → EPUB + Traducción)", color = kuro.textPrimary)
+                        Text(
+                            text = "Novela por enlace (WP Downloader · AO3 · Traducción)",
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
         }
 
-        // Section 1: Independent Bookmarks
+        // Section 1: Independent Bookmarks (Spacious Cards + Folder Filters + 3-Dot Menu + Multi-Select)
         item {
             CollapsibleWebSectionCard(
-                title = "Marcadores (${settings.webBookmarks.size})",
-                subtitle = "Accesos rápidos independientes para tus sitios favoritos",
+                title = "Marcadores y Favoritos (${settings.webBookmarks.size})",
+                subtitle = "Carpetas, edición limpia y selección múltiple",
                 icon = Icons.Default.Star,
                 expanded = bookmarksExpanded,
                 onToggle = { bookmarksExpanded = !bookmarksExpanded },
                 headerAction = {
-                    IconButton(
-                        onClick = { showAddBookmark = true },
-                        modifier = Modifier.size(34.dp).testTag("web_add_bookmark_button")
-                    ) {
-                        Icon(Icons.Default.Add, "Añadir marcador", tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                bookmarkSelectionMode = !bookmarkSelectionMode
+                                if (!bookmarkSelectionMode) selectedBookmarkIds = emptySet()
+                            },
+                            modifier = Modifier.size(40.dp).testTag("web_bookmarks_multiselect_toggle")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Checklist,
+                                contentDescription = "Selección múltiple",
+                                tint = if (bookmarkSelectionMode) kuro.accent else kuro.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showAddBookmark = true },
+                            modifier = Modifier.size(40.dp).testTag("web_add_bookmark_button")
+                        ) {
+                            Icon(Icons.Default.Add, "Añadir marcador", tint = kuro.accent, modifier = Modifier.size(19.dp))
+                        }
                     }
                 },
                 modifier = Modifier.testTag("web_section_bookmarks")
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    settings.webBookmarks.chunked(2).forEach { pair ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            pair.forEach { bm ->
-                                Surface(
-                                    color = kuro.bgElevated,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onSearchSubmit(bm.url) }
-                                        .testTag("web_bookmark_${bm.id}")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Folder Filter Chips
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        bookmarkFolders.forEach { folder ->
+                            val sel = selectedBookmarkFolder == folder
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                    .clickable { selectedBookmarkFolder = folder }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (folder != "Todas") {
+                                        Icon(Icons.Default.Folder, null, tint = if (sel) kuro.accent else kuro.textMuted, modifier = Modifier.size(13.dp))
+                                    }
+                                    Text(
+                                        text = folder,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (sel) kuro.accent else kuro.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Batch Action Strip in Multi-Select Mode
+                    AnimatedVisibility(visible = bookmarkSelectionMode && selectedBookmarkIds.isNotEmpty()) {
+                        Surface(
+                            color = kuro.accentSubtle.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "${selectedBookmarkIds.size} seleccionado(s)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedButton(
+                                        onClick = { showMoveBookmarkFolderDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(36.dp)
                                     ) {
-                                        Icon(Icons.Default.Public, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(bm.title, style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Icon(Icons.Default.DriveFileMove, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Carpeta", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                    }
+                                    val deletableCount = selectedBookmarkIds.count { !isProtectedDefaultBookmark(it) }
+                                    IconButton(
+                                        enabled = deletableCount > 0,
+                                        onClick = {
+                                            onBatchDeleteBookmarks(selectedBookmarkIds)
+                                            selectedBookmarkIds = emptySet()
+                                            bookmarkSelectionMode = false
+                                        },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            "Eliminar seleccionados",
+                                            tint = if (deletableCount > 0) kuro.danger else kuro.textMuted
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            bookmarkSelectionMode = false
+                                            selectedBookmarkIds = emptySet()
+                                        },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Cerrar selección", tint = kuro.textMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Spacious full-width cards with single 3-dot DropdownMenu
+                    filteredBookmarks.forEach { bm ->
+                        val isSelected = bm.id in selectedBookmarkIds
+                        val isProtected = isProtectedDefaultBookmark(bm.id)
+                        var menuOpen by remember(bm.id) { mutableStateOf(false) }
+
+                        Surface(
+                            color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.35f) else kuro.bgElevated,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) kuro.accent else kuro.border,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clip(RoundedCornerShape(14.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (bookmarkSelectionMode) {
+                                            selectedBookmarkIds = if (isSelected) selectedBookmarkIds - bm.id else selectedBookmarkIds + bm.id
+                                            if (selectedBookmarkIds.isEmpty()) bookmarkSelectionMode = false
+                                        } else {
+                                            onSearchSubmit(bm.url)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        bookmarkSelectionMode = true
+                                        selectedBookmarkIds = selectedBookmarkIds + bm.id
+                                    }
+                                )
+                                .testTag("web_bookmark_${bm.id}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(kuro.accentSubtle)
+                                ) {
+                                    Icon(
+                                        imageVector = if (bookmarkSelectionMode) {
+                                            if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked
+                                        } else Icons.Default.Public,
+                                        contentDescription = null,
+                                        tint = kuro.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = bm.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(kuro.bgCard)
+                                                .border(0.5.dp, kuro.border, RoundedCornerShape(6.dp))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
                                             Text(
-                                                text = bm.url.removePrefix("https://").removePrefix("http://").substringBefore("/"),
-                                                fontFamily = KuroMonoFont,
+                                                text = bm.folder.ifBlank { "General" },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textMuted,
+                                                color = kuro.textSecondary,
                                                 maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                softWrap = false
                                             )
                                         }
+                                    }
+                                    Text(
+                                        text = bm.url.removePrefix("https://").removePrefix("http://"),
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!bookmarkSelectionMode) {
+                                    Box {
                                         IconButton(
-                                            onClick = { editingBookmark = bm },
+                                            onClick = { menuOpen = true },
                                             modifier = Modifier
-                                                .sizeIn(minWidth = 36.dp, minHeight = 44.dp)
-                                                .testTag("web_bookmark_edit_${bm.id}")
+                                                .size(48.dp)
+                                                .testTag("web_bookmark_menu_${bm.id}")
                                         ) {
-                                            Icon(Icons.Default.Edit, "Editar marcador", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
+                                            Icon(Icons.Default.MoreVert, "Opciones de ${bm.title}", tint = kuro.textMuted)
                                         }
-                                        IconButton(
-                                            onClick = { onRemoveBookmarkById(bm.id) },
-                                            modifier = Modifier
-                                                .sizeIn(minWidth = 36.dp, minHeight = 44.dp)
-                                                .testTag("web_bookmark_delete_${bm.id}")
+                                        DropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false },
+                                            containerColor = kuro.bgCard
                                         ) {
-                                            Icon(Icons.Default.Close, "Eliminar marcador ${bm.title}", tint = kuro.danger, modifier = Modifier.size(16.dp))
+                                            DropdownMenuItem(
+                                                text = { Text("Abrir", color = kuro.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
+                                                onClick = { menuOpen = false; onSearchSubmit(bm.url) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Editar nombre o enlace", color = kuro.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.textSecondary) },
+                                                onClick = { menuOpen = false; editingBookmark = bm }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Mover a carpeta", color = kuro.textPrimary) },
+                                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null, tint = kuro.accentSecondary) },
+                                                onClick = { menuOpen = false; singleMoveBookmarkTarget = bm }
+                                            )
+                                            if (!isProtected) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Eliminar", color = kuro.danger) },
+                                                    leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = kuro.danger) },
+                                                    onClick = { menuOpen = false; onRemoveBookmarkById(bm.id) }
+                                                )
+                                            } else {
+                                                DropdownMenuItem(
+                                                    enabled = false,
+                                                    text = { Text("Favorito base (protegido)", color = kuro.textMuted) },
+                                                    leadingIcon = { Icon(Icons.Default.Lock, null, tint = kuro.textMuted) },
+                                                    onClick = { menuOpen = false }
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -2424,15 +2658,40 @@ private fun WebStartPortal(
         BookmarkEditDialog(
             initialTitle = bm?.title.orEmpty(),
             initialUrl = bm?.url.orEmpty(),
+            initialFolder = bm?.folder ?: "General",
+            existingFolders = bookmarkFolders.filter { it != "Todas" },
             isEditing = bm != null,
-            onConfirm = { t, u ->
-                if (bm != null) onEditBookmark(bm.id, t, u) else onAddBookmark(t, u)
+            onConfirm = { t, u, folder ->
+                if (bm != null) {
+                    onEditBookmark(bm.id, t, u, folder)
+                } else {
+                    onAddBookmark(t, u)
+                }
                 showAddBookmark = false
                 editingBookmark = null
             },
             onDismiss = {
                 showAddBookmark = false
                 editingBookmark = null
+            }
+        )
+    }
+
+    if (showMoveBookmarkFolderDialog || singleMoveBookmarkTarget != null) {
+        val targets = singleMoveBookmarkTarget?.let { setOf(it.id) } ?: selectedBookmarkIds
+        BookmarkFolderPickerDialog(
+            count = targets.size,
+            existingFolders = bookmarkFolders.filter { it != "Todas" },
+            onConfirm = { chosenFolder ->
+                onBatchAssignBookmarkFolder(targets, chosenFolder)
+                showMoveBookmarkFolderDialog = false
+                singleMoveBookmarkTarget = null
+                bookmarkSelectionMode = false
+                selectedBookmarkIds = emptySet()
+            },
+            onDismiss = {
+                showMoveBookmarkFolderDialog = false
+                singleMoveBookmarkTarget = null
             }
         )
     }
@@ -2548,13 +2807,19 @@ private fun SaveOrEditWebPageDialog(
 private fun BookmarkEditDialog(
     initialTitle: String,
     initialUrl: String,
+    initialFolder: String,
+    existingFolders: List<String>,
     isEditing: Boolean,
-    onConfirm: (title: String, url: String) -> Unit,
+    onConfirm: (title: String, url: String, folder: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     var title by remember { mutableStateOf(initialTitle) }
     var url by remember { mutableStateOf(initialUrl) }
+    var folder by remember { mutableStateOf(initialFolder.ifBlank { "General" }) }
+    val presets = remember(existingFolders) {
+        (listOf("General", "Manga", "Novelas", "Descargas", "Lectura") + existingFolders).distinct()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2566,12 +2831,85 @@ private fun BookmarkEditDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Nombre") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (isEditing) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        presets.forEach { preset ->
+                            val sel = folder.equals(preset, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .clickable { folder = preset }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(preset, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = folder, onValueChange = { folder = it }, label = { Text("Carpeta") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
             }
         },
         confirmButton = {
-            Button(enabled = url.isNotBlank(), onClick = { onConfirm(title, url) }, colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)) {
+            Button(enabled = url.isNotBlank(), onClick = { onConfirm(title, url, folder) }, colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)) {
                 Text("Guardar")
             }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textMuted) }
+        }
+    )
+}
+
+@Composable
+private fun BookmarkFolderPickerDialog(
+    count: Int,
+    existingFolders: List<String>,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var folder by remember { mutableStateOf("General") }
+    val presets = remember(existingFolders) {
+        (listOf("General", "Manga", "Novelas", "Descargas", "Favoritos") + existingFolders).distinct()
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        title = { Text("Mover $count marcador(es) a carpeta", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    presets.forEach { preset ->
+                        val sel = folder.equals(preset, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                .clickable { folder = preset }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(preset, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = folder,
+                    onValueChange = { folder = it },
+                    label = { Text("Nombre de carpeta") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = folder.isNotBlank(),
+                onClick = { onConfirm(folder.trim()) },
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+            ) { Text("Mover") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textMuted) }

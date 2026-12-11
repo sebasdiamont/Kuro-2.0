@@ -606,10 +606,9 @@ fun VideosScreen(
 
 @Composable
 fun LibrarySectionSwitcherStrip(
-    activeSection: String, // "library" | "videos" | "private"
+    activeSection: String, // "all" | "manga" | "books" | "videos" | "private" | "series" | "collections" | "history"
     onSelectSection: (String) -> Unit
 ) {
-    val kuro = LocalKuroColors.current
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -620,14 +619,24 @@ fun LibrarySectionSwitcherStrip(
             "manga" to "Manga",
             "books" to "Libros",
             "videos" to "Vídeos",
-            "private" to "Privado"
+            "private" to "Privado",
+            "series" to "Series",
+            "collections" to "Colecciones",
+            "history" to "Historial"
         )
         items(tabs, key = { it.first }) { (key, label) ->
             val selected = activeSection == key
             FilterChip(
                 selected = selected,
                 onClick = { onSelectSection(key) },
-                label = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+                label = {
+                    Text(
+                        text = label,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                },
                 modifier = Modifier.testTag("shelf_tab_$key")
             )
         }

@@ -34,12 +34,30 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 object WebMangaCreator {
+
+    private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+    private fun putStoredZipEntry(zos: ZipOutputStream, entryName: String, bytes: ByteArray) {
+        val crc = CRC32().apply { update(bytes) }
+        val entry = ZipEntry(entryName).apply {
+            method = ZipEntry.STORED
+            size = bytes.size.toLong()
+            compressedSize = bytes.size.toLong()
+            this.crc = crc.value
+        }
+        zos.putNextEntry(entry)
+        zos.write(bytes)
+        zos.closeEntry()
+    }
 
     private data class VerifiedImagePayload(
         val bytes: ByteArray,
@@ -117,7 +135,8 @@ object WebMangaCreator {
         readingDirection: ReadingDirection,
         seriesId: String?,
         chapters: List<com.example.data.model.StagedWebChapter>,
-        onProgress: (completed: Int, total: Int) -> Unit
+        onProgress: (completed: Int, total: Int) -> Unit,
+        onBytesProgress: (Long) -> Unit = {}
     ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
         val normalizedChapters = chapters.mapNotNull { ch ->
             val sel = ch.images.filter { it.selected }
@@ -149,6 +168,7 @@ object WebMangaCreator {
 
         var totalSaved = 0
         val processedCounter = AtomicInteger(0)
+        val totalBytesCounter = AtomicLong(0L)
         var originalResCount = 0
         var smallOnlyCount = 0
         var firstImageBytes: ByteArray? = null
@@ -158,7 +178,7 @@ object WebMangaCreator {
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
         try {
-            ZipOutputStream(FileOutputStream(tempStagingCbz)).use { zos ->
+            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(64 * 1024)).use { zos ->
                 normalizedChapters.forEachIndexed { chIdx, stagedCh ->
                     val chNum = chIdx + 1
                     val chStartPage = totalSaved + 1
@@ -176,6 +196,10 @@ object WebMangaCreator {
                                         userAgent = stagedCh.userAgent,
                                         cookies = stagedCh.cookies
                                     )
+                                    out.payload?.bytes?.size?.let { sz ->
+                                        val b = totalBytesCounter.addAndGet(sz.toLong())
+                                        onBytesProgress(b)
+                                    }
                                     val done = processedCounter.incrementAndGet()
                                     onProgress(done, totalToDownload)
                                     Triple(imgIdx, img, out)
@@ -215,9 +239,7 @@ object WebMangaCreator {
                             } else {
                                 String.format("%04d.%s", chPageCount, downloaded.ext)
                             }
-                            zos.putNextEntry(ZipEntry(entryName))
-                            zos.write(downloaded.bytes)
-                            zos.closeEntry()
+                            putStoredZipEntry(zos, entryName, downloaded.bytes)
                         } else {
                             failedImages.add(
                                 img.copy(lastError = outcome.error ?: "No se pudo descargar o validar la imagen")
@@ -394,9 +416,7 @@ object WebMangaCreator {
                 }
                 recovered.forEachIndexed { idx, item ->
                     val entryNum = existingCount + idx + 1
-                    zos.putNextEntry(ZipEntry(String.format("z_recovered/%04d.%s", entryNum, item.ext)))
-                    zos.write(item.bytes)
-                    zos.closeEntry()
+                    putStoredZipEntry(zos, String.format("z_recovered/%04d.%s", entryNum, item.ext), item.bytes)
                 }
             }
         }
@@ -511,9 +531,7 @@ object WebMangaCreator {
                         } else {
                             String.format("%04d.%s", chPageCount, validated.second)
                         }
-                        zos.putNextEntry(ZipEntry(entryName))
-                        zos.write(validated.first)
-                        zos.closeEntry()
+                        putStoredZipEntry(zos, entryName, validated.first)
                     }
                 }
 
@@ -581,6 +599,8 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String
     ): FetchAttemptResult {
+        val hostKey = runCatching { URL(image.url).host.lowercase() }.getOrDefault("")
+        val skipDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
         val candidates = linkedSetOf<String>()
         if (!image.viewerPageUrl.isNullOrBlank()) {
             val resolvedFromViewer = runCatching {
@@ -588,20 +608,23 @@ object WebMangaCreator {
             }.getOrNull()
             if (!resolvedFromViewer.isNullOrBlank()) {
                 candidates.add(resolvedFromViewer)
-                deriveFullResolutionCandidates(resolvedFromViewer).forEach { candidates.add(it) }
+                if (!skipDerived) deriveFullResolutionCandidates(resolvedFromViewer).forEach { candidates.add(it) }
             }
         }
         if (!image.highResUrl.isNullOrBlank()) {
             candidates.add(image.highResUrl)
-            deriveFullResolutionCandidates(image.highResUrl).forEach { candidates.add(it) }
+            if (!skipDerived) deriveFullResolutionCandidates(image.highResUrl).forEach { candidates.add(it) }
         }
-        deriveFullResolutionCandidates(image.url).forEach { candidates.add(it) }
+        if (!skipDerived) {
+            deriveFullResolutionCandidates(image.url).forEach { candidates.add(it) }
+        }
         candidates.add(image.url)
 
         var bestPayload: VerifiedImagePayload? = null
         var bestArea = -1L
         var lastErr: String? = null
         var testedCount = 0
+        var derivedFailed = false
 
         for (candidate in candidates.take(5)) {
             testedCount++
@@ -615,6 +638,7 @@ object WebMangaCreator {
             }
             val rawOutcome = attempt.getOrNull()
             if (rawOutcome == null) {
+                if (candidate != image.url && candidate != image.highResUrl) derivedFailed = true
                 lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
                 continue
             }
@@ -623,6 +647,11 @@ object WebMangaCreator {
             if (normalized == null) {
                 lastErr = detectRejectionReason(bytes, contentType)
                 continue
+            }
+            if (candidate == image.url && derivedFailed && hostKey.isNotBlank()) {
+                hostTransformMissCounts.getOrPut(hostKey) { AtomicInteger(0) }.incrementAndGet()
+            } else if (candidate != image.url && hostKey.isNotBlank()) {
+                hostTransformMissCounts[hostKey]?.set(0)
             }
             val (finalBytes, finalExt, dims) = normalized
             val (w, h) = dims

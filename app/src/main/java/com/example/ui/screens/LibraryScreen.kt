@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,15 +31,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.FolderSpecial
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,8 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.Collection
 import com.example.data.model.MangaItem
 import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
@@ -76,6 +85,11 @@ fun LibraryScreen(
     incompleteMangaIds: Set<String> = emptySet(),
     activeShelf: String = "all",
     onShelfChange: (String) -> Unit = {},
+    collections: List<Collection> = emptyList(),
+    onTranslate: ((MangaItem) -> Unit)? = null,
+    onBatchFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onBatchAssignCollections: (Set<String>, Set<String>) -> Unit = { _, _ -> },
+    onBatchDelete: (Set<String>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -101,11 +115,89 @@ fun LibraryScreen(
         }
     }
 
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var showBatchCollectionDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+
+    fun toggleSelect(manga: MangaItem) {
+        selectedIds = if (manga.id in selectedIds) selectedIds - manga.id else selectedIds + manga.id
+        if (selectedIds.isEmpty()) selectionMode = false
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         LibrarySectionSwitcherStrip(
             activeSection = normalizedShelf,
             onSelectSection = onShelfChange
         )
+
+        AnimatedVisibility(visible = selectionMode && selectedIds.isNotEmpty()) {
+            Surface(
+                color = kuro.accentSubtle.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "${selectedIds.size} seleccionado(s)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.accent
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                selectedIds = if (selectedIds.size == displayList.size) {
+                                    emptySet()
+                                } else {
+                                    displayList.map { it.id }.toSet()
+                                }
+                                if (selectedIds.isEmpty()) selectionMode = false
+                            },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Default.SelectAll, "Seleccionar todo", tint = kuro.textPrimary)
+                        }
+                        IconButton(
+                            onClick = {
+                                val allFav = displayList.filter { it.id in selectedIds }.all { it.isFavorite }
+                                onBatchFavorite(selectedIds, !allFav)
+                                selectionMode = false
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Default.Favorite, "Favoritos", tint = kuro.warning)
+                        }
+                        if (collections.isNotEmpty()) {
+                            IconButton(
+                                onClick = { showBatchCollectionDialog = true },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(Icons.Default.CreateNewFolder, "Mover a colección", tint = kuro.accent)
+                            }
+                        }
+                        IconButton(
+                            onClick = { showBatchDeleteConfirm = true },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, "Eliminar selección", tint = kuro.danger)
+                        }
+                        IconButton(
+                            onClick = { selectionMode = false; selectedIds = emptySet() },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Default.Close, "Cancelar selección", tint = kuro.textMuted)
+                        }
+                    }
+                }
+            }
+        }
 
         if (mangas.isEmpty()) {
             Box(
@@ -178,7 +270,7 @@ fun LibraryScreen(
                         onClick = { onShelfChange("all") },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 44.dp)
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Ver toda la biblioteca")
                     }
@@ -203,7 +295,7 @@ fun LibraryScreen(
                         MangaCard(
                             manga = manga,
                             viewMode = ViewMode.LIST,
-                            onOpen = onOpenDetails,
+                            onOpen = { item -> if (selectionMode) toggleSelect(item) else onOpenDetails(item) },
                             onRead = onRead,
                             onToggleFavorite = onToggleFavorite,
                             onToggleRead = onToggleRead,
@@ -211,6 +303,13 @@ fun LibraryScreen(
                             onDelete = onDelete,
                             onAddToCollection = onAddToCollection,
                             isOfflineIncomplete = manga.id in incompleteMangaIds,
+                            onTranslate = onTranslate,
+                            selectionMode = selectionMode,
+                            isSelected = manga.id in selectedIds,
+                            onLongSelect = { item ->
+                                selectionMode = true
+                                selectedIds = selectedIds + item.id
+                            },
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -230,7 +329,7 @@ fun LibraryScreen(
                             MangaCard(
                                 manga = manga,
                                 viewMode = mode,
-                                onOpen = onOpenDetails,
+                                onOpen = { item -> if (selectionMode) toggleSelect(item) else onOpenDetails(item) },
                                 onRead = onRead,
                                 onToggleFavorite = onToggleFavorite,
                                 onToggleRead = onToggleRead,
@@ -238,6 +337,13 @@ fun LibraryScreen(
                                 onDelete = onDelete,
                                 onAddToCollection = onAddToCollection,
                                 isOfflineIncomplete = manga.id in incompleteMangaIds,
+                                onTranslate = onTranslate,
+                                selectionMode = selectionMode,
+                                isSelected = manga.id in selectedIds,
+                                onLongSelect = { item ->
+                                    selectionMode = true
+                                    selectedIds = selectedIds + item.id
+                                },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -245,5 +351,86 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    if (showBatchCollectionDialog) {
+        var pickedCols by remember { mutableStateOf(emptySet<String>()) }
+        AlertDialog(
+            onDismissRequest = { showBatchCollectionDialog = false },
+            containerColor = kuro.bgCard,
+            title = { Text("Añadir ${selectedIds.size} obra(s) a colecciones", color = kuro.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    collections.forEach { col ->
+                        val checked = col.id in pickedCols
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    pickedCols = if (checked) pickedCols - col.id else pickedCols + col.id
+                                }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    pickedCols = if (checked) pickedCols - col.id else pickedCols + col.id
+                                }
+                            )
+                            Text(col.name, color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = pickedCols.isNotEmpty(),
+                    onClick = {
+                        onBatchAssignCollections(selectedIds, pickedCols)
+                        showBatchCollectionDialog = false
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Aplicar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchCollectionDialog = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = kuro.bgCard,
+            title = { Text("Eliminar ${selectedIds.size} elemento(s)", color = kuro.textPrimary) },
+            text = {
+                Text(
+                    "Se eliminarán las obras seleccionadas de la biblioteca (y sus copias internas locales).",
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onBatchDelete(selectedIds)
+                        showBatchDeleteConfirm = false
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
     }
 }

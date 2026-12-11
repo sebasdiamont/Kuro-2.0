@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Translate
 import com.example.data.model.MangaItem
 import com.example.data.model.Series
 import com.example.data.model.StorageType
@@ -83,7 +84,8 @@ fun MangaDetailsModal(
     onRelinkFile: () -> Unit,
     onDelete: () -> Unit,
     offlineRecord: OfflineCompletenessRecord? = null,
-    onRetryMissingItems: (() -> Unit)? = null
+    onRetryMissingItems: (() -> Unit)? = null,
+    onTranslate: (() -> Unit)? = null
 ) {
     val kuro = LocalKuroColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -356,6 +358,14 @@ fun MangaDetailsModal(
                         label = "Editar texto",
                         active = true,
                         onClick = onEditBookText
+                    )
+                }
+                if ((manga.format == SupportedFormat.EPUB || manga.format == SupportedFormat.PDF) && onTranslate != null) {
+                    QuickActionChip(
+                        icon = Icons.Default.Translate,
+                        label = "Traducir ${manga.format.ext.uppercase()}",
+                        active = true,
+                        onClick = onTranslate
                     )
                 }
             }

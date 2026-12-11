@@ -2,6 +2,13 @@ package com.example.data.web
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.workDataOf
+import com.example.data.local.KuroDatabase
+import com.example.data.local.SettingsDataStore
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.ExtractedNovelChapter
@@ -22,7 +29,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +48,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
 enum class BackgroundTaskStage(val stepIndex: Int, val labelEs: String, val labelEn: String) {
@@ -60,6 +67,7 @@ enum class BackgroundTaskStage(val stepIndex: Int, val labelEs: String, val labe
 enum class BackgroundTaskStatus {
     QUEUED,
     RUNNING,
+    PAUSED,
     COMPLETED,
     FAILED,
     CANCELLED
@@ -128,6 +136,10 @@ data class BackgroundBookTask(
     val updatedAtMs: Long = System.currentTimeMillis(),
     val completedAtMs: Long? = null,
     val elapsedMs: Long = 0L,
+    val bytesDownloaded: Long = 0L,
+    val currentSpeedBytesPerSec: Long = 0L,
+    val preferredSource: String = "auto",
+    val activeSourceLabel: String = "",
     val stageDurationsMs: Map<String, Long> = emptyMap(),
     val errorMessage: String? = null
 ) {
@@ -151,17 +163,67 @@ data class BackgroundBookTask(
     }
 }
 
+object BackgroundTaskManagerRegistry {
+    private val lock = Any()
+
+    @Volatile
+    private var instance: BackgroundTaskManager? = null
+
+    fun getOrCreate(
+        context: Context,
+        repository: KuroRepository? = null,
+        offlineStatusStore: OfflineStatusStore? = null,
+        onRefreshStats: (suspend () -> Unit)? = null,
+        onNotifyMessage: ((String) -> Unit)? = null
+    ): BackgroundTaskManager {
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            val existing = instance
+            if (existing != null) {
+                existing.attachUiHooks(onRefreshStats, onNotifyMessage)
+                return existing
+            }
+            val repo = repository ?: run {
+                val db = KuroDatabase.getInstance(appCtx)
+                KuroRepository(appCtx, db, SettingsDataStore(appCtx))
+            }
+            val offlineStore = offlineStatusStore ?: OfflineStatusStore(appCtx)
+            val created = BackgroundTaskManager(
+                context = appCtx,
+                repository = repo,
+                offlineStatusStore = offlineStore,
+                initialRefreshStats = onRefreshStats ?: {},
+                initialNotifyMessage = onNotifyMessage ?: {}
+            )
+            instance = created
+            return created
+        }
+    }
+}
+
 class BackgroundTaskManager(
     private val context: Context,
     private val repository: KuroRepository,
     private val offlineStatusStore: OfflineStatusStore,
-    private val onRefreshStats: suspend () -> Unit,
-    private val onNotifyMessage: (String) -> Unit
+    initialRefreshStats: suspend () -> Unit = {},
+    initialNotifyMessage: (String) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
     private val ioMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val pausingTaskIds = ConcurrentHashMap.newKeySet<String>()
+    private val taskListeners = ConcurrentHashMap<String, (BackgroundBookTask) -> Unit>()
+    private val speedTrackers = ConcurrentHashMap<String, Pair<Long, Long>>() // lastMonoMs to lastBytes
+    private val loadedInitialTasks = Mutex()
+    @Volatile
+    private var hasRestoredFromDisk = false
+
+    @Volatile
+    private var onRefreshStats: suspend () -> Unit = initialRefreshStats
+
+    @Volatile
+    private var onNotifyMessage: (String) -> Unit = initialNotifyMessage
 
     private val tasksDir = File(context.filesDir, "kuro_tasks").apply { mkdirs() }
     private val tasksStateFile = File(tasksDir, "tasks_state.json")
@@ -175,7 +237,21 @@ class BackgroundTaskManager(
         }
     }
 
-    private suspend fun restoreSavedTasksOnStartup() {
+    fun attachUiHooks(
+        refreshStats: (suspend () -> Unit)?,
+        notifyMessage: ((String) -> Unit)?
+    ) {
+        if (refreshStats != null) onRefreshStats = refreshStats
+        if (notifyMessage != null) onNotifyMessage = notifyMessage
+    }
+
+    private suspend fun ensureTasksLoaded() {
+        if (hasRestoredFromDisk) return
+        restoreSavedTasksOnStartup()
+    }
+
+    private suspend fun restoreSavedTasksOnStartup() = loadedInitialTasks.withLock {
+        if (hasRestoredFromDisk) return@withLock
         val loaded = ioMutex.withLock {
             runCatching {
                 if (tasksStateFile.exists()) {
@@ -185,16 +261,28 @@ class BackgroundTaskManager(
         }
         val normalized = loaded.map { task ->
             if (task.status == BackgroundTaskStatus.RUNNING || task.status == BackgroundTaskStatus.QUEUED) {
-                task.copy(
-                    status = BackgroundTaskStatus.FAILED,
-                    statusDetail = "Interrumpida al cerrar la app. Lista para reanudar desde ${task.stage.labelEs}.",
-                    errorMessage = "La app se cerró mientras la tarea estaba activa. Pulsa Reanudar para continuar desde el último punto guardado."
-                )
+                val workerActive = runCatching {
+                    WorkManager.getInstance(context)
+                        .getWorkInfosForUniqueWork("kuro_dl_${task.id}")
+                        .get()
+                        .any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+                }.getOrDefault(false)
+                if (workerActive) {
+                    task
+                } else {
+                    task.copy(
+                        status = BackgroundTaskStatus.PAUSED,
+                        currentSpeedBytesPerSec = 0L,
+                        statusDetail = "Pausada al salir · Lista para reanudar desde ${task.resumeFromStage.labelEs}.",
+                        errorMessage = null
+                    )
+                }
             } else {
                 task
             }
         }
         _tasks.value = normalized
+        hasRestoredFromDisk = true
         persistTasks()
     }
 
@@ -212,7 +300,8 @@ class BackgroundTaskManager(
         adGuardEnabled: Boolean,
         links: List<DiscoveredChapterLink>,
         existingManga: MangaItem? = null,
-        sourceLang: String = "auto"
+        sourceLang: String = "auto",
+        preferredSource: String = "auto"
     ): BackgroundBookTask {
         val cleanLang = translateTargetLang?.takeIf { it.isNotBlank() }
         val normalizedSource = WebSeriesCrawler.normalizeChapterUrl(sourceUrl).ifBlank { sourceUrl.trim() }
@@ -236,10 +325,13 @@ class BackgroundTaskManager(
             return duplicate
         }
 
+        val resolvedSource = NovelAcquisitionSource.fromId(preferredSource)
         val useAo3Official = targetType == CrawlTargetType.NOVEL &&
             !ao3WorkId.isNullOrBlank() &&
             cleanLang == null &&
-            links.size > 1
+            links.size > 1 &&
+            resolvedSource != NovelAcquisitionSource.KURO_NATIVE &&
+            resolvedSource != NovelAcquisitionSource.WPD_ONLY
 
         val taskId = "task_${UUID.randomUUID().toString().take(8)}"
         val serializedLinks = links.mapIndexed { idx, l ->
@@ -267,6 +359,8 @@ class BackgroundTaskManager(
             sourceLang = sourceLang.ifBlank { "auto" },
             translateTargetLang = cleanLang,
             useAo3OfficialEpub = useAo3Official,
+            preferredSource = resolvedSource.id,
+            activeSourceLabel = if (useAo3Official) NovelAcquisitionSource.AO3_OFFICIAL.shortLabel else resolvedSource.shortLabel,
             existingMangaId = existingManga?.id,
             links = serializedLinks,
             stage = BackgroundTaskStage.ANALYZING_SOURCE,
@@ -278,10 +372,11 @@ class BackgroundTaskManager(
             startedAtMs = System.currentTimeMillis()
         )
         _tasks.update { listOf(initialTask) + it }
+        scope.launch { persistTasks() }
         KuroDiagnostics.record(
             operation = "background_tasks",
             stage = "ENCOLADA",
-            message = "Nueva tarea \"${initialTask.title}\" (${serializedLinks.size} cap., trad=${cleanLang ?: "no"})"
+            message = "Nueva tarea \"${initialTask.title}\" (${serializedLinks.size} cap., trad=${cleanLang ?: "no"}, src=${resolvedSource.id})"
         )
         launchTaskExecution(taskId, adGuardEnabled, existingManga)
         return initialTask
@@ -322,6 +417,7 @@ class BackgroundTaskManager(
     fun resumeOrRetryTask(taskId: String, adGuardEnabled: Boolean, existingMangaLookup: (String) -> MangaItem?) {
         val current = _tasks.value.firstOrNull { it.id == taskId } ?: return
         if (current.status == BackgroundTaskStatus.RUNNING) return
+        pausingTaskIds.remove(taskId)
         val existingManga = current.existingMangaId?.let(existingMangaLookup)
         _tasks.update { list ->
             list.map {
@@ -329,12 +425,14 @@ class BackgroundTaskManager(
                     it.copy(
                         status = BackgroundTaskStatus.QUEUED,
                         errorMessage = null,
+                        currentSpeedBytesPerSec = 0L,
                         statusDetail = "Reanudando desde: ${it.resumeFromStage.labelEs}...",
                         startedAtMs = System.currentTimeMillis() - it.elapsedMs
                     )
                 } else it
             }
         }
+        scope.launch { persistTasks() }
         KuroDiagnostics.record(
             operation = "background_tasks",
             stage = "REANUDAR",
@@ -343,12 +441,54 @@ class BackgroundTaskManager(
         launchTaskExecution(taskId, adGuardEnabled, existingManga)
     }
 
-    fun cancelTask(taskId: String) {
+    fun pauseTask(taskId: String) {
+        pausingTaskIds.add(taskId)
         activeJobs.remove(taskId)?.cancel()
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$taskId") }
+        scope.launch {
+            updateTask(taskId) { task ->
+                if (task.status == BackgroundTaskStatus.COMPLETED || task.status == BackgroundTaskStatus.CANCELLED) {
+                    task
+                } else {
+                    task.copy(
+                        status = BackgroundTaskStatus.PAUSED,
+                        currentSpeedBytesPerSec = 0L,
+                        statusDetail = "Pausada · Reanudará desde ${task.resumeFromStage.labelEs}",
+                        elapsedMs = (System.currentTimeMillis() - task.startedAtMs).coerceAtLeast(task.elapsedMs)
+                    )
+                }
+            }
+        }
+    }
+
+    fun switchTaskSource(taskId: String, sourceId: String) {
+        val resolved = NovelAcquisitionSource.fromId(sourceId)
+        scope.launch {
+            updateTask(taskId) { task ->
+                val useAo3 = task.targetType == CrawlTargetType.NOVEL &&
+                    !task.ao3WorkId.isNullOrBlank() &&
+                    task.translateTargetLang.isNullOrBlank() &&
+                    task.links.size > 1 &&
+                    resolved == NovelAcquisitionSource.AO3_OFFICIAL
+                task.copy(
+                    preferredSource = resolved.id,
+                    activeSourceLabel = resolved.shortLabel,
+                    useAo3OfficialEpub = useAo3,
+                    statusDetail = "Fuente cambiada a: ${resolved.label}"
+                )
+            }
+        }
+    }
+
+    fun cancelTask(taskId: String) {
+        pausingTaskIds.remove(taskId)
+        activeJobs.remove(taskId)?.cancel()
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$taskId") }
         scope.launch {
             updateTask(taskId) { task ->
                 task.copy(
                     status = BackgroundTaskStatus.CANCELLED,
+                    currentSpeedBytesPerSec = 0L,
                     statusDetail = "Cancelada por el usuario",
                     elapsedMs = (System.currentTimeMillis() - task.startedAtMs).coerceAtLeast(0L)
                 )
@@ -362,7 +502,9 @@ class BackgroundTaskManager(
     }
 
     fun removeTask(taskId: String) {
+        pausingTaskIds.remove(taskId)
         activeJobs.remove(taskId)?.cancel()
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$taskId") }
         scope.launch {
             _tasks.update { it.filterNot { t -> t.id == taskId } }
             runCatching { File(tasksDir, taskId).deleteRecursively() }
@@ -385,22 +527,103 @@ class BackgroundTaskManager(
         }
     }
 
+    suspend fun onWorkerCancelled(taskId: String) {
+        if (pausingTaskIds.remove(taskId)) {
+            updateTask(taskId) {
+                it.copy(
+                    status = BackgroundTaskStatus.PAUSED,
+                    currentSpeedBytesPerSec = 0L,
+                    statusDetail = "Pausada · Reanudará desde ${it.resumeFromStage.labelEs}",
+                    elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(it.elapsedMs)
+                )
+            }
+        } else {
+            val cur = _tasks.value.firstOrNull { it.id == taskId }
+            if (cur != null && cur.status != BackgroundTaskStatus.PAUSED && cur.status != BackgroundTaskStatus.COMPLETED) {
+                updateTask(taskId) {
+                    it.copy(
+                        status = BackgroundTaskStatus.CANCELLED,
+                        currentSpeedBytesPerSec = 0L,
+                        statusDetail = "Cancelada"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun executeTaskBlockingForWorker(
+        taskId: String,
+        adGuardEnabled: Boolean,
+        onTaskUpdated: (BackgroundBookTask) -> Unit = {}
+    ): BackgroundTaskStatus {
+        ensureTasksLoaded()
+        taskListeners[taskId] = onTaskUpdated
+        speedTrackers.remove(taskId)
+        return try {
+            val task = _tasks.value.firstOrNull { it.id == taskId }
+                ?: return BackgroundTaskStatus.FAILED
+            val existingManga = task.existingMangaId?.let { eid ->
+                repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == eid }
+            }
+            executeTaskPipeline(taskId, adGuardEnabled, existingManga)
+            _tasks.value.firstOrNull { it.id == taskId }?.status ?: BackgroundTaskStatus.COMPLETED
+        } catch (_: CancellationException) {
+            onWorkerCancelled(taskId)
+            _tasks.value.firstOrNull { it.id == taskId }?.status ?: BackgroundTaskStatus.CANCELLED
+        } catch (err: Throwable) {
+            val curTask = _tasks.value.firstOrNull { it.id == taskId }
+            val categorized = KuroDiagnostics.recordError(
+                operation = "background_task",
+                stage = curTask?.stage?.labelEs ?: "PIPELINE",
+                throwable = err,
+                contextNote = curTask?.title.orEmpty()
+            )
+            updateTask(taskId) {
+                it.copy(
+                    status = BackgroundTaskStatus.FAILED,
+                    currentSpeedBytesPerSec = 0L,
+                    statusDetail = "Falló en etapa ${it.stage.stepIndex}/9 (${categorized.category.labelEs})",
+                    errorMessage = categorized.userMessage,
+                    elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L)
+                )
+            }
+            onNotifyMessage("Error (${categorized.category.labelEs}) en \"${curTask?.title.orEmpty()}\": ${categorized.userMessage}")
+            BackgroundTaskStatus.FAILED
+        } finally {
+            taskListeners.remove(taskId)
+            speedTrackers.remove(taskId)
+        }
+    }
+
     private fun launchTaskExecution(
         taskId: String,
         adGuardEnabled: Boolean,
         existingManga: MangaItem?
     ) {
+        val workEnqueued = runCatching {
+            val request = OneTimeWorkRequestBuilder<KuroDownloadWorker>()
+                .setInputData(
+                    workDataOf(
+                        KuroDownloadWorker.KEY_TASK_ID to taskId,
+                        KuroDownloadWorker.KEY_AD_GUARD to adGuardEnabled
+                    )
+                )
+                .addTag("kuro_downloads")
+                .build()
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork("kuro_dl_$taskId", ExistingWorkPolicy.REPLACE, request)
+            true
+        }.getOrDefault(false)
+
+        if (workEnqueued) return
+
+        // In-process fallback only when WorkManager is uninitialized (e.g., isolated JVM unit test)
         activeJobs[taskId]?.cancel()
         val job = scope.launch {
             try {
                 executeTaskPipeline(taskId, adGuardEnabled, existingManga)
             } catch (_: CancellationException) {
-                updateTask(taskId) {
-                    it.copy(
-                        status = BackgroundTaskStatus.CANCELLED,
-                        statusDetail = "Cancelada"
-                    )
-                }
+                onWorkerCancelled(taskId)
             } catch (err: Throwable) {
                 val curTask = _tasks.value.firstOrNull { it.id == taskId }
                 val categorized = KuroDiagnostics.recordError(
@@ -412,6 +635,7 @@ class BackgroundTaskManager(
                 updateTask(taskId) {
                     it.copy(
                         status = BackgroundTaskStatus.FAILED,
+                        currentSpeedBytesPerSec = 0L,
                         statusDetail = "Falló en etapa ${it.stage.stepIndex}/9 (${categorized.category.labelEs})",
                         errorMessage = categorized.userMessage,
                         elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L)
@@ -577,8 +801,9 @@ class BackgroundTaskManager(
                                             isLocked = false
                                         )
                                         val res = WebSeriesCrawler.extractSingleNovelChapterFast(context, domainLink, adGuardEnabled)
+                                        val chBytes = res.chapter?.htmlBody?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
                                         val done = doneCounter.incrementAndGet()
-                                        if (done % concurrency == 0 || done == task.links.size) {
+                                        if (done % concurrency == 0 || done == task.links.size || chBytes > 0L) {
                                             updateStage(
                                                 taskId = taskId,
                                                 stage = BackgroundTaskStage.EXTRACTING_CLEANING,
@@ -586,7 +811,8 @@ class BackgroundTaskManager(
                                                 completed = done,
                                                 total = task.links.size,
                                                 failed = failedUrls.size,
-                                                stageDurations = stageTimers
+                                                stageDurations = stageTimers,
+                                                addBytes = chBytes
                                             )
                                         }
                                         Triple(idx, link, res)
@@ -944,6 +1170,7 @@ class BackgroundTaskManager(
                 failed = failedItems.size,
                 stageDurations = stageTimers
             )
+            val downloadedBytesCounter = AtomicLong(0L)
             val buildResult = repository.createMultiChapterMangaFromWebWithReport(
                 title = task.title,
                 author = task.author,
@@ -961,6 +1188,26 @@ class BackgroundTaskManager(
                                 total = tot.coerceAtLeast(1),
                                 failed = failedItems.size,
                                 stageDurations = stageTimers
+                            )
+                        }
+                    }
+                },
+                onBytesProgress = { delta ->
+                    val totalB = downloadedBytesCounter.addAndGet(delta)
+                    val lastMono = speedTrackers[taskId]?.first ?: 0L
+                    val nowMono = SystemClock.elapsedRealtime()
+                    if (nowMono - lastMono >= 450L) {
+                        scope.launch {
+                            updateStage(
+                                taskId = taskId,
+                                stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                                detail = _tasks.value.firstOrNull { it.id == taskId }?.statusDetail
+                                    ?: "Descargando páginas...",
+                                completed = _tasks.value.firstOrNull { it.id == taskId }?.completedUnits ?: 0,
+                                total = totalImgs,
+                                failed = failedItems.size,
+                                stageDurations = stageTimers,
+                                absoluteBytes = totalB
                             )
                         }
                     }
@@ -1083,9 +1330,31 @@ class BackgroundTaskManager(
         completed: Int,
         total: Int,
         failed: Int = 0,
-        stageDurations: Map<String, Long> = emptyMap()
+        stageDurations: Map<String, Long> = emptyMap(),
+        addBytes: Long = 0L,
+        absoluteBytes: Long? = null
     ) {
         updateTask(taskId) { current ->
+            val nextBytes = when {
+                absoluteBytes != null -> maxOf(current.bytesDownloaded, absoluteBytes)
+                addBytes > 0L -> current.bytesDownloaded + addBytes
+                else -> current.bytesDownloaded
+            }
+            val nowMono = SystemClock.elapsedRealtime()
+            val tracker = speedTrackers[taskId]
+            val speedBps = if (tracker == null) {
+                speedTrackers[taskId] = nowMono to nextBytes
+                current.currentSpeedBytesPerSec
+            } else {
+                val dt = nowMono - tracker.first
+                val db = (nextBytes - tracker.second).coerceAtLeast(0L)
+                if (dt >= 400L) {
+                    speedTrackers[taskId] = nowMono to nextBytes
+                    ((db * 1000L) / dt).coerceAtLeast(0L)
+                } else {
+                    current.currentSpeedBytesPerSec
+                }
+            }
             current.copy(
                 stage = stage,
                 resumeFromStage = if (stage.stepIndex > current.resumeFromStage.stepIndex) stage else current.resumeFromStage,
@@ -1094,6 +1363,8 @@ class BackgroundTaskManager(
                 completedUnits = completed,
                 totalUnits = total.coerceAtLeast(1),
                 failedUnits = failed,
+                bytesDownloaded = nextBytes,
+                currentSpeedBytesPerSec = speedBps,
                 updatedAtMs = System.currentTimeMillis(),
                 elapsedMs = (System.currentTimeMillis() - current.startedAtMs).coerceAtLeast(0L),
                 stageDurationsMs = if (stageDurations.isNotEmpty()) stageDurations.toMap() else current.stageDurationsMs
@@ -1102,9 +1373,15 @@ class BackgroundTaskManager(
     }
 
     private suspend fun updateTask(taskId: String, transform: (BackgroundBookTask) -> BackgroundBookTask) {
+        var updatedSnapshot: BackgroundBookTask? = null
         _tasks.update { list ->
-            list.map { if (it.id == taskId) transform(it) else it }
+            list.map {
+                if (it.id == taskId) {
+                    transform(it).also { next -> updatedSnapshot = next }
+                } else it
+            }
         }
+        updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
         persistTasks()
     }
 
@@ -1138,7 +1415,13 @@ class BackgroundTaskManager(
         }
     }
 
+    fun detachUi() {
+        onRefreshStats = {}
+        onNotifyMessage = {}
+    }
+
     fun shutdown() {
-        scope.cancel()
+        // Keep singleton scope alive for active WorkManager background downloads; only detach ViewModel hooks.
+        detachUi()
     }
 }

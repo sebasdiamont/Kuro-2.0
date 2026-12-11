@@ -156,24 +156,32 @@ class PrivateVaultManager(private val context: Context) {
                 val encName = "${id}.enc"
                 val destEncFile = File(dataDir, encName)
 
-                val plainSize = context.contentResolver.openInputStream(uri)?.use { inp ->
-                    PrivateVaultCrypto.encryptStreamToFile(inp, destEncFile, key)
-                } ?: error("No se pudo leer el archivo seleccionado.")
+                var plainSize = 0L
+                AdaptiveResourceManager.writeFileAtomically(destEncFile) { tmpEnc ->
+                    plainSize = context.contentResolver.openInputStream(uri)?.use { inp ->
+                        PrivateVaultCrypto.encryptStreamToFile(inp, tmpEnc, key)
+                    } ?: error("No se pudo leer el archivo seleccionado.")
+                }
 
                 var encThumbName: String? = null
                 var durationMs = 0L
-                val thumbBytes: ByteArray? = when (contentType) {
-                    PrivateContentType.VIDEO -> {
-                        val (thumb, dur) = extractVideoThumbAndDuration(uri)
-                        durationMs = dur
-                        thumb
+                val thumbResult = runCatching {
+                    when (contentType) {
+                        PrivateContentType.VIDEO -> {
+                            val (thumb, dur) = extractVideoThumbAndDuration(uri)
+                            durationMs = dur
+                            thumb
+                        }
+                        PrivateContentType.IMAGE -> extractImageThumbBytes(uri)
+                        else -> null
                     }
-                    PrivateContentType.IMAGE -> extractImageThumbBytes(uri)
-                    else -> null
-                }
-                if (thumbBytes != null && thumbBytes.isNotEmpty()) {
+                }.getOrNull()
+                if (thumbResult != null && thumbResult.isNotEmpty()) {
                     val tName = "${id}.tenc"
-                    File(thumbDir, tName).writeBytes(PrivateVaultCrypto.encryptBytes(thumbBytes, key))
+                    val encThumb = PrivateVaultCrypto.encryptBytes(thumbResult, key)
+                    AdaptiveResourceManager.writeFileAtomically(File(thumbDir, tName)) { tmpThumb ->
+                        FileOutputStream(tmpThumb).use { it.write(encThumb) }
+                    }
                     encThumbName = tName
                 }
 
@@ -184,11 +192,11 @@ class PrivateVaultManager(private val context: Context) {
                         originalFilename = displayName,
                         mimeType = mime.ifBlank { "application/octet-stream" },
                         contentType = contentType,
-                        formatExt = ext.ifBlank { "bin" },
+                        formatExt = ext.ifBlank { if (contentType == PrivateContentType.VIDEO) "mp4" else "bin" },
                         folderId = folderId,
                         encryptedFileName = encName,
                         encryptedThumbName = encThumbName,
-                        originalSizeBytes = if (plainSize > 0L) plainSize else reportedSize,
+                        originalSizeBytes = if (plainSize > 0L) plainSize else reportedSize.coerceAtLeast(0L),
                         durationMs = durationMs
                     )
                 )
@@ -334,7 +342,7 @@ class PrivateVaultManager(private val context: Context) {
 
     private fun detectContentType(ext: String, mime: String): PrivateContentType {
         return when {
-            mime.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "avi", "mov", "3gp") -> PrivateContentType.VIDEO
+            mime.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v") -> PrivateContentType.VIDEO
             ext in setOf("cbz", "cbr", "zip", "7z") -> PrivateContentType.MANGA
             ext == "epub" -> PrivateContentType.BOOK
             ext == "pdf" -> PrivateContentType.DOCUMENT
@@ -346,9 +354,36 @@ class PrivateVaultManager(private val context: Context) {
     private fun extractVideoThumbAndDuration(uri: Uri): Pair<ByteArray?, Long> {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, uri)
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                pfd.use {
+                    retriever.setDataSource(it.fileDescriptor)
+                }
+            } else {
+                retriever.setDataSource(context, uri)
+            }
             val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val bmp = retriever.getFrameAtTime(if (dur > 2_000L) 1_000_000L else 0L) ?: retriever.getFrameAtTime(0L)
+            val timeUs = if (dur > 2_000L) 1_000_000L else 0L
+            val rawBmp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
+                    ?: retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
+            } else {
+                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L)
+            }
+            val bmp = rawBmp?.let { src ->
+                if (maxOf(src.width, src.height) > 520) {
+                    val scale = 480f / maxOf(src.width, src.height).toFloat()
+                    val scaled = Bitmap.createScaledBitmap(
+                        src,
+                        (src.width * scale).toInt().coerceAtLeast(1),
+                        (src.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                    if (scaled != src) src.recycle()
+                    scaled
+                } else src
+            }
             val bytes = bmp?.let {
                 val out = ByteArrayOutputStream()
                 it.compress(Bitmap.CompressFormat.JPEG, 76, out)
@@ -388,7 +423,7 @@ class PrivateVaultManager(private val context: Context) {
                     val idxName = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val idxSize = c.getColumnIndex(OpenableColumns.SIZE)
                     if (idxName >= 0) name = c.getString(idxName) ?: name
-                    if (idxSize >= 0) size = c.getLong(idxSize)
+                    if (idxSize >= 0 && !c.isNull(idxSize)) size = c.getLong(idxSize).coerceAtLeast(0L)
                 }
             }
         }

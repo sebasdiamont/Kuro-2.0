@@ -83,6 +83,7 @@ fun CollectionsScreen(
     onEdit: (MangaItem) -> Unit,
     onDelete: (MangaItem) -> Unit,
     onAddToCollection: (MangaItem) -> Unit,
+    onTranslate: ((MangaItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -174,6 +175,7 @@ fun CollectionsScreen(
                                 onEdit = onEdit,
                                 onDelete = onDelete,
                                 onAddToCollection = onAddToCollection,
+                                onTranslate = onTranslate,
                                 modifier = Modifier.animateItem()
                             )
                         }
