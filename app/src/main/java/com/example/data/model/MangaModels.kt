@@ -26,10 +26,61 @@ enum class SupportedFormat(val ext: String) {
     @SerialName("zip") ZIP("zip"),
     @SerialName("pdf") PDF("pdf"),
     @SerialName("epub") EPUB("epub"),
+    @SerialName("docx") DOCX("docx"),
+    @SerialName("doc") DOC("doc"),
+    @SerialName("html") HTML("html"),
+    @SerialName("txt") TXT("txt"),
+    @SerialName("md") MD("md"),
+    @SerialName("rtf") RTF("rtf"),
+    @SerialName("odt") ODT("odt"),
+    @SerialName("fb2") FB2("fb2"),
     @SerialName("folder") FOLDER("folder"),
     @SerialName("image") IMAGE("image"),
+    @SerialName("rar") RAR("rar"),
+    @SerialName("cb7") CB7("cb7"),
     @SerialName("7z") SEVEN_Z("7z"),
-    @SerialName("other") OTHER("other")
+    @SerialName("other") OTHER("other");
+
+    val isBookFormat: Boolean
+        get() = this == EPUB || this == DOCX || this == DOC || this == HTML ||
+            this == TXT || this == MD || this == RTF || this == ODT || this == FB2
+
+    val isTextOrPdfBook: Boolean
+        get() = isBookFormat || this == PDF
+
+    val isMangaArchive: Boolean
+        get() = this == CBZ || this == CBR || this == ZIP || this == RAR ||
+            this == CB7 || this == SEVEN_Z
+
+    val isMangaFormat: Boolean
+        get() = isMangaArchive || this == PDF || this == FOLDER || this == IMAGE
+
+    val displayLabel: String
+        get() = when (this) {
+            SEVEN_Z -> "7Z"
+            else -> ext.uppercase()
+        }
+
+    val mimeType: String
+        get() = when (this) {
+            EPUB -> "application/epub+zip"
+            PDF -> "application/pdf"
+            DOCX -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            DOC -> "application/msword"
+            HTML -> "text/html"
+            TXT -> "text/plain"
+            MD -> "text/markdown"
+            RTF -> "application/rtf"
+            ODT -> "application/vnd.oasis.opendocument.text"
+            FB2 -> "application/x-fictionbook+xml"
+            CBZ -> "application/vnd.comicbook+zip"
+            CBR -> "application/vnd.comicbook-rar"
+            ZIP -> "application/zip"
+            RAR -> "application/vnd.rar"
+            CB7, SEVEN_Z -> "application/x-7z-compressed"
+            IMAGE -> "image/*"
+            FOLDER, OTHER -> "application/octet-stream"
+        }
 }
 
 @Serializable
@@ -627,6 +678,7 @@ data class WebSeriesCrawlDraft(
     val seriesTitle: String,
     val author: String,
     val summary: String = "",
+    val coverUrl: String = "",
     val ao3WorkId: String? = null,
     val suggestedType: CrawlTargetType = CrawlTargetType.NOVEL,
     val warningMessage: String? = null,
@@ -864,6 +916,7 @@ data class WebNovelDraft(
     val title: String,
     val author: String,
     val summary: String,
+    val coverUrl: String = "",
     val ao3WorkId: String? = null,
     val isProtectedOrLocked: Boolean = false,
     val protectionReason: String? = null,

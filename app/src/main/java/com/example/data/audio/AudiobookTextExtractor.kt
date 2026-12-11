@@ -6,6 +6,7 @@ import android.text.Html
 import com.example.data.model.MangaItem
 import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
+import com.example.data.parser.UniversalFormatHelper
 import com.example.data.web.DocxConverter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,13 +31,13 @@ data class AudiobookExtractionResult(
 object AudiobookTextExtractor {
 
     suspend fun extractForMangaItem(context: Context, item: MangaItem): AudiobookExtractionResult = withContext(Dispatchers.IO) {
-        when (item.format) {
-            SupportedFormat.EPUB -> extractFromEpub(context, item)
-            SupportedFormat.PDF -> extractFromPdf(context, item)
+        when {
+            item.format == SupportedFormat.PDF -> extractFromPdf(context, item)
+            item.format.isBookFormat -> extractFromEpub(context, item)
             else -> AudiobookExtractionResult(
                 bookTitle = item.title,
                 chapters = emptyList(),
-                warningMessage = "La extracción de texto está disponible para libros EPUB y documentos PDF con texto seleccionable."
+                warningMessage = "La extracción de texto está disponible para libros (EPUB, DOCX, DOC, ODT, FB2, HTML, TXT, MD, RTF) y PDF con texto seleccionable."
             )
         }
     }
@@ -46,8 +47,8 @@ object AudiobookTextExtractor {
         format: SupportedFormat,
         fallbackTitle: String
     ): AudiobookExtractionResult = withContext(Dispatchers.IO) {
-        when (format) {
-            SupportedFormat.EPUB -> runCatching {
+        when {
+            format == SupportedFormat.EPUB -> runCatching {
                 val pkg = DocxConverter.extractPackageFromEpubFile(file)
                 val chapters = pkg.chapters.mapIndexedNotNull { idx, ch ->
                     val paras = htmlToCleanParagraphs(ch.htmlBody)
@@ -66,7 +67,26 @@ object AudiobookTextExtractor {
                 )
             }
 
-            SupportedFormat.PDF -> {
+            format.isBookFormat -> runCatching {
+                val doc = UniversalFormatHelper.extractBookDocument(file, file.name, format)
+                val chapters = doc.chapters.mapIndexedNotNull { idx, ch ->
+                    val paras = htmlToCleanParagraphs(ch.htmlBody)
+                    if (paras.isEmpty()) null else AudiobookChapterText(idx, ch.title.ifBlank { "Capítulo ${idx + 1}" }, paras)
+                }
+                AudiobookExtractionResult(
+                    bookTitle = doc.title.ifBlank { fallbackTitle },
+                    chapters = chapters,
+                    warningMessage = if (chapters.isEmpty()) "No se encontró texto legible en el documento." else null
+                )
+            }.getOrElse { err ->
+                AudiobookExtractionResult(
+                    bookTitle = fallbackTitle,
+                    chapters = emptyList(),
+                    warningMessage = err.message ?: "No se pudo extraer texto del documento."
+                )
+            }
+
+            format == SupportedFormat.PDF -> {
                 val bytes = runCatching { file.readBytes() }.getOrNull()
                 if (bytes == null) {
                     AudiobookExtractionResult(

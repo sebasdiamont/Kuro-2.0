@@ -38,7 +38,7 @@ import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
 private val SUPPORTED_IMAGE_EXTS = setOf(
-    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic", ".bmp", ".tif", ".tiff"
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".heic", ".heif", ".bmp", ".tif", ".tiff"
 )
 
 sealed class ReaderPageDecodeResult {
@@ -321,18 +321,8 @@ object FileParserService {
         return chunksA.size.compareTo(chunksB.size)
     }
 
-    fun getFormatFromFilename(filename: String): SupportedFormat {
-        val lower = filename.lowercase()
-        return when {
-            lower.endsWith(".cbz") -> SupportedFormat.CBZ
-            lower.endsWith(".cbr") -> SupportedFormat.CBR
-            lower.endsWith(".zip") -> SupportedFormat.ZIP
-            lower.endsWith(".pdf") -> SupportedFormat.PDF
-            lower.endsWith(".epub") -> SupportedFormat.EPUB
-            lower.endsWith(".7z") || lower.endsWith(".cb7") -> SupportedFormat.SEVEN_Z
-            SUPPORTED_IMAGE_EXTS.any { lower.endsWith(it) } -> SupportedFormat.IMAGE
-            else -> SupportedFormat.OTHER
-        }
+    fun getFormatFromFilename(filename: String, mimeType: String? = null): SupportedFormat {
+        return UniversalFormatHelper.detectFormatFromFilenameAndMime(filename, mimeType)
     }
 
     fun parseFilenameMetadata(filename: String): ParsedFilenameMeta {
@@ -385,14 +375,10 @@ object FileParserService {
         defaultDirection: ReadingDirection
     ): MangaItem = withContext(Dispatchers.IO) {
         val (filename, queriedSize) = queryUriDisplayNameAndSize(context, uri)
-        val format = getFormatFromFilename(filename)
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val format = getFormatFromFilename(filename, mime)
 
-        if (format == SupportedFormat.CBR) {
-            throw IllegalArgumentException(
-                "El formato CBR utiliza normalmente compresión RAR y esta versión de Kuro Library no puede extraerlo directamente. Para importarlo, conviértalo a CBZ o ZIP y vuelva a intentarlo."
-            )
-        }
-        if (format == SupportedFormat.SEVEN_Z || format == SupportedFormat.OTHER) {
+        if (format == SupportedFormat.OTHER) {
             throw IllegalArgumentException("El formato de archivo \"$filename\" no es compatible.")
         }
 
@@ -439,50 +425,129 @@ object FileParserService {
             val meta = parseFilenameMetadata(filename)
             val coverOutFile = File(coversDir, "${id}_cover.jpg")
 
-            return@withContext when (format) {
-                SupportedFormat.CBZ, SupportedFormat.ZIP -> {
-                    val zip = try {
-                        ZipFile(targetFile)
-                    } catch (_: Exception) {
-                        throw IllegalArgumentException("El archivo \"$filename\" está dañado o no es un archivo comprimido válido.")
-                    }
-                    zip.use { zf ->
-                        val imageEntries = zf.entries().asSequence()
-                            .filter { !it.isDirectory }
-                            .map { it.name }
-                            .filter { path ->
-                                val base = path.substringAfterLast('/')
-                                !path.contains("__MACOSX") && !base.startsWith(".") &&
-                                    SUPPORTED_IMAGE_EXTS.any { path.lowercase().endsWith(it) }
-                            }
-                            .sortedWith(::naturalCompare)
-                            .toList()
+            return@withContext when {
+                format == SupportedFormat.CBZ || format == SupportedFormat.ZIP -> {
+                    val zip = runCatching { ZipFile(targetFile) }.getOrNull()
+                    if (zip != null) {
+                        zip.use { zf ->
+                            val imageEntries = zf.entries().asSequence()
+                                .filter { !it.isDirectory }
+                                .map { it.name }
+                                .filter { path -> UniversalFormatHelper.isSupportedImageFilename(path) }
+                                .sortedWith(::naturalCompare)
+                                .toList()
 
-                        if (imageEntries.isEmpty()) {
-                            throw IllegalArgumentException(
-                                "No se encontraron imágenes compatibles (.jpg, .png, .webp, .avif) dentro de \"$filename\"."
+                            if (imageEntries.isEmpty()) {
+                                throw IllegalArgumentException(
+                                    "No se encontraron imágenes compatibles dentro de \"$filename\"."
+                                )
+                            }
+
+                            zf.getInputStream(zf.getEntry(imageEntries.first())).use { stream ->
+                                saveBitmapStreamAsJpeg(stream, coverOutFile)
+                            }
+
+                            MangaItem(
+                                id = id,
+                                title = meta.title,
+                                originalFilename = filename,
+                                author = meta.author,
+                                description = "Importado desde $filename. Contiene ${imageEntries.size} páginas.",
+                                format = format,
+                                coverPath = coverOutFile.absolutePath,
+                                pageCount = imageEntries.size,
+                                currentPage = 1,
+                                addedDate = System.currentTimeMillis(),
+                                status = ReadingStatus.READING,
+                                collections = listOf("manga"),
+                                tags = listOf(format.displayLabel, "Archivo"),
+                                genre = "General",
+                                readingDirection = ReadingDirection.RTL,
+                                fileSize = actualSize,
+                                isFavorite = false,
+                                chapters = listOf(
+                                    MangaChapter(
+                                        id = "${id}_ch1",
+                                        mangaId = id,
+                                        title = meta.title,
+                                        chapterNumber = meta.chapterNumber ?: 1,
+                                        pageCount = imageEntries.size,
+                                        currentPage = 1,
+                                        isRead = false
+                                    )
+                                ),
+                                storageType = strategy,
+                                isAvailable = true,
+                                fileUri = fileUriString,
+                                internalFilePath = internalFilePath
                             )
                         }
-
-                        // Save first image as durable JPEG cover
-                        zf.getInputStream(zf.getEntry(imageEntries.first())).use { stream ->
-                            saveBitmapStreamAsJpeg(stream, coverOutFile)
+                    } else {
+                        // Disguised RAR/7z inside .zip/.cbz extension
+                        val probeDir = File(context.cacheDir, "probe_arch_$id")
+                        try {
+                            val extracted = UniversalFormatHelper.extractArchiveImagesToDir(targetFile, format, probeDir, filename)
+                            extracted.first().inputStream().use { saveBitmapStreamAsJpeg(it, coverOutFile) }
+                            MangaItem(
+                                id = id,
+                                title = meta.title,
+                                originalFilename = filename,
+                                author = meta.author,
+                                description = "Importado desde $filename. Contiene ${extracted.size} páginas.",
+                                format = format,
+                                coverPath = coverOutFile.absolutePath,
+                                pageCount = extracted.size,
+                                currentPage = 1,
+                                addedDate = System.currentTimeMillis(),
+                                status = ReadingStatus.READING,
+                                collections = listOf("manga"),
+                                tags = listOf(format.displayLabel, "Archivo"),
+                                genre = "General",
+                                readingDirection = ReadingDirection.RTL,
+                                fileSize = actualSize,
+                                isFavorite = false,
+                                chapters = listOf(
+                                    MangaChapter(
+                                        id = "${id}_ch1",
+                                        mangaId = id,
+                                        title = meta.title,
+                                        chapterNumber = meta.chapterNumber ?: 1,
+                                        pageCount = extracted.size,
+                                        currentPage = 1,
+                                        isRead = false
+                                    )
+                                ),
+                                storageType = strategy,
+                                isAvailable = true,
+                                fileUri = fileUriString,
+                                internalFilePath = internalFilePath
+                            )
+                        } finally {
+                            runCatching { probeDir.deleteRecursively() }
                         }
+                    }
+                }
 
+                format == SupportedFormat.CBR || format == SupportedFormat.RAR ||
+                    format == SupportedFormat.CB7 || format == SupportedFormat.SEVEN_Z -> {
+                    val probeDir = File(context.cacheDir, "probe_arch_$id")
+                    try {
+                        val extracted = UniversalFormatHelper.extractArchiveImagesToDir(targetFile, format, probeDir, filename)
+                        extracted.first().inputStream().use { saveBitmapStreamAsJpeg(it, coverOutFile) }
                         MangaItem(
                             id = id,
                             title = meta.title,
                             originalFilename = filename,
                             author = meta.author,
-                            description = "Importado desde $filename. Contiene ${imageEntries.size} páginas.",
+                            description = "Importado desde $filename (${format.displayLabel}). Contiene ${extracted.size} páginas.",
                             format = format,
                             coverPath = coverOutFile.absolutePath,
-                            pageCount = imageEntries.size,
+                            pageCount = extracted.size,
                             currentPage = 1,
                             addedDate = System.currentTimeMillis(),
                             status = ReadingStatus.READING,
                             collections = listOf("manga"),
-                            tags = listOf(format.ext.uppercase(), "Archivo"),
+                            tags = listOf(format.displayLabel, "Archivo"),
                             genre = "General",
                             readingDirection = ReadingDirection.RTL,
                             fileSize = actualSize,
@@ -493,7 +558,7 @@ object FileParserService {
                                     mangaId = id,
                                     title = meta.title,
                                     chapterNumber = meta.chapterNumber ?: 1,
-                                    pageCount = imageEntries.size,
+                                    pageCount = extracted.size,
                                     currentPage = 1,
                                     isRead = false
                                 )
@@ -503,10 +568,12 @@ object FileParserService {
                             fileUri = fileUriString,
                             internalFilePath = internalFilePath
                         )
+                    } finally {
+                        runCatching { probeDir.deleteRecursively() }
                     }
                 }
 
-                SupportedFormat.PDF -> {
+                format == SupportedFormat.PDF -> {
                     val pfd = ParcelFileDescriptor.open(targetFile, ParcelFileDescriptor.MODE_READ_ONLY)
                     pfd.use { fd ->
                         val renderer = try {
@@ -570,7 +637,7 @@ object FileParserService {
                     }
                 }
 
-                SupportedFormat.EPUB -> {
+                format == SupportedFormat.EPUB -> {
                     val epubMeta = parseEpubMetadata(targetFile, filename, coverOutFile)
                     MangaItem(
                         id = id,
@@ -608,7 +675,52 @@ object FileParserService {
                     )
                 }
 
-                SupportedFormat.IMAGE -> {
+                format.isBookFormat -> {
+                    val parsedDoc = UniversalFormatHelper.extractBookDocument(targetFile, filename, format)
+                    if (parsedDoc.coverBytes != null && parsedDoc.coverBytes.isNotEmpty()) {
+                        runCatching {
+                            parsedDoc.coverBytes.inputStream().use { saveBitmapStreamAsJpeg(it, coverOutFile) }
+                        }
+                    }
+                    val docChapters = parsedDoc.chapters.mapIndexed { idx, ch ->
+                        MangaChapter(
+                            id = "${id}_ch${idx + 1}",
+                            mangaId = id,
+                            title = ch.title.ifBlank { "Sección ${idx + 1}" },
+                            chapterNumber = idx + 1,
+                            pageCount = 1,
+                            currentPage = idx + 1,
+                            startPage = idx + 1,
+                            endPage = idx + 1
+                        )
+                    }
+                    MangaItem(
+                        id = id,
+                        title = parsedDoc.title.ifBlank { meta.title },
+                        originalFilename = filename,
+                        author = parsedDoc.author.ifBlank { meta.author },
+                        description = parsedDoc.summary.ifBlank { "Documento ${format.displayLabel} importado ($filename)." },
+                        format = format,
+                        coverPath = if (coverOutFile.exists()) coverOutFile.absolutePath else "",
+                        pageCount = docChapters.size.coerceAtLeast(1),
+                        currentPage = 1,
+                        addedDate = System.currentTimeMillis(),
+                        status = ReadingStatus.READING,
+                        collections = listOf("manga"),
+                        tags = listOf(format.displayLabel, "Libro"),
+                        genre = "Libro",
+                        readingDirection = ReadingDirection.LTR,
+                        fileSize = actualSize,
+                        isFavorite = false,
+                        chapters = docChapters,
+                        storageType = strategy,
+                        isAvailable = true,
+                        fileUri = fileUriString,
+                        internalFilePath = internalFilePath
+                    )
+                }
+
+                format == SupportedFormat.IMAGE -> {
                     targetFile.inputStream().use { saveBitmapStreamAsJpeg(it, coverOutFile) }
                     MangaItem(
                         id = id,
@@ -812,26 +924,54 @@ object FileParserService {
 
         return@withContext when (manga.format) {
             SupportedFormat.CBZ, SupportedFormat.ZIP -> {
-                val zf = ZipFile(sourceFile)
-                val entries = zf.entries().asSequence()
-                    .filter { !it.isDirectory }
-                    .map { it.name }
-                    .filter { path ->
-                        val base = path.substringAfterLast('/')
-                        !path.contains("__MACOSX") && !base.startsWith(".") &&
-                            SUPPORTED_IMAGE_EXTS.any { path.lowercase().endsWith(it) }
+                val zf = runCatching { ZipFile(sourceFile) }.getOrNull()
+                if (zf != null) {
+                    val entries = zf.entries().asSequence()
+                        .filter { !it.isDirectory }
+                        .map { it.name }
+                        .filter { path -> UniversalFormatHelper.isSupportedImageFilename(path) }
+                        .sortedWith(::naturalCompare)
+                        .toList()
+                    if (entries.isEmpty()) {
+                        zf.close()
+                        throw IllegalStateException("No se encontraron páginas de imagen en \"${manga.originalFilename}\".")
                     }
-                    .sortedWith(::naturalCompare)
-                    .toList()
-                if (entries.isEmpty()) {
-                    zf.close()
-                    throw IllegalStateException("No se encontraron páginas de imagen en \"${manga.originalFilename}\".")
+                    ReaderDocumentSession(
+                        manga = manga,
+                        context = context,
+                        zipFile = zf,
+                        zipEntries = entries,
+                        tempCacheFile = tempFile
+                    )
+                } else {
+                    val archDir = File(context.cacheDir, "kuro_archive_${manga.id}")
+                    val files = UniversalFormatHelper.extractArchiveImagesToDir(
+                        archiveFile = sourceFile,
+                        format = manga.format,
+                        destDir = archDir,
+                        filename = manga.originalFilename
+                    )
+                    ReaderDocumentSession(
+                        manga = manga,
+                        context = context,
+                        folderImageFiles = files,
+                        tempCacheFile = tempFile
+                    )
                 }
+            }
+
+            SupportedFormat.CBR, SupportedFormat.RAR, SupportedFormat.CB7, SupportedFormat.SEVEN_Z -> {
+                val archDir = File(context.cacheDir, "kuro_archive_${manga.id}")
+                val files = UniversalFormatHelper.extractArchiveImagesToDir(
+                    archiveFile = sourceFile,
+                    format = manga.format,
+                    destDir = archDir,
+                    filename = manga.originalFilename
+                )
                 ReaderDocumentSession(
                     manga = manga,
                     context = context,
-                    zipFile = zf,
-                    zipEntries = entries,
+                    folderImageFiles = files,
                     tempCacheFile = tempFile
                 )
             }
@@ -967,7 +1107,33 @@ object FileParserService {
         }
 
         val internalFile = manga.internalFilePath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-        val cacheSig = "${internalFile?.length() ?: 0}:${internalFile?.lastModified() ?: 0}:${manga.internalFilePath ?: manga.fileUri.orEmpty()}"
+        var tempFromUri: File? = null
+        val effectiveEpubFile: File? = if (manga.format.isBookFormat && manga.format != SupportedFormat.EPUB) {
+            val sourceDoc = internalFile ?: run {
+                val uriStr = manga.fileUri?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("No se encontró el archivo original de \"${manga.title}\".")
+                val tmp = File(context.cacheDir, "conv_src_${manga.id}_${System.currentTimeMillis()}")
+                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { inp ->
+                    FileOutputStream(tmp).use { out -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("No se pudo leer el archivo \"${manga.originalFilename}\".")
+                tempFromUri = tmp
+                tmp
+            }
+            UniversalFormatHelper.materializeCachedEpubFromBookFile(
+                context = context,
+                mangaId = manga.id,
+                sourceFile = sourceDoc,
+                filename = manga.originalFilename,
+                format = manga.format,
+                fallbackTitle = manga.title,
+                fallbackAuthor = manga.author
+            )
+        } else {
+            internalFile
+        }
+
+        val sigBase = effectiveEpubFile ?: internalFile
+        val cacheSig = "${sigBase?.length() ?: 0}:${sigBase?.lastModified() ?: 0}:${sigBase?.absolutePath ?: manga.fileUri.orEmpty()}"
         val markerFile = File(extractDir, ".kuro_epub_ok")
         val containerFile = File(extractDir, "META-INF/container.xml")
 
@@ -981,35 +1147,41 @@ object FileParserService {
             if (extractDir.exists()) extractDir.deleteRecursively()
             extractDir.mkdirs()
 
-            val sourceStream = internalFile?.inputStream()
+            val sourceStream = effectiveEpubFile?.inputStream()
                 ?: manga.fileUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
                     runCatching { context.contentResolver.openInputStream(Uri.parse(uriStr)) }.getOrNull()
                 }
-                ?: throw IllegalStateException("No se encontró el archivo EPUB. Vuelve a importarlo o localiza el archivo original.")
+                ?: throw IllegalStateException("No se encontró el archivo del libro. Vuelve a importarlo o localiza el archivo original.")
 
-            sourceStream.use { raw ->
-                ZipInputStream(raw).use { zis ->
-                    val canonicalRoot = extractDir.canonicalPath + File.separator
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        val outFile = File(extractDir, entry.name)
-                        if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
-                            throw SecurityException("Entrada ZIP inválida: ${entry.name}")
+            try {
+                sourceStream.use { raw ->
+                    ZipInputStream(raw).use { zis ->
+                        val canonicalRoot = extractDir.canonicalPath + File.separator
+                        var entry = zis.nextEntry
+                        while (entry != null) {
+                            val outFile = File(extractDir, entry.name)
+                            if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
+                                throw SecurityException("Entrada ZIP inválida: ${entry.name}")
+                            }
+                            if (entry.isDirectory) {
+                                outFile.mkdirs()
+                            } else {
+                                outFile.parentFile?.mkdirs()
+                                FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                            }
+                            zis.closeEntry()
+                            entry = zis.nextEntry
                         }
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
                     }
                 }
+                if (!isolatedTemp && containerFile.exists()) {
+                    runCatching { markerFile.writeText(cacheSig) }
+                }
+            } finally {
+                runCatching { tempFromUri?.delete() }
             }
-            if (!isolatedTemp && containerFile.exists()) {
-                runCatching { markerFile.writeText(cacheSig) }
-            }
+        } else {
+            runCatching { tempFromUri?.delete() }
         }
 
         if (!containerFile.exists()) throw IllegalStateException("EPUB inválido: falta META-INF/container.xml")

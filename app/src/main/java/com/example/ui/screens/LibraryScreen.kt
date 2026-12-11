@@ -129,15 +129,8 @@ fun LibraryScreen(
 
     val displayList = remember(mangas, normalizedShelf) {
         when (normalizedShelf) {
-            "manga" -> mangas.filter {
-                it.format == SupportedFormat.CBZ ||
-                    it.format == SupportedFormat.ZIP ||
-                    it.format == SupportedFormat.FOLDER ||
-                    it.format == SupportedFormat.IMAGE
-            }
-            "books" -> mangas.filter {
-                it.format == SupportedFormat.EPUB || it.format == SupportedFormat.PDF
-            }
+            "manga" -> mangas.filter { !it.format.isTextOrPdfBook }
+            "books" -> mangas.filter { it.format.isTextOrPdfBook }
             else -> mangas
         }
     }
@@ -162,7 +155,7 @@ fun LibraryScreen(
             onSelectSection = onShelfChange
         )
 
-        // Shelf status & quick actions bar (count, Select mode, External EPUB/PDF Translate on Books/All)
+        // Shelf status & quick actions bar (count, Select mode, Translate document)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -172,9 +165,9 @@ fun LibraryScreen(
         ) {
             Text(
                 text = when (normalizedShelf) {
-                    "books" -> "${displayList.size} libro(s) EPUB / PDF"
+                    "books" -> "${displayList.size} libro(s)"
                     "manga" -> "${displayList.size} manga / cómic(s)"
-                    else -> "${displayList.size} obra(s) visibles"
+                    else -> "${displayList.size} obra(s)"
                 },
                 fontFamily = KuroMonoFont,
                 style = MaterialTheme.typography.labelSmall,
@@ -192,7 +185,7 @@ fun LibraryScreen(
                     OutlinedButton(
                         onClick = onTranslateExternalBook,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
                             .heightIn(min = 40.dp)
                             .testTag("library_translate_external_btn")
@@ -200,7 +193,7 @@ fun LibraryScreen(
                         Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "Traducir EPUB/PDF",
+                            text = "Traducir archivo",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textPrimary,
                             maxLines = 1,

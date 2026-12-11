@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -98,6 +99,7 @@ fun DownloadsScreen(
     val context = LocalContext.current
     var selectedFilter by remember { mutableIntStateOf(0) } // 0=Activas, 1=Pausadas/Error, 2=Completadas
     var showCloudPanel by remember { mutableStateOf(false) }
+    var showClearFinishedConfirm by remember { mutableStateOf(false) }
 
     var hasNotifPermission by remember {
         mutableStateOf(
@@ -150,20 +152,18 @@ fun DownloadsScreen(
                 .fillMaxSize()
                 .testTag("downloads_screen")
         ) {
-            // Hub Header Command Center
+            // Streamlined Hub Header
             item {
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
+                        .border(1.dp, kuro.borderSubtle, RoundedCornerShape(20.dp))
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .background(Brush.linearGradient(listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)))
-                            .padding(16.dp)
+                        modifier = Modifier.padding(16.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -178,13 +178,13 @@ fun DownloadsScreen(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(kuro.accentSubtle)
                                 ) {
-                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
+                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                                 }
-                                Column {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = "Descargas y Tareas",
                                         style = MaterialTheme.typography.titleMedium,
@@ -192,15 +192,15 @@ fun DownloadsScreen(
                                         color = kuro.textPrimary
                                     )
                                     Text(
-                                        text = "WorkManager persistente · Puntos de guardado · Traducción EPUB/PDF",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa/error · ${completedTasks.size} listas",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary
                                     )
                                 }
                             }
                             if (completedTasks.isNotEmpty() || tasks.any { it.status == BackgroundTaskStatus.CANCELLED }) {
                                 TextButton(
-                                    onClick = onClearFinished,
+                                    onClick = { showClearFinishedConfirm = true },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("downloads_clear_finished_btn")
@@ -208,30 +208,6 @@ fun DownloadsScreen(
                                     Text("Limpiar", maxLines = 1, softWrap = false, color = kuro.textSecondary)
                                 }
                             }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            DownloadStatChip(
-                                label = "Activas",
-                                value = activeTasks.size.toString(),
-                                accentColor = kuro.accent,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DownloadStatChip(
-                                label = "Pausa / Error",
-                                value = pausedOrFailedTasks.size.toString(),
-                                accentColor = kuro.warning,
-                                modifier = Modifier.weight(1f)
-                            )
-                            DownloadStatChip(
-                                label = "Listas",
-                                value = completedTasks.size.toString(),
-                                accentColor = kuro.success,
-                                modifier = Modifier.weight(1f)
-                            )
                         }
 
                         FlowRow(
@@ -249,7 +225,7 @@ fun DownloadsScreen(
                             ) {
                                 Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Descargar novela por enlace", maxLines = 1, softWrap = false)
+                                Text("Descargar novela", maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(
                                 onClick = onTranslateExternalBook,
@@ -260,7 +236,7 @@ fun DownloadsScreen(
                             ) {
                                 Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Traducir EPUB / PDF externo", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                Text("Traducir archivo", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                             if (activeTasks.isNotEmpty()) {
                                 OutlinedButton(
@@ -288,7 +264,7 @@ fun DownloadsScreen(
                                 ) {
                                     Icon(Icons.Default.PlayArrow, null, tint = kuro.success, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Reanudar todo ($resumableCount)", color = kuro.success, maxLines = 1, softWrap = false)
+                                    Text("Reanudar ($resumableCount)", color = kuro.success, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -487,40 +463,34 @@ fun DownloadsScreen(
             }
         }
     }
-}
 
-@Composable
-private fun DownloadStatChip(
-    label: String,
-    value: String,
-    accentColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val kuro = LocalKuroColors.current
-    Surface(
-        color = kuro.bgElevated,
-        shape = RoundedCornerShape(12.dp),
-        modifier = modifier.border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
-        ) {
-            Text(
-                text = value,
-                fontFamily = KuroMonoFont,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = accentColor
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = kuro.textSecondary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+    if (showClearFinishedConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearFinishedConfirm = false },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Limpiar tareas finalizadas?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Se quitarán de la lista las tareas completadas o canceladas. Tus libros ya importados en la biblioteca no se eliminarán.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearFinishedConfirm = false
+                        onClearFinished()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Limpiar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearFinishedConfirm = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
     }
 }
+

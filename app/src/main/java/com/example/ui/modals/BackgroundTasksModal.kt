@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -208,6 +210,7 @@ fun TaskTelemetryCard(
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
+    var showRemoveTaskConfirm by remember { mutableStateOf(false) }
     val isRunning = task.status == BackgroundTaskStatus.RUNNING || task.status == BackgroundTaskStatus.QUEUED
     val isPaused = task.status == BackgroundTaskStatus.PAUSED
     val elapsed = if (isRunning) (nowMs - task.startedAtMs).coerceAtLeast(task.elapsedMs) else task.elapsedMs
@@ -305,10 +308,39 @@ fun TaskTelemetryCard(
                     }
                 }
                 if (!isRunning) {
-                    IconButton(onClick = { onRemoveTask(task.id) }, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = { showRemoveTaskConfirm = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.DeleteOutline, "Eliminar tarea", tint = kuro.textMuted, modifier = Modifier.size(20.dp))
                     }
                 }
+            }
+
+            if (showRemoveTaskConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showRemoveTaskConfirm = false },
+                    containerColor = kuro.bgCard,
+                    title = { Text("¿Eliminar tarea?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Text(
+                            "Se quitará «${task.title}» del historial de descargas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showRemoveTaskConfirm = false
+                                onRemoveTask(task.id)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                        ) { Text("Eliminar") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showRemoveTaskConfirm = false }) {
+                            Text("Cancelar", color = kuro.textSecondary)
+                        }
+                    }
+                )
             }
 
             // Stage label & speed
@@ -811,6 +843,7 @@ fun BackgroundTasksModal(
     val s = LocalKuroStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var showClearFinishedConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(tasks) {
         while (tasks.any { it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED }) {
             nowMs = System.currentTimeMillis()
@@ -856,7 +889,7 @@ fun BackgroundTasksModal(
                 }
                 if (tasks.any { it.status == BackgroundTaskStatus.COMPLETED || it.status == BackgroundTaskStatus.CANCELLED }) {
                     TextButton(
-                        onClick = onClearFinished,
+                        onClick = { showClearFinishedConfirm = true },
                         modifier = Modifier.testTag("background_tasks_clear_finished")
                     ) {
                         Text("Limpiar", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
@@ -958,6 +991,35 @@ fun BackgroundTasksModal(
                 }
             }
         }
+    }
+
+    if (showClearFinishedConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearFinishedConfirm = false },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Limpiar tareas finalizadas?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Se quitarán de la lista las tareas completadas o canceladas. Tus libros guardados no se borrarán.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearFinishedConfirm = false
+                        onClearFinished()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Limpiar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearFinishedConfirm = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
     }
 }
 

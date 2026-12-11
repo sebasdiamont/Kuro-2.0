@@ -119,12 +119,11 @@ fun HeaderAndFilters(
     }
 
     val subtitleText = when {
-        currentTab == NavTab.HOME -> "KURO 2.0 · $totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
-        currentTab == NavTab.LIBRARY && libraryShelf == "books" -> "EPUB · PDF · $totalCount"
-        currentTab == NavTab.LIBRARY && libraryShelf == "manga" -> "CBZ · ZIP · IMAGEN · $totalCount"
-        currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "BACKGROUND WORKER & CHECKPOINTS" else "WORKMANAGER Y CHECKPOINTS"
-        currentTab == NavTab.SETTINGS -> if (s.isEnglish) "PREFERENCES · STORAGE · BACKUPS" else "PREFERENCIAS · ALMACENAMIENTO · COPIAS"
-        else -> "${s.readerSubtitle.uppercase()} · $totalCount"
+        currentTab == NavTab.HOME -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural} · 100% offline"
+        currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
+        currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "Background tasks & checkpoints" else "Tareas y puntos de guardado"
+        currentTab == NavTab.SETTINGS -> if (s.isEnglish) "Storage, vault & appearance" else "Almacenamiento, baúl y apariencia"
+        else -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
     }
 
     Surface(
@@ -135,16 +134,7 @@ fun HeaderAndFilters(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                kuro.accent.copy(alpha = 0.11f),
-                                kuro.bgSurface.copy(alpha = 0.45f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -153,25 +143,24 @@ fun HeaderAndFilters(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
+                        if (currentTab == NavTab.HOME) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                            ) {
+                                Text(
+                                    text = "讀",
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 17.sp
                                 )
-                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
-                        ) {
-                            Text(
-                                text = "讀",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 19.sp
-                            )
+                            }
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             AnimatedContent(
@@ -182,7 +171,7 @@ fun HeaderAndFilters(
                                 Text(
                                     text = title,
                                     style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.ExtraBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary,
                                     maxLines = 1,
                                     softWrap = false,
@@ -192,10 +181,7 @@ fun HeaderAndFilters(
                             Text(
                                 text = subtitleText,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontFamily = KuroMonoFont,
-                                fontSize = 10.sp,
-                                letterSpacing = 0.5.sp,
-                                color = kuro.accentSecondary,
+                                color = kuro.textMuted,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -205,7 +191,7 @@ fun HeaderAndFilters(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         if (currentTab == NavTab.LIBRARY) {
                             IconButton(
@@ -439,9 +425,19 @@ fun HeaderAndFilters(
                                         options = listOf(
                                             "all" to s.allLabel,
                                             "cbz" to "CBZ",
+                                            "cbr" to "CBR",
+                                            "cb7" to "CB7",
                                             "zip" to "ZIP",
+                                            "7z" to "7Z",
                                             "pdf" to "PDF",
                                             "epub" to "EPUB",
+                                            "docx" to "DOCX",
+                                            "odt" to "ODT",
+                                            "fb2" to "FB2",
+                                            "html" to "HTML",
+                                            "txt" to "TXT",
+                                            "md" to "MD",
+                                            "rtf" to "RTF",
                                             "folder" to if (s.isEnglish) "Folder" else "Carpeta",
                                             "image" to if (s.isEnglish) "Image" else "Imagen"
                                         ),

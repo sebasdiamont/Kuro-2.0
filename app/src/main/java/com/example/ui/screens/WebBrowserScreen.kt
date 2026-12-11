@@ -406,6 +406,7 @@ fun WebBrowserScreen(
     var showSavePageDialog by remember { mutableStateOf(false) }
     var showTranslateLangPicker by remember { mutableStateOf(false) }
     var showExternalTranslateConfirm by remember { mutableStateOf(false) }
+    var showClearCookiesConfirm by remember { mutableStateOf(false) }
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
     var allowOnceHost by remember { mutableStateOf<String?>(null) }
 
@@ -1702,12 +1703,7 @@ fun WebBrowserScreen(
                 OutlinedButton(
                     onClick = {
                         showToolsSheet = false
-                        runCatching {
-                            CookieManager.getInstance().removeAllCookies(null)
-                            WebStorage.getInstance().deleteAllData()
-                        }
-                        onClearWebCookies()
-                        if (currentUrl != null) webView.reload()
+                        showClearCookiesConfirm = true
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1748,6 +1744,40 @@ fun WebBrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showExternalTranslateConfirm = false }) {
+                    Text("Cancelar", color = kuro.textMuted)
+                }
+            }
+        )
+    }
+
+    if (showClearCookiesConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearCookiesConfirm = false },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Borrar cookies y caché web?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Se cerrarán las sesiones web activas y se eliminará la caché del navegador integrado.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearCookiesConfirm = false
+                        runCatching {
+                            CookieManager.getInstance().removeAllCookies(null)
+                            WebStorage.getInstance().deleteAllData()
+                        }
+                        onClearWebCookies()
+                        if (currentUrl != null) webView.reload()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Borrar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearCookiesConfirm = false }) {
                     Text("Cancelar", color = kuro.textMuted)
                 }
             }
@@ -1862,6 +1892,7 @@ private fun WebStartPortal(
     var showBatchDeleteBookmarksConfirm by remember { mutableStateOf(false) }
     var deleteSavedPageTarget by remember { mutableStateOf<SavedWebPage?>(null) }
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var deleteHistoryTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     var editingSavedPage by remember { mutableStateOf<SavedWebPage?>(null) }
     var showCreateSavedPage by remember { mutableStateOf(false) }
@@ -2512,7 +2543,7 @@ private fun WebStartPortal(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        IconButton(onClick = { onDeleteHistoryItem(hItem.id) }, modifier = Modifier.size(48.dp)) {
+                                        IconButton(onClick = { deleteHistoryTarget = hItem.id to hItem.title }, modifier = Modifier.size(48.dp)) {
                                             Icon(Icons.Default.Close, "Eliminar del historial", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                         }
                                     }
@@ -2672,6 +2703,27 @@ private fun WebStartPortal(
             },
             dismissButton = {
                 TextButton(onClick = { showClearHistoryConfirm = false }) { Text("Cancelar", color = kuro.textMuted) }
+            }
+        )
+    }
+
+    deleteHistoryTarget?.let { (historyId, historyTitle) ->
+        AlertDialog(
+            onDismissRequest = { deleteHistoryTarget = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar del historial?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("Se quitará «$historyTitle» del historial web.", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteHistoryItem(historyId)
+                        deleteHistoryTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteHistoryTarget = null }) { Text("Cancelar", color = kuro.textMuted) }
             }
         )
     }

@@ -104,6 +104,7 @@ fun EpubTypographyAdvancedSheet(
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Perfiles", "Texto", "Diseño", "Lectura")
     var showNewProfileDialog by remember { mutableStateOf(false) }
+    var confirmDeleteProfile by remember { mutableStateOf<BookReadingProfile?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -227,7 +228,7 @@ fun EpubTypographyAdvancedSheet(
                                 }
                                 if (!prof.isBuiltIn) {
                                     IconButton(
-                                        onClick = { onDeleteCustomProfile(prof.id) },
+                                        onClick = { confirmDeleteProfile = prof },
                                         modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, "Eliminar perfil", tint = kuro.danger, modifier = Modifier.size(18.dp))
@@ -630,6 +631,29 @@ fun EpubTypographyAdvancedSheet(
             }
         )
     }
+
+    confirmDeleteProfile?.let { prof ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteProfile = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar perfil?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("Se eliminará el perfil personalizado «${prof.name}».", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCustomProfile(prof.id)
+                        confirmDeleteProfile = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteProfile = null }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -652,6 +676,8 @@ fun EpubBookmarksAndNotesSheet(
     var bookmarkLabel by remember { mutableStateOf("Cap. ${currentChapterIndex + 1} · $currentChapterTitle") }
     var excerptInput by remember(selectedTextExcerpt) { mutableStateOf(selectedTextExcerpt) }
     var noteInput by remember { mutableStateOf("") }
+    var confirmDeleteBookmark by remember { mutableStateOf<BookBookmark?>(null) }
+    var confirmDeleteNote by remember { mutableStateOf<BookNote?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -721,7 +747,7 @@ fun EpubBookmarksAndNotesSheet(
                                 Text("Capítulo ${bm.chapterIndex + 1}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                             }
                             IconButton(
-                                onClick = { onDeleteBookmark(bm.id) },
+                                onClick = { confirmDeleteBookmark = bm },
                                 modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                             ) {
                                 Icon(Icons.Default.Delete, "Eliminar", tint = kuro.danger)
@@ -781,7 +807,7 @@ fun EpubBookmarksAndNotesSheet(
                                 }
                             }
                             IconButton(
-                                onClick = { onDeleteNote(note.id) },
+                                onClick = { confirmDeleteNote = note },
                                 modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                             ) {
                                 Icon(Icons.Default.Delete, "Eliminar nota", tint = kuro.danger)
@@ -791,6 +817,52 @@ fun EpubBookmarksAndNotesSheet(
                 }
             }
         }
+    }
+
+    confirmDeleteBookmark?.let { bm ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteBookmark = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar marcador?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("Se borrará el marcador «${bm.label.ifBlank { bm.chapterTitle }}».", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteBookmark(bm.id)
+                        confirmDeleteBookmark = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteBookmark = null }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+
+    confirmDeleteNote?.let { note ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteNote = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar nota?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("Se borrará esta nota del capítulo ${note.chapterIndex + 1}.", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteNote(note.id)
+                        confirmDeleteNote = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteNote = null }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
     }
 }
 

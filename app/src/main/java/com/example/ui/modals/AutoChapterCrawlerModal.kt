@@ -153,6 +153,8 @@ fun AutoChapterCrawlerModal(
     var showSaveBatchDialog by remember { mutableStateOf(false) }
     var saveBatchName by remember { mutableStateOf("") }
     var renameBatchTarget by remember { mutableStateOf<SavedCrawlBatch?>(null) }
+    var showClearBatchConfirm by remember { mutableStateOf(false) }
+    var deleteBatchTarget by remember { mutableStateOf<SavedCrawlBatch?>(null) }
     var renameBatchText by remember { mutableStateOf("") }
 
     val batchKeySet = remember(batchQueue) { batchQueue.map { it.canonicalUrl }.toSet() }
@@ -273,7 +275,7 @@ fun AutoChapterCrawlerModal(
                                         )
                                         TextButton(
                                             enabled = !isRunning && !isLoadingNextPage,
-                                            onClick = onClearBatch,
+                                            onClick = { showClearBatchConfirm = true },
                                             modifier = Modifier.testTag("crawler_clear_batch_button")
                                         ) {
                                             Text("Vaciar cola", color = kuro.danger)
@@ -397,10 +399,10 @@ fun AutoChapterCrawlerModal(
                                                     Icon(Icons.Default.Edit, "Renombrar lote", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
                                                 }
                                                 IconButton(
-                                                    onClick = { onDeleteSavedBatch(batch.id) },
-                                                    modifier = Modifier.size(30.dp)
+                                                    onClick = { deleteBatchTarget = batch },
+                                                    modifier = Modifier.size(48.dp)
                                                 ) {
-                                                    Icon(Icons.Default.DeleteOutline, "Eliminar lote", tint = kuro.danger, modifier = Modifier.size(15.dp))
+                                                    Icon(Icons.Default.DeleteOutline, "Eliminar lote", tint = kuro.danger, modifier = Modifier.size(16.dp))
                                                 }
                                             }
                                         }
@@ -1090,6 +1092,60 @@ fun AutoChapterCrawlerModal(
             },
             dismissButton = {
                 TextButton(onClick = { renameBatchTarget = null }) { Text("Cancelar", color = kuro.textMuted) }
+            }
+        )
+    }
+
+    if (showClearBatchConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearBatchConfirm = false },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Vaciar cola acumulada?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Se quitarán los ${batchQueue.size} capítulos acumulados de la cola actual.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearBatchConfirm = false
+                        onClearBatch()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Vaciar cola") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearBatchConfirm = false }) { Text("Cancelar", color = kuro.textMuted) }
+            }
+        )
+    }
+
+    deleteBatchTarget?.let { batch ->
+        AlertDialog(
+            onDismissRequest = { deleteBatchTarget = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar lote guardado?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Se eliminará el lote «${batch.name}» (${batch.chapters.size} capítulos) guardado en disco.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSavedBatch(batch.id)
+                        deleteBatchTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteBatchTarget = null }) { Text("Cancelar", color = kuro.textMuted) }
             }
         )
     }

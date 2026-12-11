@@ -111,9 +111,9 @@ fun OnboardingScreen(
                 icon = null,
                 glyphText = "讀",
                 highlights = if (s.isEnglish) {
-                    listOf("100% Offline", "No Accounts", "Zero Tracking")
+                    listOf("100% Offline", "All Formats", "AES-256 Vault")
                 } else {
-                    listOf("100% Offline", "Sin cuentas", "Privacidad total")
+                    listOf("100% Offline", "Todos los formatos", "Baúl AES-256")
                 }
             ),
             OnboardingSlide(
@@ -123,9 +123,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.FolderCopy,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("1. Open Chapter", "2. Capture Images", "3. + Add Chapter", "4. Finish Manga")
+                    listOf("1. Open Ch.", "2. Capture", "3. + Chapter", "4. Finalize")
                 } else {
-                    listOf("1. Abrir Capítulo", "2. Capturar Imágenes", "3. + Añadir capítulo", "4. Finalizar manga")
+                    listOf("1. Abrir Cap.", "2. Capturar", "3. + Capítulo", "4. Finalizar")
                 }
             ),
             OnboardingSlide(
@@ -135,9 +135,9 @@ fun OnboardingScreen(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Webtoon / RTL / LTR", "PDF & EPUB Fonts", "Bookmarks & Zoom")
+                    listOf("Webtoon / RTL / LTR", "EPUB / DOCX / PDF", "Web Translator")
                 } else {
-                    listOf("Cascada / RTL / LTR", "PDF y Fuentes EPUB", "Marcadores y Zoom")
+                    listOf("Cascada / RTL / LTR", "EPUB / DOCX / PDF", "Traductor Web")
                 }
             ),
             OnboardingSlide(
@@ -147,9 +147,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.CollectionsBookmark,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Series & Volumes", "Custom Collections", "Reading History")
+                    listOf("Series & Volumes", "Collections", "Private Vault")
                 } else {
-                    listOf("Series y Tomos", "Colecciones", "Historial y Estadísticas")
+                    listOf("Series y Tomos", "Colecciones", "Baúl Privado")
                 }
             ),
             OnboardingSlide(
@@ -159,9 +159,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.Backup,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("JSON & Full ZIP", "AMOLED Themes", "8-Color Editor")
+                    listOf("JSON & ZIP", "AMOLED Themes", "8-Color Palette")
                 } else {
-                    listOf("JSON y ZIP Completo", "Temas AMOLED", "Editor 8 Colores")
+                    listOf("JSON y ZIP", "Temas AMOLED", "Editor 8 Colores")
                 }
             )
         )
@@ -176,8 +176,8 @@ fun OnboardingScreen(
             .background(kuro.bgBase)
             .background(
                 Brush.radialGradient(
-                    listOf(kuro.accent.copy(alpha = 0.2f), Color.Transparent),
-                    radius = 900f
+                    listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent),
+                    radius = 850f
                 )
             )
             .statusBarsPadding()
@@ -186,9 +186,9 @@ fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .padding(horizontal = 22.dp, vertical = 14.dp)
         ) {
-            // Top bar with Language selector button & step badge
+            // Top bar with Language selector button & step counter
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,7 +202,7 @@ fun OnboardingScreen(
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(kuro.bgCard)
-                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
                             .clickable { showLangMenu = true }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                             .testTag("onboarding_language_button")
@@ -217,7 +217,7 @@ fun OnboardingScreen(
                             text = when (currentLanguagePref.lowercase()) {
                                 "es" -> "Español"
                                 "en" -> "English"
-                                else -> if (resolvedCode == "en") "Auto (English)" else "Auto (Español)"
+                                else -> if (resolvedCode == "en") "Auto (EN)" else "Auto (ES)"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -248,10 +248,10 @@ fun OnboardingScreen(
 
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(kuro.bgCard)
-                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "${pagerState.currentPage + 1} / ${slides.size}",
@@ -262,7 +262,7 @@ fun OnboardingScreen(
                 }
             }
 
-            // Central Pager
+            // Central Pager with safe top-aligned scrolling & clean spatial hierarchy
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -270,43 +270,47 @@ fun OnboardingScreen(
                     .fillMaxWidth()
             ) { index ->
                 val slide = slides[index]
-                Box(
-                    contentAlignment = Alignment.Center,
+                val bodyLines = remember(slide.body) {
+                    slide.body.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(vertical = 12.dp)
+                        .padding(vertical = 16.dp)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .widthIn(max = 560.dp)
+                            .widthIn(max = 520.dp)
                             .fillMaxWidth()
                     ) {
-                        // Hero Emblem Card
+                        // Hero Emblem Card (compact & calm)
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(124.dp)
-                                .clip(RoundedCornerShape(30.dp))
+                                .size(96.dp)
+                                .clip(RoundedCornerShape(26.dp))
                                 .background(
                                     Brush.linearGradient(
                                         listOf(
-                                            kuro.accent.copy(alpha = 0.28f),
+                                            kuro.accent.copy(alpha = 0.22f),
                                             kuro.bgCard
                                         )
                                     )
                                 )
                                 .border(
-                                    1.5.dp,
-                                    Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary.copy(alpha = 0.35f))),
-                                    RoundedCornerShape(30.dp)
+                                    1.2.dp,
+                                    kuro.accent.copy(alpha = 0.48f),
+                                    RoundedCornerShape(26.dp)
                                 )
                         ) {
                             if (slide.glyphText != null) {
                                 Text(
                                     text = slide.glyphText,
-                                    fontSize = 58.sp,
+                                    fontSize = 46.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary
                                 )
@@ -315,32 +319,24 @@ fun OnboardingScreen(
                                     imageVector = slide.icon,
                                     contentDescription = slide.title,
                                     tint = kuro.accent,
-                                    modifier = Modifier.size(54.dp)
+                                    modifier = Modifier.size(44.dp)
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
 
-                        // Subtitle Pill
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(kuro.accentSubtle)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                                .padding(horizontal = 14.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = slide.badge,
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.accent,
-                                textAlign = TextAlign.Center
-                            )
-                        }
+                        Text(
+                            text = slide.badge,
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
                             text = slide.title,
@@ -354,24 +350,40 @@ fun OnboardingScreen(
                         Spacer(modifier = Modifier.height(14.dp))
 
                         Surface(
-                            color = kuro.bgCard.copy(alpha = 0.88f),
-                            shape = RoundedCornerShape(20.dp),
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(22.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
                         ) {
                             Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
                             ) {
-                                Text(
-                                    text = slide.body,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    lineHeight = 22.sp,
-                                    color = kuro.textSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(14.dp))
+                                if (bodyLines.size <= 1) {
+                                    Text(
+                                        text = slide.body,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        lineHeight = 22.sp,
+                                        color = kuro.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    bodyLines.forEach { line ->
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            lineHeight = 20.sp,
+                                            color = kuro.textSecondary,
+                                            textAlign = TextAlign.Start,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -382,8 +394,7 @@ fun OnboardingScreen(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(kuro.bgElevated)
-                                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
-                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                .padding(horizontal = 11.dp, vertical = 6.dp)
                                         ) {
                                             Text(
                                                 text = tag,
@@ -416,10 +427,10 @@ fun OnboardingScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .heightIn(min = 40.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-                                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                                             .clickable { onSelectLanguage(code) }
                                             .padding(horizontal = 14.dp, vertical = 8.dp)
                                     ) {

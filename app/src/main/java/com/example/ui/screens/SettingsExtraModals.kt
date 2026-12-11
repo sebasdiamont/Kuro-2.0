@@ -83,6 +83,8 @@ fun SettingsVaultManagerCard(
     vaultConfigured: Boolean,
     vaultUnlocked: Boolean,
     vaultItems: List<PrivateVaultItemMeta>,
+    vaultDiskBytes: Long = 0L,
+    vaultDiskCount: Int = 0,
     onUnlockVault: suspend (CharArray) -> Boolean,
     onLockVault: () -> Unit,
     onChangeVaultPassword: suspend (CharArray, CharArray, CharArray) -> Result<Unit>,
@@ -136,11 +138,12 @@ fun SettingsVaultManagerCard(
                 Text("Biblioteca Privada Cifrada (AES-256)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
             }
             Spacer(modifier = Modifier.height(8.dp))
+            val vaultSizeLabel = String.format("%.1f MB", vaultDiskBytes / (1024f * 1024f))
             Text(
                 text = when {
                     !vaultConfigured -> "Aún no se ha configurado contraseña maestra en la sección Privado. No existe ninguna contraseña predeterminada."
-                    vaultUnlocked -> "Bóveda desbloqueada en memoria (${vaultItems.size} elementos cifrados). Al salir de la app se vuelve a bloquear automáticamente."
-                    else -> "Bóveda bloqueada (${vaultItems.size} elementos cifrados). Requiere contraseña para gestionar, cambiar clave o exportar copias descifradas."
+                    vaultUnlocked -> "Bóveda desbloqueada (${vaultItems.size} elementos · $vaultSizeLabel). Al salir de la app se vuelve a bloquear automáticamente."
+                    else -> "Bóveda bloqueada ($vaultDiskCount archivo(s) cifrado(s) · $vaultSizeLabel). Requiere contraseña para gestionar, cambiar clave, eliminar o exportar."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = kuro.textSecondary

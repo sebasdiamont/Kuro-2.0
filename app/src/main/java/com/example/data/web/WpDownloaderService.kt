@@ -249,7 +249,8 @@ object WpDownloaderService {
                     summary = draft.summary,
                     sourceUrl = cleanUrl,
                     seriesId = seriesId,
-                    chapters = listOf(singleChapter.copy(chapterNumber = 1))
+                    chapters = listOf(singleChapter.copy(chapterNumber = 1)),
+                    coverUrl = draft.coverUrl.takeIf { it.isNotBlank() }
                 )
                 val file = File(created.internalFilePath!!)
                 val pkg = DocxConverter.extractPackageFromEpubFile(file)
@@ -320,7 +321,8 @@ object WpDownloaderService {
             summary = draft.summary,
             sourceUrl = cleanUrl,
             seriesId = seriesId,
-            chapters = extractedChapters
+            chapters = extractedChapters,
+            coverUrl = draft.coverUrl.takeIf { it.isNotBlank() }
         )
         val builtFile = File(built.internalFilePath ?: throw IllegalStateException("Fallo al guardar EPUB original."))
         val pkg = DocxConverter.extractPackageFromEpubFile(builtFile)

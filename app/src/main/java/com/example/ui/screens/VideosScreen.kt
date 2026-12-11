@@ -1093,8 +1093,8 @@ fun LibrarySectionSwitcherStrip(
 ) {
     val kuro = LocalKuroColors.current
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         val tabs = listOf(
@@ -1112,21 +1112,20 @@ fun LibrarySectionSwitcherStrip(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(99.dp))
                     .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-                    .border(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) kuro.accent else kuro.border,
-                        shape = RoundedCornerShape(14.dp)
+                    .then(
+                        if (selected) Modifier.border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
+                        else Modifier
                     )
                     .clickable { onSelectSection(key) }
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
                     .testTag("shelf_tab_$key")
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = if (selected) kuro.accent else kuro.textSecondary,
                     maxLines = 1,

@@ -45,6 +45,11 @@ private data class PrivateVaultCatalog(
     val items: List<PrivateVaultItemMeta> = emptyList()
 )
 
+data class VaultDiskStats(
+    val totalBytes: Long = 0L,
+    val itemFileCount: Int = 0
+)
+
 class PrivateVaultManager(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val vaultDir = File(context.applicationContext.filesDir, "kuro_vault").apply {
@@ -77,6 +82,51 @@ class PrivateVaultManager(private val context: Context) {
 
     fun refreshConfiguredState() {
         _isConfigured.value = headerFile.exists()
+    }
+
+    /**
+     * Computes exact disk bytes occupied by the encrypted Private Vault (`data/`, `thumbs/`, index & header)
+     * and counts `.enc` encrypted item files without decrypting any titles or filenames.
+     */
+    suspend fun getEncryptedDiskStats(): VaultDiskStats = withContext(Dispatchers.IO) {
+        if (!vaultDir.exists()) return@withContext VaultDiskStats()
+        var total = 0L
+        vaultDir.walkTopDown().forEach { f ->
+            if (f.isFile) {
+                total += f.length()
+            }
+        }
+        val itemFiles = dataDir.listFiles { file ->
+            file.isFile && file.name.endsWith(".enc", ignoreCase = true)
+        }?.size ?: 0
+        VaultDiskStats(totalBytes = total, itemFileCount = itemFiles)
+    }
+
+    suspend fun verifyPassword(password: CharArray): Boolean = withContext(Dispatchers.IO) {
+        if (!headerFile.exists()) return@withContext false
+        runCatching {
+            val header = PrivateVaultCrypto.decodeHeaderJson(headerFile.readText())
+            PrivateVaultCrypto.unlockDek(password, header)
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun wipeEntireVault(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            activeKey = null
+            _isUnlocked.value = false
+            _folders.value = emptyList()
+            _items.value = emptyList()
+            runCatching { vaultDir.deleteRecursively() }
+            vaultDir.mkdirs()
+            dataDir.mkdirs()
+            thumbDir.mkdirs()
+            runCatching { File(vaultDir, ".nomedia").apply { if (!exists()) createNewFile() } }
+            _isConfigured.value = headerFile.exists()
+        }
+        cleanupTempOpenFiles()
+        KuroDiagnostics.record("private_vault", "WIPED", "Contenido completo de la bóveda privada eliminado.")
+        true
     }
 
     suspend fun initializePassword(password: CharArray, confirmPassword: CharArray): Result<Unit> = withContext(Dispatchers.IO) {
@@ -417,23 +467,28 @@ class PrivateVaultManager(private val context: Context) {
                 }
 
                 val rawExt = manga.originalFilename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                when (manga.format) {
-                    SupportedFormat.EPUB -> {
+                when {
+                    manga.format == SupportedFormat.EPUB -> {
                         contentType = PrivateContentType.BOOK
                         formatExt = "epub"
                         mimeType = "application/epub+zip"
                     }
-                    SupportedFormat.PDF -> {
+                    manga.format.isBookFormat -> {
+                        contentType = PrivateContentType.BOOK
+                        formatExt = rawExt.ifBlank { manga.format.ext.lowercase(Locale.ROOT) }
+                        mimeType = manga.format.mimeType
+                    }
+                    manga.format == SupportedFormat.PDF -> {
                         contentType = PrivateContentType.BOOK
                         formatExt = "pdf"
                         mimeType = "application/pdf"
                     }
-                    SupportedFormat.CBZ, SupportedFormat.CBR, SupportedFormat.ZIP, SupportedFormat.SEVEN_Z -> {
+                    manga.format.isMangaArchive -> {
                         contentType = PrivateContentType.MANGA
                         formatExt = rawExt.ifBlank { manga.format.ext.lowercase(Locale.ROOT) }
-                        mimeType = if (formatExt == "cbz") "application/vnd.comicbook+zip" else "application/zip"
+                        mimeType = manga.format.mimeType
                     }
-                    SupportedFormat.IMAGE -> {
+                    manga.format == SupportedFormat.IMAGE -> {
                         contentType = PrivateContentType.IMAGE
                         formatExt = rawExt.ifBlank { "jpg" }
                         mimeType = "image/*"
@@ -722,10 +777,10 @@ class PrivateVaultManager(private val context: Context) {
     private fun detectContentType(ext: String, mime: String): PrivateContentType {
         return when {
             mime.startsWith("video/") || ext in setOf("mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v") -> PrivateContentType.VIDEO
-            ext in setOf("cbz", "cbr", "zip", "7z") -> PrivateContentType.MANGA
-            ext == "epub" -> PrivateContentType.BOOK
+            ext in setOf("cbz", "cbr", "cb7", "zip", "rar", "7z") -> PrivateContentType.MANGA
+            ext in setOf("epub", "docx", "docm", "doc", "odt", "fb2", "html", "htm", "xhtml", "txt", "md", "markdown", "rtf") -> PrivateContentType.BOOK
             ext == "pdf" -> PrivateContentType.DOCUMENT
-            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp") -> PrivateContentType.IMAGE
+            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif", "tif", "tiff") -> PrivateContentType.IMAGE
             else -> PrivateContentType.DOCUMENT
         }
     }

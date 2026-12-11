@@ -1073,6 +1073,8 @@ fun ReaderScreen(
                         containerColor = kuro.bgCard
                     ) {
                         var noteText by remember { mutableStateOf("") }
+                        var confirmDeleteBookmarkId by remember { mutableStateOf<String?>(null) }
+                        var confirmDeleteBookmarkPage by remember { mutableIntStateOf(1) }
                         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                             Text("Marcadores (${bookmarks.size})", style = MaterialTheme.typography.titleMedium, color = kuro.textPrimary)
                             Spacer(modifier = Modifier.height(10.dp))
@@ -1116,7 +1118,10 @@ fun ReaderScreen(
                                                     Text(bm.note, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                                                 }
                                             }
-                                            IconButton(onClick = { onDeleteBookmark(bm.id) }) {
+                                            IconButton(onClick = {
+                                                confirmDeleteBookmarkId = bm.id
+                                                confirmDeleteBookmarkPage = bm.pageNumber
+                                            }) {
                                                 Icon(Icons.Default.Delete, "Eliminar marcador", tint = kuro.danger)
                                             }
                                         }
@@ -1124,6 +1129,29 @@ fun ReaderScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(16.dp))
+                        }
+
+                        confirmDeleteBookmarkId?.let { targetBmId ->
+                            AlertDialog(
+                                onDismissRequest = { confirmDeleteBookmarkId = null },
+                                containerColor = kuro.bgCard,
+                                title = { Text("¿Eliminar marcador?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+                                text = { Text("Se borrará el marcador de la página $confirmDeleteBookmarkPage.", color = kuro.textSecondary) },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            onDeleteBookmark(targetBmId)
+                                            confirmDeleteBookmarkId = null
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                                    ) { Text("Eliminar") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { confirmDeleteBookmarkId = null }) {
+                                        Text("Cancelar", color = kuro.textSecondary)
+                                    }
+                                }
+                            )
                         }
                     }
                 }

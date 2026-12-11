@@ -1008,7 +1008,7 @@ fun KuroLibraryApp(
                                                 },
                                                 onUpdateSettings = viewModel::updateSettings,
                                                 onReplayOnboarding = viewModel::replayOnboarding,
-                                                onClearAllData = viewModel::clearAllData,
+                                                onClearAllData = { includeVault -> viewModel.clearAllData(includeVault) },
                                                 onClearSystemDiagnostics = viewModel::clearSystemDiagnostics,
                                                 onShowMessage = viewModel::showSnackbar,
                                                 activeBackgroundTasksCount = backgroundTasks.count {
@@ -1020,6 +1020,7 @@ fun KuroLibraryApp(
                                                 vaultUnlocked = vaultUnlocked,
                                                 vaultItems = vaultItems,
                                                 onUnlockVault = viewModel::unlockVault,
+                                                onVerifyVaultPassword = viewModel::verifyVaultPassword,
                                                 onLockVault = viewModel::lockVault,
                                                 onChangeVaultPassword = viewModel::changeVaultPassword,
                                                 onExportDecryptedVault = viewModel::exportDecryptedVaultItems,
@@ -1042,7 +1043,7 @@ fun KuroLibraryApp(
                         .fillMaxSize()
                         .zIndex(5f)
                 ) {
-                    if (activeReader.format == SupportedFormat.EPUB) {
+                    if (activeReader.format.isBookFormat) {
                         val currentBookBookmarks = remember(bookBookmarks, activeReader.id) {
                             bookBookmarks.filter { it.mangaId == activeReader.id }
                         }
@@ -1562,6 +1563,21 @@ fun KuroLibraryApp(
                         closeTranslatorModal = false
                     ).id
                 },
+                onImportInteractiveFile = { translatedFile, isPdf, outputTitle, sid, keepOriginal, coverBytes, engineLabel, targetLang, exportTreeUri, autoImport ->
+                    viewModel.importTranslatedDocumentToLibrary(
+                        sourceManga = translateManga,
+                        translatedFile = translatedFile,
+                        isPdf = isPdf,
+                        outputTitle = outputTitle,
+                        seriesId = sid,
+                        keepOriginal = keepOriginal,
+                        coverBytes = coverBytes,
+                        engineLabel = engineLabel,
+                        targetLang = targetLang,
+                        exportTreeUri = exportTreeUri,
+                        autoImportToLibrary = autoImport
+                    )
+                },
                 onPauseTask = viewModel::pauseBackgroundTask,
                 onResumeTask = viewModel::resumeBackgroundTask,
                 onRetryDelivery = viewModel::retryDocumentTranslationDelivery,
@@ -1575,10 +1591,10 @@ fun KuroLibraryApp(
 
         if (showNavigationHub) {
             val booksCount = remember(mangas) {
-                mangas.count { it.format == SupportedFormat.EPUB || it.format == SupportedFormat.PDF }
+                mangas.count { it.format.isTextOrPdfBook }
             }
             val mangaCount = remember(mangas) {
-                mangas.count { it.format != SupportedFormat.EPUB && it.format != SupportedFormat.PDF }
+                mangas.count { !it.format.isTextOrPdfBook }
             }
             KuroNavigationHubSheet(
                 currentTab = uiState.currentTab,
@@ -1594,7 +1610,7 @@ fun KuroLibraryApp(
                     viewModel.navigateToTab(NavTab.LIBRARY)
                 },
                 onTranslateExternalBook = {
-                    externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
+                    externalBookTranslateLauncher.launch(arrayOf("*/*"))
                 },
                 onDismiss = { showNavigationHub = false }
             )

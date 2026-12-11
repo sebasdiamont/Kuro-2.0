@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,6 +82,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,9 +91,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import kotlinx.coroutines.launch
 import com.example.data.audio.AudiobookTtsController
 import com.example.data.model.AppSettings
 import com.example.data.model.AppThemeMode
@@ -144,7 +151,7 @@ fun SettingsScreen(
     onInspectRestore: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onReplayOnboarding: () -> Unit,
-    onClearAllData: () -> Unit,
+    onClearAllData: (includeVault: Boolean) -> Unit,
     onClearSystemDiagnostics: () -> Unit = {},
     onShowMessage: (String) -> Unit = {},
     activeBackgroundTasksCount: Int = 0,
@@ -153,6 +160,7 @@ fun SettingsScreen(
     vaultUnlocked: Boolean = false,
     vaultItems: List<PrivateVaultItemMeta> = emptyList(),
     onUnlockVault: suspend (CharArray) -> Boolean = { false },
+    onVerifyVaultPassword: suspend (CharArray) -> Boolean = { false },
     onLockVault: () -> Unit = {},
     onChangeVaultPassword: suspend (CharArray, CharArray, CharArray) -> Result<Unit> = { _, _, _ -> Result.failure(Exception()) },
     onExportDecryptedVault: suspend (Uri, Set<String>) -> Pair<Int, Int> = { _, _ -> 0 to 0 },
@@ -163,10 +171,18 @@ fun SettingsScreen(
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var activeSubTab by remember { mutableIntStateOf(0) }
     var showFreeModal by remember { mutableStateOf(false) }
     var showCustomBackupModal by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var resetIncludeVault by remember { mutableStateOf(false) }
+    var resetVaultPassword by remember { mutableStateOf("") }
+    var resetVaultError by remember { mutableStateOf<String?>(null) }
+    var showStorageVaultAuthDialog by remember { mutableStateOf(false) }
+    var storageVaultPwInput by remember { mutableStateOf("") }
+    var storageVaultPwError by remember { mutableStateOf<String?>(null) }
+    var showStorageVaultDetailsDialog by remember { mutableStateOf(false) }
     var selectedDiagnosticCategory by remember { mutableStateOf<KuroErrorCategory?>(null) }
     var pendingIncompleteWarnings by remember { mutableStateOf<List<String>>(emptyList()) }
     var pendingIncompleteExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -267,9 +283,12 @@ fun SettingsScreen(
                             val availGb = storageStats.availableBytes / (1024f * 1024f * 1024f)
                             val internalMb = storageStats.internalBytes / (1024f * 1024f)
                             val refMb = storageStats.referenceBytes / (1024f * 1024f)
+                            val videosMb = storageStats.videosInternalBytes / (1024f * 1024f)
+                            val vaultMb = storageStats.vaultBytes / (1024f * 1024f)
+                            val totalKuroMb = internalMb + videosMb + vaultMb
 
                             Text(
-                                text = "Disponible en el dispositivo: ${String.format("%.2f GB", availGb)}",
+                                text = "Disponible: ${String.format("%.2f GB", availGb)} · Ocupado por Kuro: ${String.format("%.1f MB", totalKuroMb)}",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
@@ -277,7 +296,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                                 StorageStatBox(
-                                    label = "Copias internas (${storageStats.internalCount})",
+                                    label = "Biblioteca (${storageStats.internalCount})",
                                     value = String.format("%.1f MB", internalMb),
                                     color = kuro.accent,
                                     modifier = Modifier.weight(1f)
@@ -288,6 +307,72 @@ fun SettingsScreen(
                                     color = kuro.success,
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StorageStatBox(
+                                    label = "Vídeos locales (${storageStats.videosInternalCount})",
+                                    value = String.format("%.1f MB", videosMb),
+                                    color = kuro.infoAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StorageStatBox(
+                                    label = "Baúl Privado (${storageStats.vaultCount})",
+                                    value = String.format("%.1f MB", vaultMb),
+                                    color = kuro.accentSecondary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_vault_storage_box")
+                                )
+                            }
+                            if (vaultConfigured || storageStats.vaultBytes > 0L || storageStats.vaultCount > 0) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(kuro.bgElevated)
+                                        .border(1.dp, kuro.accentSecondary.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (vaultUnlocked) {
+                                                showStorageVaultDetailsDialog = true
+                                            } else {
+                                                storageVaultPwInput = ""
+                                                storageVaultPwError = null
+                                                showStorageVaultAuthDialog = true
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .testTag("settings_vault_storage_inspect_row")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            if (vaultUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = kuro.accentSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = if (vaultUnlocked) "Detalle de Baúl Privado (${vaultItems.size} elementos)" else "Baúl Privado protegido (${storageStats.vaultCount} archivos cifrados)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.textPrimary
+                                            )
+                                            Text(
+                                                text = if (vaultUnlocked) "Toca para inspeccionar desglose descifrado" else "Introduce la contraseña maestra para ver detalles o gestionar",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.textMuted
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Spacer(modifier = Modifier.height(12.dp))
                             Text("Estrategia predeterminada al importar", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
@@ -1024,6 +1109,8 @@ fun SettingsScreen(
                             vaultConfigured = vaultConfigured,
                             vaultUnlocked = vaultUnlocked,
                             vaultItems = vaultItems,
+                            vaultDiskBytes = storageStats.vaultBytes,
+                            vaultDiskCount = storageStats.vaultCount,
                             onUnlockVault = onUnlockVault,
                             onLockVault = onLockVault,
                             onChangeVaultPassword = onChangeVaultPassword,
@@ -1268,19 +1355,250 @@ fun SettingsScreen(
     }
 
     if (showResetConfirm) {
+        val hasVaultContent = vaultConfigured || storageStats.vaultCount > 0 || storageStats.vaultBytes > 0L
+        val vaultMbStr = String.format("%.1f MB", storageStats.vaultBytes / (1024f * 1024f))
         AlertDialog(
-            onDismissRequest = { showResetConfirm = false },
+            onDismissRequest = {
+                showResetConfirm = false
+                resetIncludeVault = false
+                resetVaultPassword = ""
+                resetVaultError = null
+            },
             containerColor = kuro.bgCard,
             title = { Text("¿Restablecer toda la biblioteca?", color = kuro.textPrimary) },
-            text = { Text("Se borrarán todas las copias internas, series, marcadores y progreso guardado en Kuro Library.", color = kuro.textSecondary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Se borrarán todas las copias internas de biblioteca, series, marcadores y progreso guardado en Kuro Library.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    if (hasVaultContent) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.bgElevated)
+                                .clickable {
+                                    resetIncludeVault = !resetIncludeVault
+                                    resetVaultError = null
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Checkbox(
+                                checked = resetIncludeVault,
+                                onCheckedChange = {
+                                    resetIncludeVault = it
+                                    resetVaultError = null
+                                },
+                                colors = CheckboxDefaults.colors(checkedColor = kuro.danger)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "También eliminar la Bóveda Privada",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = kuro.danger
+                                )
+                                Text(
+                                    "${storageStats.vaultCount} archivo(s) cifrado(s) · $vaultMbStr",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted
+                                )
+                            }
+                        }
+                        if (resetIncludeVault && vaultConfigured) {
+                            OutlinedTextField(
+                                value = resetVaultPassword,
+                                onValueChange = {
+                                    resetVaultPassword = it
+                                    resetVaultError = null
+                                },
+                                label = { Text("Contraseña de la Bóveda Privada") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reset_vault_password_input")
+                            )
+                            resetVaultError?.let { err ->
+                                Text(err, style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                            }
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
-                    onClick = { onClearAllData(); showResetConfirm = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) { Text("Sí, borrar todo") }
+                    onClick = {
+                        if (resetIncludeVault && vaultConfigured) {
+                            scope.launch {
+                                val chars = resetVaultPassword.toCharArray()
+                                val ok = onVerifyVaultPassword(chars)
+                                chars.fill('\u0000')
+                                if (ok) {
+                                    resetVaultPassword = ""
+                                    resetVaultError = null
+                                    showResetConfirm = false
+                                    val wipeVault = resetIncludeVault
+                                    resetIncludeVault = false
+                                    onClearAllData(wipeVault)
+                                } else {
+                                    resetVaultError = "Contraseña de bóveda incorrecta"
+                                }
+                            }
+                        } else {
+                            val wipeVault = resetIncludeVault
+                            resetIncludeVault = false
+                            resetVaultPassword = ""
+                            showResetConfirm = false
+                            onClearAllData(wipeVault)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                    modifier = Modifier.testTag("confirm_reset_all_btn")
+                ) { Text(if (resetIncludeVault) "Borrar todo + Bóveda" else "Sí, borrar biblioteca") }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirm = false }) { Text("Cancelar", color = kuro.textSecondary) }
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        resetIncludeVault = false
+                        resetVaultPassword = ""
+                        resetVaultError = null
+                    }
+                ) { Text("Cancelar", color = kuro.textSecondary) }
+            }
+        )
+    }
+
+    if (showStorageVaultAuthDialog) {
+        AlertDialog(
+            onDismissRequest = { showStorageVaultAuthDialog = false },
+            containerColor = kuro.bgCard,
+            title = { Text("Contraseña del Baúl Privado", color = kuro.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Ingresa la contraseña maestra para inspeccionar el desglose detallado de la Bóveda Privada (${String.format("%.1f MB", storageStats.vaultBytes / (1024f * 1024f))}).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = storageVaultPwInput,
+                        onValueChange = {
+                            storageVaultPwInput = it
+                            storageVaultPwError = null
+                        },
+                        label = { Text("Contraseña maestra") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("storage_vault_password_input")
+                    )
+                    storageVaultPwError?.let {
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val chars = storageVaultPwInput.toCharArray()
+                            val ok = onUnlockVault(chars)
+                            chars.fill('\u0000')
+                            if (ok) {
+                                storageVaultPwInput = ""
+                                storageVaultPwError = null
+                                showStorageVaultAuthDialog = false
+                                showStorageVaultDetailsDialog = true
+                            } else {
+                                storageVaultPwError = "Contraseña incorrecta"
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Verificar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStorageVaultAuthDialog = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showStorageVaultDetailsDialog && vaultUnlocked) {
+        AlertDialog(
+            onDismissRequest = { showStorageVaultDetailsDialog = false },
+            containerColor = kuro.bgCard,
+            title = { Text("Desglose del Baúl Privado", color = kuro.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Peso total cifrado: ${String.format("%.2f MB", storageStats.vaultBytes / (1024f * 1024f))} · ${vaultItems.size} elementos",
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = kuro.accentSecondary
+                    )
+                    if (vaultItems.isEmpty()) {
+                        Text("No hay elementos cifrados actualmente.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            vaultItems.sortedByDescending { it.originalSizeBytes }.forEach { item ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(kuro.bgElevated)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.contentType.name} · .${item.formatExt}",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = String.format("%.1f MB", item.originalSizeBytes / (1024f * 1024f)),
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showStorageVaultDetailsDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Cerrar") }
             }
         )
     }

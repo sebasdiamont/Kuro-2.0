@@ -1073,7 +1073,7 @@ private fun AddFromLibraryToVaultDialog(
     val filteredMangas = remember(libraryMangas, search, filterTab) {
         if (filterTab == "videos") emptyList()
         else libraryMangas.filter { m ->
-            val isBook = m.format == SupportedFormat.EPUB || m.format == SupportedFormat.PDF
+            val isBook = m.format.isTextOrPdfBook
             val matchesTab = when (filterTab) {
                 "manga" -> !isBook
                 "books" -> isBook
@@ -1181,7 +1181,7 @@ private fun AddFromLibraryToVaultDialog(
                     ) {
                         items(filteredMangas, key = { "m_${it.id}" }) { manga ->
                             val checked = manga.id in selectedMangaIds
-                            val typeTag = if (manga.format == SupportedFormat.EPUB || manga.format == SupportedFormat.PDF) "Libro" else "Manga"
+                            val typeTag = if (manga.format.isTextOrPdfBook) "Libro" else "Manga"
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier

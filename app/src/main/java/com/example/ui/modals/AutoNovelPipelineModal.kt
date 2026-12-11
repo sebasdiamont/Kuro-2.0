@@ -156,13 +156,14 @@ fun AutoNovelPipelineModal(
                 acquired = acq
 
                 statusText = "Guardando versión original validada (${acq.chapters.size} cap.)..."
-                val originalManga = repository.createNovelEpubFromWeb(
+                val originalManga = repository.importValidatedEpubFromWeb(
+                    sourceEpubFile = acq.epubFile,
                     title = acq.title,
                     author = acq.author,
                     summary = acq.summary,
                     sourceUrl = urlClean,
                     seriesId = null,
-                    chapters = acq.chapters
+                    coverBytesOverride = acq.coverBytes
                 )
                 if (acq.isComplete) {
                     offlineStatusStore.recordComplete(originalManga.id, originalManga.pageCount, urlClean)
@@ -216,14 +217,9 @@ fun AutoNovelPipelineModal(
                     summary = translatedRes.summary,
                     sourceUrl = "",
                     seriesId = null,
-                    chapters = translatedRes.chapters
-                ).also { item ->
-                    translatedRes.coverBytes?.takeIf { it.isNotEmpty() }?.let { cb ->
-                        if (item.coverPath.isNotBlank()) {
-                            runCatching { File(item.coverPath).writeBytes(cb) }
-                        }
-                    }
-                }
+                    chapters = translatedRes.chapters,
+                    coverBytesOverride = translatedRes.coverBytes
+                )
                 val valid = withContext(Dispatchers.IO) {
                     FileParserService.openEpubSession(context, created)?.chapters?.isNotEmpty() == true
                 }

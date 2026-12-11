@@ -1,18 +1,32 @@
 package com.example.ui.modals
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -29,12 +43,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -58,12 +77,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +95,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
@@ -85,15 +108,20 @@ import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskKind
 import com.example.data.web.BackgroundTaskStatus
+import com.example.data.web.DocumentWebTranslatorEngine
+import com.example.data.web.HiddenWebViewHost
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -117,6 +145,18 @@ fun LibraryTranslateModal(
         exportTreeUri: String?,
         autoImportToLibrary: Boolean
     ) -> String,
+    onImportInteractiveFile: suspend (
+        translatedFile: File,
+        isPdf: Boolean,
+        outputTitle: String,
+        seriesId: String?,
+        keepOriginal: Boolean,
+        coverBytes: ByteArray?,
+        engineLabel: String,
+        targetLang: String,
+        exportTreeUri: String?,
+        autoImportToLibrary: Boolean
+    ) -> String? = { _, _, _, _, _, _, _, _, _, _ -> null },
     onPauseTask: (String) -> Unit = {},
     onResumeTask: (String) -> Unit = {},
     onRetryDelivery: (String) -> Unit = {},
@@ -140,6 +180,7 @@ fun LibraryTranslateModal(
     var selectedSeriesId by remember(manga.seriesId) { mutableStateOf(manga.seriesId) }
     var keepOriginal by remember { mutableStateOf(true) }
     var autoImport by remember { mutableStateOf(true) }
+    var showAdvancedOptions by remember { mutableStateOf(false) }
     var outputNameEdited by remember { mutableStateOf(false) }
     var outputDisplayName by remember(manga.id, settings.webTranslationTargetLang) {
         val initLang = (settings.webTranslationTargetLang.takeIf { it != "auto" && it.isNotBlank() } ?: "es").uppercase(Locale.ROOT)
@@ -159,6 +200,7 @@ fun LibraryTranslateModal(
     var isMaterializingSource by remember { mutableStateOf(false) }
     var prepError by remember { mutableStateOf<String?>(null) }
     var localActionFeedback by remember { mutableStateOf<String?>(null) }
+    var activePortalPackage by remember { mutableStateOf<DocumentWebTranslatorEngine.InteractivePortalPackage?>(null) }
 
     val activeTask = remember(backgroundTasks, activeTaskId) {
         activeTaskId?.let { id -> backgroundTasks.firstOrNull { it.id == id } }
@@ -208,7 +250,8 @@ fun LibraryTranslateModal(
 
     suspend fun copySourceForTranslation(): File = withContext(Dispatchers.IO) {
         val workDir = File(context.cacheDir, "doc_translate_src").apply { mkdirs() }
-        val dest = File(workDir, "src_${manga.id}.$formatExt")
+        val ext = manga.format.ext.ifBlank { formatExt }
+        val dest = File(workDir, "src_${manga.id}.$ext")
         if (manga.storageType == StorageType.INTERNAL && !manga.internalFilePath.isNullOrBlank()) {
             val src = File(manga.internalFilePath)
             if (!src.exists() || src.length() == 0L) {
@@ -221,16 +264,57 @@ fun LibraryTranslateModal(
                 FileOutputStream(dest).use { out -> inp.copyTo(out) }
             } ?: error("No se pudo leer el archivo origen.")
         }
+        if (manga.format != SupportedFormat.PDF && manga.format != SupportedFormat.EPUB) {
+            val convertedEpub = com.example.data.parser.UniversalFormatHelper.materializeCachedEpubFromBookFile(
+                context = context,
+                mangaId = manga.id,
+                sourceFile = dest,
+                filename = manga.originalFilename.ifBlank { dest.name },
+                format = manga.format,
+                fallbackTitle = manga.title,
+                fallbackAuthor = manga.author
+            )
+            val epubCopy = File(workDir, "src_${manga.id}.epub")
+            convertedEpub.copyTo(epubCopy, overwrite = true)
+            return@withContext epubCopy
+        }
         dest
     }
 
     fun persistSelectedProvider(provider: DocumentTranslationProvider) {
         onUpdateSettings { st ->
-            st.copy(translatorProviderId = provider.id)
+            st.copy(
+                translatorProviderId = provider.id,
+                webTranslationTargetLang = targetLang
+            )
         }
     }
 
-    fun launchInternalTranslation() {
+    fun openDirectTranslatorPage() {
+        prepError = null
+        localActionFeedback = null
+        persistSelectedProvider(selectedProvider)
+        isMaterializingSource = true
+        scope.launch {
+            runCatching {
+                DocumentWebTranslatorEngine.prepareInteractivePortalPackage(
+                    context = context,
+                    manga = manga,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    provider = selectedProvider
+                )
+            }.onSuccess { pkg ->
+                isMaterializingSource = false
+                activePortalPackage = pkg
+            }.onFailure { err ->
+                isMaterializingSource = false
+                prepError = err.message ?: "No se pudo preparar el archivo para el traductor."
+            }
+        }
+    }
+
+    fun launchBackgroundTranslation() {
         prepError = null
         localActionFeedback = null
         persistSelectedProvider(selectedProvider)
@@ -257,6 +341,38 @@ fun LibraryTranslateModal(
                 prepError = err.message ?: "No se pudo preparar el archivo de origen."
             }
         }
+    }
+
+    val portalPkg = activePortalPackage
+    if (portalPkg != null) {
+        InAppTranslationPortalDialog(
+            pkg = portalPkg,
+            outputTitle = outputDisplayName.trim().ifBlank { "${manga.title} (${targetLang.uppercase(Locale.ROOT)})" },
+            targetLang = targetLang,
+            adGuardEnabled = settings.adGuardDnsEnabled,
+            onImportFinalized = { finalized ->
+                onImportInteractiveFile(
+                    finalized.file,
+                    finalized.isPdf,
+                    outputDisplayName.trim().ifBlank { "${manga.title} (${targetLang.uppercase(Locale.ROOT)})" },
+                    selectedSeriesId,
+                    keepOriginal,
+                    finalized.coverBytes,
+                    finalized.engineLabel,
+                    targetLang,
+                    exportTreeUri,
+                    autoImport
+                )
+            },
+            onOpenInKuro = { createdId ->
+                activePortalPackage = null
+                onOpenTranslatedBook(createdId)
+            },
+            onDismiss = {
+                runCatching { portalPkg.workDir.deleteRecursively() }
+                activePortalPackage = null
+            }
+        )
     }
 
     Dialog(
@@ -295,13 +411,13 @@ fun LibraryTranslateModal(
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Traductor Interno de Documentos",
+                            text = "Traductor de Documentos",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = "${manga.title} · ${manga.format.name}",
+                            text = "${manga.title} · ${manga.format.displayLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary,
                             maxLines = 1,
@@ -318,7 +434,6 @@ fun LibraryTranslateModal(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    // Honest explanation of internal architecture (replaces external webviews)
                     Surface(
                         color = kuro.accentSubtle.copy(alpha = 0.35f),
                         shape = RoundedCornerShape(12.dp),
@@ -333,14 +448,13 @@ fun LibraryTranslateModal(
                         ) {
                             Icon(Icons.Default.Info, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "Proceso invisible 100% dentro de Kuro: elige Google Translator (Documentos) o WordBridge, y Kuro sube el archivo en segundo plano, descarga el ${formatExt.uppercase(Locale.ROOT)} traducido real y lo guarda dentro de tu biblioteca.",
+                                text = "Abre Google Translator (Documentos) o WordBridge directo aquí en Kuro. Al tocar «Agregar archivo / Examinar» en la página, este documento se inserta al instante sin abrir el selector del sistema.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
                         }
                     }
 
-                    // Active / Recent Translation Monitor Card
                     if (activeTask != null) {
                         val isRunning = activeTask.status == BackgroundTaskStatus.RUNNING || activeTask.status == BackgroundTaskStatus.QUEUED
                         val isPaused = activeTask.status == BackgroundTaskStatus.PAUSED
@@ -428,24 +542,19 @@ fun LibraryTranslateModal(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (hasMeasurableProgress) {
-                                            "Secciones: ${activeTask.completedUnits}/${activeTask.totalUnits}"
-                                        } else {
-                                            "Servicio: ${DocumentTranslationProvider.fromId(activeTask.translationProviderId).labelEs}"
-                                        },
+                                        text = "Servicio: ${DocumentTranslationProvider.fromId(activeTask.translationProviderId).labelEs}",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textMuted
                                     )
                                     Text(
-                                        text = "Transcurrido: ${formatDurationShort(elapsed)}",
+                                        text = formatDurationShort(elapsed),
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textMuted
                                     )
                                 }
 
-                                // Stage indicators
                                 val displayStages = remember {
                                     listOf(
                                         DocumentTranslationStage.PREPARING,
@@ -481,38 +590,6 @@ fun LibraryTranslateModal(
                                     }
                                 }
 
-                                if (!activeTask.translationOutputPath.isNullOrBlank()) {
-                                    val outFile = File(activeTask.translationOutputPath)
-                                    Surface(
-                                        color = kuro.bgElevated,
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier.padding(10.dp)
-                                        ) {
-                                            Text(
-                                                text = "Recepción: ${if (outFile.exists()) "Archivo listo (${formatBytesCompact(outFile.length())})" else "Pendiente"}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (outFile.exists()) kuro.success else kuro.textSecondary
-                                            )
-                                            Text(
-                                                text = "Importación a Kuro: ${if (!activeTask.createdMangaId.isNullOrBlank()) "Importado en Biblioteca" else if (activeTask.translationAutoImport) "En proceso / pendiente" else "Solo archivo local"}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textSecondary
-                                            )
-                                            Text(
-                                                text = "Ruta: ${activeTask.translationOutputPath}",
-                                                fontFamily = KuroMonoFont,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textMuted
-                                            )
-                                        }
-                                    }
-                                }
-
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -543,7 +620,7 @@ fun LibraryTranslateModal(
                                             ) {
                                                 Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Reintentar guardado/importación", color = kuro.accent, maxLines = 1, softWrap = false)
+                                                Text("Reintentar guardado", color = kuro.accent, maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
@@ -594,7 +671,7 @@ fun LibraryTranslateModal(
                     }
 
                     // 1. Translation Service Selection
-                    Text("Traductor", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    Text("Servicio de traducción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -619,12 +696,16 @@ fun LibraryTranslateModal(
                         }
                     }
                     Text(
-                        text = selectedProvider.descriptionEs,
+                        text = if (selectedProvider == DocumentTranslationProvider.GOOGLE_DOCS) {
+                            "Abre translate.google.com/?op=docs dentro de Kuro con carga instantánea del documento."
+                        } else {
+                            "Abre WordBridge (wordbridge-traduction.lovable.app) dentro de Kuro con carga instantánea."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.textMuted
                     )
 
-                    // 2. Output Name & Series
+                    // 2. Output Name
                     OutlinedTextField(
                         value = outputDisplayName,
                         onValueChange = {
@@ -637,20 +718,6 @@ fun LibraryTranslateModal(
                             .fillMaxWidth()
                             .testTag("lib_translate_output_name")
                     )
-
-                    Text("Idioma de origen", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        SUPPORTED_TRANSLATION_LANGUAGES.take(7).forEach { opt ->
-                            FilterChip(
-                                selected = sourceLang == opt.code,
-                                onClick = { sourceLang = opt.code },
-                                label = { Text(opt.labelEs, maxLines = 1, softWrap = false) }
-                            )
-                        }
-                    }
 
                     Text("Idioma de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                     FlowRow(
@@ -672,104 +739,168 @@ fun LibraryTranslateModal(
                         }
                     }
 
-                    if (seriesList.isNotEmpty()) {
-                        Text("Serie de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    // Collapsible advanced options for visual simplicity
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.bgCard)
+                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            .clickable { showAdvancedOptions = !showAdvancedOptions }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Opciones de idioma origen, serie y archivo",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                if (keepOriginal) "Se conserva el original · Auto-importar en Kuro"
+                                else "Reemplaza el original · Auto-importar en Kuro",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                        Icon(
+                            if (showAdvancedOptions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = kuro.textSecondary
+                        )
+                    }
+
+                    if (showAdvancedOptions) {
+                        Text("Idioma de origen", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            FilterChip(
-                                selected = selectedSeriesId == null,
-                                onClick = { selectedSeriesId = null },
-                                label = { Text("Sin serie") }
-                            )
-                            seriesList.forEach { ser ->
+                            SUPPORTED_TRANSLATION_LANGUAGES.take(7).forEach { opt ->
                                 FilterChip(
-                                    selected = selectedSeriesId == ser.id,
-                                    onClick = { selectedSeriesId = ser.id },
-                                    label = { Text(ser.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    selected = sourceLang == opt.code,
+                                    onClick = { sourceLang = opt.code },
+                                    label = { Text(opt.labelEs, maxLines = 1, softWrap = false) }
                                 )
                             }
                         }
-                    }
 
-                    // 3. Destination & Safety Switches
-                    Surface(
-                        color = kuro.bgCard,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                    ) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(12.dp)
+                        if (seriesList.isNotEmpty()) {
+                            Text("Serie de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedSeriesId == null,
+                                    onClick = { selectedSeriesId = null },
+                                    label = { Text("Sin serie") }
+                                )
+                                seriesList.forEach { ser ->
+                                    FilterChip(
+                                        selected = selectedSeriesId == ser.id,
+                                        onClick = { selectedSeriesId = ser.id },
+                                        label = { Text(ser.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Importar automáticamente a Biblioteca Kuro", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                    Text(
-                                        "También guarda siempre el archivo en kuro_translations/",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textSecondary
-                                    )
-                                }
-                                Switch(checked = autoImport, onCheckedChange = { autoImport = it })
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("Conservar documento original intacto", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                    Text(
-                                        if (keepOriginal) "El libro original nunca se borra ni reemplaza."
-                                        else "Solo se eliminará tras validar e importar el traducido.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textSecondary
-                                    )
-                                }
-                                Switch(checked = keepOriginal, onCheckedChange = { keepOriginal = it })
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(kuro.bgElevated)
-                                    .clickable { folderPickerLauncher.launch(null) }
-                                    .padding(10.dp)
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.FolderOpen, null, tint = kuro.accent)
-                                    Column {
-                                        Text("Carpeta externa opcional", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
-                                        val folderLabel = remember(exportTreeUri) {
-                                            exportTreeUri?.let {
-                                                runCatching { DocumentFile.fromTreeUri(context, Uri.parse(it))?.name }.getOrNull() ?: "Carpeta seleccionada"
-                                            } ?: "Solo almacenamiento interno de Kuro"
-                                        }
-                                        Text(folderLabel, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Importar automáticamente a Kuro", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                        Text(
+                                            "También guarda el archivo en kuro_translations/",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
                                     }
+                                    Switch(checked = autoImport, onCheckedChange = { autoImport = it })
                                 }
-                                if (exportTreeUri != null) {
-                                    TextButton(onClick = { exportTreeUri = null }) {
-                                        Text("Quitar", color = kuro.danger)
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Conservar documento original", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                        Text(
+                                            if (keepOriginal) "El libro original nunca se borra ni reemplaza."
+                                            else "Se eliminará tras guardar la traducción.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
+                                    }
+                                    Switch(checked = keepOriginal, onCheckedChange = { keepOriginal = it })
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(kuro.bgElevated)
+                                        .clickable { folderPickerLauncher.launch(null) }
+                                        .padding(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.FolderOpen, null, tint = kuro.accent)
+                                        Column {
+                                            Text("Carpeta externa opcional", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+                                            val folderLabel = remember(exportTreeUri) {
+                                                exportTreeUri?.let {
+                                                    runCatching { DocumentFile.fromTreeUri(context, Uri.parse(it))?.name }.getOrNull() ?: "Carpeta seleccionada"
+                                                } ?: "Solo almacenamiento interno de Kuro"
+                                            }
+                                            Text(folderLabel, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                        }
+                                    }
+                                    if (exportTreeUri != null) {
+                                        TextButton(onClick = { exportTreeUri = null }) {
+                                            Text("Quitar", color = kuro.danger)
+                                        }
                                     }
                                 }
                             }
+                        }
+
+                        val alreadyRunning = activeTask?.status == BackgroundTaskStatus.RUNNING || activeTask?.status == BackgroundTaskStatus.QUEUED
+                        OutlinedButton(
+                            enabled = !isMaterializingSource && !alreadyRunning,
+                            onClick = ::launchBackgroundTranslation,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("lib_translate_bg_btn")
+                        ) {
+                            Text(
+                                if (alreadyRunning) "Traducción en segundo plano en curso..."
+                                else "Ejecutar en segundo plano (automático)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -798,28 +929,463 @@ fun LibraryTranslateModal(
                     ) {
                         Text("Cerrar", maxLines = 1, softWrap = false)
                     }
-                    val alreadyRunning = activeTask?.status == BackgroundTaskStatus.RUNNING || activeTask?.status == BackgroundTaskStatus.QUEUED
                     Button(
-                        enabled = !isMaterializingSource && !alreadyRunning,
-                        onClick = ::launchInternalTranslation,
+                        enabled = !isMaterializingSource,
+                        onClick = ::openDirectTranslatorPage,
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         modifier = Modifier
-                            .weight(1.7f)
+                            .weight(1.9f)
                             .heightIn(min = 48.dp)
                             .testTag("lib_translate_start_btn")
                     ) {
                         if (isMaterializingSource) {
                             CircularProgressIndicator(color = kuro.bgBase, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
                         } else {
-                            Icon(Icons.Default.Translate, null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.OpenInBrowser, null, modifier = Modifier.size(18.dp))
                         }
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            if (alreadyRunning) "Traducción en curso..." else "Traducir ahora",
+                            if (isMaterializingSource) "Preparando..." else "Abrir página",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
+@Composable
+private fun InAppTranslationPortalDialog(
+    pkg: DocumentWebTranslatorEngine.InteractivePortalPackage,
+    outputTitle: String,
+    targetLang: String,
+    adGuardEnabled: Boolean,
+    onImportFinalized: suspend (DocumentWebTranslatorEngine.InteractivePortalFinalizedFile) -> String?,
+    onOpenInKuro: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    var activePartIndex by remember(pkg) { mutableIntStateOf(0) }
+    val latestPartIndex by rememberUpdatedState(activePartIndex)
+    val activeFile = pkg.uploadFiles.getOrElse(activePartIndex) { pkg.uploadFiles.first() }
+    var currentUrl by remember(pkg) { mutableStateOf(pkg.initialUrl) }
+    var pageLoading by remember { mutableStateOf(true) }
+    var statusBanner by remember(pkg) {
+        mutableStateOf("Listo: al pulsar «Examinar / Agregar archivo» se insertará ${activeFile.name}")
+    }
+    var isProcessingDownload by remember { mutableStateOf(false) }
+    val latestProcessing by rememberUpdatedState(isProcessingDownload)
+    var downloadError by remember { mutableStateOf<String?>(null) }
+    var savedBookId by remember { mutableStateOf<String?>(null) }
+    val latestSavedBookId by rememberUpdatedState(savedBookId)
+    var savedFilePath by remember { mutableStateOf<String?>(null) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(activePartIndex) {
+        val f = pkg.uploadFiles.getOrNull(activePartIndex) ?: return@LaunchedEffect
+        statusBanner = "Archivo activo listo: ${f.name}"
+    }
+
+    fun handleCapturedBytes(bytes: ByteArray, fileName: String) {
+        if (isProcessingDownload) return
+        isProcessingDownload = true
+        downloadError = null
+        statusBanner = "Guardando traducción en Kuro (${fileName})..."
+        scope.launch {
+            runCatching {
+                val finalized = DocumentWebTranslatorEngine.finalizeInteractivePortalDownload(
+                    context = context,
+                    bytes = bytes,
+                    downloadedFileName = fileName,
+                    pkg = pkg,
+                    outputTitle = if (pkg.uploadFiles.size > 1) {
+                        "$outputTitle (Parte ${activePartIndex + 1})"
+                    } else {
+                        outputTitle
+                    },
+                    targetLang = targetLang
+                )
+                savedFilePath = finalized.file.absolutePath
+                val createdId = onImportFinalized(finalized)
+                createdId
+            }.onSuccess { createdId ->
+                isProcessingDownload = false
+                savedBookId = createdId
+                statusBanner = "¡Documento traducido guardado dentro de Kuro!"
+            }.onFailure { err ->
+                isProcessingDownload = false
+                downloadError = err.message ?: "No se pudo procesar el archivo descargado."
+            }
+        }
+    }
+
+    BackHandler {
+        val wv = webViewRef
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else {
+            onDismiss()
+        }
+    }
+
+    DisposableEffect(pkg) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+                webViewRef = null
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = kuro.bgBase,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .testTag("in_app_translation_portal_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top Portal Toolbar
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(kuro.bgSurface)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .defaultMinSize(48.dp, 48.dp)
+                            .testTag("portal_close_btn")
+                    ) {
+                        Icon(Icons.Default.Close, "Cerrar traductor", tint = kuro.textPrimary)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pkg.provider.labelEs,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = currentUrl.removePrefix("https://"),
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val wv = webViewRef
+                            if (wv != null && wv.canGoBack()) wv.goBack()
+                        },
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Atrás", tint = kuro.textSecondary)
+                    }
+                    IconButton(
+                        onClick = { webViewRef?.reload() },
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, "Recargar", tint = kuro.textPrimary)
+                    }
+                }
+
+                if (pageLoading || isProcessingDownload) {
+                    LinearProgressIndicator(
+                        color = kuro.accent,
+                        trackColor = kuro.bgElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                    )
+                }
+
+                // Active auto-attach status & multi-part selector
+                Surface(
+                    color = kuro.bgCard,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AttachFile, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = statusBanner,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (savedBookId != null) kuro.success else kuro.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pkg.uploadFiles.size > 1) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                pkg.uploadFiles.forEachIndexed { idx, partFile ->
+                                    FilterChip(
+                                        selected = activePartIndex == idx,
+                                        onClick = { activePartIndex = idx },
+                                        label = {
+                                            Text("Parte ${idx + 1}/${pkg.uploadFiles.size}", maxLines = 1, softWrap = false)
+                                        },
+                                        modifier = Modifier.heightIn(min = 36.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (!downloadError.isNullOrBlank()) {
+                            Text(
+                                text = downloadError!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.danger
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+
+                // Interactive WebView
+                Box(modifier = Modifier.weight(1f)) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                val wv = this
+                                webViewRef = wv
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(wv, true)
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = true
+                                    allowFileAccess = true
+                                    allowContentAccess = true
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    setSupportZoom(true)
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    userAgentString = HiddenWebViewHost.resolveBrowserUserAgent(ctx)
+                                }
+
+                                val portalBridge = object {
+                                    @JavascriptInterface
+                                    fun onDownloadCaptured(dataUrlOrBase64: String, fileName: String, mimeType: String) {
+                                        runCatching {
+                                            val pure = dataUrlOrBase64.substringAfter("base64,", dataUrlOrBase64).trim()
+                                            val decoded = android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
+                                            if (decoded.size >= 64) {
+                                                mainHandler.post {
+                                                    handleCapturedBytes(decoded, fileName.ifBlank { "translated_document" })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                addJavascriptInterface(portalBridge, "__kuroInteractive")
+
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onShowFileChooser(
+                                        webView: WebView?,
+                                        filePathCallback: ValueCallback<Array<Uri>>?,
+                                        fileChooserParams: FileChooserParams?
+                                    ): Boolean {
+                                        val selectedUpload = pkg.uploadFiles.getOrElse(latestPartIndex) { pkg.uploadFiles.first() }
+                                        val contentUri = runCatching {
+                                            FileProvider.getUriForFile(
+                                                ctx,
+                                                "${ctx.packageName}.fileprovider",
+                                                selectedUpload
+                                            )
+                                        }.getOrNull()
+                                        if (contentUri != null) {
+                                            mainHandler.post {
+                                                statusBanner = "Archivo de Kuro cargado automáticamente: ${selectedUpload.name}"
+                                            }
+                                            filePathCallback?.onReceiveValue(arrayOf(contentUri))
+                                        } else {
+                                            filePathCallback?.onReceiveValue(null)
+                                        }
+                                        return true
+                                    }
+                                }
+
+                                setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                                    val dlName = DocumentWebTranslatorEngine.extractDispositionFilename(contentDisposition)
+                                        ?: url.substringAfterLast('/').substringBefore('?').ifBlank { "translated_doc" }
+                                    when {
+                                        url.startsWith("data:", ignoreCase = true) -> {
+                                            portalBridge.onDownloadCaptured(url, dlName, mimeType)
+                                        }
+
+                                        url.startsWith("blob:", ignoreCase = true) -> {
+                                            val js = """
+                                                (async function() {
+                                                  try {
+                                                    var bUrl = ${JSONObject.quote(url)};
+                                                    var cached = window.__kuroBlobMap && window.__kuroBlobMap[bUrl];
+                                                    var blob = cached || await (await fetch(bUrl)).blob();
+                                                    var reader = new FileReader();
+                                                    reader.onloadend = function() {
+                                                      if (reader.result && window.__kuroInteractive) {
+                                                        window.__kuroInteractive.onDownloadCaptured(String(reader.result), ${JSONObject.quote(dlName)}, blob.type || ${JSONObject.quote(mimeType)});
+                                                      }
+                                                    };
+                                                    reader.readAsDataURL(blob);
+                                                  } catch (e) {}
+                                                })();
+                                            """.trimIndent()
+                                            wv.evaluateJavascript(js, null)
+                                        }
+
+                                        url.startsWith("http", ignoreCase = true) -> {
+                                            val httpJs = """
+                                                (async function() {
+                                                  try {
+                                                    var resp = await fetch(${JSONObject.quote(url)}, { credentials: 'include' });
+                                                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                                                    var blob = await resp.blob();
+                                                    var reader = new FileReader();
+                                                    reader.onloadend = function() {
+                                                      if (reader.result && window.__kuroInteractive) {
+                                                        window.__kuroInteractive.onDownloadCaptured(String(reader.result), ${JSONObject.quote(dlName)}, blob.type || ${JSONObject.quote(mimeType)});
+                                                      }
+                                                    };
+                                                    reader.readAsDataURL(blob);
+                                                  } catch (e) {}
+                                                })();
+                                            """.trimIndent()
+                                            wv.evaluateJavascript(httpJs, null)
+
+                                            val cookies = runCatching { CookieManager.getInstance().getCookie(url).orEmpty() }.getOrDefault("")
+                                            val referer = wv.url ?: pkg.initialUrl
+                                            scope.launch(Dispatchers.IO) {
+                                                delay(1400L)
+                                                if (!latestProcessing && latestSavedBookId == null) {
+                                                    val bytes = DocumentWebTranslatorEngine.fetchHttpBytesForInteractivePortal(
+                                                        urlStr = url,
+                                                        cookies = cookies,
+                                                        userAgent = userAgent.orEmpty(),
+                                                        referer = referer
+                                                    )
+                                                    if (bytes != null && bytes.size >= 64) {
+                                                        withContext(Dispatchers.Main) {
+                                                            handleCapturedBytes(bytes, dlName)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                        val reqUrl = request?.url?.toString().orEmpty()
+                                        return AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)
+                                    }
+
+                                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                        if (!adGuardEnabled) return null
+                                        val host = request?.url?.host?.lowercase(Locale.ROOT) ?: return null
+                                        return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                            WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                        } else null
+                                    }
+
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        pageLoading = true
+                                        if (!url.isNullOrBlank()) currentUrl = url
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        pageLoading = false
+                                        if (!url.isNullOrBlank()) currentUrl = url
+                                        view?.evaluateJavascript(
+                                            DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroInteractive"),
+                                            null
+                                        )
+                                    }
+                                }
+
+                                loadUrl(pkg.initialUrl)
+                            }
+                        }
+                    )
+                }
+
+                // Bottom Completion Banner when file is saved into Kuro
+                val openableId = savedBookId
+                if (openableId != null || !savedFilePath.isNullOrBlank()) {
+                    HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(kuro.bgSurface)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "¡Traducción lista en Kuro!",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = File(savedFilePath.orEmpty()).name.ifBlank { outputTitle },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (openableId != null) {
+                            Button(
+                                onClick = { onOpenInKuro(openableId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("portal_open_in_kuro_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Abrir en Kuro", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }

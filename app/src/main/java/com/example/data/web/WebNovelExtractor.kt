@@ -28,18 +28,70 @@ object WebNovelExtractor {
             var title = '';
             var author = '';
             var summary = '';
+            var coverUrl = '';
             var ao3WorkId = '';
             var protectedLocked = false;
             var protectionReason = '';
             var chapters = [];
+
+            function absUrl(u) {
+              if (!u) return '';
+              u = ('' + u).trim();
+              if (!u || u.indexOf('javascript:') === 0 || u.indexOf('#') === 0) return '';
+              if (u.indexOf('data:image/') === 0) return u;
+              try { return new URL(u, url).href; } catch (e) { return ''; }
+            }
+
+            function bestImgSrc(imgEl) {
+              if (!imgEl) return '';
+              var cand = imgEl.getAttribute('data-src') ||
+                imgEl.getAttribute('data-original') ||
+                imgEl.getAttribute('data-lazy-src') ||
+                imgEl.getAttribute('data-cfsrc') ||
+                imgEl.getAttribute('src') || '';
+              if (!cand) {
+                var ss = imgEl.getAttribute('srcset') || '';
+                if (ss) cand = ss.split(',')[0].trim().split(/\s+/)[0];
+              }
+              if (!cand) return '';
+              if (/^data:image\/svg/i.test(cand) || /1x1|blank\.gif|spacer|pixel/i.test(cand)) return '';
+              var cls = ((imgEl.className || '') + ' ' + (imgEl.getAttribute('alt') || '')).toLowerCase();
+              var w = imgEl.naturalWidth || parseInt(imgEl.getAttribute('width') || '0', 10) || 0;
+              var h = imgEl.naturalHeight || parseInt(imgEl.getAttribute('height') || '0', 10) || 0;
+              if ((w > 0 && w < 44) || (h > 0 && h < 44)) return '';
+              if (/avatar|emoji|smilies|emoticon|badge|icon|logo|spinner|loader/.test(cls) && w < 120) return '';
+              if (/\/(avatar|avatars|emoji|emojis|badge|badges|icons)\//i.test(cand) && w < 120) return '';
+              return absUrl(cand);
+            }
+
+            function pickCover(selectors) {
+              for (var i = 0; i < selectors.length; i++) {
+                var sel = selectors[i];
+                if (sel.indexOf('meta[') === 0) {
+                  var m = document.querySelector(sel);
+                  var mc = m ? (m.getAttribute('content') || '').trim() : '';
+                  var u = absUrl(mc);
+                  if (u && !/avatar|logo|favicon/i.test(u)) return u;
+                } else {
+                  var im = document.querySelector(sel);
+                  var u2 = bestImgSrc(im);
+                  if (u2) return u2;
+                }
+              }
+              return '';
+            }
 
             function textOf(sel, root) {
               var el = (root || document).querySelector(sel);
               return el ? (el.innerText || el.textContent || '').trim() : '';
             }
 
+            function escHtml(s) {
+              return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+            }
+
             function cleanParasFromEl(el) {
-              if (!el) return { html: '', plain: '', words: 0 };
+              if (!el) return { html: '', plain: '', words: 0, imgCount: 0 };
               var clone = el.cloneNode(true);
               var bad = clone.querySelectorAll(
                 'script, style, noscript, iframe, button, [role="button"], input, select, textarea, svg, ' +
@@ -63,26 +115,92 @@ object WebNovelExtractor {
                 }
               }
 
-              var pNodes = clone.querySelectorAll('p, h2, h3, blockquote');
-              var lines = [];
-              if (pNodes.length > 0) {
-                for (var i = 0; i < pNodes.length; i++) {
-                  var t = (pNodes[i].innerText || pNodes[i].textContent || '').replace(/\s+/g, ' ').trim();
-                  if (t.length > 0) lines.push(t);
-                }
-              } else {
-                var raw = (clone.innerText || clone.textContent || '').split(/\n+/);
-                for (var r = 0; r < raw.length; r++) {
-                  var rt = raw[r].replace(/\s+/g, ' ').trim();
-                  if (rt.length > 0) lines.push(rt);
+              var blocks = [];
+              var plainLines = [];
+              var seenImgs = {};
+              var imgCount = 0;
+
+              function emitText(rawText) {
+                var t = (rawText || '').replace(/\s+/g, ' ').trim();
+                if (t.length > 0) {
+                  plainLines.push(t);
+                  blocks.push('<p>' + escHtml(t) + '</p>');
                 }
               }
-              var plain = lines.join('\n\n');
+
+              function walkNodes(node) {
+                if (!node) return;
+                if (node.nodeType === 3) {
+                  return;
+                }
+                if (node.nodeType !== 1) return;
+                var tag = (node.tagName || '').toUpperCase();
+                if (tag === 'IMG') {
+                  var src = bestImgSrc(node);
+                  if (src && !seenImgs[src]) {
+                    seenImgs[src] = true;
+                    imgCount++;
+                    var alt = (node.getAttribute('alt') || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+                    blocks.push('<p class="epub-img-wrap"><img src="' + escHtml(src) + '" alt="' + escHtml(alt) + '" /></p>');
+                  }
+                  return;
+                }
+                if (tag === 'P' || tag === 'H1' || tag === 'H2' || tag === 'H3' || tag === 'H4' || tag === 'BLOCKQUOTE' || tag === 'LI' || tag === 'PRE') {
+                  var innerImgs = node.querySelectorAll ? node.querySelectorAll('img') : [];
+                  if (innerImgs.length === 0) {
+                    emitText(node.innerText || node.textContent || '');
+                  } else {
+                    var buf = '';
+                    for (var c = 0; c < node.childNodes.length; c++) {
+                      var ch = node.childNodes[c];
+                      if (ch.nodeType === 3) {
+                        buf += (ch.nodeValue || '');
+                      } else if (ch.nodeType === 1) {
+                        var cTag = (ch.tagName || '').toUpperCase();
+                        if (cTag === 'IMG') {
+                          emitText(buf); buf = '';
+                          walkNodes(ch);
+                        } else if (ch.querySelector && ch.querySelector('img')) {
+                          emitText(buf); buf = '';
+                          walkNodes(ch);
+                        } else if (cTag === 'BR') {
+                          buf += ' ';
+                        } else {
+                          buf += ' ' + (ch.innerText || ch.textContent || '');
+                        }
+                      }
+                    }
+                    emitText(buf);
+                  }
+                  return;
+                }
+                var hasChildBlocks = node.querySelector && node.querySelector('p, h1, h2, h3, h4, blockquote, li, pre, img, figure, div');
+                if (!hasChildBlocks) {
+                  emitText(node.innerText || node.textContent || '');
+                } else {
+                  for (var i = 0; i < node.childNodes.length; i++) {
+                    var child = node.childNodes[i];
+                    if (child.nodeType === 1) {
+                      walkNodes(child);
+                    } else if (child.nodeType === 3) {
+                      var txtVal = (child.nodeValue || '').trim();
+                      if (txtVal.length > 2) emitText(txtVal);
+                    }
+                  }
+                }
+              }
+
+              walkNodes(clone);
+              if (blocks.length === 0) {
+                var raw = (clone.innerText || clone.textContent || '').split(/\n+/);
+                for (var r = 0; r < raw.length; r++) {
+                  emitText(raw[r]);
+                }
+              }
+
+              var plain = plainLines.join('\n\n');
               var words = plain.length > 0 ? plain.split(/\s+/).length : 0;
-              var html = lines.map(function(l) {
-                return '<p>' + l.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') + '</p>';
-              }).join('\n');
-              return { html: html, plain: plain.slice(0, 260), words: words };
+              return { html: blocks.join('\n'), plain: plain.slice(0, 260), words: words, imgCount: imgCount };
             }
 
             var bodyText = (document.body ? (document.body.innerText || '') : '');
@@ -106,14 +224,14 @@ object WebNovelExtractor {
                   var cTitle = textOf('.title', cNode) || ('Capítulo ' + (c + 1));
                   var uNode = cNode.querySelector('.userstuff.module, .userstuff');
                   var parsed = cleanParasFromEl(uNode);
-                  if (parsed.words >= 5) {
+                  if (parsed.words >= 5 || parsed.imgCount > 0) {
                     chapters.push({ num: c + 1, title: cTitle, html: parsed.html, plain: parsed.plain, words: parsed.words });
                   }
                 }
               } else {
                 var single = document.querySelector('#chapters .userstuff, #workskin .userstuff');
                 var parsedSingle = cleanParasFromEl(single);
-                if (parsedSingle.words >= 5) {
+                if (parsedSingle.words >= 5 || parsedSingle.imgCount > 0) {
                   chapters.push({ num: 1, title: title || 'Capítulo 1', html: parsedSingle.html, plain: parsedSingle.plain, words: parsedSingle.words });
                 }
               }
@@ -121,6 +239,7 @@ object WebNovelExtractor {
               siteName = 'Wattpad';
               title = textOf('.story-title h1') || textOf('h1') || document.title || '';
               author = textOf('.author-info__username a') || textOf('a[href*="/user/"]') || 'Wattpad';
+              coverUrl = pickCover(['.story-cover img', '.cover img', '[data-testid="cover"] img', 'meta[property="og:image"]']);
               var lockedWp = document.querySelector('.paid-story-badge, .coin-wall, .part-locked, [data-testid="paywall"]');
               if (lockedWp) {
                 protectedLocked = true;
@@ -128,7 +247,7 @@ object WebNovelExtractor {
               } else {
                 var wpContainer = document.querySelector('.panel-reading pre, .part-content pre, pre, article');
                 var parsedWp = cleanParasFromEl(wpContainer);
-                if (parsedWp.words >= 10) {
+                if (parsedWp.words >= 10 || parsedWp.imgCount > 0) {
                   var chHeading = textOf('.panel-reading h1, h1, h2') || 'Capítulo 1';
                   chapters.push({ num: 1, title: chHeading, html: parsedWp.html, plain: parsedWp.plain, words: parsedWp.words });
                 }
@@ -137,6 +256,7 @@ object WebNovelExtractor {
               siteName = 'Webnovel';
               title = textOf('.cha-tit h1') || textOf('h1') || document.title || '';
               author = textOf('.ell a[href*="/profile/"]') || 'Webnovel';
+              coverUrl = pickCover(['.g_thumb img', '.det-hd img', 'meta[property="og:image"]']);
               var lockedWn = document.querySelector('.j_locked, .lock-tip, .chapter-lock, .pay-box');
               if (lockedWn) {
                 protectedLocked = true;
@@ -144,11 +264,18 @@ object WebNovelExtractor {
               } else {
                 var wnContainer = document.querySelector('.cha-words, .cha-content, article');
                 var parsedWn = cleanParasFromEl(wnContainer);
-                if (parsedWn.words >= 10) {
+                if (parsedWn.words >= 10 || parsedWn.imgCount > 0) {
                   var wnChTitle = textOf('.cha-tit h3, .cha-tit h1') || 'Capítulo 1';
                   chapters.push({ num: 1, title: wnChTitle, html: parsedWn.html, plain: parsedWn.plain, words: parsedWn.words });
                 }
               }
+            }
+
+            if (!coverUrl && host.indexOf('archiveofourown.org') === -1) {
+              coverUrl = pickCover([
+                '.novel-cover img', '.book-cover img', '.summary_image img', '.fic-header img.thumbnail',
+                '.thumb img', 'meta[property="og:image"]', 'meta[name="twitter:image"]'
+              ]);
             }
 
             if (!protectedLocked && chapters.length === 0) {
@@ -170,7 +297,7 @@ object WebNovelExtractor {
                 }
               }
               var parsedGen = cleanParasFromEl(bestEl || document.body);
-              if (parsedGen.words >= 20) {
+              if (parsedGen.words >= 20 || parsedGen.imgCount > 0) {
                 chapters.push({ num: 1, title: textOf('h1, h2') || title || 'Capítulo 1', html: parsedGen.html, plain: parsedGen.plain, words: parsedGen.words });
               }
             }
@@ -181,13 +308,14 @@ object WebNovelExtractor {
               title: title.slice(0, 140),
               author: author.slice(0, 90),
               summary: summary.slice(0, 500),
+              coverUrl: coverUrl,
               ao3WorkId: ao3WorkId,
               protectedLocked: protectedLocked,
               protectionReason: protectionReason,
               chapters: chapters
             });
           } catch (err) {
-            return JSON.stringify({ url: window.location.href || '', siteName: 'Web', title: document.title || '', author: '', summary: '', ao3WorkId: '', protectedLocked: false, protectionReason: '', chapters: [] });
+            return JSON.stringify({ url: window.location.href || '', siteName: 'Web', title: document.title || '', author: '', summary: '', coverUrl: '', ao3WorkId: '', protectedLocked: false, protectionReason: '', chapters: [] });
           }
         })();
     """.trimIndent()
@@ -206,6 +334,7 @@ object WebNovelExtractor {
             val title = obj.optString("title", fallbackTitle).ifBlank { fallbackTitle.ifBlank { "Novela Web" } }
             val author = obj.optString("author", siteName).ifBlank { siteName }
             val summary = obj.optString("summary", "")
+            val coverUrl = obj.optString("coverUrl", "").trim()
             val ao3WorkId = obj.optString("ao3WorkId", "").takeIf { it.isNotBlank() }
             val protectedLocked = obj.optBoolean("protectedLocked", false)
             val protectionReason = obj.optString("protectionReason", "").takeIf { it.isNotBlank() }
@@ -238,6 +367,7 @@ object WebNovelExtractor {
                 title = title,
                 author = author,
                 summary = summary,
+                coverUrl = coverUrl,
                 ao3WorkId = ao3WorkId,
                 isProtectedOrLocked = protectedLocked,
                 protectionReason = protectionReason,

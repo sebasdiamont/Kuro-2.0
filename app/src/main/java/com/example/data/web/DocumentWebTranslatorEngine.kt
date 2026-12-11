@@ -22,7 +22,9 @@ import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.MangaItem
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
+import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.parser.UniversalFormatHelper
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellableContinuation
@@ -90,6 +92,377 @@ object DocumentWebTranslatorEngine {
         val sourceFile: File,
         val mimeType: String
     )
+
+    data class InteractivePortalPackage(
+        val initialUrl: String,
+        val workDir: File,
+        val uploadFiles: List<File>,
+        val uploadMimeType: String,
+        val originalCoverBytes: ByteArray?,
+        val originalTitle: String,
+        val originalAuthor: String,
+        val originalSummary: String,
+        val isPdfSource: Boolean,
+        val provider: DocumentTranslationProvider
+    )
+
+    data class InteractivePortalFinalizedFile(
+        val file: File,
+        val isPdf: Boolean,
+        val chapters: List<ExtractedNovelChapter>?,
+        val coverBytes: ByteArray?,
+        val engineLabel: String
+    )
+
+    fun buildPortalUrl(
+        provider: DocumentTranslationProvider,
+        sourceLang: String,
+        targetLang: String
+    ): String = when (provider) {
+        DocumentTranslationProvider.WORDBRIDGE -> WORDBRIDGE_URL
+        DocumentTranslationProvider.GOOGLE_DOCS -> buildGoogleDocsUrl(sourceLang, targetLang)
+    }
+
+    suspend fun prepareInteractivePortalPackage(
+        context: Context,
+        manga: MangaItem,
+        sourceLang: String,
+        targetLang: String,
+        provider: DocumentTranslationProvider
+    ): InteractivePortalPackage = withContext(Dispatchers.IO) {
+        val workDir = File(context.cacheDir, "doc_translate_portal/${manga.id}_${System.currentTimeMillis()}").apply {
+            mkdirs()
+        }
+        val cleanBase = sanitizeFileName(manga.title.ifBlank { "documento" })
+        val rawSrcFile = File(workDir, "raw_source.${manga.format.ext.ifBlank { "bin" }}")
+        if (manga.storageType == StorageType.INTERNAL && !manga.internalFilePath.isNullOrBlank()) {
+            val internal = File(manga.internalFilePath)
+            if (!internal.exists() || internal.length() == 0L) {
+                throw IOException("No se encontró el archivo interno de \"${manga.title}\".")
+            }
+            internal.copyTo(rawSrcFile, overwrite = true)
+        } else {
+            val uriStr = manga.fileUri ?: throw IOException("El documento no tiene un URI accesible.")
+            context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { inp ->
+                FileOutputStream(rawSrcFile).use { out -> inp.copyTo(out) }
+            } ?: throw IOException("No se pudo leer el archivo origen.")
+        }
+
+        val fallbackCoverBytes = manga.coverPath.takeIf { it.isNotBlank() }?.let { p ->
+            runCatching { File(p).takeIf { it.exists() && it.length() > 64L }?.readBytes() }.getOrNull()
+        }
+        val initialUrl = buildPortalUrl(provider, sourceLang, targetLang)
+
+        if (manga.format == SupportedFormat.PDF) {
+            if (provider == DocumentTranslationProvider.WORDBRIDGE || rawSrcFile.length() <= GOOGLE_DOCS_MAX_BYTES) {
+                val stagedPdf = File(workDir, "${cleanBase}.pdf")
+                rawSrcFile.copyTo(stagedPdf, overwrite = true)
+                return@withContext InteractivePortalPackage(
+                    initialUrl = initialUrl,
+                    workDir = workDir,
+                    uploadFiles = listOf(stagedPdf),
+                    uploadMimeType = "application/pdf",
+                    originalCoverBytes = fallbackCoverBytes,
+                    originalTitle = manga.title,
+                    originalAuthor = manga.author,
+                    originalSummary = manga.description,
+                    isPdfSource = true,
+                    provider = provider
+                )
+            }
+            // PDF > 9.5MB for Google Docs: extract text cleanly into DOCX batch(es) so portal accepts it
+            val ext = AudiobookTextExtractor.extractFromLocalFile(rawSrcFile, SupportedFormat.PDF, manga.title)
+            if (ext.chapters.isEmpty()) {
+                val stagedPdf = File(workDir, "${cleanBase}.pdf")
+                rawSrcFile.copyTo(stagedPdf, overwrite = true)
+                return@withContext InteractivePortalPackage(
+                    initialUrl = initialUrl,
+                    workDir = workDir,
+                    uploadFiles = listOf(stagedPdf),
+                    uploadMimeType = "application/pdf",
+                    originalCoverBytes = fallbackCoverBytes,
+                    originalTitle = manga.title,
+                    originalAuthor = manga.author,
+                    originalSummary = manga.description,
+                    isPdfSource = true,
+                    provider = provider
+                )
+            }
+            val chapters = ext.chapters.mapIndexed { idx, ch ->
+                val plain = ch.paragraphs.joinToString("\n\n")
+                ExtractedNovelChapter(
+                    id = "pdf_p_${idx + 1}",
+                    chapterNumber = idx + 1,
+                    title = ch.title,
+                    htmlBody = WebTextStorage.plainTextToHtmlBody(plain),
+                    plainPreview = plain.take(200),
+                    wordCount = plain.split(Regex("\\s+")).count { it.isNotBlank() },
+                    selected = true
+                )
+            }
+            val batch = DocxConverter.generateDocxBatchesFromChapters(
+                outputDir = File(workDir, "batches"),
+                baseName = cleanBase,
+                title = manga.title,
+                author = manga.author,
+                summary = manga.description,
+                coverBytes = fallbackCoverBytes,
+                chapters = chapters
+            )
+            return@withContext InteractivePortalPackage(
+                initialUrl = initialUrl,
+                workDir = workDir,
+                uploadFiles = batch.docxFiles,
+                uploadMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                originalCoverBytes = fallbackCoverBytes,
+                originalTitle = manga.title,
+                originalAuthor = manga.author,
+                originalSummary = manga.description,
+                isPdfSource = true,
+                provider = provider
+            )
+        }
+
+        if (manga.format == SupportedFormat.DOCX &&
+            (provider == DocumentTranslationProvider.WORDBRIDGE || rawSrcFile.length() <= GOOGLE_DOCS_MAX_BYTES)
+        ) {
+            val stagedDocx = File(workDir, "${cleanBase}.docx")
+            rawSrcFile.copyTo(stagedDocx, overwrite = true)
+            return@withContext InteractivePortalPackage(
+                initialUrl = initialUrl,
+                workDir = workDir,
+                uploadFiles = listOf(stagedDocx),
+                uploadMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                originalCoverBytes = fallbackCoverBytes,
+                originalTitle = manga.title,
+                originalAuthor = manga.author,
+                originalSummary = manga.description,
+                isPdfSource = false,
+                provider = provider
+            )
+        }
+
+        // EPUB and all other book formats (DOCX >9.5MB, DOC, ODT, FB2, HTML, TXT, MD, RTF) -> DOCX batches with cover + structure
+        val epubFile = if (manga.format == SupportedFormat.EPUB) {
+            rawSrcFile
+        } else {
+            UniversalFormatHelper.materializeCachedEpubFromBookFile(
+                context = context,
+                mangaId = manga.id,
+                sourceFile = rawSrcFile,
+                filename = manga.originalFilename.ifBlank { "${cleanBase}.${manga.format.ext}" },
+                format = manga.format,
+                fallbackTitle = manga.title,
+                fallbackAuthor = manga.author
+            )
+        }
+        val pkg = DocxConverter.extractPackageFromEpubFile(epubFile)
+        val resolvedCover = pkg.coverBytes ?: fallbackCoverBytes
+        val resolvedAuthor = manga.author.ifBlank { pkg.author }
+        val resolvedSummary = manga.description.ifBlank { pkg.summary }
+        val batch = DocxConverter.generateDocxBatchesFromChapters(
+            outputDir = File(workDir, "batches"),
+            baseName = cleanBase,
+            title = manga.title.ifBlank { pkg.title },
+            author = resolvedAuthor,
+            summary = resolvedSummary,
+            coverBytes = resolvedCover,
+            chapters = pkg.chapters
+        )
+        InteractivePortalPackage(
+            initialUrl = initialUrl,
+            workDir = workDir,
+            uploadFiles = batch.docxFiles,
+            uploadMimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            originalCoverBytes = resolvedCover,
+            originalTitle = manga.title.ifBlank { pkg.title },
+            originalAuthor = resolvedAuthor,
+            originalSummary = resolvedSummary,
+            isPdfSource = false,
+            provider = provider
+        )
+    }
+
+    suspend fun finalizeInteractivePortalDownload(
+        context: Context,
+        bytes: ByteArray,
+        downloadedFileName: String,
+        pkg: InteractivePortalPackage,
+        outputTitle: String,
+        targetLang: String
+    ): InteractivePortalFinalizedFile = withContext(Dispatchers.IO) {
+        if (bytes.size < 64) {
+            throw IOException("El archivo descargado está vacío o incompleto.")
+        }
+        if (looksLikeHtmlPage(bytes) && !downloadedFileName.endsWith(".html", ignoreCase = true)) {
+            throw IOException("${pkg.provider.labelEs} devolvió una página web en lugar del documento traducido.")
+        }
+
+        val cleanOutName = sanitizeFileName(outputTitle)
+        val ts = System.currentTimeMillis()
+        val translationsDir = File(context.filesDir, "kuro_translations").apply { mkdirs() }
+        val tmpDownload = File(pkg.workDir, "dl_${ts}_${sanitizeFileName(downloadedFileName)}")
+        AdaptiveResourceManager.writeFileAtomically(tmpDownload) { tmp ->
+            FileOutputStream(tmp).use { it.write(bytes) }
+        }
+
+        if (looksLikePdf(bytes)) {
+            val destPdf = File(translationsDir, "${cleanOutName}_${ts}.pdf")
+            tmpDownload.copyTo(destPdf, overwrite = true)
+            val pages = PdfDocumentBuilder.validateAndCountPdfPages(destPdf)
+            if (pages <= 0) throw IOException("El PDF descargado no contiene páginas válidas.")
+            return@withContext InteractivePortalFinalizedFile(
+                file = destPdf,
+                isPdf = true,
+                chapters = null,
+                coverBytes = pkg.originalCoverBytes,
+                engineLabel = pkg.provider.labelEs
+            )
+        }
+
+        if (looksLikeZip(bytes) && isArchiveValidEpub(tmpDownload)) {
+            val destEpub = File(translationsDir, "${cleanOutName}_${ts}.epub")
+            tmpDownload.copyTo(destEpub, overwrite = true)
+            val extracted = runCatching { DocxConverter.extractPackageFromEpubFile(destEpub) }.getOrNull()
+            return@withContext InteractivePortalFinalizedFile(
+                file = destEpub,
+                isPdf = false,
+                chapters = extracted?.chapters,
+                coverBytes = extracted?.coverBytes ?: pkg.originalCoverBytes,
+                engineLabel = pkg.provider.labelEs
+            )
+        }
+
+        if (looksLikeZip(bytes) && DocxConverter.validateDocxFile(tmpDownload)) {
+            val chapters = DocxConverter.parseTranslatedDocxFilesToChapters(listOf(tmpDownload))
+            if (pkg.isPdfSource) {
+                val destPdf = File(translationsDir, "${cleanOutName}_${ts}.pdf")
+                val sections = chapters.mapIndexed { idx, ch ->
+                    AudiobookChapterText(idx, ch.title, AudiobookTextExtractor.htmlToCleanParagraphs(ch.htmlBody))
+                }
+                val pages = PdfDocumentBuilder.createTranslatedPdfFile(
+                    context = context,
+                    destFile = destPdf,
+                    title = outputTitle,
+                    subtitle = "Traducido con ${pkg.provider.labelEs} (${targetLang.uppercase(Locale.ROOT)})",
+                    sections = sections
+                )
+                if (pages <= 0) throw IOException("No se pudo generar el PDF traducido.")
+                return@withContext InteractivePortalFinalizedFile(
+                    file = destPdf,
+                    isPdf = true,
+                    chapters = chapters,
+                    coverBytes = pkg.originalCoverBytes,
+                    engineLabel = pkg.provider.labelEs
+                )
+            } else {
+                val destEpub = File(translationsDir, "${cleanOutName}_${ts}.epub")
+                EpubBuilder.buildEpub(
+                    outputFile = destEpub,
+                    title = outputTitle,
+                    author = pkg.originalAuthor,
+                    summary = pkg.originalSummary,
+                    chapters = chapters,
+                    coverBytes = pkg.originalCoverBytes
+                )
+                return@withContext InteractivePortalFinalizedFile(
+                    file = destEpub,
+                    isPdf = false,
+                    chapters = chapters,
+                    coverBytes = pkg.originalCoverBytes,
+                    engineLabel = pkg.provider.labelEs
+                )
+            }
+        }
+
+        // Plain text / HTML / Markdown fallback
+        val decodedText = bytes.toString(Charsets.UTF_8).trim()
+        if (decodedText.length < 24) {
+            throw IOException("Formato de archivo descargado no compatible ($downloadedFileName).")
+        }
+        val bodyHtml = if (downloadedFileName.endsWith(".html", true) || downloadedFileName.endsWith(".htm", true)) {
+            decodedText
+        } else {
+            WebTextStorage.plainTextToHtmlBody(decodedText)
+        }
+        val singleChapter = ExtractedNovelChapter(
+            id = "tr_1",
+            chapterNumber = 1,
+            title = outputTitle,
+            htmlBody = bodyHtml,
+            plainPreview = decodedText.take(220),
+            wordCount = decodedText.split(Regex("\\s+")).count { it.isNotBlank() },
+            selected = true
+        )
+        val destEpub = File(translationsDir, "${cleanOutName}_${ts}.epub")
+        EpubBuilder.buildEpub(
+            outputFile = destEpub,
+            title = outputTitle,
+            author = pkg.originalAuthor,
+            summary = pkg.originalSummary,
+            chapters = listOf(singleChapter),
+            coverBytes = pkg.originalCoverBytes
+        )
+        InteractivePortalFinalizedFile(
+            file = destEpub,
+            isPdf = false,
+            chapters = listOf(singleChapter),
+            coverBytes = pkg.originalCoverBytes,
+            engineLabel = pkg.provider.labelEs
+        )
+    }
+
+    fun buildInteractiveBlobHooksJs(bridgeName: String = "__kuroInteractive"): String = """
+        (function() {
+          try {
+            if (window.__kuroInteractiveHooksInstalled) return 'OK';
+            window.__kuroInteractiveHooksInstalled = true;
+            window.__kuroBlobMap = window.__kuroBlobMap || {};
+            var origCreate = URL.createObjectURL;
+            URL.createObjectURL = function(obj) {
+              var u = origCreate.call(URL, obj);
+              try {
+                if (obj && typeof obj.size === 'number' && obj.size > 128) {
+                  window.__kuroBlobMap[u] = obj;
+                }
+              } catch (e) {}
+              return u;
+            };
+            var origClick = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function() {
+              try {
+                var href = this.href || '';
+                var dlName = this.getAttribute('download') || 'translated_document';
+                if (href.indexOf('blob:') === 0 || href.indexOf('data:') === 0) {
+                  (async function(h, fn) {
+                    try {
+                      var blob = window.__kuroBlobMap[h] || await (await fetch(h)).blob();
+                      var r = new FileReader();
+                      r.onloadend = function() {
+                        if (r.result && window.$bridgeName) {
+                          window.$bridgeName.onDownloadCaptured(String(r.result), fn, blob.type || '');
+                        }
+                      };
+                      r.readAsDataURL(blob);
+                    } catch (e2) {}
+                  })(href, dlName);
+                }
+              } catch (e) {}
+              return origClick.apply(this, arguments);
+            };
+            return 'INSTALLED';
+          } catch (e) { return 'ERR'; }
+        })();
+    """.trimIndent()
+
+    fun fetchHttpBytesForInteractivePortal(
+        urlStr: String,
+        cookies: String,
+        userAgent: String,
+        referer: String
+    ): ByteArray? = downloadHttpBytes(urlStr, cookies, userAgent, referer)
+
+    fun extractDispositionFilename(disposition: String?): String? = extractFilenameFromDisposition(disposition)
 
     suspend fun translateEpubInvisible(
         context: Context,
@@ -516,7 +889,8 @@ object DocumentWebTranslatorEngine {
                 title = outputTitle,
                 author = author,
                 summary = summary,
-                chapters = chapters
+                chapters = chapters,
+                coverBytes = pkg.coverBytes
             )
         }
         return TranslatedEpubResult(
@@ -609,7 +983,8 @@ object DocumentWebTranslatorEngine {
                     title = outputTitle,
                     author = author,
                     summary = summary,
-                    chapters = chapters
+                    chapters = chapters,
+                    coverBytes = pkg.coverBytes
                 )
             }
             TranslatedEpubResult(
@@ -651,7 +1026,8 @@ object DocumentWebTranslatorEngine {
                 title = outputTitle,
                 author = author,
                 summary = summary,
-                chapters = translatedChapters
+                chapters = translatedChapters,
+                coverBytes = pkg.coverBytes
             )
         }
         return TranslatedEpubResult(

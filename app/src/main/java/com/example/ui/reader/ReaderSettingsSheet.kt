@@ -79,6 +79,7 @@ fun ReaderSettingsSheet(
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Perfiles", "Modo", "Visual", "Pantalla", "Avanzado")
     var showNewProfileDialog by remember { mutableStateOf(false) }
+    var confirmDeleteProfile by remember { mutableStateOf<MangaReadingProfile?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -180,7 +181,7 @@ fun ReaderSettingsSheet(
                                 }
                                 if (!prof.isBuiltIn) {
                                     IconButton(
-                                        onClick = { onDeleteCustomProfile(prof.id) },
+                                        onClick = { confirmDeleteProfile = prof },
                                         modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, "Eliminar perfil", tint = kuro.danger, modifier = Modifier.size(18.dp))
@@ -496,6 +497,29 @@ fun ReaderSettingsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showNewProfileDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
+            }
+        )
+    }
+
+    confirmDeleteProfile?.let { prof ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteProfile = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar perfil?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("Se eliminará el perfil personalizado «${prof.name}».", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCustomProfile(prof.id)
+                        confirmDeleteProfile = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteProfile = null }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
             }
         )
     }

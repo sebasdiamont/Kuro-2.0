@@ -50,7 +50,7 @@ object WebTextStorage {
             }
         }
 
-        if (manga.format != SupportedFormat.EPUB) return@withContext null
+        if (!manga.format.isBookFormat) return@withContext null
 
         // Fallback: extract chapters from the EPUB archive directly so any EPUB can be edited offline
         runCatching {
@@ -92,7 +92,20 @@ object WebTextStorage {
             .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("</div>|</h[1-6]>|</blockquote>|</li>", RegexOption.IGNORE_CASE), "\n\n")
 
-        val spanned = Html.fromHtml(cleaned, Html.FROM_HTML_MODE_LEGACY).toString()
+        val spanned = runCatching {
+            Html.fromHtml(cleaned, Html.FROM_HTML_MODE_LEGACY).toString()
+        }.getOrElse {
+            cleaned
+                .replace(Regex("<[^>]+>"), "")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&nbsp;", " ")
+                .replace("&#160;", " ")
+        }
         return spanned
             .replace('\u00A0', ' ')
             .lines()

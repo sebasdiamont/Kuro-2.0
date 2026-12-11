@@ -60,6 +60,10 @@ data class StorageUsageStats(
     val internalCount: Int = 0,
     val referenceCount: Int = 0,
     val mangaCount: Int = 0,
+    val vaultBytes: Long = 0L,
+    val vaultCount: Int = 0,
+    val videosInternalBytes: Long = 0L,
+    val videosInternalCount: Int = 0,
     val largestFiles: List<LargestFileInfo> = emptyList()
 )
 
@@ -384,7 +388,9 @@ class KuroRepository(
         summary: String,
         sourceUrl: String,
         seriesId: String?,
-        chapters: List<ExtractedNovelChapter>
+        chapters: List<ExtractedNovelChapter>,
+        coverUrl: String? = null,
+        coverBytesOverride: ByteArray? = null
     ): MangaItem = withContext(Dispatchers.IO) {
         val created = EpubBuilder.createNovelEpubMangaItem(
             context = context,
@@ -393,7 +399,9 @@ class KuroRepository(
             summary = summary,
             sourceUrl = sourceUrl,
             seriesId = seriesId,
-            chapters = chapters
+            chapters = chapters,
+            coverUrl = coverUrl,
+            coverBytesOverride = coverBytesOverride
         )
         val editable = com.example.data.model.EditableWebBookPayload(
             mangaId = created.id,
@@ -412,6 +420,60 @@ class KuroRepository(
             addTomeToSeries(seriesId, created.id)
         }
         created
+    }
+
+    suspend fun importValidatedEpubFromWeb(
+        sourceEpubFile: File,
+        title: String,
+        author: String,
+        summary: String,
+        sourceUrl: String,
+        seriesId: String?,
+        coverBytesOverride: ByteArray? = null
+    ): MangaItem = withContext(Dispatchers.IO) {
+        val imported = FileParserService.importDocumentFromUri(
+            context = context,
+            uri = Uri.fromFile(sourceEpubFile),
+            strategy = StorageType.INTERNAL,
+            defaultDirection = ReadingDirection.LTR
+        )
+        val finalTitle = title.trim().ifBlank { imported.title.ifBlank { "Novela Web" } }
+        val finalAuthor = author.trim().ifBlank { imported.author.ifBlank { "Autor desconocido" } }
+        if (coverBytesOverride != null && coverBytesOverride.isNotEmpty() && imported.coverPath.isNotBlank()) {
+            runCatching {
+                coverBytesOverride.inputStream().use { inp ->
+                    FileParserService.saveBitmapStreamAsJpeg(inp, File(imported.coverPath))
+                }
+            }
+        }
+        val safeBase = finalTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_novel" }
+        val finalItem = imported.copy(
+            title = finalTitle,
+            originalFilename = "${safeBase}.epub",
+            author = finalAuthor,
+            description = summary.ifBlank { imported.description },
+            seriesId = seriesId,
+            genre = "Novela",
+            tags = (imported.tags + listOf("EPUB", "Novela", "Web")).distinct()
+        )
+        val pkg = runCatching { com.example.data.web.DocxConverter.extractPackageFromEpubFile(sourceEpubFile) }.getOrNull()
+        if (pkg != null && pkg.chapters.isNotEmpty()) {
+            val editable = com.example.data.model.EditableWebBookPayload(
+                mangaId = finalItem.id,
+                title = finalItem.title,
+                author = finalItem.author,
+                summary = summary,
+                sourceUrl = sourceUrl,
+                seriesId = seriesId,
+                chapters = com.example.data.web.WebTextStorage.fromExtractedChapters(pkg.chapters)
+            )
+            com.example.data.web.WebTextStorage.saveEditablePayload(context, editable)
+        }
+        db.mangaDao().upsert(finalItem.toEntity())
+        if (seriesId != null) {
+            addTomeToSeries(seriesId, finalItem.id)
+        }
+        finalItem
     }
 
     suspend fun loadEditableBookPayload(manga: MangaItem): com.example.data.model.EditableWebBookPayload? {
@@ -694,6 +756,18 @@ class KuroRepository(
         val avail = stat.availableBlocksLong * stat.blockSizeLong
         val total = stat.blockCountLong * stat.blockSizeLong
 
+        val vaultDir = File(context.filesDir, "kuro_vault")
+        val vaultBytes = if (vaultDir.exists()) FileParserService.directoryByteSize(vaultDir) else 0L
+        val vaultDataDir = File(vaultDir, "data")
+        val vaultCount = vaultDataDir.listFiles { f ->
+            f.isFile && f.name.endsWith(".enc", ignoreCase = true)
+        }?.size ?: 0
+
+        val videosDir = File(context.filesDir, "kuro_videos")
+        val videosBytes = if (videosDir.exists()) FileParserService.directoryByteSize(videosDir) else 0L
+        val videosFilesDir = File(videosDir, "files")
+        val videosCount = videosFilesDir.listFiles { f -> f.isFile }?.size ?: 0
+
         StorageUsageStats(
             usedBytes = total - avail,
             availableBytes = avail,
@@ -702,6 +776,10 @@ class KuroRepository(
             internalCount = internalCount,
             referenceCount = referenceCount,
             mangaCount = mangas.size,
+            vaultBytes = vaultBytes,
+            vaultCount = vaultCount,
+            videosInternalBytes = videosBytes,
+            videosInternalCount = videosCount,
             largestFiles = largest.take(10)
         )
     }

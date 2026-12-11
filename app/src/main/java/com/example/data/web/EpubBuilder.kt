@@ -20,11 +20,18 @@ import com.example.data.model.SupportedFormat
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -47,7 +54,11 @@ object EpubBuilder {
         summary: String,
         sourceUrl: String,
         seriesId: String?,
-        chapters: List<ExtractedNovelChapter>
+        chapters: List<ExtractedNovelChapter>,
+        coverUrl: String? = null,
+        coverBytesOverride: ByteArray? = null,
+        imageReferer: String? = null,
+        imageCookies: String = ""
     ): MangaItem = withContext(Dispatchers.IO) {
         val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
         if (selected.isEmpty()) {
@@ -59,7 +70,34 @@ object EpubBuilder {
         val cleanAuthor = author.trim().ifBlank { "Autor desconocido" }
         val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48).ifBlank { "web_novel" }
 
-        val estimatedBytes = selected.sumOf { it.htmlBody.length.toLong() * 2L } + 512L * 1024L
+        val userAgent = runCatching { HiddenWebViewHost.resolveBrowserUserAgent(context) }
+            .getOrDefault("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36")
+
+        val embeddedImages = linkedMapOf<String, ByteArray>()
+        val chaptersWithEmbeddedImages = embedRemoteAndDataImagesForChapters(
+            chapters = selected,
+            referer = imageReferer?.takeIf { it.isNotBlank() } ?: sourceUrl,
+            cookies = imageCookies,
+            userAgent = userAgent,
+            outImages = embeddedImages
+        )
+
+        var resolvedCoverBytes: ByteArray? = coverBytesOverride?.takeIf { it.size > 64 }
+        if (resolvedCoverBytes == null && !coverUrl.isNullOrBlank()) {
+            resolvedCoverBytes = downloadNovelImageBytes(
+                rawUrl = coverUrl,
+                referer = imageReferer?.takeIf { it.isNotBlank() } ?: sourceUrl,
+                cookies = imageCookies,
+                userAgent = userAgent
+            )?.first
+        }
+        if (resolvedCoverBytes == null) {
+            resolvedCoverBytes = embeddedImages.values.firstOrNull { it.size > 1024 }
+        }
+
+        val estimatedBytes = chaptersWithEmbeddedImages.sumOf { it.htmlBody.length.toLong() * 2L } +
+            embeddedImages.values.sumOf { it.size.toLong() } +
+            512L * 1024L
         val diskCheck = AdaptiveResourceManager.ensureFreeSpace(context, estimatedBytes)
         if (!diskCheck.hasEnoughSpace) {
             throw IOException("Espacio insuficiente para guardar el EPUB (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
@@ -70,7 +108,19 @@ object EpubBuilder {
         val epubFile = File(filesDir, "${id}_${safeBase}.epub")
         val coverFile = File(coversDir, "${id}_cover.jpg")
 
-        generateBookCoverJpeg(cleanTitle, cleanAuthor, coverFile)
+        if (resolvedCoverBytes != null && resolvedCoverBytes.isNotEmpty()) {
+            runCatching {
+                resolvedCoverBytes.inputStream().use { inp ->
+                    com.example.data.parser.FileParserService.saveBitmapStreamAsJpeg(inp, coverFile)
+                }
+            }.onFailure {
+                generateBookCoverJpeg(cleanTitle, cleanAuthor, coverFile)
+            }
+        } else {
+            generateBookCoverJpeg(cleanTitle, cleanAuthor, coverFile)
+        }
+
+        val finalCoverBytes = if (coverFile.exists() && coverFile.length() > 0L) coverFile.readBytes() else resolvedCoverBytes
 
         AdaptiveResourceManager.writeFileAtomically(
             targetFile = epubFile,
@@ -83,18 +133,19 @@ object EpubBuilder {
                     title = cleanTitle,
                     author = cleanAuthor,
                     summary = summary,
-                    coverJpegBytes = if (coverFile.exists()) coverFile.readBytes() else null,
-                    chapters = selected
+                    coverJpegBytes = finalCoverBytes,
+                    chapters = chaptersWithEmbeddedImages,
+                    embeddedImages = embeddedImages
                 )
             }
         }
         KuroDiagnostics.record(
             operation = "epub_builder",
             stage = "GUARDADO_EPUB",
-            message = "EPUB creado atómicamente (${selected.size} cap., ${epubFile.length() / 1024} KB)"
+            message = "EPUB creado atómicamente (${chaptersWithEmbeddedImages.size} cap., ${embeddedImages.size} imgs, ${epubFile.length() / 1024} KB)"
         )
 
-        val domainChapters = selected.mapIndexed { idx, ch ->
+        val domainChapters = chaptersWithEmbeddedImages.mapIndexed { idx, ch ->
             MangaChapter(
                 id = "${id}_ch${idx + 1}",
                 mangaId = id,
@@ -276,7 +327,8 @@ object EpubBuilder {
         author: String,
         summary: String,
         coverJpegBytes: ByteArray?,
-        chapters: List<ExtractedNovelChapter>
+        chapters: List<ExtractedNovelChapter>,
+        embeddedImages: Map<String, ByteArray> = emptyMap()
     ) {
         ZipOutputStream(output).use { zos ->
             writeUncompressedMimetype(zos)
@@ -299,6 +351,25 @@ object EpubBuilder {
             manifestItems.append("""    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>""").append('\n')
             if (coverJpegBytes != null && coverJpegBytes.isNotEmpty()) {
                 manifestItems.append("""    <item id="cover-image" href="images/cover.jpg" media-type="image/jpeg" properties="cover-image"/>""").append('\n')
+            }
+
+            embeddedImages.entries.forEachIndexed { imgIdx, (hrefRaw, imgBytes) ->
+                if (imgBytes.isEmpty()) return@forEachIndexed
+                val cleanHref = hrefRaw.trimStart('/').let {
+                    if (it.startsWith("images/")) it else "images/$it"
+                }
+                val lower = cleanHref.lowercase()
+                val mime = when {
+                    lower.endsWith(".png") -> "image/png"
+                    lower.endsWith(".webp") -> "image/webp"
+                    lower.endsWith(".gif") -> "image/gif"
+                    lower.endsWith(".avif") -> "image/avif"
+                    else -> "image/jpeg"
+                }
+                zos.putNextEntry(ZipEntry("OEBPS/$cleanHref"))
+                zos.write(imgBytes)
+                zos.closeEntry()
+                manifestItems.append("""    <item id="emb_img_$imgIdx" href="${escapeXml(cleanHref)}" media-type="$mime"/>""").append('\n')
             }
 
             chapters.forEachIndexed { idx, ch ->
@@ -583,6 +654,8 @@ object EpubBuilder {
         h1.chapter-title { font-size: 1.45em; margin-bottom: 1em; border-bottom: 1px solid rgba(128,128,128,0.25); padding-bottom: 0.4em; }
         p { margin: 0.7em 0; text-align: left; }
         blockquote { margin: 1em 1.2em; padding-left: 0.8em; border-left: 3px solid rgba(139,92,246,0.55); opacity: 0.9; }
+        .epub-img { margin: 1.1em auto; text-align: center; page-break-inside: avoid; }
+        img { max-width: 100%; height: auto; display: block; margin: 0.9em auto; border-radius: 8px; }
     """.trimIndent()
 
     private fun sanitizeHtmlForXhtml(rawHtml: String): String {
@@ -593,14 +666,133 @@ object EpubBuilder {
             .replace("<br >", "<br/>")
             .replace("<hr>", "<hr/>")
             .replace("&nbsp;", "&#160;")
-        // If rawHtml has plain paragraphs without tags, wrap nicely
-        if (!cleaned.contains("<p", ignoreCase = true) && !cleaned.contains("<div", ignoreCase = true)) {
+            .replace(Regex("""<img\b([^>]*?)(?<!/)>""", RegexOption.IGNORE_CASE)) { m ->
+                "<img${m.groupValues[1]}/>"
+            }
+        if (!cleaned.contains("<p", ignoreCase = true) && !cleaned.contains("<div", ignoreCase = true) && !cleaned.contains("<img", ignoreCase = true)) {
             return cleaned.split(Regex("\\n\\s*\\n+"))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .joinToString("\n") { "<p>${escapeXml(it)}</p>" }
         }
         return cleaned
+    }
+
+    private suspend fun embedRemoteAndDataImagesForChapters(
+        chapters: List<ExtractedNovelChapter>,
+        referer: String,
+        cookies: String,
+        userAgent: String,
+        outImages: MutableMap<String, ByteArray>
+    ): List<ExtractedNovelChapter> = coroutineScope {
+        val imgRegex = Regex("""<img\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>""", RegexOption.IGNORE_CASE)
+        val urlMap = linkedMapOf<String, Pair<String, ByteArray>>()
+        val sem = Semaphore(6)
+        val pendingUrls = linkedSetOf<String>()
+
+        chapters.forEach { ch ->
+            imgRegex.findAll(ch.htmlBody).forEach { m ->
+                val src = m.groupValues[2].trim()
+                if (src.startsWith("http://", true) || src.startsWith("https://", true) || src.startsWith("data:image/", true)) {
+                    pendingUrls.add(src)
+                }
+            }
+        }
+        if (pendingUrls.isEmpty()) return@coroutineScope chapters
+
+        val downloadedList = pendingUrls.take(180).mapIndexed { idx, rawSrc ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    val res = downloadNovelImageBytes(rawSrc, referer, cookies, userAgent)
+                    if (res != null && res.first.size > 128) {
+                        val ext = res.second
+                        val href = String.format(java.util.Locale.US, "images/novel_%04d.%s", idx + 1, ext)
+                        rawSrc to (href to res.first)
+                    } else null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        downloadedList.forEach { (src, pair) ->
+            urlMap[src] = pair
+            outImages[pair.first] = pair.second
+        }
+
+        chapters.map { ch ->
+            val replaced = imgRegex.replace(ch.htmlBody) { m ->
+                val rawSrc = m.groupValues[2].trim()
+                val mapped = urlMap[rawSrc]
+                if (mapped != null) {
+                    "<img src=\"${escapeXml(mapped.first)}\" alt=\"\"/>"
+                } else {
+                    ""
+                }
+            }
+            ch.copy(htmlBody = replaced)
+        }
+    }
+
+    internal fun downloadNovelImageBytes(
+        rawUrl: String,
+        referer: String,
+        cookies: String,
+        userAgent: String
+    ): Pair<ByteArray, String>? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.startsWith("data:image/", ignoreCase = true)) {
+            val comma = trimmed.indexOf(',')
+            if (comma <= 0) return null
+            val header = trimmed.substring(0, comma).lowercase()
+            val b64 = trimmed.substring(comma + 1)
+            val bytes = runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull() ?: return null
+            val ext = when {
+                header.contains("png") -> "png"
+                header.contains("webp") -> "webp"
+                header.contains("gif") -> "gif"
+                else -> "jpg"
+            }
+            return if (bytes.size > 64) bytes to ext else null
+        }
+
+        return runCatching {
+            var cur = trimmed
+            repeat(4) {
+                val urlObj = URL(cur)
+                val conn = (urlObj.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 8_000
+                    readTimeout = 14_000
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", userAgent)
+                    setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5")
+                    if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                    if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: return@runCatching null
+                        cur = URL(urlObj, loc).toString()
+                        return@repeat
+                    }
+                    if (code !in 200..299) return@runCatching null
+                    val cType = conn.contentType.orEmpty().lowercase()
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    if (bytes.size < 128 || cType.contains("text/html")) return@runCatching null
+                    val ext = when {
+                        cType.contains("png") || cur.contains(".png", true) -> "png"
+                        cType.contains("webp") || cur.contains(".webp", true) -> "webp"
+                        cType.contains("gif") || cur.contains(".gif", true) -> "gif"
+                        cType.contains("avif") || cur.contains(".avif", true) -> "avif"
+                        else -> "jpg"
+                    }
+                    return@runCatching bytes to ext
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            null
+        }.getOrNull()
     }
 
     private fun escapeXml(input: String): String {

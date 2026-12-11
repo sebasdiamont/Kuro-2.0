@@ -159,6 +159,7 @@ fun FreeInternalCopiesModal(
     val kuro = LocalKuroColors.current
     val selectedIds = remember(internalMangas) { mutableStateListOf<String>() }
     val selectedBytes = internalMangas.filter { selectedIds.contains(it.id) }.sumOf { it.fileSize }
+    var showConfirmStep by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -206,10 +207,7 @@ fun FreeInternalCopiesModal(
         confirmButton = {
             Button(
                 enabled = selectedIds.isNotEmpty(),
-                onClick = {
-                    onConfirmFree(selectedIds.toSet())
-                    onDismiss()
-                },
+                onClick = { showConfirmStep = true },
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
                 modifier = Modifier.heightIn(min = 48.dp)
             ) { Text("Liberar (${selectedIds.size})", maxLines = 1, softWrap = false) }
@@ -220,6 +218,36 @@ fun FreeInternalCopiesModal(
             }
         }
     )
+
+    if (showConfirmStep) {
+        AlertDialog(
+            onDismissRequest = { showConfirmStep = false },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Confirmar eliminación de copias?", color = kuro.textPrimary) },
+            text = {
+                Text(
+                    "Se eliminarán ${selectedIds.size} copia(s) interna(s) (${String.format("%.1f MB", selectedBytes / (1024f * 1024f))}). Se conservarán solo las fichas si tienen referencia externa.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onConfirmFree(selectedIds.toSet())
+                        showConfirmStep = false
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Sí, liberar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmStep = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable

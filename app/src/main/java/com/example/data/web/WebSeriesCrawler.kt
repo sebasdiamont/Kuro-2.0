@@ -93,6 +93,7 @@ object WebSeriesCrawler {
             var title = '';
             var author = '';
             var summary = '';
+            var coverUrl = '';
             var ao3WorkId = '';
             var suggestedType = 'NOVEL';
             var warning = '';
@@ -103,6 +104,7 @@ object WebSeriesCrawler {
               if (!u) return '';
               u = ('' + u).trim();
               if (!u || u.indexOf('javascript:') === 0 || u.indexOf('#') === 0) return '';
+              if (u.indexOf('data:image/') === 0) return u;
               try { return new URL(u, curUrl).href.split('#')[0]; } catch (e) { return ''; }
             }
 
@@ -116,9 +118,32 @@ object WebSeriesCrawler {
               return m ? (m.getAttribute('content') || '').trim() : '';
             }
 
+            function pickCoverImg(selectors) {
+              for (var i = 0; i < selectors.length; i++) {
+                var sel = selectors[i];
+                if (sel.indexOf('meta[') === 0) {
+                  var mv = absUrl(metaOf(sel.indexOf('og:image') !== -1 ? 'og:image' : 'twitter:image'));
+                  if (mv && !/avatar|logo|favicon/i.test(mv)) return mv;
+                } else {
+                  var el = document.querySelector(sel);
+                  if (el) {
+                    var src = el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('src') || '';
+                    var abs = absUrl(src);
+                    if (abs && !/1x1|blank\.gif|avatar|logo|favicon|icon/i.test(abs)) return abs;
+                  }
+                }
+              }
+              return '';
+            }
+
             title = textOf('.post-title h1, .manga-title h1, h1.entry-title, h1') || metaOf('og:title') || (document.title || '').trim();
             author = textOf('.author-content a, [rel="author"], .info-item .author a') || '';
             summary = textOf('.summary__content, .description-summary, .manga-excerpt, [itemprop="description"]') || metaOf('description') || metaOf('og:description') || '';
+            coverUrl = pickCoverImg([
+              '.story-cover img', '.cover img', '[data-testid="cover"] img',
+              '.g_thumb img', '.det-hd img', '.summary_image img', '.fic-header img.thumbnail',
+              '.novel-cover img', '.book-cover img', '.thumb img', 'meta[og:image]', 'meta[twitter:image]'
+            ]);
 
             function addChapter(cTitle, cUrl, locked, lockReason) {
               var u = absUrl(cUrl);
@@ -404,6 +429,7 @@ object WebSeriesCrawler {
               seriesTitle: title.slice(0, 120),
               author: author.slice(0, 80),
               summary: summary.slice(0, 400),
+              coverUrl: coverUrl,
               ao3WorkId: ao3WorkId,
               suggestedType: suggestedType,
               warning: warning,
@@ -417,6 +443,7 @@ object WebSeriesCrawler {
               seriesTitle: document.title || '',
               author: '',
               summary: '',
+              coverUrl: '',
               ao3WorkId: '',
               suggestedType: 'NOVEL',
               warning: 'No se pudo analizar la estructura de capítulos de esta página.',
@@ -445,6 +472,7 @@ object WebSeriesCrawler {
             val seriesTitle = obj.optString("seriesTitle", fallbackTitle).ifBlank { fallbackTitle.ifBlank { "Obra Web" } }
             val author = obj.optString("author", siteName).ifBlank { siteName }
             val summary = obj.optString("summary", "")
+            val coverUrl = obj.optString("coverUrl", "").trim()
             val ao3WorkId = obj.optString("ao3WorkId", "").takeIf { it.isNotBlank() }
             val typeStr = obj.optString("suggestedType", "NOVEL")
             val suggestedType = if (typeStr.equals("MANGA", true)) CrawlTargetType.MANGA else CrawlTargetType.NOVEL
@@ -487,6 +515,7 @@ object WebSeriesCrawler {
                 seriesTitle = seriesTitle,
                 author = author,
                 summary = summary,
+                coverUrl = coverUrl,
                 ao3WorkId = ao3WorkId,
                 suggestedType = suggestedType,
                 warningMessage = warning,
@@ -627,7 +656,7 @@ object WebSeriesCrawler {
             }
             if (!storyId.isNullOrBlank()) {
                 val storyJson = httpGetText(
-                    "https://www.wattpad.com/api/v3/stories/$storyId?fields=id,title,description,user(name,username),parts(id,title,url,isPaywalled)",
+                    "https://www.wattpad.com/api/v3/stories/$storyId?fields=id,title,cover,description,user(name,username),parts(id,title,url,isPaywalled)",
                     cookies,
                     url
                 )
@@ -893,6 +922,7 @@ object WebSeriesCrawler {
                 ?: userObj?.optString("username")?.takeIf { it.isNotBlank() }
                 ?: "Wattpad"
             val summary = obj.optString("description", "").trim()
+            val coverUrl = obj.optString("cover", "").trim()
             val parts = obj.optJSONArray("parts") ?: return null
             val chapters = mutableListOf<DiscoveredChapterLink>()
             val seen = linkedSetOf<String>()
@@ -928,6 +958,7 @@ object WebSeriesCrawler {
                 seriesTitle = title.take(120),
                 author = author.take(80),
                 summary = summary.take(400),
+                coverUrl = coverUrl,
                 suggestedType = CrawlTargetType.NOVEL,
                 chapters = chapters
             )
@@ -938,6 +969,9 @@ object WebSeriesCrawler {
         val title = extractRegexText(html, """<h1[^>]*>(.*?)</h1>""").ifBlank { extractTitleTag(html) }.ifBlank { "RoyalRoad" }
         val author = extractRegexText(html, """<a[^>]+href=["']/profile/\d+[^"']*["'][^>]*>(.*?)</a>""").ifBlank { "RoyalRoad" }
         val summary = extractBalancedBlockByMarker(html, listOf("description", "fic-header"))?.let { stripHtmlText(it).take(400) }.orEmpty()
+        val coverUrl = Regex("""<img[^>]*class=["'][^"']*thumbnail[^"']*["'][^>]*src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)?.let { resolveAbsUrl(baseUrl, it) }
+            ?: extractMetaContent(html, "og:image").takeIf { it.isNotBlank() }?.let { resolveAbsUrl(baseUrl, it) }.orEmpty()
         val chapters = mutableListOf<DiscoveredChapterLink>()
         val seen = linkedSetOf<String>()
 
@@ -999,6 +1033,7 @@ object WebSeriesCrawler {
             seriesTitle = title.take(120),
             author = author.take(80),
             summary = summary,
+            coverUrl = coverUrl,
             suggestedType = CrawlTargetType.NOVEL,
             chapters = chapters
         )
@@ -1017,6 +1052,10 @@ object WebSeriesCrawler {
         val summary = extractMetaContent(html, "og:description")
             .ifBlank { extractMetaContent(html, "description") }
             .take(400)
+        val coverUrl = extractMetaContent(html, "og:image")
+            .ifBlank { extractMetaContent(html, "twitter:image") }
+            .takeIf { it.isNotBlank() && !it.contains("avatar", true) && !it.contains("logo", true) }
+            ?.let { resolveAbsUrl(baseUrl, it) }.orEmpty()
 
         val cleanCur = normalizeChapterUrl(baseUrl)
         val links = mutableListOf<DiscoveredChapterLink>()
@@ -1183,6 +1222,7 @@ object WebSeriesCrawler {
             seriesTitle = title.take(120),
             author = author.take(80),
             summary = summary,
+            coverUrl = coverUrl,
             suggestedType = suggestedType,
             warningMessage = warning,
             chapters = links
@@ -1341,7 +1381,8 @@ object WebSeriesCrawler {
                             fragmentHtml = fastStoryHtml,
                             chapterIndex = chapterLink.index,
                             chapterTitle = resolvedTitle,
-                            minWords = 12
+                            minWords = 12,
+                            baseUrl = url
                         )
                         if (fastParsed != null) {
                             return CrawledChapterNovelResult(chapter = fastParsed)
@@ -1381,7 +1422,8 @@ object WebSeriesCrawler {
                         fragmentHtml = storyHtml,
                         chapterIndex = chapterLink.index,
                         chapterTitle = resolvedTitle.ifBlank { "Parte ${chapterLink.index}" },
-                        minWords = 12
+                        minWords = 12,
+                        baseUrl = url
                     )
                     if (parsed != null) {
                         return CrawledChapterNovelResult(chapter = parsed)
@@ -1424,7 +1466,8 @@ object WebSeriesCrawler {
             fragmentHtml = extractedFragment,
             chapterIndex = chapterLink.index,
             chapterTitle = chapterLink.title.ifBlank { pageTitle.ifBlank { "Capítulo ${chapterLink.index}" } },
-            minWords = 25
+            minWords = 25,
+            baseUrl = url
         ) ?: return null
 
         return CrawledChapterNovelResult(chapter = chapter)
@@ -1533,7 +1576,8 @@ object WebSeriesCrawler {
         fragmentHtml: String,
         chapterIndex: Int,
         chapterTitle: String,
-        minWords: Int
+        minWords: Int,
+        baseUrl: String = ""
     ): ExtractedNovelChapter? {
         if (fragmentHtml.isBlank()) return null
         val cleaned = fragmentHtml
@@ -1544,23 +1588,74 @@ object WebSeriesCrawler {
             .replace(Regex("""<span[^>]*class=["'][^"']*(comment|badge|num-comment|comment-marker)[^"']*["'][^>]*>.*?</span>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("""<h3[^>]*class=["']landmark[^"']*["'][^>]*>.*?</h3>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
 
-        val plain = WebTextStorage.htmlToEditablePlainText(cleaned)
+        // Preserve meaningful chapter illustrations / photos before plain text cleanup
+        val preservedImgs = mutableListOf<Pair<String, String>>()
+        val seenImgUrls = hashSetOf<String>()
+        val imgTagRe = Regex("""<img\b([^>]*)/?>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val withMarkers = imgTagRe.replace(cleaned) { match ->
+            val attrs = match.groupValues[1]
+            val rawSrc = listOf("data-src", "data-original", "data-lazy-src", "data-cfsrc", "src")
+                .firstNotNullOfOrNull { attr ->
+                    Regex("""\b$attr\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(attrs)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
+                }.orEmpty()
+            if (rawSrc.isBlank() ||
+                rawSrc.startsWith("data:image/svg", ignoreCase = true) ||
+                Regex("""1x1|blank\.gif|spacer|pixel|avatar|emoji|emoticon|badge|spinner|loader""", RegexOption.IGNORE_CASE).containsMatchIn("$rawSrc $attrs")
+            ) {
+                ""
+            } else {
+                val resolved = if (rawSrc.startsWith("data:image/", ignoreCase = true)) {
+                    rawSrc
+                } else if (baseUrl.isNotBlank()) {
+                    resolveAbsUrl(baseUrl, rawSrc) ?: rawSrc
+                } else {
+                    rawSrc
+                }
+                if (resolved.isBlank() || !seenImgUrls.add(resolved)) {
+                    ""
+                } else {
+                    val alt = Regex("""\balt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                        .find(attrs)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    val idx = preservedImgs.size
+                    preservedImgs.add(resolved to alt)
+                    "\n\n__KURO_IMG_${idx}__\n\n"
+                }
+            }
+        }
+
+        val plain = WebTextStorage.htmlToEditablePlainText(withMarkers)
+        val markerRe = Regex("""^__KURO_IMG_(\d+)__$""")
         val paragraphs = plain
             .split(Regex("\\n\\s*\\n+"))
             .map { it.trim() }
             .filter { it.isNotBlank() && !Regex("""^\d{1,4}$""").matches(it) }
 
-        val joinedPlain = paragraphs.joinToString("\n\n")
-        val words = joinedPlain.split(Regex("\\s+")).count { it.isNotBlank() }
-        if (words < minWords) return null
+        val textOnly = paragraphs.filterNot { markerRe.matches(it) }.joinToString("\n\n")
+        val words = textOnly.split(Regex("\\s+")).count { it.isNotBlank() }
+        if (words < minWords && preservedImgs.isEmpty()) return null
 
-        val cleanHtml = WebTextStorage.plainTextToHtmlBody(joinedPlain)
+        val htmlOut = paragraphs.joinToString("\n") { para ->
+            val m = markerRe.matchEntire(para)
+            if (m != null) {
+                val idx = m.groupValues[1].toIntOrNull()
+                val pair = idx?.let { preservedImgs.getOrNull(it) }
+                if (pair != null) {
+                    val safeSrc = pair.first.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+                    val safeAlt = pair.second.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+                    "<p class=\"epub-img-wrap\"><img src=\"$safeSrc\" alt=\"$safeAlt\" /></p>"
+                } else ""
+            } else {
+                WebTextStorage.plainTextToHtmlBody(para)
+            }
+        }
+
         return ExtractedNovelChapter(
             id = "crawl_fast_${chapterIndex}_${System.currentTimeMillis()}",
             chapterNumber = chapterIndex,
             title = chapterTitle.ifBlank { "Capítulo $chapterIndex" },
-            htmlBody = cleanHtml,
-            plainPreview = joinedPlain.take(260),
+            htmlBody = htmlOut,
+            plainPreview = textOnly.ifBlank { "[Capítulo ilustrado]" }.take(260),
             wordCount = words,
             selected = true
         )

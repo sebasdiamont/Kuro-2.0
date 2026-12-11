@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +52,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,6 +122,7 @@ fun WebTextEditorModal(
     var targetLang by remember { mutableStateOf(if (s.isEnglish) "en" else "es") }
     var showSrcMenu by remember { mutableStateOf(false) }
     var showDstMenu by remember { mutableStateOf(false) }
+    var confirmDeleteChapterIdx by remember { mutableStateOf<Int?>(null) }
 
     val busy = isSaving || isTranslating
 
@@ -559,10 +562,7 @@ fun WebTextEditorModal(
 
                                     IconButton(
                                         enabled = !busy && chapters.size > 1,
-                                        onClick = {
-                                            chapters = chapters.filterIndexed { i, _ -> i != safeIndex }
-                                            activeIndex = (safeIndex - 1).coerceAtLeast(0)
-                                        },
+                                        onClick = { confirmDeleteChapterIdx = safeIndex },
                                         modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, "Eliminar capítulo", tint = kuro.danger)
@@ -719,6 +719,39 @@ fun WebTextEditorModal(
                     }
                 }
             }
+        }
+
+        confirmDeleteChapterIdx?.let { targetIdx ->
+            val targetTitle = chapters.getOrNull(targetIdx)?.title ?: "Capítulo ${targetIdx + 1}"
+            AlertDialog(
+                onDismissRequest = { confirmDeleteChapterIdx = null },
+                containerColor = kuro.bgCard,
+                title = { Text("¿Eliminar capítulo?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Se eliminará «$targetTitle» del borrador del libro.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (chapters.size > 1) {
+                                chapters = chapters.filterIndexed { i, _ -> i != targetIdx }
+                                activeIndex = (targetIdx - 1).coerceAtLeast(0)
+                            }
+                            confirmDeleteChapterIdx = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                    ) { Text("Eliminar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteChapterIdx = null }) {
+                        Text("Cancelar", color = kuro.textSecondary)
+                    }
+                }
+            )
         }
     }
 }

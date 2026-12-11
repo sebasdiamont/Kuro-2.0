@@ -463,7 +463,7 @@ fun KuroNavigationHubSheet(
             ) {
                 HubSectionTile(
                     title = if (s.isEnglish) "Books" else "Libros",
-                    subtitle = "$booksCount EPUB / PDF",
+                    subtitle = "$booksCount libros",
                     icon = Icons.AutoMirrored.Filled.MenuBook,
                     accent = kuro.infoAccent,
                     selected = currentTab == NavTab.LIBRARY && currentShelf == "books",
@@ -472,7 +472,7 @@ fun KuroNavigationHubSheet(
                 )
                 HubSectionTile(
                     title = "Manga",
-                    subtitle = "$mangaCount CBZ / ZIP",
+                    subtitle = "$mangaCount obras",
                     icon = Icons.Default.Image,
                     accent = kuro.accent,
                     selected = currentTab == NavTab.LIBRARY && currentShelf == "manga",
@@ -578,7 +578,7 @@ fun KuroNavigationHubSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .border(1.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
                     .clip(RoundedCornerShape(14.dp))
                     .clickable {
                         onDismiss()
@@ -602,13 +602,13 @@ fun KuroNavigationHubSheet(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Traducir EPUB o PDF externo",
+                            text = "Traducir archivo o libro",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = "Abre cualquier archivo del dispositivo sin sobrescribir el original",
+                            text = "EPUB, DOCX, PDF, HTML, TXT · Google Docs o WordBridge",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
                         )
@@ -648,11 +648,10 @@ private fun HubSectionTile(
         color = if (selected) kuro.accentSubtle.copy(alpha = 0.55f) else kuro.bgElevated,
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
-            .heightIn(min = 74.dp)
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) kuro.accent else kuro.border,
-                shape = RoundedCornerShape(16.dp)
+            .heightIn(min = 72.dp)
+            .then(
+                if (selected) Modifier.border(1.5.dp, kuro.accent, RoundedCornerShape(16.dp))
+                else Modifier
             )
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)

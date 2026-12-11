@@ -977,15 +977,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearAllData() {
+    suspend fun verifyVaultPassword(password: CharArray): Boolean =
+        privateVaultManager.verifyPassword(password)
+
+    fun clearAllData(includeVault: Boolean = false) {
         viewModelScope.launch {
             repository.clearAllData()
+            if (includeVault) {
+                privateVaultManager.wipeEntireVault()
+            }
             refreshStorageStats()
             _uiState.update {
                 it.copy(
                     selectedSeriesId = null,
                     selectedCollectionId = null,
-                    snackbarMessage = "Biblioteca restablecida"
+                    snackbarMessage = if (includeVault) "Biblioteca y Bóveda Privada restablecidas" else "Biblioteca restablecida"
                 )
             }
         }
@@ -1831,7 +1837,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             showSnackbar("No hay elementos faltantes registrados para esta obra.")
             return
         }
-        val isImageBook = manga.format == SupportedFormat.CBZ || manga.format == SupportedFormat.ZIP
+        val isImageBook = manga.format.isMangaArchive
         if (isImageBook) {
             val failedImages = record.failedItems.mapIndexed { idx, item ->
                 ExtractedWebImage(
@@ -1986,7 +1992,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     summary = summary.ifBlank { st.stagedNovelSummary },
                     sourceUrl = sourceUrl,
                     seriesId = seriesId ?: st.stagedNovelSeriesId,
-                    chapters = combined
+                    chapters = combined,
+                    coverUrl = st.webNovelDraft?.coverUrl?.takeIf { it.isNotBlank() }
                 )
             }.onSuccess { created ->
                 refreshStorageStats()
@@ -2785,6 +2792,87 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         return task
     }
+
+    suspend fun importTranslatedDocumentToLibrary(
+        sourceManga: MangaItem,
+        translatedFile: java.io.File,
+        isPdf: Boolean,
+        outputTitle: String,
+        seriesId: String?,
+        keepOriginal: Boolean,
+        coverBytes: ByteArray?,
+        engineLabel: String,
+        targetLang: String,
+        exportTreeUri: String?,
+        autoImportToLibrary: Boolean
+    ): String? = withContext(Dispatchers.IO) {
+        val ctx = getApplication<Application>()
+        if (!exportTreeUri.isNullOrBlank()) {
+            runCatching {
+                val treeUri = Uri.parse(exportTreeUri)
+                val dirDoc = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, treeUri)
+                val mime = if (isPdf) "application/pdf" else "application/epub+zip"
+                dirDoc?.createFile(mime, translatedFile.name)?.let { destDoc ->
+                    ctx.contentResolver.openOutputStream(destDoc.uri)?.use { out ->
+                        translatedFile.inputStream().use { inp -> inp.copyTo(out) }
+                    }
+                }
+            }
+        }
+        if (!autoImportToLibrary) {
+            withContext(Dispatchers.Main) {
+                showSnackbar("Archivo traducido guardado en kuro_translations/: ${translatedFile.name}")
+            }
+            return@withContext null
+        }
+
+        val createdItem = if (isPdf) {
+            val imported = repository.importFromUri(
+                uri = Uri.fromFile(translatedFile),
+                strategy = StorageType.INTERNAL,
+                targetSeriesId = seriesId
+            )
+            val safeBase = outputTitle.trim().replace(Regex("""[^a-zA-Z0-9._-]"""), "_").take(48).ifBlank { "pdf_traducido" }
+            val updated = imported.copy(
+                title = outputTitle.trim().ifBlank { imported.title },
+                originalFilename = "${safeBase}.pdf",
+                author = sourceManga.author.ifBlank { imported.author },
+                description = "${sourceManga.description.ifBlank { "Documento traducido" }} · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
+                seriesId = seriesId,
+                coverPath = imported.coverPath.ifBlank { sourceManga.coverPath },
+                tags = (imported.tags + listOf("PDF", "Traducido", engineLabel)).distinct()
+            )
+            repository.saveManga(updated)
+            if (seriesId != null) repository.addTomeToSeries(seriesId, updated.id)
+            offlineStatusStore.recordComplete(updated.id, updated.pageCount.coerceAtLeast(1), "")
+            updated
+        } else {
+            val imported = repository.importValidatedEpubFromWeb(
+                sourceEpubFile = translatedFile,
+                title = outputTitle,
+                author = sourceManga.author,
+                summary = "${sourceManga.description.ifBlank { "Libro traducido" }} · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
+                sourceUrl = "",
+                seriesId = seriesId,
+                coverBytesOverride = coverBytes
+            )
+            val updated = imported.copy(
+                tags = (imported.tags + listOf("Traducido", engineLabel)).distinct()
+            )
+            repository.saveManga(updated)
+            offlineStatusStore.recordComplete(updated.id, updated.pageCount.coerceAtLeast(1), "")
+            updated
+        }
+
+        if (!keepOriginal && createdItem.id != sourceManga.id) {
+            runCatching { repository.deleteManga(sourceManga.id, internalOnly = false) }
+        }
+        refreshStorageStats()
+        withContext(Dispatchers.Main) {
+            showSnackbar("¡Traducido y guardado en Kuro!: \"${createdItem.title}\"")
+        }
+        createdItem.id
+    }
     fun openChapterMonitor(taskId: String) = _uiState.update { it.copy(activeChapterMonitorTaskId = taskId) }
     fun dismissChapterMonitor() = _uiState.update { it.copy(activeChapterMonitorTaskId = null) }
     fun pauseChapterDownload(taskId: String, chapterIndex: Int) = backgroundTaskManager.pauseChapter(taskId, chapterIndex)
@@ -2892,7 +2980,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 seriesId = seriesId,
                 translateTargetLang = translateTargetLang,
                 links = combinedQueue,
-                adGuardEnabled = settings.value.adGuardDnsEnabled
+                adGuardEnabled = settings.value.adGuardDnsEnabled,
+                coverUrl = draft.coverUrl
             )
             _uiState.update {
                 it.copy(
@@ -3077,7 +3166,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             summary = draft.summary,
                             sourceUrl = draft.sourceUrl,
                             seriesId = seriesId,
-                            chapters = finalChapters
+                            chapters = finalChapters,
+                            coverUrl = draft.coverUrl.takeIf { it.isNotBlank() }
                         )
                     }
                     refreshStorageStats()
@@ -3517,8 +3607,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val ctx = getApplication<Application>()
             val (name, _) = FileParserService.queryUriDisplayNameAndSize(ctx, uri)
             val fmt = FileParserService.getFormatFromFilename(name)
-            if (fmt != SupportedFormat.EPUB && fmt != SupportedFormat.PDF) {
-                showSnackbar("Selecciona un archivo EPUB o PDF válido para traducir.")
+            if (!fmt.isTextOrPdfBook) {
+                showSnackbar("Selecciona un archivo de libro compatible (EPUB, PDF, DOCX, DOC, ODT, FB2, HTML, TXT, MD o RTF) para traducir.")
                 return@launch
             }
             val res = runCatching {
@@ -3783,6 +3873,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val added = videoLibraryManager.importVideos(uris, mode, folderId)
             if (added.isNotEmpty()) {
+                refreshStorageStats()
                 showSnackbar("${added.size} vídeo(s) importado(s)")
             } else {
                 showSnackbar("No se pudieron importar los vídeos seleccionados")
@@ -3839,6 +3930,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteVideos(videoIds: Set<String>) {
         viewModelScope.launch {
             videoLibraryManager.deleteVideos(videoIds)
+            refreshStorageStats()
             showSnackbar("${videoIds.size} vídeo(s) eliminado(s)")
         }
     }
@@ -4081,6 +4173,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 emptyList()
             }
+            if (imported.isNotEmpty()) {
+                refreshStorageStats()
+            }
 
             when {
                 skippedVideos > 0 && imported.isEmpty() ->
@@ -4107,6 +4202,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteVaultItems(itemIds: Set<String>) {
         viewModelScope.launch {
             privateVaultManager.deleteItems(itemIds)
+            refreshStorageStats()
             showSnackbar("${itemIds.size} elemento(s) privado(s) eliminado(s)")
         }
     }
@@ -4144,14 +4240,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     PrivateContentType.MANGA,
                     PrivateContentType.DOCUMENT,
                     PrivateContentType.IMAGE -> {
-                        val fmt = when (item.formatExt.lowercase()) {
-                            "epub" -> SupportedFormat.EPUB
-                            "pdf" -> SupportedFormat.PDF
-                            "cbz" -> SupportedFormat.CBZ
-                            "cbr" -> SupportedFormat.CBR
-                            "zip" -> SupportedFormat.ZIP
-                            "7z", "cb7" -> SupportedFormat.SEVEN_Z
-                            else -> SupportedFormat.IMAGE
+                        val detected = com.example.data.parser.UniversalFormatHelper
+                            .detectFormatFromFilenameAndMime("item.${item.formatExt.lowercase()}", item.mimeType)
+                        val fmt = if (detected != SupportedFormat.OTHER) {
+                            detected
+                        } else {
+                            when (item.contentType) {
+                                PrivateContentType.BOOK -> SupportedFormat.EPUB
+                                PrivateContentType.DOCUMENT -> SupportedFormat.PDF
+                                PrivateContentType.MANGA -> SupportedFormat.CBZ
+                                else -> SupportedFormat.IMAGE
+                            }
                         }
                         val tempManga = MangaItem(
                             id = item.id,

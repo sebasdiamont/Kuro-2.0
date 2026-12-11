@@ -396,7 +396,7 @@ fun MangaDetailsModal(
                     label = "Metadatos",
                     onClick = onEdit
                 )
-                if (manga.format == SupportedFormat.EPUB && onEditBookText != null) {
+                if (manga.format.isBookFormat && onEditBookText != null) {
                     QuickActionChip(
                         icon = Icons.Default.EditNote,
                         label = "Editar texto",
@@ -404,7 +404,7 @@ fun MangaDetailsModal(
                         onClick = onEditBookText
                     )
                 }
-                if ((manga.format == SupportedFormat.EPUB || manga.format == SupportedFormat.PDF) && onTranslate != null) {
+                if (manga.format.isTextOrPdfBook && onTranslate != null) {
                     QuickActionChip(
                         icon = Icons.Default.Translate,
                         label = "Traducir ${manga.format.ext.uppercase()}",

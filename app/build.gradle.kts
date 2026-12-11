@@ -74,6 +74,9 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.commons.compress)
+    implementation(libs.tukaani.xz)
+    implementation(libs.junrar)
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
 }

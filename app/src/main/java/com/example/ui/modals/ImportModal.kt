@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +67,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -224,6 +226,8 @@ fun ImportModal(
         )
     }
     var activeBookChapterIdx by remember { mutableIntStateOf(0) }
+    var confirmDeleteMangaChapterIdx by remember { mutableStateOf<Int?>(null) }
+    var confirmDeleteBookChapterIdx by remember { mutableStateOf<Int?>(null) }
 
     val importBookTextFilesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -449,7 +453,7 @@ fun ImportModal(
 
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Formatos soportados: CBZ, ZIP, PDF, EPUB, imágenes o carpetas locales. Los .CBR deben convertirse a .CBZ o .ZIP.",
+                            text = "Formatos soportados — Libros: EPUB, PDF, DOCX, DOC, ODT, FB2, HTML, TXT, MD, RTF · Manga: CBZ, CBR, CB7, ZIP, RAR, 7Z, imágenes (JPG, PNG, WEBP, AVIF, HEIC, GIF, BMP) o carpetas.",
                             style = MaterialTheme.typography.bodySmall,
                             color = kuro.textMuted
                         )
@@ -670,11 +674,7 @@ fun ImportModal(
                                     }
                                     if (mangaChapters.size > 1) {
                                         IconButton(
-                                            onClick = {
-                                                mangaChapters = mangaChapters
-                                                    .filterIndexed { i, _ -> i != idx }
-                                                    .mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
-                                            },
+                                            onClick = { confirmDeleteMangaChapterIdx = idx },
                                             modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                         ) {
                                             Icon(Icons.Default.Delete, "Eliminar capítulo", tint = kuro.danger)
@@ -1065,12 +1065,7 @@ fun ImportModal(
                                     }
                                     if (bookChapters.size > 1) {
                                         IconButton(
-                                            onClick = {
-                                                bookChapters = bookChapters
-                                                    .filterIndexed { idx, _ -> idx != safeIdx }
-                                                    .mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
-                                                activeBookChapterIdx = safeIdx.coerceIn(0, (bookChapters.size - 1).coerceAtLeast(0))
-                                            },
+                                            onClick = { confirmDeleteBookChapterIdx = safeIdx },
                                             modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                         ) {
                                             Icon(Icons.Default.Delete, "Eliminar capítulo", tint = kuro.danger)
@@ -1183,6 +1178,75 @@ fun ImportModal(
                 }
             }
         }
+
+        confirmDeleteMangaChapterIdx?.let { targetIdx ->
+            val targetTitle = mangaChapters.getOrNull(targetIdx)?.title ?: "Capítulo ${targetIdx + 1}"
+            AlertDialog(
+                onDismissRequest = { confirmDeleteMangaChapterIdx = null },
+                containerColor = kuro.bgCard,
+                title = { Text("¿Eliminar capítulo de manga?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Se quitará «$targetTitle» de la creación actual.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (mangaChapters.size > 1) {
+                                mangaChapters = mangaChapters
+                                    .filterIndexed { i, _ -> i != targetIdx }
+                                    .mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
+                            }
+                            confirmDeleteMangaChapterIdx = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                    ) { Text("Eliminar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteMangaChapterIdx = null }) {
+                        Text("Cancelar", color = kuro.textSecondary)
+                    }
+                }
+            )
+        }
+
+        confirmDeleteBookChapterIdx?.let { targetIdx ->
+            val targetTitle = bookChapters.getOrNull(targetIdx)?.title ?: "Capítulo ${targetIdx + 1}"
+            AlertDialog(
+                onDismissRequest = { confirmDeleteBookChapterIdx = null },
+                containerColor = kuro.bgCard,
+                title = { Text("¿Eliminar capítulo del libro?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "Se eliminará «$targetTitle» del borrador actual.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (bookChapters.size > 1) {
+                                bookChapters = bookChapters
+                                    .filterIndexed { idx, _ -> idx != targetIdx }
+                                    .mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
+                                activeBookChapterIdx = targetIdx.coerceIn(0, (bookChapters.size - 1).coerceAtLeast(0))
+                            }
+                            confirmDeleteBookChapterIdx = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                    ) { Text("Eliminar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteBookChapterIdx = null }) {
+                        Text("Cancelar", color = kuro.textSecondary)
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -1260,6 +1324,34 @@ private fun readTextDocumentAsChapter(context: Context, uri: Uri): LocalBookChap
             if (c.moveToFirst()) c.getString(0) else null
         }
     }.getOrNull() ?: uri.lastPathSegment ?: "Capítulo importado"
+
+    val detected = com.example.data.parser.UniversalFormatHelper.detectFormatFromFilenameAndMime(
+        displayName,
+        context.contentResolver.getType(uri)
+    )
+    if (detected.isBookFormat && detected != com.example.data.model.SupportedFormat.EPUB) {
+        val tempFile = java.io.File(context.cacheDir, "studio_imp_${System.currentTimeMillis()}_${displayName.replace('/', '_')}")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { inp ->
+                tempFile.outputStream().use { out -> inp.copyTo(out) }
+            } ?: return null
+            val extracted = com.example.data.parser.UniversalFormatHelper.extractBookDocument(tempFile, displayName, detected)
+            val body = extracted.chapters.joinToString("\n\n") { ch ->
+                WebTextStorage.htmlToEditablePlainText(ch.htmlBody)
+            }.trim()
+            if (body.isNotBlank()) {
+                return LocalBookChapterDraft(
+                    id = "lbc_${System.currentTimeMillis()}_${displayName.hashCode()}",
+                    chapterNumber = 1,
+                    title = extracted.title.ifBlank { displayName.substringBeforeLast('.').replace('_', ' ') },
+                    bodyText = body
+                )
+            }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
 
     val raw = runCatching {
         context.contentResolver.openInputStream(uri)?.use { stream ->

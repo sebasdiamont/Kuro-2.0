@@ -156,9 +156,9 @@ fun MangaCard(
     )
     val isFinished = manga.isFinished
     val isInternal = manga.storageType == StorageType.INTERNAL
-    val isBook = manga.format == SupportedFormat.EPUB || manga.format == SupportedFormat.PDF
+    val isBook = manga.format.isTextOrPdfBook
     val typeAccent = if (isBook) kuro.infoAccent else kuro.accent
-    val unitLabel = if (manga.format == SupportedFormat.EPUB) "Cap." else "Pág."
+    val unitLabel = if (manga.format.isBookFormat) "Cap." else "Pág."
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -385,13 +385,13 @@ fun MangaCard(
 
     Surface(
         color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.34f) else kuro.bgCard,
-        shape = RoundedCornerShape(20.dp),
-        tonalElevation = 2.dp,
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
+            .border(if (isSelected) 2.dp else 0.8.dp, borderColor, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -404,7 +404,7 @@ fun MangaCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(if (isCompact) 3f / 4.05f else 3f / 4.3f)
+                    .aspectRatio(if (isCompact) 3f / 4.05f else 3f / 4.25f)
                     .background(kuro.bgBase)
             ) {
                 MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
@@ -413,21 +413,10 @@ fun MangaCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.62f), Color.Transparent)
-                            )
-                        )
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
                             )
                         )
                 )
@@ -437,11 +426,11 @@ fun MangaCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(8.dp)
+                        .padding(7.dp)
                 ) {
                     BadgePill(
                         text = manga.format.ext.uppercase(),
-                        bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.82f),
+                        bg = if (isBook) kuro.infoAccent.copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.76f),
                         fg = Color.White
                     )
                     when {
@@ -462,36 +451,7 @@ fun MangaCard(
                         isOfflineIncomplete -> {
                             BadgePill(text = "Inc.", bg = Color(0xE6B45309), fg = Color.White)
                         }
-                        manga.isFavorite -> {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.72f))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Favorite,
-                                    contentDescription = "Favorito",
-                                    tint = kuro.warning,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
-                        }
                     }
-                }
-
-                val bottomTag = manga.volumeLabel?.takeIf { it.isNotBlank() } ?: if (isInternal) "Offline" else "Ref."
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 8.dp, bottom = 10.dp)
-                ) {
-                    BadgePill(
-                        text = bottomTag,
-                        bg = Color.Black.copy(alpha = 0.78f),
-                        fg = Color.White
-                    )
                 }
 
                 if (!selectionMode) {
@@ -499,7 +459,7 @@ fun MangaCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(3.dp)
+                            .padding(2.dp)
                             .size(48.dp)
                             .clip(CircleShape)
                             .clickable { onRead(manga) }
@@ -508,19 +468,16 @@ fun MangaCard(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (isBook) Brush.linearGradient(listOf(kuro.infoAccent, kuro.accent))
-                                    else Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
-                                )
-                                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                .background(if (isBook) kuro.infoAccent else kuro.accent)
+                                .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
                         ) {
                             Icon(
                                 imageVector = if (isBook) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.PlayArrow,
                                 contentDescription = "Leer ${manga.title}",
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -530,8 +487,8 @@ fun MangaCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .height(4.dp)
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .height(3.dp)
+                        .background(Color.Black.copy(alpha = 0.38f))
                 ) {
                     Box(
                         modifier = Modifier
@@ -542,37 +499,46 @@ fun MangaCard(
                 }
             }
 
-            Column(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 4.dp)) {
-                Text(
-                    text = manga.title,
-                    style = if (isCompact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.textPrimary,
-                    maxLines = if (isCompact) 1 else 2,
-                    overflow = TextOverflow.Ellipsis,
+            Column(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.padding(end = 8.dp)
-                )
-                Text(
-                    text = manga.author.ifBlank { "Autor desconocido" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = kuro.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(end = 8.dp)
-                )
+                ) {
+                    Text(
+                        text = manga.title,
+                        style = if (isCompact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = if (isCompact) 1 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (manga.isFavorite) {
+                        Icon(
+                            imageVector = Icons.Default.Favorite,
+                            contentDescription = "Favorito",
+                            tint = kuro.warning,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "$unitLabel ${manga.currentPage}/${manga.pageCount} · ${if (isFinished) "100%" else "$progress%"}",
-                        fontFamily = KuroMonoFont,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
+                        text = buildString {
+                            val sub = manga.volumeLabel?.takeIf { it.isNotBlank() }
+                                ?: manga.author.ifBlank { if (isInternal) "Offline" else "Ref." }
+                            append(sub)
+                            append(" · ")
+                            append(if (isFinished) "100%" else "$progress%")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (isFinished) kuro.success else kuro.textMuted,
                         maxLines = 1,
-                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
@@ -645,7 +611,7 @@ private fun MangaCardDropdown(
     onDelete: (MangaItem) -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    val supportsTranslate = (manga.format == SupportedFormat.EPUB || manga.format == SupportedFormat.PDF) && onTranslate != null
+    val supportsTranslate = manga.format.isTextOrPdfBook && onTranslate != null
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,

@@ -251,6 +251,7 @@ data class BackgroundBookTask(
     val author: String = "",
     val summary: String = "",
     val sourceUrl: String = "",
+    val coverUrl: String = "",
     val siteName: String = "Web",
     val ao3WorkId: String? = null,
     val targetType: CrawlTargetType = CrawlTargetType.NOVEL,
@@ -532,7 +533,8 @@ class BackgroundTaskManager(
         links: List<DiscoveredChapterLink>,
         existingManga: MangaItem? = null,
         sourceLang: String = "auto",
-        preferredSource: String = "auto"
+        preferredSource: String = "auto",
+        coverUrl: String = ""
     ): BackgroundBookTask {
         val cleanLang = translateTargetLang?.takeIf { it.isNotBlank() }
         val normalizedSource = WebSeriesCrawler.normalizeChapterUrl(sourceUrl).ifBlank { sourceUrl.trim() }
@@ -600,6 +602,7 @@ class BackgroundTaskManager(
             author = author,
             summary = summary,
             sourceUrl = sourceUrl,
+            coverUrl = coverUrl,
             siteName = siteName.ifBlank { "Web" },
             ao3WorkId = ao3WorkId,
             targetType = targetType,
@@ -1875,7 +1878,8 @@ class BackgroundTaskManager(
                     summary = task.summary,
                     sourceUrl = task.sourceUrl,
                     seriesId = task.seriesId,
-                    chapters = finalChapters
+                    chapters = finalChapters,
+                    coverUrl = task.coverUrl.takeIf { it.isNotBlank() }
                 )
             }
             stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
@@ -3331,13 +3335,9 @@ class BackgroundTaskManager(
                         summary = pkgSummary,
                         sourceUrl = "",
                         seriesId = task.seriesId,
-                        chapters = epubChapters
+                        chapters = epubChapters,
+                        coverBytesOverride = coverBytesSaved
                     ).also { item ->
-                        coverBytesSaved?.takeIf { it.isNotEmpty() }?.let { cb ->
-                            if (item.coverPath.isNotBlank()) {
-                                runCatching { File(item.coverPath).writeBytes(cb) }
-                            }
-                        }
                         item.internalFilePath?.let { File(it).copyTo(cleanOutFile, overwrite = true) }
                     }
                 } else {
