@@ -14,8 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,8 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -82,7 +84,6 @@ private data class OnboardingSlide(
     val highlights: List<String>
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     currentLanguagePref: String,
@@ -105,21 +106,21 @@ fun OnboardingScreen(
                 icon = null,
                 glyphText = "讀",
                 highlights = if (s.isEnglish) {
-                    listOf("100% Offline", "No Accounts", "AdGuard DNS")
+                    listOf("100% Offline", "No Accounts", "Zero Tracking")
                 } else {
-                    listOf("100% Offline", "Sin cuentas", "AdGuard DNS")
+                    listOf("100% Offline", "Sin cuentas", "Privacidad total")
                 }
             ),
             OnboardingSlide(
                 badge = s.slide2Subtitle,
                 title = s.slide2Title,
                 body = s.slide2Body,
-                icon = Icons.Default.Collections,
+                icon = Icons.Default.FolderCopy,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Capture Images", "+ Add chapter", "Create manga")
+                    listOf("Internal Copy", "Direct Reference", "File Diagnostics")
                 } else {
-                    listOf("Capturar Imágenes", "+ Añadir capítulo", "Crear manga")
+                    listOf("Copia Interna", "Referencia Directa", "Diagnóstico")
                 }
             ),
             OnboardingSlide(
@@ -129,21 +130,21 @@ fun OnboardingScreen(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Capture Novel", "+ Chapter", "Build EPUB")
+                    listOf("Webtoon / RTL / LTR", "PDF & EPUB Fonts", "Bookmarks & Zoom")
                 } else {
-                    listOf("Capturar Novela", "+ Capítulo", "Crear EPUB")
+                    listOf("Cascada / RTL / LTR", "PDF y Fuentes EPUB", "Marcadores y Zoom")
                 }
             ),
             OnboardingSlide(
                 badge = s.slide4Subtitle,
                 title = s.slide4Title,
                 body = s.slide4Body,
-                icon = Icons.Default.Translate,
+                icon = Icons.Default.CollectionsBookmark,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Google Docs / WordBridge", "In-App Download", "Private Folder")
+                    listOf("Series & Volumes", "Custom Collections", "Reading History")
                 } else {
-                    listOf("Google Docs / WordBridge", "Descarga en la app", "Carpeta Privada")
+                    listOf("Series y Tomos", "Colecciones", "Historial y Estadísticas")
                 }
             ),
             OnboardingSlide(
@@ -153,9 +154,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.Backup,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Series & Volumes", "JSON / ZIP / .kurobackup", "AMOLED Themes")
+                    listOf("JSON & Full ZIP", "AMOLED Themes", "8-Color Editor")
                 } else {
-                    listOf("Series y Tomos", "JSON / ZIP / .kurobackup", "Temas AMOLED")
+                    listOf("JSON y ZIP Completo", "Temas AMOLED", "Editor 8 Colores")
                 }
             )
         )
@@ -354,16 +355,13 @@ fun OnboardingScreen(
                         ) {
                             Text(
                                 text = slide.body,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyLarge,
                                 color = kuro.textSecondary,
-                                textAlign = if (slide.body.contains("\n")) TextAlign.Start else TextAlign.Center,
-                                lineHeight = 22.sp,
-                                modifier = Modifier.fillMaxWidth()
+                                textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(14.dp))
-                            FlowRow(
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 slide.highlights.forEach { tag ->

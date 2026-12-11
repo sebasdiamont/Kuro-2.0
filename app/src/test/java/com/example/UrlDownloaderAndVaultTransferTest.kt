@@ -1,11 +1,9 @@
 package com.example
 
 import com.example.data.model.CrawlTargetType
-import com.example.data.model.DocumentTranslationProvider
 import com.example.data.vault.PrivateVaultCrypto
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.HiddenWebViewHost
-import com.example.data.web.InvisibleDocumentWebTranslator
 import com.example.data.web.KuroDownloadWorker
 import com.example.data.web.WebSeriesCrawler
 import org.junit.Assert.assertArrayEquals
@@ -202,54 +200,5 @@ class UrlDownloaderAndVaultTransferTest {
         assertEquals(2, draft.chapters.size)
         assertEquals("Cap 1", draft.chapters[0].title)
         assertEquals("Cap 2", draft.chapters[1].title)
-    }
-
-    @Test
-    fun documentTranslationProvider_fromIdMapsToOnlySupportedInvisiblePortals() {
-        assertEquals(2, DocumentTranslationProvider.entries.size)
-        assertEquals(DocumentTranslationProvider.GOOGLE_DOCS, DocumentTranslationProvider.fromId("google_docs"))
-        assertEquals(DocumentTranslationProvider.WORDBRIDGE, DocumentTranslationProvider.fromId("wordbridge"))
-        assertEquals(DocumentTranslationProvider.GOOGLE_DOCS, DocumentTranslationProvider.fromId("kuro_auto"))
-        assertEquals(DocumentTranslationProvider.GOOGLE_DOCS, DocumentTranslationProvider.fromId("libretranslate"))
-        assertEquals(DocumentTranslationProvider.GOOGLE_DOCS, DocumentTranslationProvider.fromId(null))
-        assertEquals("https://translate.google.com/?op=docs", DocumentTranslationProvider.GOOGLE_DOCS.portalUrl)
-        assertEquals("https://wordbridge-traduction.lovable.app", DocumentTranslationProvider.WORDBRIDGE.portalUrl)
-    }
-
-    @Test
-    fun invisibleDocumentWebTranslator_detectExtensionFromMagicAndMetaIdentifiesPdfEpubDocxAndHtml() {
-        val pdfExt = InvisibleDocumentWebTranslator.detectExtensionFromMagicAndMeta(
-            bytes = "%PDF-1.7\n...".toByteArray(Charsets.ISO_8859_1),
-            fileNameHint = "output.bin",
-            mimeHint = "application/octet-stream",
-            fallbackExt = "epub"
-        )
-        assertEquals("pdf", pdfExt)
-
-        val htmlExt = InvisibleDocumentWebTranslator.detectExtensionFromMagicAndMeta(
-            bytes = "<!DOCTYPE html><html><body>Error</body></html>".toByteArray(Charsets.ISO_8859_1),
-            fileNameHint = "translated.pdf",
-            mimeHint = "application/pdf",
-            fallbackExt = "pdf"
-        )
-        assertEquals("html", htmlExt)
-
-        val epubBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + "mimetypeapplication/epub+zip".toByteArray(Charsets.ISO_8859_1)
-        val epubExt = InvisibleDocumentWebTranslator.detectExtensionFromMagicAndMeta(
-            bytes = epubBytes,
-            fileNameHint = "book",
-            mimeHint = "",
-            fallbackExt = "docx"
-        )
-        assertEquals("epub", epubExt)
-
-        val docxBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + "[Content_Types].xmlword/document.xml".toByteArray(Charsets.ISO_8859_1)
-        val docxExt = InvisibleDocumentWebTranslator.detectExtensionFromMagicAndMeta(
-            bytes = docxBytes,
-            fileNameHint = "translated",
-            mimeHint = "",
-            fallbackExt = "pdf"
-        )
-        assertEquals("docx", docxExt)
     }
 }
