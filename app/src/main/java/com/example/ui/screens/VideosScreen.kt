@@ -1092,45 +1092,50 @@ fun LibrarySectionSwitcherStrip(
     onSelectSection: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.fillMaxWidth()
+    Surface(
+        color = kuro.bgSurface,
+        shape = RoundedCornerShape(99.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .border(1.dp, kuro.border, RoundedCornerShape(99.dp))
     ) {
-        val tabs = listOf(
-            "all" to "Todo",
-            "manga" to "Manga",
-            "books" to "Libros",
-            "videos" to "Vídeos",
-            "private" to "Privado",
-            "series" to "Series",
-            "collections" to "Colecciones",
-            "history" to "Historial"
-        )
-        items(tabs, key = { it.first }) { (key, label) ->
-            val selected = activeSection == key
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .heightIn(min = 38.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-                    .then(
-                        if (selected) Modifier.border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(99.dp))
-                        else Modifier
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val tabs = listOf(
+                "all" to "Todo",
+                "manga" to "Manga",
+                "books" to "Libros",
+                "videos" to "Vídeos",
+                "private" to "Privado",
+                "series" to "Series",
+                "collections" to "Colecciones",
+                "history" to "Historial"
+            )
+            items(tabs, key = { it.first }) { (key, label) ->
+                val selected = activeSection == key
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (selected) kuro.accent else Color.Transparent)
+                        .clickable { onSelectSection(key) }
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .testTag("shelf_tab_$key")
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) Color.White else kuro.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
-                    .clickable { onSelectSection(key) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-                    .testTag("shelf_tab_$key")
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) kuro.accent else kuro.textSecondary,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                }
             }
         }
     }

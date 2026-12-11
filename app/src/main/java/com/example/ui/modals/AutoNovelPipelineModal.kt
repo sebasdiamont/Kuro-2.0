@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Warning
@@ -103,6 +104,7 @@ fun AutoNovelPipelineModal(
     onOriginalSaved: (MangaItem) -> Unit,
     onTranslatedCreated: (MangaItem) -> Unit,
     onReadCreated: (MangaItem) -> Unit,
+    onOpenInBrowser: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -646,6 +648,25 @@ fun AutoNovelPipelineModal(
                                     Icon(Icons.Default.Translate, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
                                     Text("Reintentar solo traducción (Google Translator)", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (onOpenInBrowser != null && novelUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val clean = novelUrl.trim().let {
+                                            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
+                                        }
+                                        onDismiss()
+                                        onOpenInBrowser(clean)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auto_novel_open_browser_btn")
+                                ) {
+                                    Icon(Icons.Default.Language, contentDescription = null, tint = kuro.accent)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Abrir enlace en Navegador Web", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

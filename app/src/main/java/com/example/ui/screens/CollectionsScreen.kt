@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -207,21 +208,26 @@ fun CollectionsScreen(
         Column(modifier = modifier.fillMaxSize()) {
             Surface(
                 color = kuro.bgCard,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                    .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(s.collectionsTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        Text(s.collectionsTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = kuro.textPrimary)
                         Text("${collections.size} estanterías activas", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                     }
                     Button(
@@ -234,7 +240,7 @@ fun CollectionsScreen(
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(99.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("create_collection_button")

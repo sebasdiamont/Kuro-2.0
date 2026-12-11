@@ -69,6 +69,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 @Serializable
 enum class BackgroundTaskStage(val stepIndex: Int, val labelEs: String, val labelEn: String) {
@@ -1374,11 +1375,17 @@ class BackgroundTaskManager(
                     throwable = err,
                     contextNote = curTask?.title.orEmpty()
                 )
+                val isAntiBot = err.message?.contains("anti-bot", ignoreCase = true) == true ||
+                    err.message?.contains("Cloudflare", ignoreCase = true) == true
                 updateTask(taskId, forcePersist = true) {
                     it.copy(
                         status = BackgroundTaskStatus.FAILED,
                         currentSpeedBytesPerSec = 0L,
-                        statusDetail = "Falló en etapa ${it.stage.stepIndex}/9 (${categorized.category.labelEs})",
+                        statusDetail = if (isAntiBot) {
+                            "Protección anti-bot (Cloudflare) detectada"
+                        } else {
+                            "Falló en etapa ${it.stage.stepIndex}/9 (${categorized.category.labelEs})"
+                        },
                         errorMessage = categorized.userMessage,
                         elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L)
                     )
@@ -1605,7 +1612,22 @@ class BackgroundTaskManager(
                                             discoveryOrder = link.discoveryOrder,
                                             isLocked = false
                                         )
-                                        WebSeriesCrawler.extractSingleNovelChapterFast(context, domainLink, adGuardEnabled)
+                                        WebSeriesCrawler.extractSingleNovelChapterFast(
+                                            context = context,
+                                            chapterLink = domainLink,
+                                            adGuardEnabled = adGuardEnabled,
+                                            onStatus = { detail ->
+                                                if (isTokenActive(taskId)) {
+                                                    scope.launch {
+                                                        updateTask(taskId, forcePersist = false) { cur ->
+                                                            if (cur.status == BackgroundTaskStatus.RUNNING) {
+                                                                cur.copy(statusDetail = "${link.title}: $detail")
+                                                            } else cur
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        )
                                     }
                                     ensureTaskRunningOrThrow(taskId)
                                     resultsByIndex[idx] = res
@@ -2002,8 +2024,10 @@ class BackgroundTaskManager(
 
         checkpoint = checkpoint.copy(builtMangaId = targetMangaId)
 
-        val scanConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(2, 4)
+        val baseWebConc = WebSeriesCrawler.configuredMaxConcurrency.coerceIn(2, 6)
+        val scanConc = if (activeCount <= 1) baseWebConc else (baseWebConc / activeCount).coerceIn(2, 4)
         val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(3, 10)
+        val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
         val chapterStatesMap = ConcurrentHashMap<Int, ChapterTaskState>()
@@ -2125,11 +2149,16 @@ class BackgroundTaskManager(
                 ) {
                     return@updateTask current
                 }
+                val liveHint = liveStepDetail.get()?.takeIf { it.isNotBlank() }
                 current.copy(
                     stage = BackgroundTaskStage.DOWNLOADING_CONTENT,
                     resumeFromStage = BackgroundTaskStage.DOWNLOADING_CONTENT,
                     status = BackgroundTaskStatus.RUNNING,
-                    statusDetail = "Capítulos: $completedCaps/$totalChapters completos · $doneImgs/$totalImgs págs.",
+                    statusDetail = if (liveHint != null) {
+                        "$liveHint · $completedCaps/$totalChapters cap. · $doneImgs/$totalImgs págs."
+                    } else {
+                        "Capítulos: $completedCaps/$totalChapters completos · $doneImgs/$totalImgs págs."
+                    },
                     completedUnits = doneImgs,
                     totalUnits = totalImgs,
                     failedUnits = activeCapErrors,
@@ -2470,7 +2499,25 @@ class BackgroundTaskManager(
                                                 discoveryOrder = link?.discoveryOrder ?: idx,
                                                 isLocked = false
                                             )
-                                            val res = WebSeriesCrawler.extractSingleMangaChapterFast(context, domainLink, adGuardEnabled)
+                                            liveStepDetail.set("Extrayendo imágenes del capítulo ${idx + 1}…")
+                                            flushTaskChapterProgress(forcePersist = false)
+                                            val res = WebSeriesCrawler.extractSingleMangaChapterFast(
+                                                context = context,
+                                                chapterLink = domainLink,
+                                                adGuardEnabled = adGuardEnabled,
+                                                onStatus = { detail ->
+                                                    liveStepDetail.set(detail)
+                                                    if (isTokenActive(taskId)) {
+                                                        scope.launch {
+                                                            updateTask(taskId, forcePersist = false) { cur ->
+                                                                if (cur.status == BackgroundTaskStatus.RUNNING) {
+                                                                    cur.copy(statusDetail = detail)
+                                                                } else cur
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            )
                                             ensureTaskRunningOrThrow(taskId)
                                             stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
                                             if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
@@ -2808,9 +2855,11 @@ class BackgroundTaskManager(
                                             }
                                             val now = System.currentTimeMillis()
                                             val curBase = applyOverrideToState(base)
+                                            val doneNow = updatedImgs.count { it.completed }
+                                            liveStepDetail.set("Descargando página $doneNow/${base.detectedCount} (Cap. ${item.chapterIdx + 1})…")
                                             curBase.copy(
                                                 status = if (isChapterPausedOrCancelled(item.chapterIdx)) curBase.status else ChapterDownloadStatus.DOWNLOADING,
-                                                downloadedCount = updatedImgs.count { it.completed },
+                                                downloadedCount = doneNow,
                                                 failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
                                                 bytesDownloaded = chTotalBytes,
                                                 speedBytesPerSec = if (isChapterPausedOrCancelled(item.chapterIdx)) 0L else chSpeed,

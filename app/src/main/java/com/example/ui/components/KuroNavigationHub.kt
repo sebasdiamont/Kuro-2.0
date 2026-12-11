@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +22,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,9 +52,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -58,9 +59,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -93,106 +96,127 @@ fun KuroBottomNavigationBar(
     val s = LocalKuroStrings.current
     val isHubSectionActive = currentTab !in PRIMARY_BOTTOM_TABS
 
-    Surface(
-        color = kuro.bgSurface,
-        tonalElevation = 0.dp,
-        modifier = modifier.fillMaxWidth()
+    val primaryItems = listOf(
+        Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
+        Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
+        Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary),
+        Triple(NavTab.WEB, if (s.isEnglish) "Web" else "Web", Icons.Default.Public)
+    )
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(kuro.bgBase)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
+        Surface(
+            color = kuro.bgSurface,
+            shape = RoundedCornerShape(26.dp),
+            tonalElevation = 4.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(10.dp, RoundedCornerShape(26.dp), clip = false)
+                .border(1.dp, kuro.borderSubtle.copy(alpha = 0.85f), RoundedCornerShape(26.dp))
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
-                    .background(kuro.borderSubtle)
-            )
-            NavigationBar(
-                containerColor = kuro.bgSurface,
-                tonalElevation = 0.dp,
-                windowInsets = WindowInsets.navigationBars
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                val primaryItems = listOf(
-                    Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
-                    Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
-                    Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary),
-                    Triple(NavTab.WEB, if (s.isEnglish) "Web Zone" else "Zona web", Icons.Default.Public)
-                )
                 primaryItems.forEach { (tab, label, icon) ->
                     val selected = currentTab == tab
-                    NavigationBarItem(
+                    FloatingDockTabItem(
                         selected = selected,
+                        label = label,
+                        icon = icon,
+                        badgeCount = 0,
                         onClick = { onSelectTab(tab) },
-                        alwaysShowLabel = true,
-                        icon = {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label
-                            )
-                        },
-                        label = {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = kuro.accent,
-                            selectedTextColor = kuro.accent,
-                            indicatorColor = kuro.accentSubtle,
-                            unselectedIconColor = kuro.textMuted,
-                            unselectedTextColor = kuro.textMuted
-                        ),
-                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("nav_tab_${tab.name.lowercase()}")
                     )
                 }
 
-                NavigationBarItem(
+                FloatingDockTabItem(
                     selected = isHubSectionActive,
+                    label = if (s.isEnglish) "More" else "Más",
+                    icon = Icons.Default.Apps,
+                    badgeCount = activeDownloadsCount,
                     onClick = onOpenHub,
-                    alwaysShowLabel = true,
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (activeDownloadsCount > 0) {
-                                    Badge(
-                                        containerColor = kuro.accent,
-                                        contentColor = Color.White
-                                    ) {
-                                        Text(activeDownloadsCount.toString())
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Apps,
-                                contentDescription = if (s.isEnglish) "More sections" else "Más secciones"
-                            )
-                        }
-                    },
-                    label = {
-                        Text(
-                            text = if (s.isEnglish) "More" else "Más",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isHubSectionActive) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = kuro.accent,
-                        selectedTextColor = kuro.accent,
-                        indicatorColor = kuro.accentSubtle,
-                        unselectedIconColor = kuro.textMuted,
-                        unselectedTextColor = kuro.textMuted
-                    ),
-                    modifier = Modifier.testTag("nav_tab_hub_more")
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("nav_tab_hub_more")
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun FloatingDockTabItem(
+    selected: Boolean,
+    label: String,
+    icon: ImageVector,
+    badgeCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    val pillColor by animateColorAsState(
+        targetValue = if (selected) kuro.accentSubtle else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "dock_pill_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) kuro.accent else kuro.textMuted,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "dock_pill_fg"
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(pillColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+    ) {
+        BadgedBox(
+            badge = {
+                if (badgeCount > 0) {
+                    Badge(
+                        containerColor = kuro.accent,
+                        contentColor = Color.White
+                    ) {
+                        Text(badgeCount.toString())
+                    }
+                }
+            }
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(21.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -219,9 +243,9 @@ fun KuroNavigationRail(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .padding(top = 8.dp, bottom = 6.dp)
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .padding(top = 10.dp, bottom = 8.dp)
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
                             .clickable { onSelectTab(NavTab.HOME) }
                     ) {
@@ -417,7 +441,7 @@ fun KuroNavigationHubSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 18.dp)
+                .padding(horizontal = 20.dp, vertical = 20.dp)
                 .testTag("navigation_hub_sheet")
         ) {
             Row(
@@ -425,25 +449,25 @@ fun KuroNavigationHubSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
                     ) {
-                        Text("讀", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text("讀", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                     }
                     Column {
                         Text(
-                            text = if (s.isEnglish) "Kuro Navigation" else "Centro de Kuro 2.0",
+                            text = if (s.isEnglish) "Kuro Studio Hub" else "Centro de Kuro",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = if (s.isEnglish) "All sections & tools in one place" else "Todas las secciones y utilidades",
+                            text = if (s.isEnglish) "Quick access to all spaces" else "Acceso rápido a todo tu espacio",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
                         )
@@ -535,7 +559,7 @@ fun KuroNavigationHubSheet(
                 )
                 HubSectionTile(
                     title = if (s.isEnglish) "Web Zone" else "Zona web",
-                    subtitle = "Pestañas y marcadores",
+                    subtitle = "Pestañas y enlaces",
                     icon = Icons.Default.Public,
                     accent = kuro.success,
                     selected = currentTab == NavTab.WEB,
@@ -553,7 +577,7 @@ fun KuroNavigationHubSheet(
             ) {
                 HubSectionTile(
                     title = if (s.isEnglish) "Downloads & Tasks" else "Descargas y tareas",
-                    subtitle = if (activeDownloadsCount > 0) "$activeDownloadsCount activa(s)" else "WorkManager y enlaces",
+                    subtitle = if (activeDownloadsCount > 0) "$activeDownloadsCount activa(s)" else "Cola y enlaces",
                     icon = Icons.Default.CloudDownload,
                     accent = kuro.accent,
                     selected = currentTab == NavTab.DOWNLOADS,
@@ -563,7 +587,7 @@ fun KuroNavigationHubSheet(
                 )
                 HubSectionTile(
                     title = s.tabSettings,
-                    subtitle = "Tema, almacenamiento, copias",
+                    subtitle = "Tema, copias, sistema",
                     icon = Icons.Default.Settings,
                     accent = kuro.textSecondary,
                     selected = currentTab == NavTab.SETTINGS,
@@ -573,13 +597,13 @@ fun KuroNavigationHubSheet(
             }
 
             Surface(
-                color = kuro.bgElevated,
-                shape = RoundedCornerShape(14.dp),
+                color = kuro.accentSubtle.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .border(1.dp, kuro.borderSubtle, RoundedCornerShape(14.dp))
-                    .clip(RoundedCornerShape(14.dp))
+                    .heightIn(min = 56.dp)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable {
                         onDismiss()
                         onTranslateExternalBook()
@@ -589,16 +613,16 @@ fun KuroNavigationHubSheet(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(kuro.accentSubtle)
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.accent)
                     ) {
-                        Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Default.Translate, null, tint = Color.White, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -608,7 +632,7 @@ fun KuroNavigationHubSheet(
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = "EPUB, DOCX, PDF, HTML, TXT · Google Docs o WordBridge",
+                            text = "EPUB, DOCX, PDF, HTML, TXT",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
                         )
@@ -627,7 +651,7 @@ private fun HubGroupLabel(text: String) {
         fontFamily = KuroMonoFont,
         style = MaterialTheme.typography.labelSmall,
         fontSize = 10.sp,
-        letterSpacing = 0.8.sp,
+        letterSpacing = 0.9.sp,
         color = kuro.textMuted
     )
 }
@@ -646,14 +670,15 @@ private fun HubSectionTile(
     val kuro = LocalKuroColors.current
     Surface(
         color = if (selected) kuro.accentSubtle.copy(alpha = 0.55f) else kuro.bgElevated,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         modifier = modifier
-            .heightIn(min = 72.dp)
-            .then(
-                if (selected) Modifier.border(1.5.dp, kuro.accent, RoundedCornerShape(16.dp))
-                else Modifier
+            .heightIn(min = 74.dp)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) kuro.accent else kuro.border.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(18.dp)
             )
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -664,8 +689,8 @@ private fun HubSectionTile(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(accent.copy(alpha = 0.16f))
             ) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))

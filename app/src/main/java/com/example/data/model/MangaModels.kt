@@ -973,7 +973,8 @@ data class AppSettings(
     val ttsSpeechRate: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
     val privateVaultAutoLockSeconds: Int = 180,
-    val translatorProviderId: String = "google_docs"
+    val translatorProviderId: String = "google_docs",
+    val offscreenWebViewConcurrency: Int = 4
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

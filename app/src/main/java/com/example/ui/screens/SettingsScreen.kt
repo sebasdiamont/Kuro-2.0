@@ -879,6 +879,57 @@ fun SettingsScreen(
                             SettingToggleRow(s.adGuardBlockPopups, settings.adGuardBlockPopups) { enabled ->
                                 onUpdateSettings { it.copy(adGuardBlockPopups = enabled) }
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Concurrent web extractors (${settings.offscreenWebViewConcurrency})"
+                                } else {
+                                    "Extractores web simultáneos (${settings.offscreenWebViewConcurrency})"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Hidden WebViews used when downloading chapters from links. Default: 4."
+                                } else {
+                                    "WebViews ocultos simultáneos al descargar capítulos por enlace. Por defecto: 4."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf(2, 3, 4, 5, 6).forEach { conc ->
+                                    val selected = settings.offscreenWebViewConcurrency.coerceIn(2, 6) == conc
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+                                            .border(
+                                                1.dp,
+                                                if (selected) kuro.accent else kuro.border,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                onUpdateSettings { it.copy(offscreenWebViewConcurrency = conc) }
+                                            }
+                                            .testTag("settings_webview_concurrency_$conc")
+                                    ) {
+                                        Text(
+                                            text = "${conc}x",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) kuro.accent else kuro.textPrimary
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

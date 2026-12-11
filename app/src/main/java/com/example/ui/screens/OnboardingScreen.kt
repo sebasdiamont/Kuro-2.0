@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -406,6 +407,56 @@ fun OnboardingScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (index == 1) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Surface(
+                                color = kuro.warning.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.2.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                                    .testTag("onboarding_adguard_url_tip")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(kuro.warning.copy(alpha = 0.2f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = s.slide2AdGuardTipTitle,
+                                            tint = kuro.warning,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = s.slide2AdGuardTipTitle,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.warning
+                                        )
+                                        Text(
+                                            text = s.slide2AdGuardTipBody,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            lineHeight = 19.sp,
+                                            color = kuro.textPrimary
+                                        )
                                     }
                                 }
                             }

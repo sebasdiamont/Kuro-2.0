@@ -94,6 +94,13 @@ object HiddenWebViewHost {
         return trimmed.replace("; wv)", ")").replace("; wv", "")
     }
 
+    fun syncBrowserUserAgent(rawUa: String?) {
+        val cleaned = stripWebViewToken(rawUa)
+        if (cleaned.isNotBlank()) {
+            cachedBrowserUa = cleaned
+        }
+    }
+
     fun resolveBrowserUserAgent(context: Context?): String {
         cachedBrowserUa?.let { return it }
         val fallback = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
@@ -106,12 +113,42 @@ object HiddenWebViewHost {
         return resolved
     }
 
+    fun flushCookies() {
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.flush()
+        }
+    }
+
+    fun getCookiesForUrl(url: String): String {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return ""
+        return runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.flush()
+            val direct = cm.getCookie(cleanUrl).orEmpty()
+            if (direct.isNotBlank()) return@runCatching direct
+            val uri = java.net.URI(cleanUrl)
+            val origin = buildString {
+                if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) {
+                    append(uri.scheme).append("://").append(uri.host)
+                    if (uri.port > 0) append(':').append(uri.port)
+                    append('/')
+                }
+            }
+            if (origin.isNotBlank()) cm.getCookie(origin).orEmpty() else ""
+        }.getOrDefault("")
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     fun configureBrowserParitySettings(webView: WebView, allowImages: Boolean) {
         runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(webView, true)
+            cm.flush()
         }
         webView.settings.apply {
             javaScriptEnabled = true
@@ -125,8 +162,24 @@ object HiddenWebViewHost {
             allowContentAccess = true
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
+            val browserUa = cachedBrowserUa
             val stripped = stripWebViewToken(userAgentString)
-            userAgentString = stripped.ifBlank { resolveBrowserUserAgent(webView.context) }
+            val resolvedUa = browserUa?.takeIf { it.isNotBlank() }
+                ?: stripped.ifBlank { resolveBrowserUserAgent(webView.context) }
+            userAgentString = resolvedUa
+            if (cachedBrowserUa == null && resolvedUa.isNotBlank()) {
+                cachedBrowserUa = resolvedUa
+            }
+        }
+    }
+
+    private fun destroyHiddenWebViewSafely(webView: WebView) {
+        runCatching {
+            webView.stopLoading()
+            webView.clearHistory()
+            webView.removeAllViews()
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
         }
     }
 
@@ -158,13 +211,7 @@ object HiddenWebViewHost {
             return AttachedHiddenWebView(
                 webView = webView,
                 isAttachedToWindow = true,
-                cleanup = {
-                    runCatching {
-                        webView.stopLoading()
-                        (webView.parent as? ViewGroup)?.removeView(webView)
-                        webView.destroy()
-                    }
-                }
+                cleanup = { destroyHiddenWebViewSafely(webView) }
             )
         }
 
@@ -182,12 +229,7 @@ object HiddenWebViewHost {
         return AttachedHiddenWebView(
             webView = webView,
             isAttachedToWindow = false,
-            cleanup = {
-                runCatching {
-                    webView.stopLoading()
-                    webView.destroy()
-                }
-            }
+            cleanup = { destroyHiddenWebViewSafely(webView) }
         )
     }
 

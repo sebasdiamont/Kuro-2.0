@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.WebPageImageScanner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -309,6 +310,7 @@ class PersistentKuroWebHolder(
             if (defaultUa.isNotBlank()) {
                 userAgentString = defaultUa.replace("; wv)", ")").replace("; wv", "")
             }
+            HiddenWebViewHost.syncBrowserUserAgent(userAgentString)
         }
         val bridge = KuroWebTranslatorBridge { reqId, targetLang, payloadJson ->
             scope.launch {
@@ -419,6 +421,7 @@ fun WebBrowserScreen(
     onUpdateTabMeta: (title: String?, url: String?, scrollY: Int?, isTranslated: Boolean?) -> Unit = { _, _, _, _ -> },
     activeBackgroundTasksCount: Int = 0,
     onOpenBackgroundTasks: () -> Unit = {},
+    onOpenAutoMangaPipeline: (String) -> Unit = {},
     onOpenAutoNovelPipeline: (String) -> Unit = {},
     onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Importación no disponible"))
@@ -699,7 +702,7 @@ fun WebBrowserScreen(
                 loadProgress = 100
                 view?.evaluateJavascript(blobHookJs, null)
                 ioScope.launch(Dispatchers.IO) {
-                    runCatching { CookieManager.getInstance().flush() }
+                    HiddenWebViewHost.flushCookies()
                 }
                 if (!url.isNullOrBlank()) {
                     activeLoadedUrl = url
@@ -1207,6 +1210,11 @@ fun WebBrowserScreen(
                 settings = settings,
                 adGuardBlockedCount = adGuardBlockedCount,
                 activeBackgroundTasksCount = activeBackgroundTasksCount,
+                stagedWebChaptersCount = stagedWebChaptersCount,
+                stagedWebPagesCount = stagedWebPagesCount,
+                stagedMangaTitle = stagedMangaTitle,
+                onOpenStagedMangaReview = onOpenStagedMangaReview,
+                onDiscardStagedManga = onDiscardStagedManga,
                 onSearchSubmit = { submitInput(it) },
                 onSelectEngine = { eng -> onUpdateSettings { it.copy(webSearchEngine = eng) } },
                 onToggleAdGuard = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
@@ -1222,6 +1230,7 @@ fun WebBrowserScreen(
                 onSaveOrUpdatePage = onSaveOrUpdatePage,
                 onDeleteSavedPage = onDeleteSavedPage,
                 onMoveSavedPage = onMoveSavedPage,
+                onOpenAutoMangaPipeline = onOpenAutoMangaPipeline,
                 onOpenAutoNovelPipeline = onOpenAutoNovelPipeline,
                 modifier = Modifier.weight(1f)
             )
@@ -1425,6 +1434,15 @@ fun WebBrowserScreen(
                             modifier = Modifier.testTag("capture_mode_translate")
                         )
                         DropdownMenuItem(
+                            text = { Text("Manga por enlace (Auto por capítulos)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                            leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
+                            onClick = {
+                                showCaptureMenu = false
+                                onOpenAutoMangaPipeline(activeLoadedUrl)
+                            },
+                            modifier = Modifier.testTag("capture_mode_auto_manga_pipeline")
+                        )
+                        DropdownMenuItem(
                             text = { Text("Novela por enlace (Auto EPUB + Traducción)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.success) },
                             onClick = {
@@ -1434,7 +1452,7 @@ fun WebBrowserScreen(
                             modifier = Modifier.testTag("capture_mode_auto_novel_pipeline")
                         )
                         DropdownMenuItem(
-                            text = { Text("Detectar Capítulos de Novela (URL)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                            text = { Text("Detectar capítulos de esta página (Auto)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
                             leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent) },
                             onClick = {
                                 showCaptureMenu = false
@@ -1445,7 +1463,7 @@ fun WebBrowserScreen(
                                     if (crawlDraft == null) {
                                         onShowMessage("No se pudo analizar la página actual")
                                     } else {
-                                        onChaptersDiscovered(crawlDraft.copy(suggestedType = CrawlTargetType.NOVEL))
+                                        onChaptersDiscovered(crawlDraft)
                                     }
                                 }
                             },
@@ -2120,6 +2138,11 @@ private fun WebStartPortal(
     settings: AppSettings,
     adGuardBlockedCount: Int,
     activeBackgroundTasksCount: Int,
+    stagedWebChaptersCount: Int = 0,
+    stagedWebPagesCount: Int = 0,
+    stagedMangaTitle: String = "",
+    onOpenStagedMangaReview: () -> Unit = {},
+    onDiscardStagedManga: () -> Unit = {},
     onSearchSubmit: (String) -> Unit,
     onSelectEngine: (String) -> Unit,
     onToggleAdGuard: (Boolean) -> Unit,
@@ -2135,6 +2158,7 @@ private fun WebStartPortal(
     onSaveOrUpdatePage: (id: String?, title: String, url: String, category: String, notes: String) -> Unit,
     onDeleteSavedPage: (String) -> Unit,
     onMoveSavedPage: (String, Int) -> Unit,
+    onOpenAutoMangaPipeline: (String) -> Unit = {},
     onOpenAutoNovelPipeline: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -2328,24 +2352,143 @@ private fun WebStartPortal(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
                         val prefillUrl = query.trim().takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()
-                        Button(
-                            onClick = { onOpenAutoNovelPipeline(prefillUrl) },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("portal_auto_novel_pipeline_button")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Novela por enlace (WP Downloader · AO3 · Traducción)",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Button(
+                                onClick = { onOpenAutoMangaPipeline(prefillUrl) },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("portal_auto_manga_pipeline_button")
+                            ) {
+                                Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column {
+                                    Text(
+                                        text = "Manga por URL",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Elegir capítulos",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenAutoNovelPipeline(prefillUrl) },
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("portal_auto_novel_pipeline_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Column {
+                                    Text(
+                                        text = "Novela por URL",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "EPUB + Traducción",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (stagedWebChaptersCount > 0) {
+                item {
+                    Surface(
+                        color = kuro.accentSubtle.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.2.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                            .testTag("portal_resume_manual_manga_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(16.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(kuro.accent)
+                                ) {
+                                    Icon(Icons.Default.Collections, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Manga manual guardado: ${stagedMangaTitle.ifBlank { "Sin título" }}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$stagedWebChaptersCount capítulo(s) · $stagedWebPagesCount páginas listas para continuar o guardar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = onDiscardStagedManga,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("portal_discard_manual_manga_btn")
+                                ) {
+                                    Text("Descartar", color = kuro.danger, maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = onOpenStagedMangaReview,
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                        .testTag("portal_resume_manual_manga_btn")
+                                ) {
+                                    Text("Reanudar / Guardar Manga", maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                     }
                 }

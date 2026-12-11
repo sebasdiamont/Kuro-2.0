@@ -136,20 +136,36 @@ object KuroDiagnostics {
                     safeSummary = "SEC: $rawMsg"
                 )
             }
+            lower.contains("abre esta url primero en el navegador interno de kuro") ||
+                (lower.contains("cloudflare") && lower.contains("anti-bot")) -> {
+                CategorizedError(
+                    category = KuroErrorCategory.DOWNLOAD,
+                    userMessage = t.message?.trim()?.takeIf { it.isNotBlank() } ?: rawMsg,
+                    safeSummary = "CF: $rawMsg"
+                )
+            }
             t is SocketTimeoutException || t is UnknownHostException || t is ConnectException || t is SSLException ||
                 lower.contains("timeout") || lower.contains("timed out") || lower.contains("unable to resolve host") ||
                 lower.contains("connection reset") || lower.contains("http 429") || lower.contains("http 5") -> {
                 CategorizedError(
                     category = KuroErrorCategory.NETWORK,
-                    userMessage = "Error de red o tiempo de espera agotado. Puedes reintentar sin perder el progreso.",
+                    userMessage = if (lower.contains("wp downloader") || lower.contains("extractor nativo")) {
+                        t.message?.trim()?.takeIf { it.isNotBlank() } ?: rawMsg
+                    } else {
+                        "Error de red o tiempo de espera agotado. Puedes reintentar sin perder el progreso."
+                    },
                     safeSummary = "NET: $rawMsg"
                 )
             }
-            lower.contains("wpd") || lower.contains("descarg") || lower.contains("download") ||
-                lower.contains("cloudflare") || lower.contains("http 403") -> {
+            lower.contains("wpd") || lower.contains("wp downloader") || lower.contains("descarg") ||
+                lower.contains("download") || lower.contains("cloudflare") || lower.contains("http 403") -> {
                 CategorizedError(
                     category = KuroErrorCategory.DOWNLOAD,
-                    userMessage = "La descarga externa falló o fue bloqueada temporalmente. Puedes reintentar o usar extractor nativo.",
+                    userMessage = if (rawMsg.length > 24 && (lower.contains("wp downloader") || lower.contains("extractor nativo") || lower.contains("wpd.my"))) {
+                        t.message?.trim()?.takeIf { it.isNotBlank() } ?: rawMsg
+                    } else {
+                        "La descarga externa falló o fue bloqueada temporalmente. Puedes reintentar o usar extractor nativo."
+                    },
                     safeSummary = "DL: $rawMsg"
                 )
             }

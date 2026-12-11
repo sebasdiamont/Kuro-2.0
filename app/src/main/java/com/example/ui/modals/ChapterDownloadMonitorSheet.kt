@@ -266,6 +266,22 @@ fun ChapterDownloadMonitorSheet(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(99.dp))
                         )
+                        if (task.statusDetail.isNotBlank()) {
+                            Text(
+                                text = task.statusDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (task.status == BackgroundTaskStatus.FAILED) kuro.danger else kuro.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (task.status == BackgroundTaskStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = task.errorMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.danger
+                            )
+                        }
                         if (!task.mangaOutputRootPath.isNullOrBlank()) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

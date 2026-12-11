@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -93,24 +94,33 @@ fun HistoryScreen(
         item {
             Surface(
                 color = kuro.bgCard,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                    .border(1.dp, kuro.accent.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
+                            )
+                        )
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column {
-                            Text(s.historyTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                            Text(s.historyTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = kuro.textPrimary)
                             Text("Actividad reciente y métricas globales", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                         }
                         Surface(
                             color = kuro.accentSubtle,
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(99.dp)
                         ) {
                             Text(
                                 text = "${historyItems.size} reg.",
@@ -118,7 +128,7 @@ fun HistoryScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.accent,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }

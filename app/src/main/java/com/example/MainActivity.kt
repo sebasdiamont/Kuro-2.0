@@ -95,6 +95,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.BackupCustomOptions
 import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
+import com.example.data.model.CrawlTargetType
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
@@ -110,6 +111,7 @@ import com.example.ui.components.KuroNavigationRail
 import com.example.ui.modals.AddToCollectionModal
 import com.example.ui.modals.AudiobookPlayerSheet
 import com.example.ui.modals.AutoChapterCrawlerModal
+import com.example.ui.modals.AutoMangaPipelineModal
 import com.example.ui.modals.AutoNovelPipelineModal
 import com.example.ui.modals.BackgroundTaskMiniBanner
 import com.example.ui.modals.BackgroundTasksModal
@@ -440,6 +442,7 @@ fun KuroLibraryApp(
     val shouldInterceptBack = uiState.activeVideo != null ||
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
+        uiState.showAutoMangaPipelineModal ||
         uiState.showAutoNovelPipelineModal ||
         uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
@@ -731,6 +734,7 @@ fun KuroLibraryApp(
                                             },
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
                                             onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
+                                            onOpenAutoMangaPipeline = { url -> viewModel.openAutoMangaPipelineModal(url) },
                                             onImportDownloadedFile = viewModel::importExternalDownloadedFile
                                         )
                                     }
@@ -781,7 +785,9 @@ fun KuroLibraryApp(
                                                     onSelectShelfAndOpenLibrary = { shelf ->
                                                         viewModel.setLibraryMediaShelf(shelf)
                                                         viewModel.navigateToTab(NavTab.LIBRARY)
-                                                    }
+                                                    },
+                                                    onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
+                                                    onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() }
                                                 )
                                             }
 
@@ -807,6 +813,9 @@ fun KuroLibraryApp(
                                                     when (shelf) {
                                                         "videos" -> viewModel.navigateToTab(NavTab.VIDEOS)
                                                         "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                        "series" -> viewModel.navigateToTab(NavTab.SERIES)
+                                                        "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
+                                                        "history" -> viewModel.navigateToTab(NavTab.HISTORY)
                                                         else -> viewModel.setLibraryMediaShelf(shelf)
                                                     }
                                                 },
@@ -836,6 +845,7 @@ fun KuroLibraryApp(
                                                 onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
                                                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
+                                                onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
@@ -862,6 +872,9 @@ fun KuroLibraryApp(
                                                  onSwitchShelf = { shelf ->
                                                      when (shelf) {
                                                          "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                         "series" -> viewModel.navigateToTab(NavTab.SERIES)
+                                                         "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
+                                                         "history" -> viewModel.navigateToTab(NavTab.HISTORY)
                                                          "videos" -> Unit
                                                          else -> {
                                                              viewModel.setLibraryMediaShelf(shelf)
@@ -896,6 +909,9 @@ fun KuroLibraryApp(
                                                 onSwitchShelf = { shelf ->
                                                     when (shelf) {
                                                         "videos" -> viewModel.navigateToTab(NavTab.VIDEOS)
+                                                        "series" -> viewModel.navigateToTab(NavTab.SERIES)
+                                                        "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
+                                                        "history" -> viewModel.navigateToTab(NavTab.HISTORY)
                                                         "private" -> Unit
                                                         else -> {
                                                             viewModel.setLibraryMediaShelf(shelf)
@@ -1535,7 +1551,40 @@ fun KuroLibraryApp(
                     viewModel.dismissAutoNovelPipelineModal()
                     viewModel.openMangaReader(created)
                 },
+                onOpenInBrowser = { url ->
+                    viewModel.dismissAutoNovelPipelineModal()
+                    viewModel.openWebUrl(url)
+                },
                 onDismiss = viewModel::dismissAutoNovelPipelineModal
+            )
+        }
+
+        if (uiState.showAutoMangaPipelineModal) {
+            AutoMangaPipelineModal(
+                initialUrl = uiState.autoMangaInitialUrl,
+                settings = settings,
+                seriesList = seriesList,
+                onStartAutoMangaCrawl = { draft, title, author, selectedLinks, readingDirection, seriesId ->
+                    viewModel.dismissAutoMangaPipelineModal()
+                    viewModel.startAutoChapterCrawl(
+                        draft = draft,
+                        title = title,
+                        author = author,
+                        selectedLinks = selectedLinks,
+                        targetType = CrawlTargetType.MANGA,
+                        readingDirection = readingDirection,
+                        seriesId = seriesId,
+                        translateTargetLang = null,
+                        openEditorBeforeSave = false,
+                        openReaderAfter = false
+                    )
+                },
+                onOpenInBrowser = { url ->
+                    viewModel.dismissAutoMangaPipelineModal()
+                    viewModel.openWebUrl(url)
+                    viewModel.navigateToTab(NavTab.WEB)
+                },
+                onDismiss = viewModel::dismissAutoMangaPipelineModal
             )
         }
 

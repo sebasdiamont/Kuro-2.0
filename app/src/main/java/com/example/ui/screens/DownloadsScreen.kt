@@ -26,10 +26,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -40,8 +43,6 @@ import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -64,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -86,6 +88,7 @@ fun DownloadsScreen(
     onOpenCreatedBook: (String) -> Unit,
     onClearFinished: () -> Unit,
     onOpenAutoNovel: () -> Unit,
+    onOpenAutoManga: () -> Unit = {},
     onTranslateExternalBook: () -> Unit = {},
     onPauseAllTasks: () -> Unit = {},
     onResumeAllTasks: () -> Unit = {},
@@ -97,7 +100,7 @@ fun DownloadsScreen(
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
-    var selectedFilter by remember { mutableIntStateOf(0) } // 0=Activas, 1=Pausadas/Error, 2=Completadas
+    var selectedFilter by remember { mutableIntStateOf(0) }
     var showCloudPanel by remember { mutableStateOf(false) }
     var showClearFinishedConfirm by remember { mutableStateOf(false) }
 
@@ -146,24 +149,29 @@ fun DownloadsScreen(
     ) {
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxSize()
                 .testTag("downloads_screen")
         ) {
-            // Streamlined Hub Header
             item {
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.borderSubtle, RoundedCornerShape(20.dp))
+                        .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
+                                )
+                            )
+                            .padding(16.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -178,21 +186,22 @@ fun DownloadsScreen(
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(kuro.accentSubtle)
                                 ) {
-                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "Descargas y Tareas",
+                                        text = "Centro de Descargas",
                                         style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.ExtraBold,
                                         color = kuro.textPrimary
                                     )
                                     Text(
                                         text = "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa/error · ${completedTasks.size} listas",
+                                        fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary
                                     )
@@ -210,43 +219,64 @@ fun DownloadsScreen(
                             }
                         }
 
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = onOpenAutoManga,
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("downloads_manga_by_url_btn")
+                            ) {
+                                Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Manga por URL", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAutoNovel,
+                                shape = RoundedCornerShape(16.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .testTag("downloads_novel_by_url_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Novela por URL", color = kuro.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = onOpenAutoNovel,
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("downloads_novel_by_url_btn")
-                            ) {
-                                Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Descargar novela", maxLines = 1, softWrap = false)
-                            }
                             OutlinedButton(
                                 onClick = onTranslateExternalBook,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 44.dp)
                                     .testTag("downloads_translate_external_btn")
                             ) {
-                                Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Traducir archivo", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                             if (activeTasks.isNotEmpty()) {
                                 OutlinedButton(
                                     onClick = onPauseAllTasks,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = CircleShape,
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 44.dp)
                                         .testTag("downloads_pause_all_btn")
                                 ) {
-                                    Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Pausar todo", color = kuro.warning, maxLines = 1, softWrap = false)
                                 }
@@ -257,12 +287,12 @@ fun DownloadsScreen(
                             if (resumableCount > 0) {
                                 OutlinedButton(
                                     onClick = onResumeAllTasks,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = CircleShape,
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 44.dp)
                                         .testTag("downloads_resume_all_btn")
                                 ) {
-                                    Icon(Icons.Default.PlayArrow, null, tint = kuro.success, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.PlayArrow, null, tint = kuro.success, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Reanudar ($resumableCount)", color = kuro.success, maxLines = 1, softWrap = false)
                                 }
@@ -272,15 +302,14 @@ fun DownloadsScreen(
                 }
             }
 
-            // Android 13+ notification permission banner
             if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 item {
                     Surface(
                         color = kuro.warning.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .border(1.dp, kuro.warning.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -296,7 +325,7 @@ fun DownloadsScreen(
                                     color = kuro.textPrimary
                                 )
                                 Text(
-                                    "Permite mostrar el progreso y cancelar o reanudar al cambiar de app.",
+                                    "Permite ver el progreso y pausar o reanudar fuera de la app.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
                                 )
@@ -304,6 +333,7 @@ fun DownloadsScreen(
                             Button(
                                 onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.warning),
+                                shape = CircleShape,
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -316,43 +346,51 @@ fun DownloadsScreen(
                 }
             }
 
-            // Filter Tabs
+            // Segmented Status Switcher Pill
             item {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                        .padding(4.dp)
                 ) {
-                    FilterChip(
-                        selected = selectedFilter == 0,
-                        onClick = { selectedFilter = 0 },
-                        label = { Text("Activas (${activeTasks.size})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = kuro.accentSubtle,
-                            selectedLabelColor = kuro.accent
-                        ),
-                        modifier = Modifier.testTag("downloads_tab_active")
-                    )
-                    FilterChip(
-                        selected = selectedFilter == 1,
-                        onClick = { selectedFilter = 1 },
-                        label = { Text("Pausa / Error (${pausedOrFailedTasks.size})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = kuro.accentSubtle,
-                            selectedLabelColor = kuro.accent
-                        ),
-                        modifier = Modifier.testTag("downloads_tab_paused")
-                    )
-                    FilterChip(
-                        selected = selectedFilter == 2,
-                        onClick = { selectedFilter = 2 },
-                        label = { Text("Completadas (${completedTasks.size})", maxLines = 1, softWrap = false) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = kuro.accentSubtle,
-                            selectedLabelColor = kuro.accent
-                        ),
-                        modifier = Modifier.testTag("downloads_tab_done")
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val tabs = listOf(
+                            Triple(0, "Activas (${activeTasks.size})", "downloads_tab_active"),
+                            Triple(1, "Pausa (${pausedOrFailedTasks.size})", "downloads_tab_paused"),
+                            Triple(2, "Listas (${completedTasks.size})", "downloads_tab_done")
+                        )
+                        tabs.forEach { (idx, label, tag) ->
+                            val selected = selectedFilter == idx
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) kuro.accent else Color.Transparent)
+                                    .clickable { selectedFilter = idx }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                                    .testTag(tag)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -360,25 +398,26 @@ fun DownloadsScreen(
                 item {
                     Surface(
                         color = kuro.bgCard,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                            .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(26.dp)
+                            modifier = Modifier.padding(28.dp)
                         ) {
-                            Icon(Icons.Default.Schedule, null, tint = kuro.textMuted, modifier = Modifier.size(38.dp))
+                            Icon(Icons.Default.Schedule, null, tint = kuro.textMuted, modifier = Modifier.size(40.dp))
                             Text(
                                 text = when (selectedFilter) {
-                                    0 -> "No hay descargas o traducciones activas en este momento."
+                                    0 -> "No hay descargas o traducciones en curso."
                                     1 -> "No hay tareas pausadas ni con error."
-                                    else -> "Aún no hay descargas completadas en esta sesión."
+                                    else -> "Aún no hay descargas completadas."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = kuro.textSecondary
+                                color = kuro.textSecondary,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -403,15 +442,14 @@ fun DownloadsScreen(
                 }
             }
 
-            // Honest collapsible Cloud Processing disclosure
             item {
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { showCloudPanel = !showCloudPanel }
                         .testTag("downloads_cloud_disclosure_card")
                 ) {
@@ -428,7 +466,7 @@ fun DownloadsScreen(
                             ) {
                                 Icon(Icons.Default.CloudOff, null, tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "Procesamiento en la Nube (Opcional · Requiere servidor externo)",
+                                    text = "Procesamiento local en tu dispositivo",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = kuro.textPrimary,
                                     maxLines = 2,
@@ -447,14 +485,9 @@ fun DownloadsScreen(
                                 modifier = Modifier.padding(top = 10.dp)
                             ) {
                                 Text(
-                                    text = "Estado actual: Sin servidor externo configurado. Todas las descargas, traducciones EPUB/PDF y empaquetados CBZ se ejecutan localmente en tu dispositivo mediante Android WorkManager.",
+                                    text = "Todas las descargas de manga y novelas por URL, traducciones y empaquetados CBZ/EPUB se ejecutan localmente con checkpoints para reanudar sin perder progreso.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
-                                )
-                                Text(
-                                    text = "Cuando cambias de sección, sales de la app o apagas la pantalla, el trabajador en primer plano (DataSync) mantiene la descarga activa y conserva checkpoints para reanudar sin perder progreso.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.textMuted
                                 )
                             }
                         }
@@ -471,7 +504,7 @@ fun DownloadsScreen(
             title = { Text("¿Limpiar tareas finalizadas?", color = kuro.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Se quitarán de la lista las tareas completadas o canceladas. Tus libros ya importados en la biblioteca no se eliminarán.",
+                    "Se quitarán de la lista las tareas completadas o canceladas. Tus obras ya importadas en la biblioteca no se eliminarán.",
                     style = MaterialTheme.typography.bodySmall,
                     color = kuro.textSecondary
                 )
@@ -493,4 +526,3 @@ fun DownloadsScreen(
         )
     }
 }
-

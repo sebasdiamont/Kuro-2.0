@@ -86,6 +86,7 @@ import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
 import com.example.data.web.BackgroundTaskManagerRegistry
 import com.example.data.web.CrawlBatchStore
+import com.example.data.web.ManualMangaStagingStore
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.TranslationProgress
 import com.example.data.web.WebSeriesCrawler
@@ -144,10 +145,12 @@ data class KuroUiState(
     // Video & Private Vault Active Playback
     val activeVideo: VideoItem? = null,
     val activePrivateItemId: String? = null,
-    // Audiobook & Auto-Novel Pipeline
+    // Audiobook & Auto Pipelines (Novel + Manga)
     val showAudiobookSheet: Boolean = false,
     val showAutoNovelPipelineModal: Boolean = false,
     val autoNovelInitialUrl: String = "",
+    val showAutoMangaPipelineModal: Boolean = false,
+    val autoMangaInitialUrl: String = "",
     // Web Browser & Capture (Multi-Tab)
     val webTabs: List<WebTabState> = listOf(WebTabState(id = "tab_main")),
     val activeWebTabId: String = "tab_main",
@@ -234,6 +237,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val privateVaultManager = PrivateVaultManager(application)
     private val bookNotesStore = BookNotesStore(application)
     private val crawlBatchStore = CrawlBatchStore(application)
+    private val manualMangaStagingStore = ManualMangaStagingStore(application)
     val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
 
     val videos: StateFlow<List<VideoItem>> = videoLibraryManager.videos
@@ -342,6 +346,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             repository.initializeIfFresh()
             val onboardingDone = settingsStore.isOnboardingCompleted()
             val initSettings = settingsStore.getSettings()
+            WebSeriesCrawler.configureOffscreenConcurrency(initSettings.offscreenWebViewConcurrency)
             refreshStorageStats()
             val restoredTabs = if (initSettings.savedWebTabs.isNotEmpty()) {
                 initSettings.savedWebTabs
@@ -359,21 +364,33 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val activeTab = restoredTabs.firstOrNull { it.id == initSettings.activeWebTabId } ?: restoredTabs.first()
+            val restoredManual = withContext(Dispatchers.IO) { manualMangaStagingStore.load() }
             audiobookController.initTts(
                 preferredEnginePackage = initSettings.ttsEnginePackage,
                 preferredVoiceName = initSettings.ttsVoiceName,
                 rate = initSettings.ttsSpeechRate,
                 pitch = initSettings.ttsPitch
             )
-            _uiState.update {
-                it.copy(
+            _uiState.update { st ->
+                val canApplyManual = st.stagedWebChapters.isEmpty() && restoredManual != null
+                st.copy(
                     isLoading = false,
                     showOnboarding = !onboardingDone,
                     webTabs = restoredTabs,
                     activeWebTabId = activeTab.id,
                     webCurrentUrl = activeTab.url ?: initSettings.lastWebUrl,
-                    pendingWebRestoreScrollY = activeTab.scrollY
+                    pendingWebRestoreScrollY = activeTab.scrollY,
+                    stagedWebChapters = if (canApplyManual) restoredManual!!.chapters else st.stagedWebChapters,
+                    stagedMangaTitle = if (canApplyManual) restoredManual!!.title else st.stagedMangaTitle,
+                    stagedMangaAuthor = if (canApplyManual) restoredManual!!.author else st.stagedMangaAuthor,
+                    stagedMangaDirection = if (canApplyManual) restoredManual!!.direction else st.stagedMangaDirection,
+                    stagedMangaSeriesId = if (canApplyManual) restoredManual!!.seriesId else st.stagedMangaSeriesId
                 )
+            }
+        }
+        viewModelScope.launch {
+            repository.settingsFlow.collect { latestSettings ->
+                WebSeriesCrawler.configureOffscreenConcurrency(latestSettings.offscreenWebViewConcurrency)
             }
         }
     }
@@ -420,6 +437,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (st.showAutoNovelPipelineModal) {
             dismissAutoNovelPipelineModal()
+            return true
+        }
+        if (st.showAutoMangaPipelineModal) {
+            dismissAutoMangaPipelineModal()
             return true
         }
         if (st.translateTargetMangaId != null) {
@@ -967,6 +988,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     // Settings & Maintenance
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
+            val updated = transform(settings.value)
+            WebSeriesCrawler.configureOffscreenConcurrency(updated.offscreenWebViewConcurrency)
             repository.updateSettings(transform)
         }
     }
@@ -1383,6 +1406,29 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 snackbarMessage = "Capítulo $nextNum confirmado (${selected.size} págs.). Navega al siguiente capítulo."
             )
         }
+        persistManualMangaStaging()
+    }
+
+    private fun persistManualMangaStaging() {
+        val st = _uiState.value
+        val chaptersSnap = st.stagedWebChapters
+        val titleSnap = st.stagedMangaTitle
+        val authorSnap = st.stagedMangaAuthor
+        val dirSnap = st.stagedMangaDirection
+        val seriesSnap = st.stagedMangaSeriesId
+        viewModelScope.launch(Dispatchers.IO) {
+            if (chaptersSnap.isEmpty()) {
+                manualMangaStagingStore.clear()
+            } else {
+                manualMangaStagingStore.save(
+                    title = titleSnap,
+                    author = authorSnap,
+                    direction = dirSnap,
+                    seriesId = seriesSnap,
+                    chapters = chaptersSnap
+                )
+            }
+        }
     }
 
     fun removeStagedWebChapter(chapterId: String) {
@@ -1395,6 +1441,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 showStagedMangaReviewDialog = if (updated.isEmpty()) false else st.showStagedMangaReviewDialog
             )
         }
+        persistManualMangaStaging()
     }
 
     fun reorderStagedWebChapter(fromIdx: Int, toIdx: Int) {
@@ -1405,6 +1452,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             cur.add(toIdx, moved)
             st.copy(stagedWebChapters = cur.mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) })
         }
+        persistManualMangaStaging()
     }
 
     fun openStagedMangaReview() {
@@ -1432,6 +1480,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 showStagedMangaReviewDialog = false
             )
         }
+        viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
     }
 
     fun enqueueStagedWebMangaToBackground(
@@ -1470,6 +1519,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     snackbarMessage = "Manga enviado a Descargas y Tareas: \"${task.title}\""
                 )
             }
+            viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
         }.onFailure { err ->
             showSnackbar(err.message ?: "No se pudo encolar la captura manual.")
         }
@@ -1595,6 +1645,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isReaderMinimized = if (openAfter && !showDiagnosticModal) false else it.isReaderMinimized
                     )
                 }
+                viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -1738,6 +1789,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isReaderMinimized = if (openAfter && !showDiagnosticModal) false else it.isReaderMinimized
                     )
                 }
+                viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -3238,7 +3290,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                     Triple(idx, link, WebSeriesCrawler.CrawledChapterMangaResult(null, link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }))
                                 } else {
                                     sem.withPermit {
-                                        val res = WebSeriesCrawler.extractSingleMangaChapterFast(ctx, link, adGuard)
+                                        val res = WebSeriesCrawler.extractSingleMangaChapterFast(
+                                            context = ctx,
+                                            chapterLink = link,
+                                            adGuardEnabled = adGuard,
+                                            onStatus = { detail ->
+                                                _uiState.update {
+                                                    it.copy(autoCrawlProgressText = "${link.title}: $detail")
+                                                }
+                                            }
+                                        )
                                         val done = doneCounter.incrementAndGet()
                                         _uiState.update {
                                             it.copy(autoCrawlProgressText = "Escaneando imágenes $done/${combinedQueue.size}: ${link.title}")
@@ -3592,6 +3653,20 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissAutoNovelPipelineModal() {
         _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
+    }
+
+    // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> Per-Chapter Capture Queue)
+    fun openAutoMangaPipelineModal(initialUrl: String = "") {
+        _uiState.update {
+            it.copy(
+                showAutoMangaPipelineModal = true,
+                autoMangaInitialUrl = initialUrl
+            )
+        }
+    }
+
+    fun dismissAutoMangaPipelineModal() {
+        _uiState.update { it.copy(showAutoMangaPipelineModal = false) }
     }
 
     fun openLibraryTranslate(mangaId: String) {

@@ -1,0 +1,150 @@
+package com.example
+
+import com.example.data.model.CrawlTargetType
+import com.example.data.model.ExtractedWebImage
+import com.example.data.model.ReadingDirection
+import com.example.data.model.StagedWebChapter
+import com.example.data.web.ManualMangaStagingStore
+import com.example.data.web.WebMangaCreator
+import com.example.data.web.WebSeriesCrawler
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.URI
+import java.util.Base64
+
+class MangaUrlAndManualStagingTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun manualMangaStagingStore_persistsChaptersAcrossNewInstanceAndMaterializesDataUris() {
+        val stagingRoot = tempFolder.newFolder("kuro_manual_staging")
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
+        val dataUri = "data:image/png;base64," + Base64.getEncoder().encodeToString(pngBytes)
+
+        val writerStore = ManualMangaStagingStore(stagingRoot)
+        val chapters = listOf(
+            StagedWebChapter(
+                id = "ch_1",
+                chapterNumber = 1,
+                title = "Capítulo 1",
+                pageUrl = "https://manga.example.com/obra/cap-1",
+                userAgent = "KuroAgent",
+                cookies = "cf=ok",
+                images = listOf(
+                    ExtractedWebImage(id = "img_1", url = dataUri, width = 800, height = 1200, isCanvasDataUri = true),
+                    ExtractedWebImage(id = "img_2", url = "https://cdn.example.com/p2.jpg", width = 800, height = 1200)
+                )
+            ),
+            StagedWebChapter(
+                id = "ch_2",
+                chapterNumber = 2,
+                title = "Capítulo 2",
+                pageUrl = "https://manga.example.com/obra/cap-2",
+                userAgent = "KuroAgent",
+                cookies = "",
+                images = listOf(
+                    ExtractedWebImage(id = "img_3", url = "https://cdn.example.com/c2_p1.webp", width = 800, height = 1200)
+                )
+            )
+        )
+
+        writerStore.save(
+            title = "Obra Persistente",
+            author = "Mangaka Test",
+            direction = ReadingDirection.WEBTOON,
+            seriesId = "series_abc",
+            chapters = chapters
+        )
+
+        // Simulate app restart with a brand-new store instance
+        val readerStore = ManualMangaStagingStore(stagingRoot)
+        val restored = readerStore.load()
+        assertNotNull(restored)
+        restored!!
+        assertEquals("Obra Persistente", restored.title)
+        assertEquals("Mangaka Test", restored.author)
+        assertEquals(ReadingDirection.WEBTOON, restored.direction)
+        assertEquals("series_abc", restored.seriesId)
+        assertEquals(2, restored.chapters.size)
+        assertEquals("Capítulo 1", restored.chapters[0].title)
+        assertEquals("Capítulo 2", restored.chapters[1].title)
+
+        val materializedUri = restored.chapters[0].images[0].url
+        assertTrue(materializedUri.startsWith("file://"))
+        val materializedFile = File(URI(materializedUri))
+        assertTrue(materializedFile.exists())
+        assertEquals(pngBytes.size, materializedFile.length().toInt())
+
+        // Removing chapter 1 and re-saving prunes orphaned image file from disk
+        readerStore.save(
+            title = "Obra Persistente",
+            author = "Mangaka Test",
+            direction = ReadingDirection.WEBTOON,
+            seriesId = "series_abc",
+            chapters = listOf(restored.chapters[1])
+        )
+        assertFalse(materializedFile.exists())
+        val afterRemove = ManualMangaStagingStore(stagingRoot).load()
+        assertNotNull(afterRemove)
+        assertEquals(1, afterRemove!!.chapters.size)
+        assertEquals("Capítulo 2", afterRemove.chapters.first().title)
+
+        // Clear removes everything cleanly
+        readerStore.clear()
+        assertNull(ManualMangaStagingStore(stagingRoot).load())
+    }
+
+    @Test
+    fun webMangaCreator_normalizeFetchUrlAndCandidates_preserveLocalFileUris() {
+        val localUri = "file:///data/user/0/com.example/files/kuro_manual_staging/images/ch_1_0_main.png"
+        assertEquals(localUri, WebMangaCreator.normalizeFetchUrl(localUri, "https://example.com"))
+        val candidates = WebMangaCreator.deriveFullResolutionCandidates(localUri)
+        assertTrue(candidates.isEmpty())
+    }
+
+    @Test
+    fun parseGenericHtmlChaptersAndFallback_extractsMangaChaptersWithOrderAndMetadata() {
+        val html = """
+            <html>
+              <head>
+                <title>Solo Dungeon - TMO</title>
+                <meta property="og:title" content="Solo Dungeon" />
+                <meta name="author" content="Scan Team" />
+              </head>
+              <body>
+                <h1>Solo Dungeon</h1>
+                <div id="chapterlist">
+                  <ul>
+                    <li><a href="/manga/solo-dungeon/chapter-10/">Capítulo 10</a></li>
+                    <li><a href="/manga/solo-dungeon/chapter-9/">Capítulo 9</a></li>
+                    <li><a href="/manga/solo-dungeon/chapter-1/">Capítulo 1</a></li>
+                  </ul>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val draft = WebSeriesCrawler.parseGenericHtmlChaptersAndFallback(
+            html = html,
+            baseUrl = "https://scans.example.com/manga/solo-dungeon/"
+        )
+
+        assertNotNull(draft)
+        draft!!
+        assertEquals(CrawlTargetType.MANGA, draft.suggestedType)
+        assertEquals("Solo Dungeon", draft.seriesTitle)
+        assertEquals(3, draft.chapters.size)
+        assertTrue(draft.chapters.all { it.selected })
+        assertEquals("Capítulo 1", draft.chapters.first().title)
+        assertEquals("Capítulo 10", draft.chapters.last().title)
+    }
+}

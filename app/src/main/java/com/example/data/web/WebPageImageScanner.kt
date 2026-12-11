@@ -119,9 +119,12 @@ object WebPageImageScanner {
                 }
                 var hiResCand =
                   el.getAttribute('data-full') ||
+                  el.getAttribute('data-full-url') ||
                   el.getAttribute('data-hires') ||
+                  el.getAttribute('data-orig-file') ||
                   el.getAttribute('data-original-src') ||
                   el.getAttribute('data-original') ||
+                  el.getAttribute('data-src-original') ||
                   el.getAttribute('data-raw') ||
                   el.getAttribute('data-big') ||
                   el.getAttribute('data-zoom-image') ||
@@ -136,15 +139,22 @@ object WebPageImageScanner {
                   el.getAttribute('data-src'),
                   el.getAttribute('data-original-src'),
                   el.getAttribute('data-original'),
+                  el.getAttribute('data-src-original'),
                   el.getAttribute('data-lazy-src'),
+                  el.getAttribute('data-lazy-url'),
                   el.getAttribute('data-lazy-load'),
                   el.getAttribute('data-lazy'),
                   el.getAttribute('data-actualsrc'),
+                  el.getAttribute('data-image-src'),
+                  el.getAttribute('data-img-src'),
+                  el.getAttribute('data-src-webp'),
+                  el.getAttribute('data-source'),
                   el.getAttribute('data-url'),
                   el.getAttribute('data-img'),
                   el.getAttribute('data-image'),
                   el.getAttribute('data-echo'),
                   el.getAttribute('data-cfsrc'),
+                  el.getAttribute('data-wpfc-original-src'),
                   el.getAttribute('data-fallback-src'),
                   hiResCand,
                   el.currentSrc,

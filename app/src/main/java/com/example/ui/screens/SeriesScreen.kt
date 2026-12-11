@@ -181,11 +181,20 @@ fun SeriesScreen(
                 item {
                     Surface(
                         color = kuro.bgCard,
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(24.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                            .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)
+                                    )
+                                )
+                        ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -246,7 +255,7 @@ fun SeriesScreen(
                                 Button(
                                     onClick = { onOpenImportForSeries(selectedSeries.id) },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(99.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("series_import_tome_button")
@@ -257,7 +266,7 @@ fun SeriesScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { showAssignDialogForSeries = selectedSeries },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(99.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("series_assign_existing_button")
@@ -267,6 +276,7 @@ fun SeriesScreen(
                                     Text("Vincular existente", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -414,21 +424,26 @@ fun SeriesScreen(
         Column(modifier = modifier.fillMaxSize()) {
             Surface(
                 color = kuro.bgCard,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+                    .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(kuro.accent.copy(alpha = 0.14f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(s.seriesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        Text(s.seriesTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = kuro.textPrimary)
                         Text(
                             text = "${seriesList.size} serie(s) · ${mangas.count { it.seriesId != null }} tomos vinculados",
                             fontFamily = KuroMonoFont,
@@ -445,7 +460,7 @@ fun SeriesScreen(
                             )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(99.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("create_series_button")

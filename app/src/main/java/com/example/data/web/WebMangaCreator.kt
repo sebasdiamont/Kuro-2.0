@@ -963,7 +963,7 @@ object WebMangaCreator {
         val baseHighResUrl = image.highResUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
-        val hostKey = runCatching { URL(baseImageUrl).host.lowercase() }.getOrDefault("")
+        val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
         val skipDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
         val candidates = linkedSetOf<String>()
         if (!baseViewerUrl.isNullOrBlank()) {
@@ -1063,11 +1063,12 @@ object WebMangaCreator {
      * Generates plausible original-resolution CDN candidates from thumbnail URLs while preserving
      * the original URL in the caller's fallback list.
      */
-    private fun normalizeFetchUrl(raw: String, baseReferer: String = ""): String {
+    internal fun normalizeFetchUrl(raw: String, baseReferer: String = ""): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank() ||
             trimmed.startsWith("data:", ignoreCase = true) ||
-            trimmed.startsWith("blob:", ignoreCase = true)
+            trimmed.startsWith("blob:", ignoreCase = true) ||
+            trimmed.startsWith("file:", ignoreCase = true)
         ) return trimmed
         val escaped = trimmed.replace(" ", "%20")
         val resolved = when {
@@ -1083,8 +1084,12 @@ object WebMangaCreator {
         return resolved
     }
 
-    private fun deriveFullResolutionCandidates(rawUrl: String): List<String> {
-        if (rawUrl.isBlank() || rawUrl.startsWith("data:", ignoreCase = true)) return emptyList()
+    internal fun deriveFullResolutionCandidates(rawUrl: String): List<String> {
+        if (rawUrl.isBlank() ||
+            rawUrl.startsWith("data:", ignoreCase = true) ||
+            rawUrl.startsWith("blob:", ignoreCase = true) ||
+            rawUrl.startsWith("file:", ignoreCase = true)
+        ) return emptyList()
         val out = linkedSetOf<String>()
         runCatching {
             val u = URL(normalizeFetchUrl(rawUrl))
@@ -1320,6 +1325,23 @@ object WebMangaCreator {
         }
         if (normalizedRaw.startsWith("blob:", ignoreCase = true)) {
             throw HttpStatusException(403, "Recurso blob requiere navegador WebView")
+        }
+        if (normalizedRaw.startsWith("file:", ignoreCase = true)) {
+            val localFile = runCatching { java.io.File(java.net.URI(normalizedRaw)) }.getOrNull()
+                ?: java.io.File(normalizedRaw.removePrefix("file://").removePrefix("file:"))
+            if (!localFile.exists() || !localFile.isFile) {
+                throw HttpStatusException(404, "Imagen local en caché no encontrada")
+            }
+            val extHint = localFile.extension.lowercase()
+            val mime = when (extHint) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "avif" -> "image/avif"
+                "gif" -> "image/gif"
+                "bmp" -> "image/bmp"
+                else -> "image/jpeg"
+            }
+            return Triple(localFile.readBytes(), mime, normalizedRaw)
         }
 
         var currentUrl = normalizedRaw

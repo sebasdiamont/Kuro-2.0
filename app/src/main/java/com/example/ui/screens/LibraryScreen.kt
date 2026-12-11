@@ -28,7 +28,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Checklist
@@ -36,9 +40,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SearchOff
@@ -79,7 +80,6 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.Collection
 import com.example.data.model.MangaItem
 import com.example.data.model.PrivateVaultFolder
-import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
 import com.example.ui.components.MangaCard
 import com.example.ui.theme.KuroMonoFont
@@ -155,7 +155,6 @@ fun LibraryScreen(
             onSelectSection = onShelfChange
         )
 
-        // Shelf status & quick actions bar (count, Select mode, Translate document)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -163,20 +162,26 @@ fun LibraryScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
-            Text(
-                text = when (normalizedShelf) {
-                    "books" -> "${displayList.size} libro(s)"
-                    "manga" -> "${displayList.size} manga / cómic(s)"
-                    else -> "${displayList.size} obra(s)"
-                },
-                fontFamily = KuroMonoFont,
-                style = MaterialTheme.typography.labelSmall,
-                color = kuro.textMuted,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Surface(
+                color = kuro.bgCard,
+                shape = CircleShape,
+                modifier = Modifier.border(1.dp, kuro.border.copy(alpha = 0.6f), CircleShape)
+            ) {
+                Text(
+                    text = when (normalizedShelf) {
+                        "books" -> "${displayList.size} libro(s)"
+                        "manga" -> "${displayList.size} manga / cómic(s)"
+                        else -> "${displayList.size} obra(s)"
+                    },
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textSecondary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -184,7 +189,7 @@ fun LibraryScreen(
                 if (normalizedShelf == "books" || normalizedShelf == "all") {
                     OutlinedButton(
                         onClick = onTranslateExternalBook,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
                             .heightIn(min = 40.dp)
@@ -209,6 +214,8 @@ fun LibraryScreen(
                         },
                         modifier = Modifier
                             .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (selectionMode) kuro.accentSubtle else kuro.bgCard)
                             .testTag("library_multiselect_toggle")
                     ) {
                         Icon(
@@ -224,19 +231,19 @@ fun LibraryScreen(
         AnimatedVisibility(visible = selectionMode) {
             Surface(
                 color = kuro.accentSubtle.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
+                    .border(1.dp, kuro.accent.copy(alpha = 0.50f), RoundedCornerShape(18.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "${selectedIds.size} seleccionado(s)",
+                        text = "${selectedIds.size} selec.",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = kuro.accent,
@@ -312,37 +319,49 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .padding(24.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.SearchOff,
-                        contentDescription = s.noMatchesTitle,
-                        tint = kuro.textMuted,
-                        modifier = Modifier.size(52.dp)
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = kuro.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = kuro.textSecondary,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport,
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("library_empty_action")
+                Surface(
+                    color = kuro.bgCard,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(28.dp)
                     ) {
-                        Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn, maxLines = 1, softWrap = false)
+                        Icon(
+                            imageVector = Icons.Default.SearchOff,
+                            contentDescription = s.noMatchesTitle,
+                            tint = kuro.textMuted,
+                            modifier = Modifier.size(50.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = kuro.textSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Button(
+                            onClick = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport,
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("library_empty_action")
+                        ) {
+                            Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -376,7 +395,7 @@ fun LibraryScreen(
                         Button(
                             onClick = { onShelfChange("all") },
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = CircleShape,
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Text("Ver toda la biblioteca", maxLines = 1, softWrap = false)
@@ -384,7 +403,7 @@ fun LibraryScreen(
                         if (normalizedShelf == "books") {
                             OutlinedButton(
                                 onClick = onTranslateExternalBook,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = CircleShape,
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Traducir externo", maxLines = 1, softWrap = false)
@@ -434,7 +453,7 @@ fun LibraryScreen(
                 }
             } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 132.dp else 168.dp
+                    val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 132.dp else 166.dp
                     val columns = (maxWidth / minCardWidth).toInt().coerceIn(2, 6)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),

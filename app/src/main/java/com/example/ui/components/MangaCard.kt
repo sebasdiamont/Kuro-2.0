@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -70,7 +69,6 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
-import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -167,19 +165,19 @@ fun MangaCard(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "card_press_scale"
     )
-    val borderColor = if (isSelected) kuro.accent else kuro.border
-    val borderWidth = if (isSelected) 2.dp else 1.dp
+    val borderColor = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.7f)
+    val borderWidth = if (isSelected) 2.dp else 0.8.dp
 
     if (viewMode == ViewMode.LIST) {
         Surface(
             color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.38f) else kuro.bgCard,
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             tonalElevation = 2.dp,
             modifier = modifier
                 .fillMaxWidth()
                 .graphicsLayer { scaleX = scale; scaleY = scale }
-                .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
-                .clip(RoundedCornerShape(18.dp))
+                .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -194,21 +192,20 @@ fun MangaCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(62.dp)
-                        .height(90.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .width(66.dp)
+                        .height(94.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(kuro.bgBase)
-                        .border(1.dp, kuro.borderSubtle, RoundedCornerShape(12.dp))
                 ) {
                     MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(4.dp)
+                            .padding(5.dp)
                     ) {
                         BadgePill(
                             text = manga.format.ext.uppercase(),
-                            bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.82f),
+                            bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.78f),
                             fg = Color.White
                         )
                     }
@@ -230,10 +227,10 @@ fun MangaCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(14.dp))
 
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -335,15 +332,14 @@ fun MangaCard(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
-                                .background(typeAccent.copy(alpha = 0.16f))
-                                .border(1.dp, typeAccent.copy(alpha = 0.4f), CircleShape)
+                                .background(typeAccent)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.PlayArrow,
+                                imageVector = if (isBook) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.PlayArrow,
                                 contentDescription = "Leer ahora",
-                                tint = typeAccent,
+                                tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -385,13 +381,13 @@ fun MangaCard(
 
     Surface(
         color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.34f) else kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .border(if (isSelected) 2.dp else 0.8.dp, borderColor, RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
+            .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -404,7 +400,7 @@ fun MangaCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(if (isCompact) 3f / 4.05f else 3f / 4.25f)
+                    .aspectRatio(if (isCompact) 3f / 4.1f else 3f / 4.3f)
                     .background(kuro.bgBase)
             ) {
                 MangaCoverImage(manga.coverPath, manga.title, Modifier.fillMaxSize())
@@ -412,11 +408,11 @@ fun MangaCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(64.dp)
                         .align(Alignment.BottomCenter)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
                             )
                         )
                 )
@@ -426,11 +422,11 @@ fun MangaCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(7.dp)
+                        .padding(8.dp)
                 ) {
                     BadgePill(
                         text = manga.format.ext.uppercase(),
-                        bg = if (isBook) kuro.infoAccent.copy(alpha = 0.90f) else Color.Black.copy(alpha = 0.76f),
+                        bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.75f),
                         fg = Color.White
                     )
                     when {
@@ -442,14 +438,14 @@ fun MangaCard(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.6f))
+                                    .background(Color.Black.copy(alpha = 0.65f))
                             )
                         }
                         !manga.isAvailable -> {
-                            BadgePill(text = "Falta", bg = Color(0xE6E11D48), fg = Color.White)
+                            BadgePill(text = "Falta", bg = kuro.danger, fg = Color.White)
                         }
                         isOfflineIncomplete -> {
-                            BadgePill(text = "Inc.", bg = Color(0xE6B45309), fg = Color.White)
+                            BadgePill(text = "Inc.", bg = kuro.warning, fg = Color.White)
                         }
                     }
                 }
@@ -459,7 +455,7 @@ fun MangaCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(2.dp)
+                            .padding(3.dp)
                             .size(48.dp)
                             .clip(CircleShape)
                             .clickable { onRead(manga) }
@@ -470,8 +466,8 @@ fun MangaCard(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(if (isBook) kuro.infoAccent else kuro.accent)
-                                .border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape)
+                                .background(typeAccent)
+                                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
                         ) {
                             Icon(
                                 imageVector = if (isBook) Icons.AutoMirrored.Filled.MenuBook else Icons.Default.PlayArrow,
@@ -488,7 +484,7 @@ fun MangaCard(
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .background(Color.Black.copy(alpha = 0.38f))
+                        .background(Color.Black.copy(alpha = 0.42f))
                 ) {
                     Box(
                         modifier = Modifier
@@ -499,7 +495,7 @@ fun MangaCard(
                 }
             }
 
-            Column(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 3.dp)) {
+            Column(modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 4.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -581,15 +577,15 @@ fun MangaCard(
 private fun BadgePill(text: String, bg: Color, fg: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp, vertical = 2.5.dp)
     ) {
         Text(
             text = text,
             fontFamily = KuroMonoFont,
             fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             color = fg,
             maxLines = 1,
             softWrap = false
