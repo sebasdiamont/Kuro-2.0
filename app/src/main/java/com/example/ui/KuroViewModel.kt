@@ -2009,6 +2009,36 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addWebBookmarkWithFolder(title: String, url: String, folder: String = "General") {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        val normalizedUrl = if (cleanUrl.startsWith("http://", true) || cleanUrl.startsWith("https://", true)) cleanUrl else "https://$cleanUrl"
+        val cleanTitle = title.trim().ifBlank { normalizedUrl.removePrefix("https://").removePrefix("http://").substringBefore("/") }
+        val cleanFolder = folder.trim().ifBlank { "General" }
+        val targetCanon = canonicalBookmarkUrl(normalizedUrl)
+        viewModelScope.launch {
+            repository.updateSettings { st ->
+                val existingIdx = st.webBookmarks.indexOfFirst { canonicalBookmarkUrl(it.url) == targetCanon }
+                val updated = if (existingIdx >= 0) {
+                    st.webBookmarks.mapIndexed { idx, bm ->
+                        if (idx == existingIdx) bm.copy(title = cleanTitle, url = normalizedUrl, folder = cleanFolder) else bm
+                    }
+                } else {
+                    listOf(
+                        WebBookmark(
+                            id = "bm_${System.currentTimeMillis()}",
+                            title = cleanTitle,
+                            url = normalizedUrl,
+                            folder = cleanFolder
+                        )
+                    ) + st.webBookmarks
+                }
+                st.copy(webBookmarks = updated)
+            }
+            showSnackbar("Marcador guardado en \"$cleanFolder\"")
+        }
+    }
+
     fun deleteWebBookmark(bookmarkId: String) {
         if (isProtectedDefaultBookmark(bookmarkId)) {
             showSnackbar("Los marcadores principales de Kuro están protegidos y no pueden eliminarse.")
@@ -3274,6 +3304,33 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 selectedDetailsMangaId = null,
                 translateTargetMangaId = mangaId
             )
+        }
+    }
+
+    fun importExternalBookForTranslation(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val (name, _) = FileParserService.queryUriDisplayNameAndSize(ctx, uri)
+            val fmt = FileParserService.getFormatFromFilename(name)
+            if (fmt != SupportedFormat.EPUB && fmt != SupportedFormat.PDF) {
+                showSnackbar("Selecciona un archivo EPUB o PDF válido para traducir.")
+                return@launch
+            }
+            val res = runCatching {
+                repository.importFromUri(uri, StorageType.INTERNAL, null)
+            }
+            val imported = res.getOrNull()
+            if (imported != null) {
+                refreshStorageStats()
+                _uiState.update {
+                    it.copy(
+                        selectedDetailsMangaId = null,
+                        translateTargetMangaId = imported.id
+                    )
+                }
+            } else {
+                showSnackbar(res.exceptionOrNull()?.message ?: "No se pudo abrir el libro seleccionado.")
+            }
         }
     }
 

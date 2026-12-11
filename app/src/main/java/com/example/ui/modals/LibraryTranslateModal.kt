@@ -26,11 +26,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -498,6 +502,8 @@ fun LibraryTranslateModal(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(12.dp)
                 .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
                 .testTag("library_translate_dialog")
@@ -526,7 +532,12 @@ fun LibraryTranslateModal(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("library_translate_close_btn")) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .defaultMinSize(48.dp, 48.dp)
+                            .testTag("library_translate_close_btn")
+                    ) {
                         Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textMuted)
                     }
                 }
@@ -633,13 +644,19 @@ fun LibraryTranslateModal(
                                 .fillMaxWidth()
                                 .padding(16.dp)
                         ) {
-                            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
                                 Text("Cancelar", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = ::startTranslationFlow,
                                 modifier = Modifier
                                     .weight(1.6f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("lib_translate_start_btn")
                             ) {
                                 Icon(Icons.Default.Translate, contentDescription = null)
@@ -715,14 +732,19 @@ fun LibraryTranslateModal(
                                 }
                                 Text(webPageHint, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     FilterChip(
                                         selected = engine == LibraryTranslateEngine.GOOGLE_DOCS,
                                         onClick = {
                                             engine = LibraryTranslateEngine.GOOGLE_DOCS
                                             activeWebView?.loadUrl("https://translate.google.com/?sl=auto&tl=$targetLang&op=docs")
                                         },
-                                        label = { Text("Google Docs", maxLines = 1, softWrap = false) }
+                                        label = { Text("Google Docs", maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                     FilterChip(
                                         selected = engine == LibraryTranslateEngine.WORDBRIDGE,
@@ -730,7 +752,8 @@ fun LibraryTranslateModal(
                                             engine = LibraryTranslateEngine.WORDBRIDGE
                                             activeWebView?.loadUrl("https://wordbridge-traduction.lovable.app/#")
                                         },
-                                        label = { Text("WordBridge", maxLines = 1, softWrap = false) }
+                                        label = { Text("WordBridge", maxLines = 1, softWrap = false) },
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     )
                                     OutlinedButton(
                                         onClick = {
@@ -739,7 +762,7 @@ fun LibraryTranslateModal(
                                                 else arrayOf("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "*/*")
                                             )
                                         },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.FileOpen, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -913,7 +936,10 @@ fun LibraryTranslateModal(
                             if (!isPdf && translatedFiles.isNotEmpty()) {
                                 Button(
                                     onClick = ::finalizeTranslatedEpubFromDocx,
-                                    modifier = Modifier.fillMaxWidth().padding(12.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp)
+                                        .heightIn(min = 48.dp)
                                 ) {
                                     Text("Reconstruir EPUB con ${translatedFiles.size} DOCX recibido(s)")
                                 }
@@ -943,7 +969,7 @@ fun LibraryTranslateModal(
                                             val ext = if (isPdf) "pdf" else "epub"
                                             exportDocLauncher.launch("${manga.title}_${targetLang}.$ext")
                                         },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.SaveAlt, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -951,7 +977,7 @@ fun LibraryTranslateModal(
                                     }
                                     OutlinedButton(
                                         onClick = { triggerShareFile(outFile) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.IosShare, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -960,13 +986,16 @@ fun LibraryTranslateModal(
                                 }
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Text("Cerrar", maxLines = 1, softWrap = false)
                                 }
                                 if (saved != null) {
                                     Button(
                                         onClick = { onSavedToLibrary(saved, true) },
-                                        modifier = Modifier.weight(1.4f).testTag("lib_translate_read_btn")
+                                        modifier = Modifier
+                                            .weight(1.4f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("lib_translate_read_btn")
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
@@ -991,9 +1020,14 @@ fun LibraryTranslateModal(
                             Text(errorText ?: "Error inesperado", style = MaterialTheme.typography.bodySmall, color = kuro.danger)
                             Spacer(Modifier.weight(1f))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cerrar") }
-                                Button(onClick = { phase = TranslateModalPhase.CONFIG; errorText = null }, modifier = Modifier.weight(1f)) {
-                                    Text("Reintentar")
+                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                    Text("Cerrar", maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = { phase = TranslateModalPhase.CONFIG; errorText = null },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("Reintentar", maxLines = 1, softWrap = false)
                                 }
                             }
                         }

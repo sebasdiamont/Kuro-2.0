@@ -20,23 +20,29 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -50,6 +56,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
@@ -60,6 +67,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -95,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.PrivateContentType
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.PrivateVaultItemMeta
+import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -130,8 +140,10 @@ fun PrivateVaultScreen(
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var deleteFolderTarget by remember { mutableStateOf<PrivateVaultFolder?>(null) }
     var renameTarget by remember { mutableStateOf<PrivateVaultItemMeta?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var singleDeleteTarget by remember { mutableStateOf<PrivateVaultItemMeta?>(null) }
 
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
@@ -174,54 +186,99 @@ fun PrivateVaultScreen(
 
             fun toggleSelection(id: String) {
                 selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
-                if (selectedIds.isEmpty()) selectionMode = false
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            // Shielded Vault Header Card
+            Surface(
+                color = kuro.bgCard,
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (selectionMode) "${selectedIds.size} seleccionado(s)" else "Baúl Privado (${filtered.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Cifrado local AES-256-GCM · Aislado de la biblioteca",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.accent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
-                    }
-                    OutlinedButton(
-                        onClick = onLockVault,
-                        modifier = Modifier.testTag("vault_lock_now_btn")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Bloquear", maxLines = 1, softWrap = false)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(kuro.accentSubtle)
+                        ) {
+                            Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selectionMode) "${selectedIds.size} seleccionado(s)" else "Baúl Privado (${filtered.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "AES-256-GCM · Aislado de la galería",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!selectionMode) {
+                            IconButton(
+                                onClick = { selectionMode = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.CheckBox, "Seleccionar múltiples", tint = kuro.textSecondary)
+                            }
+                        }
+                        IconButton(
+                            onClick = { showNewFolderDialog = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
+                        }
+                        OutlinedButton(
+                            onClick = onLockVault,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("vault_lock_now_btn")
+                        ) {
+                            Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp), tint = kuro.accent)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Bloquear", maxLines = 1, softWrap = false, color = kuro.textPrimary)
+                        }
                     }
                 }
             }
 
-            AnimatedVisibility(visible = selectionMode && selectedIds.isNotEmpty()) {
+            AnimatedVisibility(visible = selectionMode) {
                 Surface(
-                    color = kuro.accentSubtle.copy(alpha = 0.55f),
+                    color = kuro.accentSubtle.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -229,7 +286,8 @@ fun PrivateVaultScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = "${selectedIds.size} elemento(s)",
+                            text = "${selectedIds.size}/${filtered.size} elemento(s)",
+                            fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = kuro.accent
@@ -237,32 +295,33 @@ fun PrivateVaultScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
-                                    selectedIds = if (selectedIds.size == filtered.size) {
+                                    selectedIds = if (selectedIds.size == filtered.size && filtered.isNotEmpty()) {
                                         emptySet()
                                     } else {
                                         filtered.map { it.id }.toSet()
                                     }
-                                    if (selectedIds.isEmpty()) selectionMode = false
                                 },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.SelectAll, "Seleccionar todo", tint = kuro.textPrimary)
                             }
                             IconButton(
+                                enabled = selectedIds.isNotEmpty(),
                                 onClick = { showMoveDialog = true },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.DriveFileMove, "Mover a carpeta", tint = kuro.accent)
                             }
                             IconButton(
+                                enabled = selectedIds.isNotEmpty(),
                                 onClick = { showBatchDeleteConfirm = true },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Delete, "Eliminar", tint = kuro.danger)
                             }
                             IconButton(
                                 onClick = { selectionMode = false; selectedIds = emptySet() },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Close, "Salir de selección", tint = kuro.textMuted)
                             }
@@ -279,7 +338,11 @@ fun PrivateVaultScreen(
                     FilterChip(
                         selected = selectedTypeFilter == null,
                         onClick = { selectedTypeFilter = null },
-                        label = { Text("Todo", maxLines = 1, softWrap = false) }
+                        label = { Text("Todo", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = kuro.accentSubtle,
+                            selectedLabelColor = kuro.accent
+                        )
                     )
                 }
                 val typeLabels = listOf(
@@ -293,7 +356,11 @@ fun PrivateVaultScreen(
                     FilterChip(
                         selected = selectedTypeFilter == type,
                         onClick = { selectedTypeFilter = if (selectedTypeFilter == type) null else type },
-                        label = { Text(lbl, maxLines = 1, softWrap = false) }
+                        label = { Text(lbl, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = kuro.accentSubtle,
+                            selectedLabelColor = kuro.accent
+                        )
                     )
                 }
             }
@@ -307,27 +374,35 @@ fun PrivateVaultScreen(
                         FilterChip(
                             selected = selectedFolderId == null,
                             onClick = { selectedFolderId = null },
-                            label = { Text("Todas las carpetas", maxLines = 1, softWrap = false) }
+                            label = { Text("Todas las carpetas", maxLines = 1, softWrap = false) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = kuro.accentSubtle,
+                                selectedLabelColor = kuro.accent
+                            )
                         )
                     }
                     items(folders, key = { it.id }) { f ->
+                        val isSelected = selectedFolderId == f.id
                         FilterChip(
-                            selected = selectedFolderId == f.id,
-                            onClick = { selectedFolderId = if (selectedFolderId == f.id) null else f.id },
+                            selected = isSelected,
+                            onClick = { selectedFolderId = if (isSelected) null else f.id },
                             leadingIcon = { Icon(Icons.Default.Folder, null, modifier = Modifier.size(16.dp)) },
                             label = { Text(f.name, maxLines = 1, softWrap = false) },
-                            trailingIcon = if (selectedFolderId == f.id) {
+                            trailingIcon = if (isSelected) {
                                 {
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "Eliminar carpeta",
-                                        modifier = Modifier.size(16.dp).clickable {
-                                            onDeleteFolder(f.id)
-                                            selectedFolderId = null
-                                        }
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { deleteFolderTarget = f }
                                     )
                                 }
-                            } else null
+                            } else null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = kuro.accentSubtle,
+                                selectedLabelColor = kuro.accent
+                            )
                         )
                     }
                 }
@@ -335,29 +410,56 @@ fun PrivateVaultScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (filtered.isEmpty()) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(32.dp)) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Icon(Icons.Default.LockOpen, null, tint = kuro.accent, modifier = Modifier.size(52.dp))
-                            Text("Baúl privado vacío", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                            Text(
-                                "Añade vídeos, mangas, cómics, libros EPUB, PDF o imágenes para cifrarlos localmente y ocultarlos fuera de la biblioteca normal.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = kuro.textSecondary
-                            )
-                            Button(
-                                onClick = { anyFilePicker.launch(arrayOf("*/*")) },
-                                modifier = Modifier.testTag("vault_empty_import_btn")
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize().padding(32.dp)
+                    ) {
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(24.dp)
                             ) {
-                                Icon(Icons.Default.Add, null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Añadir contenido privado")
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(60.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(kuro.accentSubtle)
+                                ) {
+                                    Icon(Icons.Default.LockOpen, null, tint = kuro.accent, modifier = Modifier.size(32.dp))
+                                }
+                                Text("Baúl privado vacío", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                                Text(
+                                    "Añade vídeos, mangas, cómics CBZ, libros EPUB, PDF o imágenes para cifrarlos localmente y ocultarlos de la biblioteca principal.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textSecondary
+                                )
+                                Button(
+                                    onClick = { anyFilePicker.launch(arrayOf("*/*")) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("vault_empty_import_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Añadir contenido privado", maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
                 } else {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(160.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
+                        columns = GridCells.Adaptive(164.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
@@ -383,15 +485,16 @@ fun PrivateVaultScreen(
 
                             Surface(
                                 color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.3f) else kuro.bgCard,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .animateItem()
                                     .border(
                                         width = if (isSelected) 2.dp else 1.dp,
                                         color = if (isSelected) kuro.accent else kuro.border,
-                                        shape = RoundedCornerShape(14.dp)
+                                        shape = RoundedCornerShape(18.dp)
                                     )
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .combinedClickable(
                                         onClick = {
                                             if (selectionMode) {
@@ -429,21 +532,31 @@ fun PrivateVaultScreen(
                                                 imageVector = if (item.contentType == PrivateContentType.VIDEO) Icons.Default.Movie else Icons.AutoMirrored.Filled.MenuBook,
                                                 contentDescription = null,
                                                 tint = kuro.accent,
-                                                modifier = Modifier.align(Alignment.Center).size(34.dp)
+                                                modifier = Modifier.align(Alignment.Center).size(36.dp)
                                             )
                                         }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        colors = listOf(Color.Black.copy(alpha = 0.25f), Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                                                    )
+                                                )
+                                        )
                                         Surface(
-                                            color = Color.Black.copy(alpha = 0.72f),
-                                            shape = RoundedCornerShape(6.dp),
-                                            modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                                            color = Color.Black.copy(alpha = 0.78f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                                         ) {
                                             Text(
                                                 item.formatExt.uppercase(),
+                                                fontFamily = KuroMonoFont,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = Color.White,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                             )
                                         }
                                         if (selectionMode) {
@@ -453,7 +566,7 @@ fun PrivateVaultScreen(
                                                 tint = if (isSelected) kuro.accent else Color.White,
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
-                                                    .padding(6.dp)
+                                                    .padding(8.dp)
                                                     .size(22.dp)
                                                     .clip(CircleShape)
                                                     .background(Color.Black.copy(alpha = 0.65f))
@@ -462,19 +575,22 @@ fun PrivateVaultScreen(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(
                                                 item.title,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = kuro.textPrimary,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 Formatter.formatShortFileSize(context, item.originalSizeBytes),
+                                                fontFamily = KuroMonoFont,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = kuro.textSecondary
                                             )
@@ -488,6 +604,14 @@ fun PrivateVaultScreen(
                                                     Icon(Icons.Default.MoreVert, "Opciones", tint = kuro.textMuted)
                                                 }
                                                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Abrir") },
+                                                        leadingIcon = { Icon(Icons.Default.LockOpen, null, tint = kuro.accent) },
+                                                        onClick = {
+                                                            menuOpen = false
+                                                            onOpenItem(item)
+                                                        }
+                                                    )
                                                     DropdownMenuItem(
                                                         text = { Text("Renombrar") },
                                                         leadingIcon = { Icon(Icons.Default.Edit, null) },
@@ -511,7 +635,7 @@ fun PrivateVaultScreen(
                                                         leadingIcon = { Icon(Icons.Default.Delete, null, tint = kuro.danger) },
                                                         onClick = {
                                                             menuOpen = false
-                                                            onDeleteItems(setOf(item.id))
+                                                            singleDeleteTarget = item
                                                         }
                                                     )
                                                 }
@@ -528,9 +652,11 @@ fun PrivateVaultScreen(
                     onClick = { anyFilePicker.launch(arrayOf("*/*")) },
                     containerColor = kuro.accent,
                     contentColor = Color.White,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(16.dp)
+                        .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
                         .testTag("vault_fab_import")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Añadir al baúl privado")
@@ -545,19 +671,48 @@ fun PrivateVaultScreen(
             containerColor = kuro.bgCard,
             title = { Text("Nueva carpeta privada", color = kuro.textPrimary) },
             text = {
-                OutlinedTextField(value = newFolderName, onValueChange = { newFolderName = it }, singleLine = true, label = { Text("Nombre") })
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    singleLine = true,
+                    label = { Text("Nombre") },
+                    modifier = Modifier.fillMaxWidth()
+                )
             },
             confirmButton = {
                 Button(
+                    enabled = newFolderName.isNotBlank(),
                     onClick = {
-                        if (newFolderName.isNotBlank()) onCreateFolder(newFolderName)
+                        if (newFolderName.isNotBlank()) onCreateFolder(newFolderName.trim())
                         newFolderName = ""
                         showNewFolderDialog = false
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                 ) { Text("Crear") }
             },
-            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancelar", color = kuro.textSecondary) } }
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { deleteFolderTarget = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar carpeta \"${folder.name}\"?", color = kuro.textPrimary) },
+            text = { Text("Los archivos cifrados permanecerán seguros en la raíz del baúl privado.", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteFolder(folder.id)
+                        if (selectedFolderId == folder.id) selectedFolderId = null
+                        deleteFolderTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar carpeta") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFolderTarget = null }) { Text("Cancelar", color = kuro.textSecondary) }
+            }
         )
     }
 
@@ -566,17 +721,40 @@ fun PrivateVaultScreen(
             onDismissRequest = { renameTarget = null },
             containerColor = kuro.bgCard,
             title = { Text("Renombrar elemento privado", color = kuro.textPrimary) },
-            text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true) },
+            text = { OutlinedTextField(value = renameText, onValueChange = { renameText = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
                 Button(
+                    enabled = renameText.isNotBlank(),
                     onClick = {
-                        onRenameItem(target.id, renameText)
+                        onRenameItem(target.id, renameText.trim())
                         renameTarget = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
                 ) { Text("Guardar") }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancelar", color = kuro.textSecondary) } }
+        )
+    }
+
+    singleDeleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { singleDeleteTarget = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar \"${target.title}\"?", color = kuro.textPrimary) },
+            text = { Text("Se destruirá permanentemente el archivo cifrado del baúl privado.", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteItems(setOf(target.id))
+                        selectedIds = selectedIds - target.id
+                        singleDeleteTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { singleDeleteTarget = null }) { Text("Cancelar", color = kuro.textSecondary) }
+            }
         )
     }
 
@@ -586,25 +764,50 @@ fun PrivateVaultScreen(
             containerColor = kuro.bgCard,
             title = { Text("Mover a carpeta privada", color = kuro.textPrimary) },
             text = {
-                Column {
-                    TextButton(onClick = {
-                        onMoveItems(selectedIds, null)
-                        showMoveDialog = false
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    }) { Text("Sin carpeta (Raíz)") }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                onMoveItems(selectedIds, null)
+                                showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text("Sin carpeta (Raíz)", color = kuro.textPrimary)
+                        }
+                    }
                     folders.forEach { f ->
-                        TextButton(onClick = {
-                            onMoveItems(selectedIds, f.id)
-                            showMoveDialog = false
-                            selectionMode = false
-                            selectedIds = emptySet()
-                        }) { Text(f.name) }
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onMoveItems(selectedIds, f.id)
+                                    showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Default.Folder, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Text(f.name, color = kuro.textPrimary)
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cerrar") } }
+            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cerrar", color = kuro.textSecondary) } }
         )
     }
 
@@ -625,7 +828,7 @@ fun PrivateVaultScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
                 ) { Text("Eliminar") }
             },
-            dismissButton = { TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("Cancelar", color = kuro.textSecondary) } }
         )
     }
 }
@@ -643,33 +846,53 @@ private fun VaultSetupGate(
     var acknowledgedLoss by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    Box(contentAlignment = Alignment.Center, modifier = modifier.padding(20.dp)) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
         Surface(
             color = kuro.bgCard,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(20.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Default.Lock, null, tint = kuro.accent)
-                    Text("Configurar Baúl Privado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(kuro.accentSubtle)
+                    ) {
+                        Icon(Icons.Default.Lock, null, tint = kuro.accent)
+                    }
+                    Column {
+                        Text("Configurar Baúl Privado", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        Text("Cifrado local AES-256-GCM", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                    }
                 }
 
                 Surface(
                     color = kuro.warning.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.border(1.dp, kuro.warning.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                 ) {
                     Row(
                         verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.padding(12.dp)
                     ) {
                         Icon(Icons.Default.Warning, null, tint = kuro.warning)
                         Text(
-                            "Aviso de seguridad: Kuro no guarda copias de tu contraseña ni existen claves por defecto. Si la olvidas, el contenido cifrado NO podrá recuperarse salvo desinstalando o borrando los datos de la app.",
+                            "Aviso de seguridad: Kuro no guarda copias de tu contraseña ni existen claves por defecto. Si la olvidas, el contenido cifrado NO podrá recuperarse salvo borrando los datos de la app.",
                             style = MaterialTheme.typography.bodySmall,
                             color = kuro.warning
                         )
@@ -684,7 +907,7 @@ private fun VaultSetupGate(
                     visualTransformation = if (showChars) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
-                        IconButton(onClick = { showChars = !showChars }) {
+                        IconButton(onClick = { showChars = !showChars }, modifier = Modifier.size(48.dp)) {
                             Icon(if (showChars) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
                         }
                     },
@@ -703,7 +926,10 @@ private fun VaultSetupGate(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { acknowledgedLoss = !acknowledgedLoss }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { acknowledgedLoss = !acknowledgedLoss }
                 ) {
                     Checkbox(checked = acknowledgedLoss, onCheckedChange = { acknowledgedLoss = it })
                     Text(
@@ -726,9 +952,14 @@ private fun VaultSetupGate(
                             res.onFailure { errorMsg = it.message ?: "Error al configurar contraseña" }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("vault_setup_submit_btn")
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_setup_submit_btn")
                 ) {
-                    Text("Crear contraseña y activar baúl")
+                    Text("Crear contraseña y activar baúl", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -746,10 +977,16 @@ private fun VaultUnlockGate(
     var showChars by remember { mutableStateOf(false) }
     var wrongPass by remember { mutableStateOf(false) }
 
-    Box(contentAlignment = Alignment.Center, modifier = modifier.padding(20.dp)) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .blur(26.dp)
                 .padding(16.dp)
@@ -767,15 +1004,26 @@ private fun VaultUnlockGate(
 
         Surface(
             color = kuro.bgCard.copy(alpha = 0.96f),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth().border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(22.dp)
             ) {
-                Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(44.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(kuro.accentSubtle)
+                ) {
+                    Icon(Icons.Default.Lock, null, tint = kuro.accent, modifier = Modifier.size(32.dp))
+                }
                 Text("Biblioteca Privada Bloqueada", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 Text(
                     "Las portadas y títulos están cifrados y ocultos. Introduce tu clave personal para desbloquear.",
@@ -790,7 +1038,7 @@ private fun VaultUnlockGate(
                     visualTransformation = if (showChars) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     trailingIcon = {
-                        IconButton(onClick = { showChars = !showChars }) {
+                        IconButton(onClick = { showChars = !showChars }, modifier = Modifier.size(48.dp)) {
                             Icon(if (showChars) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Mostrar/ocultar")
                         }
                     },
@@ -806,9 +1054,14 @@ private fun VaultUnlockGate(
                             if (!ok) wrongPass = true else pass = ""
                         }
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("vault_unlock_submit_btn")
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("vault_unlock_submit_btn")
                 ) {
-                    Text("Desbloquear")
+                    Text("Desbloquear", maxLines = 1, softWrap = false)
                 }
             }
         }

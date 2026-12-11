@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +47,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,12 +62,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Collection
 import com.example.data.model.MangaItem
 import com.example.data.model.SupportedFormat
 import com.example.data.model.ViewMode
 import com.example.ui.components.MangaCard
+import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 
@@ -87,6 +92,7 @@ fun LibraryScreen(
     onShelfChange: (String) -> Unit = {},
     collections: List<Collection> = emptyList(),
     onTranslate: ((MangaItem) -> Unit)? = null,
+    onTranslateExternalBook: () -> Unit = {},
     onBatchFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onBatchAssignCollections: (Set<String>, Set<String>) -> Unit = { _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
@@ -131,12 +137,80 @@ fun LibraryScreen(
             onSelectSection = onShelfChange
         )
 
-        AnimatedVisibility(visible = selectionMode && selectedIds.isNotEmpty()) {
+        // Shelf status & quick actions bar (count, Select mode, External EPUB/PDF Translate on Books/All)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = when (normalizedShelf) {
+                    "books" -> "${displayList.size} libro(s) EPUB / PDF"
+                    "manga" -> "${displayList.size} manga / cómic(s)"
+                    else -> "${displayList.size} obra(s) visibles"
+                },
+                fontFamily = KuroMonoFont,
+                style = MaterialTheme.typography.labelSmall,
+                color = kuro.textMuted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (normalizedShelf == "books" || normalizedShelf == "all") {
+                    OutlinedButton(
+                        onClick = onTranslateExternalBook,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("library_translate_external_btn")
+                    ) {
+                        Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Traducir EPUB/PDF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+                if (displayList.isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedIds = emptySet()
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("library_multiselect_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Checklist,
+                            contentDescription = "Selección múltiple",
+                            tint = if (selectionMode) kuro.accent else kuro.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = selectionMode) {
             Surface(
                 color = kuro.accentSubtle.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(0.5.dp, kuro.accent.copy(alpha = 0.45f))
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.50f), RoundedCornerShape(14.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -147,7 +221,9 @@ fun LibraryScreen(
                         text = "${selectedIds.size} seleccionado(s)",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
-                        color = kuro.accent
+                        color = kuro.accent,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
@@ -157,40 +233,42 @@ fun LibraryScreen(
                                 } else {
                                     displayList.map { it.id }.toSet()
                                 }
-                                if (selectedIds.isEmpty()) selectionMode = false
                             },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Default.SelectAll, "Seleccionar todo", tint = kuro.textPrimary)
                         }
                         IconButton(
+                            enabled = selectedIds.isNotEmpty(),
                             onClick = {
                                 val allFav = displayList.filter { it.id in selectedIds }.all { it.isFavorite }
                                 onBatchFavorite(selectedIds, !allFav)
                                 selectionMode = false
                                 selectedIds = emptySet()
                             },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Favorite, "Favoritos", tint = kuro.warning)
+                            Icon(Icons.Default.Favorite, "Favoritos", tint = if (selectedIds.isNotEmpty()) kuro.warning else kuro.textMuted)
                         }
                         if (collections.isNotEmpty()) {
                             IconButton(
+                                enabled = selectedIds.isNotEmpty(),
                                 onClick = { showBatchCollectionDialog = true },
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
-                                Icon(Icons.Default.CreateNewFolder, "Mover a colección", tint = kuro.accent)
+                                Icon(Icons.Default.CreateNewFolder, "Mover a colección", tint = if (selectedIds.isNotEmpty()) kuro.accent else kuro.textMuted)
                             }
                         }
                         IconButton(
+                            enabled = selectedIds.isNotEmpty(),
                             onClick = { showBatchDeleteConfirm = true },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Icon(Icons.Default.Delete, "Eliminar selección", tint = kuro.danger)
+                            Icon(Icons.Default.Delete, "Eliminar selección", tint = if (selectedIds.isNotEmpty()) kuro.danger else kuro.textMuted)
                         }
                         IconButton(
                             onClick = { selectionMode = false; selectedIds = emptySet() },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(Icons.Default.Close, "Cancelar selección", tint = kuro.textMuted)
                         }
@@ -232,12 +310,12 @@ fun LibraryScreen(
                     Button(
                         onClick = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport,
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("library_empty_action")
                     ) {
-                        Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn)
+                        Text(if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -257,22 +335,34 @@ fun LibraryScreen(
                         imageVector = if (normalizedShelf == "books") Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Collections,
                         contentDescription = null,
                         tint = kuro.textMuted,
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(46.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = if (normalizedShelf == "books") "Sin libros EPUB o PDF en esta vista" else "Sin mangas ni cómics en esta vista",
                         style = MaterialTheme.typography.titleSmall,
-                        color = kuro.textPrimary
+                        color = kuro.textPrimary,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = { onShelfChange("all") },
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text("Ver toda la biblioteca")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = { onShelfChange("all") },
+                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Ver toda la biblioteca", maxLines = 1, softWrap = false)
+                        }
+                        if (normalizedShelf == "books") {
+                            OutlinedButton(
+                                onClick = onTranslateExternalBook,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Traducir externo", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
@@ -316,7 +406,7 @@ fun LibraryScreen(
                 }
             } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 128.dp else 166.dp
+                    val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 132.dp else 168.dp
                     val columns = (maxWidth / minCardWidth).toInt().coerceIn(2, 6)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),

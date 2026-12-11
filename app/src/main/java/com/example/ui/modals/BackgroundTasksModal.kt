@@ -279,8 +279,8 @@ fun TaskTelemetryCard(
                     }
                 }
                 if (!isRunning) {
-                    IconButton(onClick = { onRemoveTask(task.id) }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.DeleteOutline, "Eliminar tarea", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = { onRemoveTask(task.id) }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.DeleteOutline, "Eliminar tarea", tint = kuro.textMuted, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -460,17 +460,18 @@ fun TaskTelemetryCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 if (isRunning) {
                     OutlinedButton(
                         onClick = { onPauseTask(task.id) },
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("pause_task_${task.id}")
                     ) {
                         Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(16.dp))
@@ -480,9 +481,9 @@ fun TaskTelemetryCard(
                     OutlinedButton(
                         onClick = { onCancelTask(task.id) },
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .heightIn(min = 48.dp)
                             .testTag("cancel_task_${task.id}")
                     ) {
                         Icon(Icons.Default.Cancel, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
@@ -497,9 +498,10 @@ fun TaskTelemetryCard(
                         onClick = { onResumeTask(task.id) },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("resume_task_${task.id}")
                     ) {
                         Icon(
@@ -522,9 +524,10 @@ fun TaskTelemetryCard(
                         onClick = { onOpenCreatedBook(task.createdMangaId) },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("open_task_book_${task.id}")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(16.dp))

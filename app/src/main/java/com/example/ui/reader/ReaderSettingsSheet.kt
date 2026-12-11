@@ -7,10 +7,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,7 +64,7 @@ import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderSettingsSheet(
     settings: ReaderSettings,
@@ -97,7 +101,7 @@ fun ReaderSettingsSheet(
             )
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
@@ -107,17 +111,21 @@ fun ReaderSettingsSheet(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                             .clickable { tab = idx }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag("manga_settings_tab_$idx")
                     ) {
                         Text(
                             title,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (sel) kuro.accent else kuro.textSecondary
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) kuro.accent else kuro.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -171,7 +179,10 @@ fun ReaderSettingsSheet(
                                     )
                                 }
                                 if (!prof.isBuiltIn) {
-                                    IconButton(onClick = { onDeleteCustomProfile(prof.id) }) {
+                                    IconButton(
+                                        onClick = { onDeleteCustomProfile(prof.id) },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                    ) {
                                         Icon(Icons.Default.Delete, "Eliminar perfil", tint = kuro.danger, modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -182,13 +193,17 @@ fun ReaderSettingsSheet(
 
                 1 -> {
                     Text("Dirección de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         ReadingDirection.entries.forEach { dir ->
                             val sel = settings.readingDirection == dir
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
@@ -200,9 +215,15 @@ fun ReaderSettingsSheet(
                                             )
                                         }
                                     }
-                                    .padding(vertical = 10.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(dir.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(
+                                    text = dir.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (sel) kuro.accent else kuro.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
@@ -270,41 +291,49 @@ fun ReaderSettingsSheet(
                     }
 
                     Text("Rotación de páginas (${settings.mangaRotationDeg}°)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf(0, 90, 180, 270).forEach { deg ->
                             val sel = settings.mangaRotationDeg == deg
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdate { it.copy(mangaRotationDeg = deg) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                             ) {
-                                Text("${deg}°", style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text("${deg}°", style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
 
                     Text("Color de fondo", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         ReaderBackgroundColor.entries.forEach { bg ->
                             val sel = settings.backgroundColor == bg && settings.mangaCustomBgHex.equals(bg.hex, ignoreCase = true)
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable {
                                         onUpdate { it.copy(backgroundColor = bg, mangaCustomBgHex = bg.hex) }
                                     }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(bg.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(bg.label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -321,20 +350,26 @@ fun ReaderSettingsSheet(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf("#0E0A16" to "Noche Violeta", "#141D26" to "Azul Marino", "#2B2620" to "Papel Tostado").forEach { (hex, lbl) ->
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(parseHexColor(hex, Color.Black))
-                                    .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
                                     .clickable {
                                         customBg = hex
                                         onUpdate { it.copy(backgroundColor = ReaderBackgroundColor.BLACK, mangaCustomBgHex = hex) }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -370,20 +405,24 @@ fun ReaderSettingsSheet(
                     )
 
                     Text("Orientación de pantalla (al salir restaura)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf("auto" to "Auto", "portrait" to "Vertical", "landscape" to "Horizontal").forEach { (key, lbl) ->
                             val sel = settings.orientationLock == key
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdate { it.copy(orientationLock = key) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -404,20 +443,24 @@ fun ReaderSettingsSheet(
                         onUpdate { it.copy(autoHideControls = v) }
                     }
                     Text("Sensibilidad de gesto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         SwipeSensitivity.entries.forEach { sw ->
                             val sel = settings.swipeSensitivity == sw
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdate { it.copy(swipeSensitivity = sw) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                             ) {
-                                Text(sw.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(sw.label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }

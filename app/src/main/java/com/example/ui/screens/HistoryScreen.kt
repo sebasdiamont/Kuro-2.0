@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -90,54 +91,79 @@ fun HistoryScreen(
         modifier = modifier.fillMaxSize()
     ) {
         item {
-            Text(s.historyTitle, style = MaterialTheme.typography.titleLarge, color = kuro.textPrimary)
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard(
-                    title = s.statsRead,
-                    value = "${historyItems.size}",
-                    icon = Icons.AutoMirrored.Filled.MenuBook,
-                    tint = kuro.accent,
-                    modifier = Modifier.weight(1f)
-                )
-                StatCard(
-                    title = s.statsPages,
-                    value = "$totalReadPages",
-                    icon = Icons.Default.Layers,
-                    tint = kuro.accentSecondary,
-                    modifier = Modifier.weight(1f)
-                )
+            Surface(
+                color = kuro.bgCard,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Text(s.historyTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                            Text("Actividad reciente y métricas globales", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                        }
+                        Surface(
+                            color = kuro.accentSubtle,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = "${historyItems.size} reg.",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val wide = maxWidth >= 640.dp
+                        if (wide) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                StatCard(s.statsRead, "${historyItems.size}", Icons.AutoMirrored.Filled.MenuBook, kuro.accent, Modifier.weight(1f))
+                                StatCard(s.statsPages, "$totalReadPages", Icons.Default.Layers, kuro.accentSecondary, Modifier.weight(1f))
+                                StatCard(s.statsCompleted, "$completedCount", Icons.Default.CheckCircle, kuro.success, Modifier.weight(1f))
+                                StatCard(s.statsAvgProgress, "$avgProgress%", Icons.Default.TrendingUp, kuro.warning, Modifier.weight(1f))
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    StatCard(s.statsRead, "${historyItems.size}", Icons.AutoMirrored.Filled.MenuBook, kuro.accent, Modifier.weight(1f))
+                                    StatCard(s.statsPages, "$totalReadPages", Icons.Default.Layers, kuro.accentSecondary, Modifier.weight(1f))
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    StatCard(s.statsCompleted, "$completedCount", Icons.Default.CheckCircle, kuro.success, Modifier.weight(1f))
+                                    StatCard(s.statsAvgProgress, "$avgProgress%", Icons.Default.TrendingUp, kuro.warning, Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                StatCard(
-                    title = s.statsCompleted,
-                    value = "$completedCount",
-                    icon = Icons.Default.CheckCircle,
-                    tint = kuro.success,
-                    modifier = Modifier.weight(1f)
-                )
-                StatCard(
-                    title = s.statsAvgProgress,
-                    value = "$avgProgress%",
-                    icon = Icons.Default.TrendingUp,
-                    tint = kuro.warning,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(s.recentActivity, style = MaterialTheme.typography.titleMedium, color = kuro.textPrimary)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(s.recentActivity, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
         }
 
         if (historyItems.isEmpty()) {
             item {
-                Box(
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    color = kuro.bgCard,
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 36.dp)
+                        .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(32.dp)
+                    ) {
                         Icon(Icons.Default.History, null, tint = kuro.textMuted, modifier = Modifier.size(44.dp))
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(s.noHistoryYet, style = MaterialTheme.typography.bodyMedium, color = kuro.textMuted)
@@ -165,12 +191,12 @@ fun HistoryScreen(
                             coverPath = manga.coverPath,
                             title = manga.title,
                             modifier = Modifier
-                                .width(54.dp)
-                                .height(76.dp)
+                                .width(56.dp)
+                                .height(80.dp)
                                 .clip(RoundedCornerShape(10.dp))
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = formatRelativeDate(manga.lastReadDate),
                                 fontFamily = KuroMonoFont,
@@ -180,8 +206,9 @@ fun HistoryScreen(
                             Text(
                                 text = manga.title,
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = kuro.textPrimary,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
@@ -190,7 +217,7 @@ fun HistoryScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textMuted
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             LinearProgressIndicator(
                                 progress = { manga.progressPercent / 100f },
                                 color = if (manga.isFinished) kuro.success else kuro.accent,
@@ -201,10 +228,10 @@ fun HistoryScreen(
                                     .clip(RoundedCornerShape(99.dp))
                             )
                         }
-                        IconButton(onClick = { resetTarget = manga }) {
+                        IconButton(onClick = { resetTarget = manga }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.RestartAlt, "Reiniciar progreso", tint = kuro.textMuted)
                         }
-                        IconButton(onClick = { onRead(manga) }) {
+                        IconButton(onClick = { onRead(manga) }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.PlayArrow, "Continuar lectura", tint = kuro.accent)
                         }
                     }
@@ -245,27 +272,27 @@ private fun StatCard(
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+        color = kuro.bgElevated,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.border(1.dp, kuro.border, RoundedCornerShape(14.dp))
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(14.dp)
+            modifier = Modifier.padding(12.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(tint.copy(alpha = 0.16f))
             ) {
-                Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+                Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
             }
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column {
-                Text(value, fontFamily = KuroMonoFont, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                Text(title, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                Text(value, fontFamily = KuroMonoFont, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                Text(title, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

@@ -7,9 +7,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -82,7 +85,7 @@ data class EpubSearchHit(
     val matchCount: Int
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EpubTypographyAdvancedSheet(
     readerSettings: ReaderSettings,
@@ -145,25 +148,31 @@ fun EpubTypographyAdvancedSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 tabs.forEachIndexed { idx, label ->
                     val sel = tab == idx
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                             .clickable { tab = idx }
-                            .padding(vertical = 9.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
                             .testTag("epub_sheet_tab_$idx")
                     ) {
                         Text(
                             label,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                            color = if (sel) kuro.accent else kuro.textSecondary
+                            color = if (sel) kuro.accent else kuro.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -217,7 +226,10 @@ fun EpubTypographyAdvancedSheet(
                                     )
                                 }
                                 if (!prof.isBuiltIn) {
-                                    IconButton(onClick = { onDeleteCustomProfile(prof.id) }) {
+                                    IconButton(
+                                        onClick = { onDeleteCustomProfile(prof.id) },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                    ) {
                                         Icon(Icons.Default.Delete, "Eliminar perfil", tint = kuro.danger, modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -226,9 +238,10 @@ fun EpubTypographyAdvancedSheet(
                     }
 
                     Text("Tema de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         listOf(
                             "sepia" to "Sepia",
@@ -241,14 +254,15 @@ fun EpubTypographyAdvancedSheet(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdateSettings { it.copy(epubTheme = key) } }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                                     .testTag("epub_theme_$key")
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -309,12 +323,18 @@ fun EpubTypographyAdvancedSheet(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("Tamaño de letra (${readerSettings.epubFontSize}%)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize - 10).coerceAtLeast(70)) }
-                            }) { Text("A-", color = kuro.textPrimary) }
-                            OutlinedButton(onClick = {
-                                onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize + 10).coerceAtMost(240)) }
-                            }) { Text("A+", color = kuro.textPrimary) }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize - 10).coerceAtLeast(70)) }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("A-", color = kuro.textPrimary, maxLines = 1, softWrap = false) }
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateSettings { it.copy(epubFontSize = (it.epubFontSize + 10).coerceAtMost(240)) }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("A+", color = kuro.textPrimary, maxLines = 1, softWrap = false) }
                         }
                     }
 
@@ -332,26 +352,34 @@ fun EpubTypographyAdvancedSheet(
                     )
 
                     Text("Grosor de fuente (${readerSettings.epubFontWeight})", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf(300 to "Ligero", 400 to "Normal", 500 to "Medio", 700 to "Negrita").forEach { (w, lbl) ->
                             val sel = readerSettings.epubFontWeight == w
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdateSettings { it.copy(epubFontWeight = w) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
 
                     Text("Fuente", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf(
                             "Georgia, serif" to "Serif",
                             "sans-serif" to "Sans",
@@ -362,13 +390,14 @@ fun EpubTypographyAdvancedSheet(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdateSettings { it.copy(epubFontFamily = fam) } }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(title, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                         readerSettings.savedCustomFonts.filter { File(it.filePath).exists() }.forEach { customFont ->
@@ -377,6 +406,7 @@ fun EpubTypographyAdvancedSheet(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
@@ -388,9 +418,9 @@ fun EpubTypographyAdvancedSheet(
                                             )
                                         }
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(customFont.name, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1)
+                                Text(customFont.name, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -398,9 +428,9 @@ fun EpubTypographyAdvancedSheet(
                     OutlinedButton(
                         onClick = onImportCustomFont,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
-                        Text("Importar fuente (.ttf / .otf)", color = kuro.accent)
+                        Text("Importar fuente (.ttf / .otf)", color = kuro.accent, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -445,39 +475,47 @@ fun EpubTypographyAdvancedSheet(
                     )
 
                     Text("Alineación de texto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf("left" to "Izquierda", "justify" to "Justificado", "start" to "Natural").forEach { (key, lbl) ->
                             val sel = readerSettings.epubTextAlign == key
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdateSettings { it.copy(epubTextAlign = key) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
 
                     Text("Ancho máximo de columna (${readerSettings.epubMaxWidthDp}px)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf(540 to "Estrecho", 720 to "Normal", 960 to "Amplio", 1400 to "Completo").forEach { (w, lbl) ->
                             val sel = readerSettings.epubMaxWidthDp == w
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdateSettings { it.copy(epubMaxWidthDp = w) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -536,20 +574,24 @@ fun EpubTypographyAdvancedSheet(
                     )
 
                     Text("Bloqueo de orientación (al salir restaura)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         listOf("auto" to "Auto", "portrait" to "Vertical", "landscape" to "Horizontal").forEach { (key, lbl) ->
                             val sel = readerSettings.orientationLock == key
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onUpdateSettings { it.copy(orientationLock = key) } }
-                                    .padding(vertical = 8.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                Text(lbl, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -630,13 +672,14 @@ fun EpubBookmarksAndNotesSheet(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                             .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                             .clickable { tab = idx }
-                            .padding(vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                     ) {
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -653,8 +696,8 @@ fun EpubBookmarksAndNotesSheet(
                     Button(
                         onClick = { onAddBookmark(bookmarkLabel.trim().ifBlank { currentChapterTitle }) },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        modifier = Modifier.testTag("epub_save_bookmark_button")
-                    ) { Text("Guardar") }
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("epub_save_bookmark_button")
+                    ) { Text("Guardar", maxLines = 1, softWrap = false) }
                 }
 
                 LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -677,7 +720,10 @@ fun EpubBookmarksAndNotesSheet(
                                 Text(bm.label.ifBlank { bm.chapterTitle }, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("Capítulo ${bm.chapterIndex + 1}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
                             }
-                            IconButton(onClick = { onDeleteBookmark(bm.id) }) {
+                            IconButton(
+                                onClick = { onDeleteBookmark(bm.id) },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                            ) {
                                 Icon(Icons.Default.Delete, "Eliminar", tint = kuro.danger)
                             }
                         }
@@ -707,8 +753,8 @@ fun EpubBookmarksAndNotesSheet(
                             excerptInput = ""
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        modifier = Modifier.testTag("epub_save_note_button")
-                    ) { Text("Añadir") }
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("epub_save_note_button")
+                    ) { Text("Añadir", maxLines = 1, softWrap = false) }
                 }
 
                 LazyColumn(modifier = Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -734,7 +780,10 @@ fun EpubBookmarksAndNotesSheet(
                                     Text(note.note, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary)
                                 }
                             }
-                            IconButton(onClick = { onDeleteNote(note.id) }) {
+                            IconButton(
+                                onClick = { onDeleteNote(note.id) },
+                                modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                            ) {
                                 Icon(Icons.Default.Delete, "Eliminar nota", tint = kuro.danger)
                             }
                         }
@@ -745,7 +794,7 @@ fun EpubBookmarksAndNotesSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EpubSearchAndDictionarySheet(
     selectedText: String,
@@ -787,21 +836,36 @@ fun EpubSearchAndDictionarySheet(
                 ) {
                     Text("Texto seleccionado:", style = MaterialTheme.typography.labelSmall, color = kuro.accent)
                     Text(selectedText, style = MaterialTheme.typography.bodyMedium, color = kuro.textPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                        OutlinedButton(onClick = { onLookupExternalDictionary(selectedText) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { onLookupExternalDictionary(selectedText) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Icon(Icons.Default.Translate, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Definir / Buscar")
+                            Text("Definir / Buscar", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = { onCopySelection(selectedText) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                        OutlinedButton(
+                            onClick = { onCopySelection(selectedText) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Copiar")
+                            Text("Copiar", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = { onAddSelectionAsNote(selectedText) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
+                        OutlinedButton(
+                            onClick = { onAddSelectionAsNote(selectedText) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Icon(Icons.Default.MenuBook, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Guardar nota")
+                            Text("Guardar nota", maxLines = 1, softWrap = false)
                         }
                     }
                 }

@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -73,6 +75,7 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsVaultManagerCard(
     settings: AppSettings,
@@ -157,7 +160,11 @@ fun SettingsVaultManagerCard(
 
             if (vaultConfigured) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     if (!vaultUnlocked) {
                         Button(
                             onClick = {
@@ -167,27 +174,27 @@ fun SettingsVaultManagerCard(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).testTag("settings_vault_unlock_button")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_vault_unlock_button")
                         ) {
                             Icon(Icons.Default.LockOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Desbloquear para gestionar")
+                            Text("Desbloquear para gestionar", maxLines = 1, softWrap = false)
                         }
                     } else {
                         OutlinedButton(
                             onClick = onLockVault,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).testTag("settings_vault_lock_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_vault_lock_button")
                         ) {
                             Icon(Icons.Default.Lock, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Bloquear ahora", color = kuro.textPrimary)
+                            Text("Bloquear ahora", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                         }
-                    }
-                }
-                if (vaultUnlocked) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
                                 curPw = ""
@@ -197,11 +204,13 @@ fun SettingsVaultManagerCard(
                                 showChangePwDialog = true
                             },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).testTag("settings_vault_change_pw_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_vault_change_pw_button")
                         ) {
                             Icon(Icons.Default.Key, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cambiar clave", color = kuro.textPrimary)
+                            Text("Cambiar clave", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                         }
                         Button(
                             enabled = vaultItems.isNotEmpty(),
@@ -211,11 +220,13 @@ fun SettingsVaultManagerCard(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accentSecondary),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).testTag("settings_vault_export_button")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_vault_export_button")
                         ) {
                             Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Exportar descifrado")
+                            Text("Exportar descifrado", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -422,6 +433,7 @@ fun SettingsVaultManagerCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsTtsAudiobookCard(
     settings: AppSettings,
@@ -527,42 +539,42 @@ fun SettingsTtsAudiobookCard(
                 valueRange = 0.6f..1.6f
             )
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Button(
                     enabled = ttsState.isReady,
                     onClick = { controller.speakSample() },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.VolumeUp, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Probar voz")
+                    Text("Probar voz", maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = { controller.refreshVoices() },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Refresh, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Refrescar", color = kuro.textPrimary)
+                    Text("Refrescar", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = {
                         runCatching { context.startActivity(controller.openInstallTtsDataIntent()) }
                             .onFailure { onShowMessage("No se pudo abrir el instalador de voces de Android") }
                     },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Download, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Voces offline", color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Voces offline", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = {
@@ -570,11 +582,11 @@ fun SettingsTtsAudiobookCard(
                             .onFailure { onShowMessage("Ajustes TTS no disponibles en este dispositivo") }
                     },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Settings, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Ajustes TTS", color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Ajustes TTS", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
             }
         }

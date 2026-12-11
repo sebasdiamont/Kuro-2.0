@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +29,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -123,8 +126,11 @@ fun DiagnosticsModal(
                                 )
                             }
                             if (!item.isAvailable && item.storageType == StorageType.REFERENCE) {
-                                TextButton(onClick = { onRelinkFile(item.manga) }) {
-                                    Icon(Icons.Default.FolderOpen, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                IconButton(
+                                    onClick = { onRelinkFile(item.manga) },
+                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                ) {
+                                    Icon(Icons.Default.FolderOpen, "Relocalizar archivo", tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -133,8 +139,12 @@ fun DiagnosticsModal(
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss, colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)) {
-                Text("Cerrar")
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Cerrar", maxLines = 1, softWrap = false)
             }
         }
     )
@@ -200,11 +210,14 @@ fun FreeInternalCopiesModal(
                     onConfirmFree(selectedIds.toSet())
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-            ) { Text("Liberar (${selectedIds.size})") }
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("Liberar (${selectedIds.size})", maxLines = 1, softWrap = false) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -234,11 +247,14 @@ fun CustomBackupModal(
         confirmButton = {
             Button(
                 onClick = { onConfirm(opts); onDismiss() },
-                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-            ) { Text("Exportar JSON") }
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("Exportar JSON", maxLines = 1, softWrap = false) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -250,6 +266,7 @@ private fun CheckOption(label: String, checked: Boolean, onChange: (Boolean) -> 
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable { onChange(!checked) }
     ) {
@@ -358,7 +375,7 @@ fun RestorePreviewModal(
                     onClick = { onResolve(DuplicateConflictResolution.SKIP_DUPLICATES, false) },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("restore_skip_duplicates_button")
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_skip_duplicates_button")
                 ) {
                     Text(if (inspection.duplicateTitles.isNotEmpty()) "Añadir nuevos y omitir duplicados" else "Importar y combinar")
                 }
@@ -367,14 +384,14 @@ fun RestorePreviewModal(
                     OutlinedButton(
                         onClick = { onResolve(DuplicateConflictResolution.KEEP_AS_COPY, false) },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("restore_keep_copy_button")
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_keep_copy_button")
                     ) {
                         Text("Importar todo (conservar duplicados como copia)", color = kuro.textPrimary)
                     }
                     OutlinedButton(
                         onClick = { onResolve(DuplicateConflictResolution.OVERWRITE_EXISTING, false) },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("restore_overwrite_duplicates_button")
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_overwrite_duplicates_button")
                     ) {
                         Text("Actualizar / sobrescribir repetidos", color = kuro.danger)
                     }
@@ -384,7 +401,7 @@ fun RestorePreviewModal(
                     if (!confirmFullWipe) {
                         TextButton(
                             onClick = { confirmFullWipe = true },
-                            modifier = Modifier.fillMaxWidth().testTag("restore_overwrite_button")
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_overwrite_button")
                         ) {
                             Text("Reemplazar toda la biblioteca actual...", color = kuro.danger)
                         }
@@ -408,7 +425,7 @@ fun RestorePreviewModal(
                                     onClick = { onResolve(DuplicateConflictResolution.OVERWRITE_EXISTING, true) },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth().testTag("restore_confirm_wipe_button")
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("restore_confirm_wipe_button")
                                 ) {
                                     Text("Confirmar sobrescritura total")
                                 }
@@ -420,7 +437,9 @@ fun RestorePreviewModal(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -464,8 +483,12 @@ fun BackupProgressAndResultDialogs(
                 }
             },
             confirmButton = {
-                Button(onClick = onDismissSummary, colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)) {
-                    Text("Aceptar")
+                Button(
+                    onClick = onDismissSummary,
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Aceptar", maxLines = 1, softWrap = false)
                 }
             }
         )

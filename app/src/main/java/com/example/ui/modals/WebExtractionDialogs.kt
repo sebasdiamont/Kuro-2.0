@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +48,7 @@ import com.example.data.model.MangaItem
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CrawlExtractionReportDialog(
     report: CrawlExtractionReport,
@@ -171,16 +174,19 @@ fun CrawlExtractionReportDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 if (hasPartial) {
                     OutlinedButton(
                         onClick = onOpenPartial,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("crawl_report_open_partial")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("crawl_report_open_partial")
                     ) {
                         Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Abrir parcial", color = kuro.textPrimary)
+                        Text("Abrir parcial", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                     }
                 }
                 if (hasFailed) {
@@ -188,11 +194,11 @@ fun CrawlExtractionReportDialog(
                         onClick = onRetryFailed,
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("crawl_report_retry_failed")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("crawl_report_retry_failed")
                     ) {
                         Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Reintentar (${report.failedChapters.size})")
+                        Text("Reintentar (${report.failedChapters.size})", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -200,9 +206,9 @@ fun CrawlExtractionReportDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("crawl_report_dismiss")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("crawl_report_dismiss")
             ) {
-                Text("Cerrar", color = kuro.textMuted)
+                Text("Cerrar", color = kuro.textMuted, maxLines = 1, softWrap = false)
             }
         }
     )
@@ -221,6 +227,7 @@ private fun ReportStatLine(label: String, value: String, valueColor: androidx.co
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebCaptureRetryDialog(
     manga: MangaItem,
@@ -343,16 +350,19 @@ fun WebCaptureRetryDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 OutlinedButton(
                     enabled = !isRetrying,
                     onClick = onOpenPartial,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("capture_retry_open_partial")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("capture_retry_open_partial")
                 ) {
                     Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Abrir manga", color = kuro.textPrimary)
+                    Text("Abrir manga", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                 }
                 if (hasFailed) {
                     Button(
@@ -360,11 +370,11 @@ fun WebCaptureRetryDialog(
                         onClick = onRetryFailed,
                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("capture_retry_failed_button")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("capture_retry_failed_button")
                     ) {
                         Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Reintentar fallidas")
+                        Text("Reintentar fallidas", maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -373,9 +383,9 @@ fun WebCaptureRetryDialog(
             TextButton(
                 enabled = !isRetrying,
                 onClick = onDismiss,
-                modifier = Modifier.testTag("capture_retry_dismiss")
+                modifier = Modifier.heightIn(min = 48.dp).testTag("capture_retry_dismiss")
             ) {
-                Text("Cerrar", color = kuro.textMuted)
+                Text("Cerrar", color = kuro.textMuted, maxLines = 1, softWrap = false)
             }
         }
     )

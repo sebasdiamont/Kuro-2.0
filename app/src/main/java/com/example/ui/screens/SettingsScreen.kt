@@ -18,6 +18,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -120,6 +123,7 @@ import java.util.Locale
 
 private val ACCENT_SWATCHES = listOf("#8B5CF6", "#EC4899", "#3B82F6", "#10B981", "#F59E0B", "#E11D48")
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -244,10 +248,13 @@ fun SettingsScreen(
             label = "settings_subtab_anim",
             modifier = Modifier.fillMaxSize()
         ) { currentSubTab ->
+            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize()
             ) {
                 when (currentSubTab) {
                 0 -> { // Almacenamiento
@@ -298,24 +305,28 @@ fun SettingsScreen(
                                 }
                             }
                             Spacer(modifier = Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Button(
                                     enabled = !isDiagnosing,
                                     onClick = onRunDiagnostics,
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f).testTag("run_diagnostics_button")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("run_diagnostics_button")
                                 ) {
-                                    Text(if (isDiagnosing) "Analizando..." else "Diagnosticar archivos")
+                                    Text(if (isDiagnosing) "Analizando..." else "Diagnosticar archivos", maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
                                     onClick = { showFreeModal = true },
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f).testTag("free_copies_button")
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("free_copies_button")
                                 ) {
                                     Icon(Icons.Default.CleaningServices, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Liberar copias", color = kuro.textPrimary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Liberar copias", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -580,12 +591,12 @@ fun SettingsScreen(
                         SettingsSectionCard(title = "Preferencias del lector", icon = Icons.Default.MenuBook) {
                             Text("Dirección de lectura predeterminada", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ReadingDirection.entries.forEach { dir ->
                                     val sel = settings.defaultReadingDirection == dir
                                     Box(
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                             .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
@@ -597,10 +608,10 @@ fun SettingsScreen(
                                                     )
                                                 }
                                             }
-                                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                                            .padding(vertical = 8.dp, horizontal = 12.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(dir.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                        Text(dir.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -608,20 +619,22 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             Text("Ajuste de escala inicial", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ScaleMode.entries.forEach { sc ->
                                     val sel = settings.readerSettings.scaleMode == sc
                                     Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
+                                            .heightIn(min = 42.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                             .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                             .clickable {
                                                 onUpdateSettings { it.copy(readerSettings = it.readerSettings.copy(scaleMode = sc)) }
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
                                     ) {
-                                        Text(sc.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary)
+                                        Text(sc.localizedLabel(s), style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -629,12 +642,12 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             Text("Sensibilidad de deslizamiento", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
                             Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SwipeSensitivity.entries.forEach { sw ->
                                     val sel = settings.swipeSensitivity == sw
                                     Box(
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .heightIn(min = 42.dp)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                             .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
@@ -646,10 +659,10 @@ fun SettingsScreen(
                                                     )
                                                 }
                                             }
-                                            .padding(vertical = 8.dp),
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(sw.localizedLabel(s), style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary)
+                                        Text(sw.localizedLabel(s), style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1160,7 +1173,11 @@ fun SettingsScreen(
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         val report = KuroDiagnostics.formatExportReport()
@@ -1170,26 +1187,24 @@ fun SettingsScreen(
                                     },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("settings_copy_diagnostics_button")
                                 ) {
                                     Icon(Icons.Default.ContentCopy, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Copiar reporte", color = kuro.textPrimary)
+                                    Text("Copiar reporte", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
                                     enabled = systemDiagnostics.isNotEmpty(),
                                     onClick = onClearSystemDiagnostics,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("settings_clear_diagnostics_button")
                                 ) {
                                     Icon(Icons.Default.CleaningServices, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Limpiar log", color = kuro.textPrimary)
+                                    Text("Limpiar log", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -1214,11 +1229,12 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Default.DeleteForever, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(s.resetLibraryBtn)
+                                Text(s.resetLibraryBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     }
                 }
+            }
             }
         }
         }

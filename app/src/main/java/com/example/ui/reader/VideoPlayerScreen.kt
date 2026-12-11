@@ -21,12 +21,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
@@ -326,38 +332,52 @@ fun VideoPlayerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .statusBarsPadding()
                         .padding(horizontal = 8.dp, vertical = 10.dp)
                         .align(Alignment.TopCenter)
                 ) {
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("video_player_back")) {
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_back")
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver", tint = Color.White)
                     }
                     Text(
                         text = video.title,
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
                     )
-                    IconButton(onClick = { isLandscapeLocked = !isLandscapeLocked }) {
+                    IconButton(
+                        onClick = { isLandscapeLocked = !isLandscapeLocked },
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                    ) {
                         Icon(
                             Icons.Default.ScreenLockRotation,
                             "Bloquear horizontal",
                             tint = if (isLandscapeLocked) kuro.accent else Color.White
                         )
                     }
-                    IconButton(onClick = {
-                        resizeMode = when (resizeMode) {
-                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
-                    }) {
+                    IconButton(
+                        onClick = {
+                            resizeMode = when (resizeMode) {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                        },
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                    ) {
                         Icon(Icons.Default.AspectRatio, "Relación de aspecto", tint = Color.White)
                     }
-                    IconButton(onClick = { showTracksDialog = true }) {
+                    IconButton(
+                        onClick = { showTracksDialog = true },
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                    ) {
                         Icon(Icons.Default.Subtitles, "Audio y subtítulos", tint = Color.White)
                     }
                 }
@@ -397,7 +417,8 @@ fun VideoPlayerScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.62f))
+                        .background(Color.Black.copy(alpha = 0.72f))
+                        .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                         .align(Alignment.BottomCenter)
                 ) {
@@ -417,21 +438,31 @@ fun VideoPlayerScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            "${formatVideoDuration(currentPosMs)} / ${formatVideoDuration(totalDurationMs)}",
+                            text = "${formatVideoDuration(currentPosMs)} / ${formatVideoDuration(totalDurationMs)}",
+                            fontFamily = com.example.ui.theme.KuroMonoFont,
                             color = Color.White,
-                            style = MaterialTheme.typography.labelMedium
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box {
-                                TextButton(onClick = { showSpeedMenu = true }) {
+                                TextButton(
+                                    onClick = { showSpeedMenu = true },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
                                     Icon(Icons.Default.Speed, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("${speed}x", color = Color.White)
+                                    Text("${speed}x", color = Color.White, maxLines = 1, softWrap = false)
                                 }
-                                DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                                DropdownMenu(
+                                    expanded = showSpeedMenu,
+                                    onDismissRequest = { showSpeedMenu = false },
+                                    containerColor = kuro.bgCard
+                                ) {
                                     listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
                                         DropdownMenuItem(
-                                            text = { Text("${sp}x") },
+                                            text = { Text("${sp}x", color = kuro.textPrimary) },
                                             onClick = {
                                                 speed = sp
                                                 exoPlayer.setPlaybackSpeed(sp)
@@ -442,7 +473,10 @@ fun VideoPlayerScreen(
                                 }
                             }
                             if (hasNextVideo) {
-                                IconButton(onClick = onNextVideo) {
+                                IconButton(
+                                    onClick = onNextVideo,
+                                    modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                ) {
                                     Icon(Icons.Default.SkipNext, "Siguiente vídeo", tint = Color.White)
                                 }
                             }
@@ -459,63 +493,79 @@ fun VideoPlayerScreen(
 
         AlertDialog(
             onDismissRequest = { showTracksDialog = false },
-            title = { Text("Pistas de audio y subtítulos") },
+            containerColor = kuro.bgCard,
+            title = { Text("Pistas de audio y subtítulos", color = kuro.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Audio (${audioGroups.size})", fontWeight = FontWeight.Bold)
-                    if (audioGroups.isEmpty()) Text("Pista por defecto", style = MaterialTheme.typography.bodySmall)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
+                ) {
+                    Text("Audio (${audioGroups.size})", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    if (audioGroups.isEmpty()) Text("Pista por defecto", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                     audioGroups.forEachIndexed { idx, grp ->
                         for (i in 0 until grp.length) {
                             val fmt = grp.getTrackFormat(i)
                             val label = fmt.language ?: fmt.label ?: "Audio ${idx + 1}"
-                            TextButton(onClick = {
-                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                    .buildUpon()
-                                    .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
-                                    .build()
-                                showTracksDialog = false
-                            }) {
-                                Text(label + if (grp.isTrackSelected(i)) " ✓" else "")
+                            TextButton(
+                                onClick = {
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
+                                        .build()
+                                    showTracksDialog = false
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(label + if (grp.isTrackSelected(i)) " ✓" else "", color = if (grp.isTrackSelected(i)) kuro.accent else kuro.textPrimary)
                             }
                         }
                     }
 
-                    Text("Subtítulos (${textGroups.size})", fontWeight = FontWeight.Bold)
-                    TextButton(onClick = {
-                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                            .buildUpon()
-                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                            .build()
-                        showTracksDialog = false
-                    }) { Text("Desactivar subtítulos") }
+                    Text("Subtítulos (${textGroups.size})", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    TextButton(
+                        onClick = {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                            showTracksDialog = false
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("Desactivar subtítulos", color = kuro.textSecondary) }
 
                     textGroups.forEachIndexed { idx, grp ->
                         for (i in 0 until grp.length) {
                             val fmt = grp.getTrackFormat(i)
                             val label = fmt.language ?: fmt.label ?: "Subtítulo ${idx + 1}"
-                            TextButton(onClick = {
-                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                    .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
-                                    .build()
-                                showTracksDialog = false
-                            }) {
-                                Text(label + if (grp.isTrackSelected(i)) " ✓" else "")
+                            TextButton(
+                                onClick = {
+                                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                        .buildUpon()
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setOverrideForType(TrackSelectionOverride(grp.mediaTrackGroup, i))
+                                        .build()
+                                    showTracksDialog = false
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(label + if (grp.isTrackSelected(i)) " ✓" else "", color = if (grp.isTrackSelected(i)) kuro.accent else kuro.textPrimary)
                             }
                         }
                     }
 
-                    Button(onClick = {
-                        showTracksDialog = false
-                        subtitlePicker.launch(arrayOf("*/*"))
-                    }) {
-                        Text("Cargar archivo .SRT / .VTT")
+                    Button(
+                        onClick = {
+                            showTracksDialog = false
+                            subtitlePicker.launch(arrayOf("*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text("Cargar archivo .SRT / .VTT", maxLines = 1, softWrap = false)
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showTracksDialog = false }) { Text("Cerrar") }
+                TextButton(onClick = { showTracksDialog = false }) { Text("Cerrar", color = kuro.accent) }
             }
         )
     }

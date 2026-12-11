@@ -3,15 +3,19 @@ package com.example.ui.modals
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -66,7 +70,7 @@ import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MangaDetailsModal(
     manga: MangaItem,
@@ -115,7 +119,12 @@ fun MangaDetailsModal(
                     style = MaterialTheme.typography.labelSmall,
                     color = kuro.accent
                 )
-                IconButton(onClick = onDismiss, modifier = Modifier.testTag("details_close_button")) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .defaultMinSize(48.dp, 48.dp)
+                        .testTag("details_close_button")
+                ) {
                     Icon(Icons.Default.Close, "Cerrar detalles", tint = kuro.textMuted)
                 }
             }
@@ -216,11 +225,12 @@ fun MangaDetailsModal(
                         Button(
                             onClick = onRelinkFile,
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Localizar archivo")
+                            Text("Localizar archivo", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -279,11 +289,13 @@ fun MangaDetailsModal(
                                 onClick = onRetryMissingItems,
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.testTag("details_retry_missing_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("details_retry_missing_button")
                             ) {
                                 Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Reintentar faltantes (${offlineRecord.failedItems.size})")
+                                Text("Reintentar faltantes (${offlineRecord.failedItems.size})", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -297,9 +309,10 @@ fun MangaDetailsModal(
                 onClick = onRead,
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(vertical = 14.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 52.dp)
                     .testTag("details_read_button")
             ) {
                 Icon(Icons.Default.PlayArrow, null)
@@ -307,18 +320,20 @@ fun MangaDetailsModal(
                 Text(
                     text = if (manga.currentPage > 1) "Continuar lectura (Pág. ${manga.currentPage})" else "Empezar a leer",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Quick Actions Row
-            Row(
+            // Quick Actions Grid (FlowRow evita scroll horizontal oculto)
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 QuickActionChip(
                     icon = if (manga.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -375,11 +390,13 @@ fun MangaDetailsModal(
                 OutlinedButton(
                     onClick = onConvertToInternal,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Guardar copia interna en Kuro Library", color = kuro.textPrimary)
+                    Text("Guardar copia interna en Kuro Library", color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
@@ -396,9 +413,10 @@ fun MangaDetailsModal(
 
             if (manga.tags.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     manga.tags.forEach { tag ->
                         Box(
@@ -406,9 +424,9 @@ fun MangaDetailsModal(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(kuro.bgElevated)
                                 .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text(tag, style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            Text(tag, style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -420,13 +438,14 @@ fun MangaDetailsModal(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .testTag("details_delete_button")
             ) {
                 Icon(Icons.Default.Delete, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Eliminar de biblioteca", color = kuro.danger)
+                Text("Eliminar de biblioteca", color = kuro.danger, maxLines = 1, softWrap = false)
             }
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.navigationBarsPadding().height(16.dp))
         }
     }
 }
@@ -443,13 +462,20 @@ private fun QuickActionChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (active) kuro.accentSubtle else kuro.bgElevated)
             .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Icon(icon, null, tint = if (active) kuro.accent else kuro.textSecondary, modifier = Modifier.size(16.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) kuro.accent else kuro.textPrimary)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) kuro.accent else kuro.textPrimary,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }

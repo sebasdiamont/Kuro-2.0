@@ -3,14 +3,17 @@ package com.example.ui.modals
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,6 +59,7 @@ import com.example.data.model.StorageType
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditMetadataModal(
     manga: MangaItem,
@@ -95,63 +99,102 @@ fun EditMetadataModal(
                 OutlinedTextField(value = description, onValueChange = { description = it }, label = { Text("Sinopsis") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
 
                 Text("Estado de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     ReadingStatus.entries.forEach { st ->
                         val sel = status == st
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                 .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                 .clickable { status = st }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            Text(st.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                            Text(
+                                text = st.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (sel) kuro.accent else kuro.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
 
                 Text("Dirección de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     ReadingDirection.entries.forEach { dir ->
                         val sel = direction == dir
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                 .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                 .clickable { direction = dir }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            Text(dir.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                            Text(
+                                text = dir.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (sel) kuro.accent else kuro.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                 }
 
                 if (seriesList.isNotEmpty()) {
                     Text("Vincular a Serie", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (selectedSeriesId == null) kuro.accentSubtle else kuro.bgElevated)
                                 .border(1.dp, if (selectedSeriesId == null) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                 .clickable { selectedSeriesId = null }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            Text("Ninguna", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            Text("Ninguna", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary, maxLines = 1, softWrap = false)
                         }
                         seriesList.forEach { ser ->
                             val sel = selectedSeriesId == ser.id
                             Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { selectedSeriesId = ser.id }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Text(ser.title, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                                Text(
+                                    text = ser.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (sel) kuro.accent else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -201,11 +244,13 @@ fun EditMetadataModal(
                     onDismiss()
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                modifier = Modifier.testTag("edit_meta_save_button")
-            ) { Text("Guardar") }
+                modifier = Modifier.heightIn(min = 48.dp).testTag("edit_meta_save_button")
+            ) { Text("Guardar", maxLines = 1, softWrap = false) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -304,7 +349,8 @@ fun ChapterManagerModal(
                                                 if (it.id == ch.id) it.copy(isRead = !it.isRead) else it
                                             }
                                             onUpdateManga(manga.copy(chapters = updated))
-                                        }
+                                        },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(
                                             imageVector = if (ch.isRead) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
@@ -321,11 +367,14 @@ fun ChapterManagerModal(
                                         Text(ch.title, style = MaterialTheme.typography.titleSmall, color = kuro.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("Cap. ${ch.chapterNumber} · $rangeInfo", fontFamily = KuroMonoFont, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
                                     }
-                                    IconButton(onClick = {
-                                        val jumpPage = if (ch.startPage > 0) ch.startPage else ch.currentPage.coerceAtLeast(1)
-                                        onReadChapter(jumpPage)
-                                        onDismiss()
-                                    }) {
+                                    IconButton(
+                                        onClick = {
+                                            val jumpPage = if (ch.startPage > 0) ch.startPage else ch.currentPage.coerceAtLeast(1)
+                                            onReadChapter(jumpPage)
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                    ) {
                                         Icon(Icons.Default.PlayArrow, "Leer capítulo", tint = kuro.accent)
                                     }
                                 }
@@ -334,7 +383,9 @@ fun ChapterManagerModal(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = kuro.accent) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cerrar", color = kuro.accent, maxLines = 1, softWrap = false)
+            }
         }
     )
 }
@@ -370,6 +421,7 @@ fun DeleteMangaModal(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("delete_internal_only_button")
                     ) {
                         Text("Borrar solo copia interna (mantener ficha)", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
@@ -381,11 +433,13 @@ fun DeleteMangaModal(
             Button(
                 onClick = onDeleteComplete,
                 colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
-                modifier = Modifier.testTag("delete_complete_button")
-            ) { Text("Eliminar completamente") }
+                modifier = Modifier.heightIn(min = 48.dp).testTag("delete_complete_button")
+            ) { Text("Eliminar completamente", maxLines = 1, softWrap = false) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancelar", color = kuro.textSecondary) }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Cancelar", color = kuro.textSecondary, maxLines = 1, softWrap = false)
+            }
         }
     )
 }

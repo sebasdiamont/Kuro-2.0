@@ -25,11 +25,15 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -362,6 +366,8 @@ fun AutoNovelPipelineModal(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(12.dp)
                 .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
                 .testTag("auto_novel_pipeline_dialog")
@@ -391,7 +397,9 @@ fun AutoNovelPipelineModal(
                     }
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.testTag("auto_novel_close_btn")
+                        modifier = Modifier
+                            .defaultMinSize(48.dp, 48.dp)
+                            .testTag("auto_novel_close_btn")
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textMuted)
                     }
@@ -531,18 +539,22 @@ fun AutoNovelPipelineModal(
                                 .fillMaxWidth()
                                 .padding(16.dp)
                         ) {
-                            OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                                Text("Cancelar")
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                            ) {
+                                Text("Cancelar", maxLines = 1, softWrap = false)
                             }
                             Button(
                                 onClick = ::startPipeline,
                                 modifier = Modifier
                                     .weight(1.6f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("auto_novel_start_btn")
                             ) {
                                 Icon(Icons.Default.CloudDownload, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Iniciar proceso automático")
+                                Text("Iniciar proceso", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -614,8 +626,9 @@ fun AutoNovelPipelineModal(
                                     color = kuro.textSecondary
                                 )
 
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     DocsTranslateProvider.entries.forEach { provider ->
@@ -630,13 +643,15 @@ fun AutoNovelPipelineModal(
                                                 } else provider.baseUrl
                                                 activeWebView?.loadUrl(targetUrl)
                                             },
-                                            label = { Text(provider.label + suffix, maxLines = 1) }
+                                            label = { Text(provider.label + suffix, maxLines = 1, softWrap = false) },
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         )
                                     }
                                 }
 
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     OutlinedButton(
@@ -649,11 +664,11 @@ fun AutoNovelPipelineModal(
                                                 )
                                             )
                                         },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Elegir DOCX", maxLines = 1)
+                                        Text("Elegir DOCX", maxLines = 1, softWrap = false)
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -663,11 +678,11 @@ fun AutoNovelPipelineModal(
                                                 onDismiss()
                                             }
                                         },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Traducir en Kuro", maxLines = 1)
+                                        Text("Traducir en Kuro", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -845,6 +860,7 @@ fun AutoNovelPipelineModal(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("auto_novel_rebuild_now_btn")
                                 ) {
                                     Text("Reconstruir EPUB con ${translatedDocxFiles.size} DOCX recibido(s)")
@@ -888,15 +904,15 @@ fun AutoNovelPipelineModal(
                             }
                             Spacer(Modifier.weight(1f))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
-                                    Text("Cerrar")
+                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                    Text("Cerrar", maxLines = 1, softWrap = false)
                                 }
                                 if (finalItem != null) {
                                     Button(
                                         onClick = { onReadCreated(finalItem) },
-                                        modifier = Modifier.weight(1.4f).testTag("auto_novel_read_result_btn")
+                                        modifier = Modifier.weight(1.4f).heightIn(min = 48.dp).testTag("auto_novel_read_result_btn")
                                     ) {
-                                        Text("Leer ahora")
+                                        Text("Leer ahora", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -924,11 +940,13 @@ fun AutoNovelPipelineModal(
                             }
                             Spacer(Modifier.weight(1f))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Cerrar") }
-                                Button(onClick = ::startPipeline, modifier = Modifier.weight(1f)) {
+                                OutlinedButton(onClick = onDismiss, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                    Text("Cerrar", maxLines = 1, softWrap = false)
+                                }
+                                Button(onClick = ::startPipeline, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                                     Icon(Icons.Default.Refresh, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Reintentar")
+                                    Text("Reintentar", maxLines = 1, softWrap = false)
                                 }
                             }
                         }

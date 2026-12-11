@@ -7,12 +7,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -86,6 +90,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AutoChapterCrawlerModal(
     draft: WebSeriesCrawlDraft,
@@ -499,7 +504,11 @@ fun AutoChapterCrawlerModal(
                                 )
 
                                 Text("Modo de extracción", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     listOf(
                                         CrawlTargetType.NOVEL to Pair("Novela / Texto (EPUB)", Icons.AutoMirrored.Filled.MenuBook),
                                         CrawlTargetType.MANGA to Pair("Manga / Imágenes (CBZ)", Icons.Default.Collections)
@@ -509,36 +518,39 @@ fun AutoChapterCrawlerModal(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.Center,
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
                                                 .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                                                 .clickable(enabled = !isRunning) { targetType = type }
-                                                .padding(vertical = 10.dp, horizontal = 8.dp)
+                                                .padding(vertical = 10.dp, horizontal = 12.dp)
                                         ) {
                                             Icon(pair.second, null, tint = if (sel) kuro.accent else kuro.textMuted, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text(pair.first, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1)
+                                            Text(pair.first, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textPrimary, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
 
                                 if (targetType == CrawlTargetType.MANGA) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         ReadingDirection.entries.forEach { dir ->
                                             val sel = direction == dir
                                             Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
                                                     .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                                     .clickable(enabled = !isRunning) { direction = dir }
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                                             ) {
-                                                Text(dir.label, style = MaterialTheme.typography.labelSmall, color = if (sel) kuro.accent else kuro.textSecondary)
+                                                Text(dir.label, style = MaterialTheme.typography.labelMedium, color = if (sel) kuro.accent else kuro.textSecondary, maxLines = 1, softWrap = false)
                                             }
                                         }
                                     }
@@ -683,9 +695,10 @@ fun AutoChapterCrawlerModal(
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 // Selection tools row
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     OutlinedButton(
                                         enabled = !isRunning && !isLoadingNextPage,
@@ -695,39 +708,45 @@ fun AutoChapterCrawlerModal(
                                                 .map { it.canonicalUrl }
                                                 .toSet()
                                         },
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Todos", color = kuro.textPrimary)
+                                        Text("Todos", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                     OutlinedButton(
                                         enabled = !isRunning && !isLoadingNextPage,
                                         onClick = { selectedKeys = emptySet() },
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Ninguno", color = kuro.textPrimary)
+                                        Text("Ninguno", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                     OutlinedButton(
                                         enabled = !isRunning && !isLoadingNextPage,
                                         onClick = { reverseDisplayOrder = !reverseDisplayOrder },
-                                        shape = RoundedCornerShape(10.dp)
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.SwapVert, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = if (reverseDisplayOrder) "Orden original" else "Invertir vista",
-                                            color = kuro.textPrimary
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
 
                                 // Status filter pills
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     listOf(
                                         "all" to "Todos (${draft.chapters.size})",
@@ -738,25 +757,30 @@ fun AutoChapterCrawlerModal(
                                     ).forEach { (key, label) ->
                                         val active = statusFilter == key
                                         Box(
+                                            contentAlignment = Alignment.Center,
                                             modifier = Modifier
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (active) kuro.accentSubtle else kuro.bgElevated)
                                                 .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                                 .clickable { statusFilter = key }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
                                         ) {
                                             Text(
                                                 text = label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (active) kuro.accent else kuro.textSecondary
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (active) kuro.accent else kuro.textSecondary,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
                                 }
 
                                 // Explicit "Guardar seleccionados y continuar" vs "Siguiente pág."
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     OutlinedButton(
@@ -766,19 +790,20 @@ fun AutoChapterCrawlerModal(
                                         },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
-                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("crawler_add_to_batch_button")
                                     ) {
                                         Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
                                             text = if (pendingNewToBatchCount > 0) {
-                                                "Guardar selec. y continuar (+$pendingNewToBatchCount)"
+                                                "Guardar selec. (+$pendingNewToBatchCount)"
                                             } else {
                                                 "Seleccionados ya en lote"
                                             },
                                             color = kuro.accent,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -794,7 +819,7 @@ fun AutoChapterCrawlerModal(
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
-                                                .weight(0.85f)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("crawler_next_page_button")
                                         ) {
                                             if (isLoadingNextPage) {
@@ -811,6 +836,7 @@ fun AutoChapterCrawlerModal(
                                                 text = if (isLoadingNextPage) "Cargando..." else "Siguiente pág.",
                                                 color = kuro.textPrimary,
                                                 maxLines = 1,
+                                                softWrap = false,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -966,20 +992,24 @@ fun AutoChapterCrawlerModal(
                                 trackColor = kuro.bgElevated,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 OutlinedButton(
                                     onClick = onDismiss,
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Seguir usando la app", color = kuro.textPrimary)
+                                    Text("Seguir usando la app", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
                                     onClick = onCancelCrawl,
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Cancelar tarea", color = kuro.danger)
+                                    Text("Cancelar tarea", color = kuro.danger, maxLines = 1, softWrap = false)
                                 }
                             }
                         } else {
@@ -996,7 +1026,7 @@ fun AutoChapterCrawlerModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(48.dp)
+                                    .heightIn(min = 50.dp)
                                     .testTag("crawler_start_download_button")
                             ) {
                                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
@@ -1006,7 +1036,9 @@ fun AutoChapterCrawlerModal(
                                         "Finalizar selección ($combinedCount) y editar"
                                     } else {
                                         "Finalizar selección y descargar ($combinedCount)"
-                                    }
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }

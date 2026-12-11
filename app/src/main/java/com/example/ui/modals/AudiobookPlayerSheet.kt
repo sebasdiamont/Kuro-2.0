@@ -15,12 +15,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -119,6 +124,8 @@ fun AudiobookPlayerSheet(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
                 .padding(10.dp)
                 .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
                 .testTag("audiobook_player_dialog")
@@ -148,7 +155,10 @@ fun AudiobookPlayerSheet(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                    ) {
                         Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted)
                     }
                 }
@@ -212,31 +222,45 @@ fun AudiobookPlayerSheet(
                     modifier = Modifier.fillMaxWidth().background(kuro.bgCard).padding(14.dp)
                 ) {
                     // Playback buttons
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(onClick = { controller.jumpToChapter(state.chapterIndex - 1) }) {
+                        IconButton(
+                            onClick = { controller.jumpToChapter(state.chapterIndex - 1) },
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
                             Icon(Icons.Default.SkipPrevious, "Capítulo anterior", tint = kuro.textPrimary)
                         }
-                        OutlinedButton(onClick = { controller.previousParagraph() }) {
-                            Text("Párrafo -")
+                        OutlinedButton(
+                            onClick = { controller.previousParagraph() },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Párrafo -", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = {
                                 if (state.isPlaying) controller.pause() else playWithNotificationPermissionCheck()
                             },
-                            modifier = Modifier.testTag("audiobook_play_pause_btn")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("audiobook_play_pause_btn")
                         ) {
                             Icon(if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null)
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.isPlaying) "Pausar" else "Escuchar")
+                            Text(if (state.isPlaying) "Pausar" else "Escuchar", maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = { controller.nextParagraph() }) {
-                            Text("Párrafo +")
+                        OutlinedButton(
+                            onClick = { controller.nextParagraph() },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Párrafo +", maxLines = 1, softWrap = false)
                         }
-                        IconButton(onClick = { controller.jumpToChapter(state.chapterIndex + 1) }) {
+                        IconButton(
+                            onClick = { controller.jumpToChapter(state.chapterIndex + 1) },
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
                             Icon(Icons.Default.SkipNext, "Capítulo siguiente", tint = kuro.textPrimary)
                         }
                     }
@@ -293,7 +317,10 @@ fun AudiobookPlayerSheet(
                                 label = { Text("Fin cap.", style = MaterialTheme.typography.labelSmall) }
                             )
                         }
-                        IconButton(onClick = { controller.stop() }) {
+                        IconButton(
+                            onClick = { controller.stop() },
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
                             Icon(Icons.Default.Stop, "Detener audiolibro", tint = kuro.danger)
                         }
                     }
@@ -303,25 +330,32 @@ fun AudiobookPlayerSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Pasar al siguiente capítulo automáticamente", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                        Text(
+                            "Pasar al siguiente capítulo automáticamente",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
                         Switch(checked = state.autoNextChapter, onCheckedChange = { controller.setAutoNextChapter(it) })
                     }
 
                     // Voice & TTS Manager Bar
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Box(modifier = Modifier.weight(1f)) {
+                        Box(modifier = Modifier.widthIn(min = 160.dp, max = 240.dp)) {
                             OutlinedButton(
                                 onClick = { showVoicePicker = true },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     state.selectedVoiceName.ifBlank { "Voz del sistema" }.take(18),
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -339,16 +373,28 @@ fun AudiobookPlayerSheet(
                                 }
                             }
                         }
-                        OutlinedButton(onClick = { controller.speakSample() }) {
-                            Text("Probar")
+                        OutlinedButton(
+                            onClick = { controller.speakSample() },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Probar", maxLines = 1, softWrap = false)
                         }
-                        IconButton(onClick = { runCatching { context.startActivity(controller.openInstallTtsDataIntent()) } }) {
+                        IconButton(
+                            onClick = { runCatching { context.startActivity(controller.openInstallTtsDataIntent()) } },
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
                             Icon(Icons.Default.Download, "Instalar voces TTS", tint = kuro.accent)
                         }
-                        IconButton(onClick = { runCatching { context.startActivity(controller.openSystemTtsSettingsIntent()) } }) {
+                        IconButton(
+                            onClick = { runCatching { context.startActivity(controller.openSystemTtsSettingsIntent()) } },
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
                             Icon(Icons.Default.Settings, "Ajustes TTS Android", tint = kuro.textPrimary)
                         }
-                        IconButton(onClick = { controller.refreshVoices() }) {
+                        IconButton(
+                            onClick = { controller.refreshVoices() },
+                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                        ) {
                             Icon(Icons.Default.Refresh, "Recargar voces", tint = kuro.textSecondary)
                         }
                     }

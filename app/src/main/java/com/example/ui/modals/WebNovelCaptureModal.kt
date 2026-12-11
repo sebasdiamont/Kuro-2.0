@@ -7,12 +7,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -69,6 +73,7 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebNovelCaptureModal(
     draft: WebNovelDraft,
@@ -158,7 +163,9 @@ fun WebNovelCaptureModal(
                         IconButton(
                             enabled = !isCreating,
                             onClick = onDismiss,
-                            modifier = Modifier.testTag("novel_close_button")
+                            modifier = Modifier
+                                .defaultMinSize(48.dp, 48.dp)
+                                .testTag("novel_close_button")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
@@ -257,25 +264,29 @@ fun WebNovelCaptureModal(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
                                         OutlinedButton(
                                             enabled = !isCreating,
                                             onClick = { onDownloadAo3Official(workId, title, selectedSeriesId, false) },
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("ao3_official_download_button")
                                         ) {
-                                            Text(if (s.isEnglish) "Download EPUB" else "Descargar EPUB", color = kuro.textPrimary)
+                                            Text(if (s.isEnglish) "Download EPUB" else "Descargar EPUB", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                         }
                                         Button(
                                             enabled = !isCreating,
                                             onClick = { onDownloadAo3Official(workId, title, selectedSeriesId, true) },
                                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                             shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
-                                            Text(if (s.isEnglish) "Download & Read" else "Descargar y leer")
+                                            Text(if (s.isEnglish) "Download & Read" else "Descargar y leer", maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -386,38 +397,43 @@ fun WebNovelCaptureModal(
 
                     if (chapters.isNotEmpty()) {
                         item {
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.horizontalScroll(rememberScrollState())
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = { chapters = chapters.map { it.copy(selected = true) } },
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.DoneAll, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(s.captureSelectAll, color = kuro.textPrimary)
+                                    Text(s.captureSelectAll, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = { chapters = chapters.map { it.copy(selected = false) } },
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(s.captureSelectNone, color = kuro.textPrimary)
+                                    Text(s.captureSelectNone, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                 }
                                 Box {
                                     OutlinedButton(
                                         enabled = !busy && selectedCount > 0,
                                         onClick = { showTranslateMenu = true },
                                         shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.testTag("novel_translate_button")
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("novel_translate_button")
                                     ) {
                                         Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary)
+                                        Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                     androidx.compose.material3.DropdownMenu(
                                         expanded = showTranslateMenu,
@@ -567,8 +583,12 @@ fun WebNovelCaptureModal(
                                         color = kuro.accentSecondary
                                     )
                                 }
-                                OutlinedButton(onClick = onCancelTranslate, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(32.dp)) {
-                                    Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                                OutlinedButton(
+                                    onClick = onCancelTranslate,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
                                 }
                             }
                         } else if (isCreating) {
@@ -594,7 +614,7 @@ fun WebNovelCaptureModal(
                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("novel_add_chapter_plus_button")
                             ) {
                                 Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
@@ -603,7 +623,8 @@ fun WebNovelCaptureModal(
                                     text = if (s.isEnglish) "+ Chapter" else "+ Capítulo",
                                     color = kuro.accent,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             OutlinedButton(
@@ -613,7 +634,7 @@ fun WebNovelCaptureModal(
                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("novel_open_text_editor_button")
                             ) {
                                 Icon(Icons.Default.EditNote, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
@@ -622,7 +643,8 @@ fun WebNovelCaptureModal(
                                     text = if (s.isEnglish) "Edit Text" else "Editar texto",
                                     color = kuro.textPrimary,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -639,12 +661,12 @@ fun WebNovelCaptureModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("novel_save_epub_button")
                             ) {
                                 Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (s.isEnglish) "Save EPUB" else "Guardar EPUB", color = kuro.textPrimary, maxLines = 1)
+                                Text(if (s.isEnglish) "Save EPUB" else "Guardar EPUB", color = kuro.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             Button(
                                 enabled = canBuild,
@@ -653,12 +675,12 @@ fun WebNovelCaptureModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("novel_save_and_read_button")
                             ) {
                                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(s.captureCreateAndReadBtn, maxLines = 1)
+                                Text(s.captureCreateAndReadBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

@@ -7,9 +7,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,6 +76,7 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebTextEditorModal(
     payload: EditableWebBookPayload,
@@ -157,7 +161,9 @@ fun WebTextEditorModal(
                         IconButton(
                             enabled = !busy,
                             onClick = onDismiss,
-                            modifier = Modifier.testTag("text_editor_close_button")
+                            modifier = Modifier
+                                .defaultMinSize(48.dp, 48.dp)
+                                .testTag("text_editor_close_button")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
@@ -185,14 +191,14 @@ fun WebTextEditorModal(
                         enabled = !busy,
                         onClick = { showTranslatePanel = !showTranslatePanel },
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("editor_toggle_translate_button")
                     ) {
                         Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary, style = MaterialTheme.typography.labelMedium)
+                        Text(if (s.isEnglish) "Translate" else "Traducir", color = kuro.textPrimary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -220,10 +226,10 @@ fun WebTextEditorModal(
                                 )
                                 OutlinedButton(
                                     onClick = onCancelTranslate,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    modifier = Modifier.height(32.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                                    Text("Cancelar", style = MaterialTheme.typography.labelSmall, color = kuro.danger, maxLines = 1, softWrap = false)
                                 }
                             }
                             Spacer(modifier = Modifier.height(6.dp))
@@ -318,11 +324,12 @@ fun WebTextEditorModal(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("editor_run_translation_button")
                             ) {
                                 Icon(Icons.Default.Translate, null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Traducir ${chapters.size} capítulo(s) ahora")
+                                Text("Traducir ${chapters.size} capítulo(s) ahora", maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -450,18 +457,19 @@ fun WebTextEditorModal(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .heightIn(min = 38.dp)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (selected) kuro.accent else kuro.bgCard)
                                     .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable(enabled = !busy) { activeIndex = idx }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
                                 Text(
                                     text = "${idx + 1}. ${ch.title.ifBlank { "Cap. ${idx + 1}" }}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (selected) androidx.compose.ui.graphics.Color.White else kuro.textPrimary,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
@@ -481,12 +489,12 @@ fun WebTextEditorModal(
                                 activeIndex = chapters.lastIndex
                             },
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier.height(38.dp).testTag("editor_add_chapter_button")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("editor_add_chapter_button")
                         ) {
                             Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Capítulo", color = kuro.accent, style = MaterialTheme.typography.labelMedium)
+                            Text("Capítulo", color = kuro.accent, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -529,7 +537,8 @@ fun WebTextEditorModal(
                                             list.add(safeIndex - 1, item)
                                             chapters = list
                                             activeIndex = safeIndex - 1
-                                        }
+                                        },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(Icons.Default.ArrowUpward, "Subir capítulo", tint = kuro.textSecondary)
                                     }
@@ -542,7 +551,8 @@ fun WebTextEditorModal(
                                             list.add(safeIndex + 1, item)
                                             chapters = list
                                             activeIndex = safeIndex + 1
-                                        }
+                                        },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(Icons.Default.ArrowDownward, "Bajar capítulo", tint = kuro.textSecondary)
                                     }
@@ -552,16 +562,18 @@ fun WebTextEditorModal(
                                         onClick = {
                                             chapters = chapters.filterIndexed { i, _ -> i != safeIndex }
                                             activeIndex = (safeIndex - 1).coerceAtLeast(0)
-                                        }
+                                        },
+                                        modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, "Eliminar capítulo", tint = kuro.danger)
                                     }
                                 }
 
                                 // Quick Text Tools (clean clutter / split by marker)
-                                Row(
+                                FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     OutlinedButton(
                                         enabled = !busy,
@@ -583,12 +595,12 @@ fun WebTextEditorModal(
                                             }
                                         },
                                         shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(34.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.CleaningServices, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Limpiar líneas/anuncios", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                        Text("Limpiar líneas/anuncios", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
 
                                     OutlinedButton(
@@ -619,12 +631,12 @@ fun WebTextEditorModal(
                                             }
                                         },
                                         shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(34.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.ContentCut, null, tint = kuro.accentSecondary, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Dividir a la mitad", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                        Text("Dividir a la mitad", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
 
@@ -682,12 +694,12 @@ fun WebTextEditorModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("editor_save_epub_button")
                             ) {
                                 Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Guardar EPUB", color = kuro.textPrimary)
+                                Text("Guardar EPUB", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                             Button(
                                 enabled = !busy && hasContent,
@@ -696,12 +708,12 @@ fun WebTextEditorModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("editor_save_and_read_button")
                             ) {
                                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Guardar y leer")
+                                Text("Guardar y leer", maxLines = 1, softWrap = false)
                             }
                         }
                     }

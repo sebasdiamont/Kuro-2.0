@@ -10,12 +10,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -81,6 +85,7 @@ import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedLabel
 import java.net.URL
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WebCaptureReviewModal(
     draft: WebCaptureDraft,
@@ -169,7 +174,9 @@ fun WebCaptureReviewModal(
                         IconButton(
                             enabled = !isCreating,
                             onClick = onDismiss,
-                            modifier = Modifier.testTag("capture_close_button")
+                            modifier = Modifier
+                                .defaultMinSize(48.dp, 48.dp)
+                                .testTag("capture_close_button")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
@@ -375,11 +382,10 @@ fun WebCaptureReviewModal(
 
                     // Quick Selection & Order Tools
                     item {
-                        Row(
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             QuickToolChip(
                                 label = s.captureSelectAll,
@@ -555,7 +561,7 @@ fun WebCaptureReviewModal(
                                             images = mutable
                                         },
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .defaultMinSize(48.dp, 48.dp)
                                             .testTag("capture_img_up_$idx")
                                     ) {
                                         Icon(
@@ -575,7 +581,7 @@ fun WebCaptureReviewModal(
                                             images = mutable
                                         },
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .defaultMinSize(48.dp, 48.dp)
                                             .testTag("capture_img_down_$idx")
                                     ) {
                                         Icon(
@@ -654,7 +660,7 @@ fun WebCaptureReviewModal(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(46.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("capture_add_chapter_plus_button")
                         ) {
                             Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
@@ -687,12 +693,12 @@ fun WebCaptureReviewModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("capture_create_only_button")
                             ) {
                                 Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("${s.captureCreateBtn} ($totalPagesToBuild)", color = kuro.textPrimary, maxLines = 1)
+                                Text("${s.captureCreateBtn} ($totalPagesToBuild)", color = kuro.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
 
                             Button(
@@ -704,12 +710,12 @@ fun WebCaptureReviewModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("capture_create_and_read_button")
                             ) {
                                 Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(s.captureCreateAndReadBtn, maxLines = 1)
+                                Text(s.captureCreateAndReadBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -775,15 +781,16 @@ private fun QuickToolChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(kuro.bgCard)
             .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .let { if (testTag != null) it.testTag(testTag) else it }
     ) {
         Icon(icon, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, maxLines = 1, softWrap = false)
     }
 }
 

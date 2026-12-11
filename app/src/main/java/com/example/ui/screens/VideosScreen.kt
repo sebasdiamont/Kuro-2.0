@@ -4,6 +4,7 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,14 +12,19 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,9 +33,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -39,13 +47,18 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +90,7 @@ import coil.compose.AsyncImage
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
+import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.io.File
 import java.util.Locale
@@ -87,7 +102,7 @@ private enum class VideoSortOrder(val label: String) {
     SIZE("Tamaño")
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun VideosScreen(
     videos: List<VideoItem>,
@@ -118,6 +133,7 @@ fun VideosScreen(
     var pendingImportMode by remember { mutableStateOf(VideoStorageMode.INTERNAL) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
+    var deleteFolderTarget by remember { mutableStateOf<VideoFolder?>(null) }
     var renameTarget by remember { mutableStateOf<VideoItem?>(null) }
     var renameText by remember { mutableStateOf("") }
     var showMoveDialog by remember { mutableStateOf(false) }
@@ -147,119 +163,230 @@ fun VideosScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(kuro.bgBase)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(kuro.bgBase)
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Library Hub Strip (Todo | Manga | Libros | Vídeos | Privado)
             LibrarySectionSwitcherStrip(
                 activeSection = "videos",
                 onSelectSection = onSwitchShelf
             )
 
-            // Stats + Multi-select / Sort Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            // Kuro 2.0 Video Studio Header Card
+            Surface(
+                color = kuro.bgCard,
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
             ) {
-                Column {
-                    Text(
-                        text = if (selectionMode) "${selectedIds.size} seleccionado(s)" else "Vídeos (${filtered.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary
-                    )
-                    Text(
-                        text = "Espacio interno: ${Formatter.formatShortFileSize(context, totalInternalBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
-                    )
-                }
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selectionMode) "${selectedIds.size} vídeo(s) seleccionados" else "Sala de Vídeos",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${filtered.size} archivo(s) · Interno: ${Formatter.formatShortFileSize(context, totalInternalBytes)}",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                if (selectionMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = { showMoveDialog = true }) {
-                            Icon(Icons.Default.DriveFileMove, "Mover a carpeta", tint = kuro.accent)
-                        }
-                        IconButton(onClick = { showDeleteConfirm = true }) {
-                            Icon(Icons.Default.Delete, "Eliminar", tint = kuro.danger)
-                        }
-                        IconButton(onClick = { selectionMode = false; selectedIds = emptySet() }) {
-                            Icon(Icons.Default.Close, "Salir de selección", tint = kuro.textMuted)
-                        }
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        var sortMenuOpen by remember { mutableStateOf(false) }
-                        Box {
-                            OutlinedButton(onClick = { sortMenuOpen = true }) {
-                                Text(sortOrder.label, style = MaterialTheme.typography.labelMedium)
-                            }
-                            DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                                VideoSortOrder.entries.forEach { ord ->
-                                    DropdownMenuItem(
-                                        text = { Text(ord.label) },
-                                        onClick = { sortOrder = ord; sortMenuOpen = false }
-                                    )
+                        if (!selectionMode) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                var sortMenuOpen by remember { mutableStateOf(false) }
+                                Box {
+                                    Surface(
+                                        color = kuro.bgElevated,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { sortMenuOpen = true }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            Icon(Icons.Default.Sort, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = sortOrder.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                                        VideoSortOrder.entries.forEach { ord ->
+                                            DropdownMenuItem(
+                                                text = { Text(ord.label) },
+                                                onClick = { sortOrder = ord; sortMenuOpen = false }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = { selectionMode = true },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.CheckBox, "Seleccionar múltiples", tint = kuro.textSecondary)
+                                }
+
+                                IconButton(
+                                    onClick = { showNewFolderDialog = true },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("videos_new_folder_btn")
+                                ) {
+                                    Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = { showNewFolderDialog = true },
-                            modifier = Modifier.testTag("videos_new_folder_btn")
+                    }
+
+                    AnimatedVisibility(visible = selectionMode) {
+                        Surface(
+                            color = kuro.accentSubtle.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                         ) {
-                            Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${selectedIds.size}/${filtered.size}",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            selectedIds = if (selectedIds.size == filtered.size && filtered.isNotEmpty()) {
+                                                emptySet()
+                                            } else {
+                                                filtered.map { it.id }.toSet()
+                                            }
+                                        },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.SelectAll, "Seleccionar todos", tint = kuro.textPrimary)
+                                    }
+                                    IconButton(
+                                        enabled = selectedIds.isNotEmpty(),
+                                        onClick = { showMoveDialog = true },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.DriveFileMove, "Mover a carpeta", tint = kuro.accent)
+                                    }
+                                    IconButton(
+                                        enabled = selectedIds.isNotEmpty(),
+                                        onClick = { showDeleteConfirm = true },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, "Eliminar", tint = kuro.danger)
+                                    }
+                                    IconButton(
+                                        onClick = { selectionMode = false; selectedIds = emptySet() },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Salir de selección", tint = kuro.textMuted)
+                                    }
+                                }
+                            }
                         }
                     }
+
+                    // Search bar
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Buscar vídeos por título o archivo...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = kuro.textMuted) },
+                        trailingIcon = if (searchQuery.isNotBlank()) {
+                            {
+                                IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Close, "Limpiar búsqueda", tint = kuro.textMuted)
+                                }
+                            }
+                        } else null,
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("videos_search_input")
+                    )
                 }
             }
 
-            // Search bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Buscar vídeos...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("videos_search_input")
-            )
-
             // Folder Chips
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
                     FilterChip(
                         selected = selectedFolderId == null,
                         onClick = { selectedFolderId = null },
-                        label = { Text("Todos (${videos.size})") }
+                        label = { Text("Todos (${videos.size})", maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = kuro.accentSubtle,
+                            selectedLabelColor = kuro.accent
+                        )
                     )
                 }
                 items(folders, key = { it.id }) { folder ->
                     val count = videos.count { it.folderId == folder.id }
+                    val isSelected = selectedFolderId == folder.id
                     FilterChip(
-                        selected = selectedFolderId == folder.id,
-                        onClick = { selectedFolderId = if (selectedFolderId == folder.id) null else folder.id },
-                        label = { Text("${folder.name} ($count)") },
+                        selected = isSelected,
+                        onClick = { selectedFolderId = if (isSelected) null else folder.id },
+                        label = { Text("${folder.name} ($count)", maxLines = 1, softWrap = false) },
                         leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        trailingIcon = if (selectedFolderId == folder.id) {
+                        trailingIcon = if (isSelected) {
                             {
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = "Eliminar carpeta",
-                                    modifier = Modifier.size(16.dp).clickable {
-                                        onDeleteFolder(folder.id)
-                                        selectedFolderId = null
-                                    }
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable { deleteFolderTarget = folder }
                                 )
                             }
-                        } else null
+                        } else null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = kuro.accentSubtle,
+                            selectedLabelColor = kuro.accent
+                        )
                     )
                 }
             }
@@ -267,194 +394,282 @@ fun VideosScreen(
             if (filtered.isEmpty()) {
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(32.dp)
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(56.dp))
-                        Text("Sin vídeos aquí", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                        Text(
-                            "Importa vídeos MP4, MKV o WebM como copia interna offline o referencia directa con soporte de pistas y subtítulos.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.textSecondary
-                        )
-                        Button(
-                            onClick = { showImportModeDialog = true },
-                            modifier = Modifier.testTag("videos_empty_import_btn")
+                    Surface(
+                        color = kuro.bgCard,
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(24.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Importar vídeos")
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(kuro.accentSubtle)
+                            ) {
+                                Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(34.dp))
+                            }
+                            Text(
+                                text = "Sin vídeos aquí",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = "Importa vídeos MP4, MKV o WebM como copia interna offline o referencia directa con soporte de pistas de audio y subtítulos.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Button(
+                                onClick = { showImportModeDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("videos_empty_import_btn")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Importar vídeos", maxLines = 1, softWrap = false)
+                            }
                         }
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(168.dp),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    items(filtered, key = { it.id }) { video ->
-                        val isSelected = video.id in selectedIds
-                        var itemMenu by remember { mutableStateOf(false) }
+                BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val columns = (maxWidth / 210.dp).toInt().coerceIn(1, 4)
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(filtered, key = { it.id }) { video ->
+                            val isSelected = video.id in selectedIds
+                            var itemMenu by remember { mutableStateOf(false) }
 
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) kuro.accent else kuro.border,
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .clip(RoundedCornerShape(14.dp))
-                                .combinedClickable(
-                                    onClick = {
-                                        if (selectionMode) {
-                                            selectedIds = if (isSelected) selectedIds - video.id else selectedIds + video.id
-                                            if (selectedIds.isEmpty()) selectionMode = false
-                                        } else {
-                                            onPlayVideo(video)
+                            Surface(
+                                color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.28f) else kuro.bgCard,
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) kuro.accent else kuro.border,
+                                        shape = RoundedCornerShape(18.dp)
+                                    )
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (selectionMode) {
+                                                selectedIds = if (isSelected) selectedIds - video.id else selectedIds + video.id
+                                            } else {
+                                                onPlayVideo(video)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            selectionMode = true
+                                            selectedIds = selectedIds + video.id
                                         }
-                                    },
-                                    onLongClick = {
-                                        selectionMode = true
-                                        selectedIds = selectedIds + video.id
-                                    }
-                                )
-                                .testTag("video_card_${video.id}")
-                        ) {
-                            Column {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(16f / 9f)
-                                        .background(kuro.bgElevated)
-                                ) {
-                                    if (!video.thumbnailPath.isNullOrBlank() && File(video.thumbnailPath).exists()) {
-                                        AsyncImage(
-                                            model = File(video.thumbnailPath),
-                                            contentDescription = video.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Icon(
-                                            Icons.Default.VideoLibrary,
-                                            contentDescription = null,
-                                            tint = kuro.textMuted,
-                                            modifier = Modifier.align(Alignment.Center).size(36.dp)
-                                        )
-                                    }
-
-                                    // Play pill
-                                    Surface(
-                                        color = Color.Black.copy(alpha = 0.58f),
-                                        shape = RoundedCornerShape(20.dp),
-                                        modifier = Modifier.align(Alignment.Center)
+                                    )
+                                    .testTag("video_card_${video.id}")
+                            ) {
+                                Column {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(16f / 9f)
+                                            .background(kuro.bgElevated)
                                     ) {
-                                        Icon(
-                                            if (isSelected) Icons.Default.CheckCircle else Icons.Default.PlayArrow,
-                                            contentDescription = "Reproducir",
-                                            tint = if (isSelected) kuro.accent else Color.White,
-                                            modifier = Modifier.padding(6.dp).size(24.dp)
-                                        )
-                                    }
+                                        if (!video.thumbnailPath.isNullOrBlank() && File(video.thumbnailPath).exists()) {
+                                            AsyncImage(
+                                                model = File(video.thumbnailPath),
+                                                contentDescription = video.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.VideoLibrary,
+                                                contentDescription = null,
+                                                tint = kuro.textMuted,
+                                                modifier = Modifier.align(Alignment.Center).size(38.dp)
+                                            )
+                                        }
 
-                                    // Duration pill
-                                    if (video.durationMs > 0L) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        colors = listOf(
+                                                            Color.Black.copy(alpha = 0.25f),
+                                                            Color.Transparent,
+                                                            Color.Black.copy(alpha = 0.65f)
+                                                        )
+                                                    )
+                                                )
+                                        )
+
+                                        // Play / Selection center badge
                                         Surface(
-                                            color = Color.Black.copy(alpha = 0.72f),
-                                            shape = RoundedCornerShape(6.dp),
-                                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                            color = if (isSelected) kuro.accent else Color.Black.copy(alpha = 0.62f),
+                                            shape = CircleShape,
+                                            modifier = Modifier.align(Alignment.Center)
+                                        ) {
+                                            Icon(
+                                                if (isSelected) Icons.Default.CheckCircle else Icons.Default.PlayArrow,
+                                                contentDescription = if (isSelected) "Seleccionado" else "Reproducir",
+                                                tint = Color.White,
+                                                modifier = Modifier.padding(10.dp).size(26.dp)
+                                            )
+                                        }
+
+                                        // Duration pill
+                                        if (video.durationMs > 0L) {
+                                            Surface(
+                                                color = Color.Black.copy(alpha = 0.78f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = formatVideoDuration(video.durationMs),
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+
+                                        // Storage mode pill
+                                        Surface(
+                                            color = if (video.storageMode == VideoStorageMode.INTERNAL) kuro.accent.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
                                         ) {
                                             Text(
-                                                text = formatVideoDuration(video.durationMs),
+                                                text = if (video.storageMode == VideoStorageMode.INTERNAL) "Interno" else "Ref.",
                                                 style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+
+                                        if (selectionMode) {
+                                            Icon(
+                                                imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                                contentDescription = null,
+                                                tint = if (isSelected) kuro.accent else Color.White,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp)
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.65f))
                                             )
                                         }
                                     }
 
-                                    // Storage mode pill
-                                    Surface(
-                                        color = if (video.storageMode == VideoStorageMode.INTERNAL) kuro.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(6.dp),
-                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                                    if (video.durationMs > 0L && video.lastPositionMs > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { (video.lastPositionMs.toFloat() / video.durationMs.toFloat()).coerceIn(0f, 1f) },
+                                            color = kuro.accent,
+                                            trackColor = kuro.bgElevated,
+                                            modifier = Modifier.fillMaxWidth().height(4.dp)
+                                        )
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                                     ) {
-                                        Text(
-                                            text = if (video.storageMode == VideoStorageMode.INTERNAL) "Interno" else "Ref.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-
-                                if (video.durationMs > 0L && video.lastPositionMs > 0L) {
-                                    LinearProgressIndicator(
-                                        progress = { (video.lastPositionMs.toFloat() / video.durationMs.toFloat()).coerceIn(0f, 1f) },
-                                        color = kuro.accent,
-                                        trackColor = kuro.border,
-                                        modifier = Modifier.fillMaxWidth().height(3.dp)
-                                    )
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = video.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val resStr = if (video.width > 0 && video.height > 0) "${video.width}x${video.height} · " else ""
-                                        Text(
-                                            text = resStr + Formatter.formatShortFileSize(context, video.fileSize),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary
-                                        )
-                                    }
-                                    Box {
-                                        IconButton(onClick = { itemMenu = true }) {
-                                            Icon(Icons.Default.MoreVert, "Opciones", tint = kuro.textMuted)
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = video.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.textPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val resStr = if (video.width > 0 && video.height > 0) "${video.width}×${video.height} · " else ""
+                                            Text(
+                                                text = resStr + Formatter.formatShortFileSize(context, video.fileSize),
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
-                                        DropdownMenu(expanded = itemMenu, onDismissRequest = { itemMenu = false }) {
-                                            DropdownMenuItem(
-                                                text = { Text("Renombrar") },
-                                                leadingIcon = { Icon(Icons.Default.Edit, null) },
-                                                onClick = {
-                                                    itemMenu = false
-                                                    renameTarget = video
-                                                    renameText = video.title
+
+                                        if (!selectionMode) {
+                                            Box {
+                                                IconButton(
+                                                    onClick = { itemMenu = true },
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Icon(Icons.Default.MoreVert, "Opciones de vídeo", tint = kuro.textMuted)
                                                 }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Mover a carpeta") },
-                                                leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
-                                                onClick = {
-                                                    itemMenu = false
-                                                    selectedIds = setOf(video.id)
-                                                    showMoveDialog = true
+                                                DropdownMenu(expanded = itemMenu, onDismissRequest = { itemMenu = false }) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Reproducir") },
+                                                        leadingIcon = { Icon(Icons.Default.PlayArrow, null, tint = kuro.accent) },
+                                                        onClick = {
+                                                            itemMenu = false
+                                                            onPlayVideo(video)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Renombrar") },
+                                                        leadingIcon = { Icon(Icons.Default.Edit, null) },
+                                                        onClick = {
+                                                            itemMenu = false
+                                                            renameTarget = video
+                                                            renameText = video.title
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Mover a carpeta") },
+                                                        leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                                                        onClick = {
+                                                            itemMenu = false
+                                                            selectedIds = setOf(video.id)
+                                                            showMoveDialog = true
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Eliminar", color = kuro.danger) },
+                                                        leadingIcon = { Icon(Icons.Default.Delete, null, tint = kuro.danger) },
+                                                        onClick = {
+                                                            itemMenu = false
+                                                            selectedIds = setOf(video.id)
+                                                            showDeleteConfirm = true
+                                                        }
+                                                    )
                                                 }
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("Eliminar", color = kuro.danger) },
-                                                leadingIcon = { Icon(Icons.Default.Delete, null, tint = kuro.danger) },
-                                                onClick = {
-                                                    itemMenu = false
-                                                    selectedIds = setOf(video.id)
-                                                    showDeleteConfirm = true
-                                                }
-                                            )
+                                            }
                                         }
                                     }
                                 }
@@ -469,9 +684,11 @@ fun VideosScreen(
             onClick = { showImportModeDialog = true },
             containerColor = kuro.accent,
             contentColor = Color.White,
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
+                .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
                 .testTag("videos_fab_import")
         ) {
             Icon(Icons.Default.Add, contentDescription = "Importar vídeo")
@@ -481,42 +698,60 @@ fun VideosScreen(
     if (showImportModeDialog) {
         AlertDialog(
             onDismissRequest = { showImportModeDialog = false },
-            title = { Text("Importar vídeos") },
+            containerColor = kuro.bgCard,
+            title = { Text("Importar vídeos", color = kuro.textPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Elige cómo gestionar los vídeos seleccionados:", style = MaterialTheme.typography.bodySmall)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { pendingImportMode = VideoStorageMode.INTERNAL }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Elige cómo gestionar los vídeos seleccionados:", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                    Surface(
+                        color = if (pendingImportMode == VideoStorageMode.INTERNAL) kuro.accentSubtle.copy(alpha = 0.5f) else kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, if (pendingImportMode == VideoStorageMode.INTERNAL) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { pendingImportMode = VideoStorageMode.INTERNAL }
                     ) {
-                        RadioButton(selected = pendingImportMode == VideoStorageMode.INTERNAL, onClick = { pendingImportMode = VideoStorageMode.INTERNAL })
-                        Column {
-                            Text("Copia interna en Kuro", fontWeight = FontWeight.SemiBold)
-                            Text("Disponible siempre offline aunque borres el original.", style = MaterialTheme.typography.labelSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
+                            RadioButton(selected = pendingImportMode == VideoStorageMode.INTERNAL, onClick = { pendingImportMode = VideoStorageMode.INTERNAL })
+                            Column {
+                                Text("Copia interna en Kuro", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                Text("Disponible siempre offline aunque borres el original.", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            }
                         }
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth().clickable { pendingImportMode = VideoStorageMode.REFERENCE }
+                    Surface(
+                        color = if (pendingImportMode == VideoStorageMode.REFERENCE) kuro.accentSubtle.copy(alpha = 0.5f) else kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, if (pendingImportMode == VideoStorageMode.REFERENCE) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { pendingImportMode = VideoStorageMode.REFERENCE }
                     ) {
-                        RadioButton(selected = pendingImportMode == VideoStorageMode.REFERENCE, onClick = { pendingImportMode = VideoStorageMode.REFERENCE })
-                        Column {
-                            Text("Referencia directa (sin duplicar)", fontWeight = FontWeight.SemiBold)
-                            Text("No ocupa espacio extra en Kuro.", style = MaterialTheme.typography.labelSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
+                            RadioButton(selected = pendingImportMode == VideoStorageMode.REFERENCE, onClick = { pendingImportMode = VideoStorageMode.REFERENCE })
+                            Column {
+                                Text("Referencia directa (sin duplicar)", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                Text("No ocupa espacio extra dentro de Kuro.", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                            }
                         }
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    showImportModeDialog = false
-                    videoPicker.launch(arrayOf("video/*"))
-                }) {
-                    Text("Seleccionar vídeos")
+                Button(
+                    onClick = {
+                        showImportModeDialog = false
+                        videoPicker.launch(arrayOf("video/*"))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) {
+                    Text("Seleccionar vídeos", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportModeDialog = false }) { Text("Cancelar") }
+                TextButton(onClick = { showImportModeDialog = false }) { Text("Cancelar", color = kuro.textSecondary) }
             }
         )
     }
@@ -524,82 +759,150 @@ fun VideosScreen(
     if (showNewFolderDialog) {
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
-            title = { Text("Nueva carpeta de vídeos") },
+            containerColor = kuro.bgCard,
+            title = { Text("Nueva carpeta de vídeos", color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
                     onValueChange = { newFolderName = it },
                     label = { Text("Nombre de la carpeta") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    if (newFolderName.isNotBlank()) onCreateFolder(newFolderName)
-                    newFolderName = ""
-                    showNewFolderDialog = false
-                }) { Text("Crear") }
+                Button(
+                    enabled = newFolderName.isNotBlank(),
+                    onClick = {
+                        if (newFolderName.isNotBlank()) onCreateFolder(newFolderName.trim())
+                        newFolderName = ""
+                        showNewFolderDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Crear") }
             },
-            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancelar", color = kuro.textSecondary) } }
+        )
+    }
+
+    deleteFolderTarget?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { deleteFolderTarget = null },
+            containerColor = kuro.bgCard,
+            title = { Text("¿Eliminar carpeta \"${folder.name}\"?", color = kuro.textPrimary) },
+            text = { Text("Los vídeos de esta carpeta no se borrarán; volverán a la lista general.", color = kuro.textSecondary) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteFolder(folder.id)
+                        if (selectedFolderId == folder.id) selectedFolderId = null
+                        deleteFolderTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar carpeta") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteFolderTarget = null }) { Text("Cancelar", color = kuro.textSecondary) }
+            }
         )
     }
 
     renameTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text("Renombrar vídeo") },
+            containerColor = kuro.bgCard,
+            title = { Text("Renombrar vídeo", color = kuro.textPrimary) },
             text = {
                 OutlinedTextField(
                     value = renameText,
                     onValueChange = { renameText = it },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    onRenameVideo(target.id, renameText)
-                    renameTarget = null
-                }) { Text("Guardar") }
+                Button(
+                    enabled = renameText.isNotBlank(),
+                    onClick = {
+                        onRenameVideo(target.id, renameText.trim())
+                        renameTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) { Text("Guardar") }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancelar", color = kuro.textSecondary) } }
         )
     }
 
     if (showMoveDialog) {
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
-            title = { Text("Mover a carpeta") },
+            containerColor = kuro.bgCard,
+            title = { Text("Mover a carpeta", color = kuro.textPrimary) },
             text = {
-                Column {
-                    TextButton(onClick = {
-                        onMoveVideos(selectedIds, null)
-                        showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
-                    }) { Text("Sin carpeta (Raíz)") }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                onMoveVideos(selectedIds, null)
+                                showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.CenterStart, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text("Sin carpeta (Raíz)", color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                     folders.forEach { f ->
-                        TextButton(onClick = {
-                            onMoveVideos(selectedIds, f.id)
-                            showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
-                        }) { Text(f.name) }
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    onMoveVideos(selectedIds, f.id)
+                                    showMoveDialog = false; selectionMode = false; selectedIds = emptySet()
+                                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Default.Folder, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Text(f.name, color = kuro.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {},
-            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cerrar") } }
+            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cerrar", color = kuro.textSecondary) } }
         )
     }
 
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Eliminar vídeos") },
-            text = { Text("Se eliminarán ${selectedIds.size} vídeo(s) de Kuro y sus copias internas asociadas.") },
+            containerColor = kuro.bgCard,
+            title = { Text("Eliminar ${selectedIds.size} vídeo(s)", color = kuro.textPrimary) },
+            text = { Text("Se eliminarán de Kuro y se borrarán sus copias internas asociadas.", color = kuro.textSecondary) },
             confirmButton = {
-                Button(onClick = {
-                    onDeleteVideos(selectedIds)
-                    showDeleteConfirm = false; selectionMode = false; selectedIds = emptySet()
-                }) { Text("Eliminar") }
+                Button(
+                    onClick = {
+                        onDeleteVideos(selectedIds)
+                        showDeleteConfirm = false; selectionMode = false; selectedIds = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
+                ) { Text("Eliminar") }
             },
-            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar") } }
+            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancelar", color = kuro.textSecondary) } }
         )
     }
 }
@@ -609,8 +912,9 @@ fun LibrarySectionSwitcherStrip(
     activeSection: String, // "all" | "manga" | "books" | "videos" | "private" | "series" | "collections" | "history"
     onSelectSection: (String) -> Unit
 ) {
+    val kuro = LocalKuroColors.current
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -626,19 +930,30 @@ fun LibrarySectionSwitcherStrip(
         )
         items(tabs, key = { it.first }) { (key, label) ->
             val selected = activeSection == key
-            FilterChip(
-                selected = selected,
-                onClick = { onSelectSection(key) },
-                label = {
-                    Text(
-                        text = label,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) kuro.accentSubtle else kuro.bgCard)
+                    .border(
+                        width = if (selected) 1.5.dp else 1.dp,
+                        color = if (selected) kuro.accent else kuro.border,
+                        shape = RoundedCornerShape(14.dp)
                     )
-                },
-                modifier = Modifier.testTag("shelf_tab_$key")
-            )
+                    .clickable { onSelectSection(key) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .testTag("shelf_tab_$key")
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) kuro.accent else kuro.textSecondary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }

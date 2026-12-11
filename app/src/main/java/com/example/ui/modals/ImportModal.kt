@@ -13,9 +13,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -104,6 +107,7 @@ private enum class StudioTab(val label: String) {
     CREATE_EPUB("Crear Libro")
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImportModal(
     defaultStrategy: String,
@@ -286,7 +290,9 @@ fun ImportModal(
                 IconButton(
                     enabled = !busy,
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("import_close_button")
+                    modifier = Modifier
+                        .defaultMinSize(48.dp, 48.dp)
+                        .testTag("import_close_button")
                 ) {
                     Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted)
                 }
@@ -312,11 +318,12 @@ fun ImportModal(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) kuro.accent else kuro.bgCard)
                             .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
                             .clickable(enabled = !busy) { activeTab = tab }
-                            .padding(horizontal = 8.dp, vertical = 9.dp)
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
                             .testTag("studio_tab_${tab.name.lowercase()}")
                     ) {
                         Icon(
@@ -332,6 +339,7 @@ fun ImportModal(
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = if (selected) kuro.bgBase else kuro.textPrimary,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -417,12 +425,12 @@ fun ImportModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(50.dp)
+                                    .heightIn(min = 50.dp)
                                     .testTag("import_pick_files_button")
                             ) {
                                 Icon(Icons.Default.UploadFile, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Elegir Archivos")
+                                Text("Elegir Archivos", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 enabled = !busy,
@@ -430,12 +438,12 @@ fun ImportModal(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(50.dp)
+                                    .heightIn(min = 50.dp)
                                     .testTag("import_pick_folder_button")
                             ) {
                                 Icon(Icons.Default.CreateNewFolder, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Carpeta", color = kuro.textPrimary)
+                                Text("Carpeta", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -529,7 +537,11 @@ fun ImportModal(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Text("Dirección de lectura", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     listOf(
                                         ReadingDirection.WEBTOON to "Cascada",
                                         ReadingDirection.RTL to "Manga (RTL)",
@@ -539,18 +551,20 @@ fun ImportModal(
                                         Box(
                                             contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
                                                 .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                                 .clickable { mangaDirection = dir }
-                                                .padding(vertical = 8.dp)
+                                                .padding(horizontal = 14.dp, vertical = 10.dp)
                                         ) {
                                             Text(
                                                 text = label,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (selected) kuro.accent else kuro.textPrimary
+                                                color = if (selected) kuro.accent else kuro.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
                                     }
@@ -594,11 +608,13 @@ fun ImportModal(
                                         )
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("studio_add_manga_chapter")
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("studio_add_manga_chapter")
                                 ) {
                                     Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Capítulo", color = kuro.accent)
+                                    Text("Capítulo", color = kuro.accent, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -627,31 +643,40 @@ fun ImportModal(
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (idx > 0) {
-                                        IconButton(onClick = {
-                                            val list = mangaChapters.toMutableList()
-                                            val moved = list.removeAt(idx)
-                                            list.add(idx - 1, moved)
-                                            mangaChapters = list.mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
-                                        }) {
+                                        IconButton(
+                                            onClick = {
+                                                val list = mangaChapters.toMutableList()
+                                                val moved = list.removeAt(idx)
+                                                list.add(idx - 1, moved)
+                                                mangaChapters = list.mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
+                                            },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                        ) {
                                             Icon(Icons.Default.ArrowUpward, "Subir", tint = kuro.textSecondary)
                                         }
                                     }
                                     if (idx < mangaChapters.lastIndex) {
-                                        IconButton(onClick = {
-                                            val list = mangaChapters.toMutableList()
-                                            val moved = list.removeAt(idx)
-                                            list.add(idx + 1, moved)
-                                            mangaChapters = list.mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
-                                        }) {
+                                        IconButton(
+                                            onClick = {
+                                                val list = mangaChapters.toMutableList()
+                                                val moved = list.removeAt(idx)
+                                                list.add(idx + 1, moved)
+                                                mangaChapters = list.mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
+                                            },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                        ) {
                                             Icon(Icons.Default.ArrowDownward, "Bajar", tint = kuro.textSecondary)
                                         }
                                     }
                                     if (mangaChapters.size > 1) {
-                                        IconButton(onClick = {
-                                            mangaChapters = mangaChapters
-                                                .filterIndexed { i, _ -> i != idx }
-                                                .mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
-                                        }) {
+                                        IconButton(
+                                            onClick = {
+                                                mangaChapters = mangaChapters
+                                                    .filterIndexed { i, _ -> i != idx }
+                                                    .mapIndexed { n, it -> it.copy(chapterNumber = n + 1) }
+                                            },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                        ) {
                                             Icon(Icons.Default.Delete, "Eliminar capítulo", tint = kuro.danger)
                                         }
                                     }
@@ -666,11 +691,11 @@ fun ImportModal(
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.AddPhotoAlternate, null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("+ Imágenes", maxLines = 1)
+                                        Text("+ Imágenes", maxLines = 1, softWrap = false)
                                     }
                                     OutlinedButton(
                                         enabled = !busy,
@@ -679,11 +704,11 @@ fun ImportModal(
                                             pickChapterFolderLauncher.launch(null)
                                         },
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.CreateNewFolder, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Carpeta", color = kuro.textPrimary, maxLines = 1)
+                                        Text("Carpeta", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
 
@@ -915,8 +940,9 @@ fun ImportModal(
                         }
 
                         // Chapter switcher + .TXT/.HTML import
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -924,18 +950,18 @@ fun ImportModal(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.align(Alignment.CenterVertically)
                             )
                             OutlinedButton(
                                 enabled = !busy,
                                 onClick = { importBookTextFilesLauncher.launch(arrayOf("text/*", "*/*")) },
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Description, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Importar .TXT/.HTML", color = kuro.textPrimary)
+                                Text("Importar .TXT/.HTML", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
                             OutlinedButton(
                                 enabled = !busy,
                                 onClick = {
@@ -948,11 +974,12 @@ fun ImportModal(
                                     )
                                     activeBookChapterIdx = bookChapters.lastIndex
                                 },
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text("Cap.", color = kuro.accent)
+                                Text("Cap.", color = kuro.accent, maxLines = 1, softWrap = false)
                             }
                         }
 
@@ -965,18 +992,22 @@ fun ImportModal(
                             bookChapters.forEachIndexed { idx, ch ->
                                 val selected = idx == safeIdx
                                 Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
+                                        .heightIn(min = 48.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(if (selected) kuro.accent else kuro.bgCard)
                                         .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                         .clickable { activeBookChapterIdx = idx }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Text(
                                         text = "${idx + 1}. ${ch.title.take(18)}",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) kuro.bgBase else kuro.textPrimary
+                                        color = if (selected) kuro.bgBase else kuro.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -1005,34 +1036,43 @@ fun ImportModal(
                                         modifier = Modifier.weight(1f)
                                     )
                                     if (safeIdx > 0) {
-                                        IconButton(onClick = {
-                                            val list = bookChapters.toMutableList()
-                                            val item = list.removeAt(safeIdx)
-                                            list.add(safeIdx - 1, item)
-                                            bookChapters = list.mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
-                                            activeBookChapterIdx = safeIdx - 1
-                                        }) {
+                                        IconButton(
+                                            onClick = {
+                                                val list = bookChapters.toMutableList()
+                                                val item = list.removeAt(safeIdx)
+                                                list.add(safeIdx - 1, item)
+                                                bookChapters = list.mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
+                                                activeBookChapterIdx = safeIdx - 1
+                                            },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                        ) {
                                             Icon(Icons.Default.ArrowUpward, "Mover antes", tint = kuro.textSecondary)
                                         }
                                     }
                                     if (safeIdx < bookChapters.lastIndex) {
-                                        IconButton(onClick = {
-                                            val list = bookChapters.toMutableList()
-                                            val item = list.removeAt(safeIdx)
-                                            list.add(safeIdx + 1, item)
-                                            bookChapters = list.mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
-                                            activeBookChapterIdx = safeIdx + 1
-                                        }) {
+                                        IconButton(
+                                            onClick = {
+                                                val list = bookChapters.toMutableList()
+                                                val item = list.removeAt(safeIdx)
+                                                list.add(safeIdx + 1, item)
+                                                bookChapters = list.mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
+                                                activeBookChapterIdx = safeIdx + 1
+                                            },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                        ) {
                                             Icon(Icons.Default.ArrowDownward, "Mover después", tint = kuro.textSecondary)
                                         }
                                     }
                                     if (bookChapters.size > 1) {
-                                        IconButton(onClick = {
-                                            bookChapters = bookChapters
-                                                .filterIndexed { idx, _ -> idx != safeIdx }
-                                                .mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
-                                            activeBookChapterIdx = safeIdx.coerceIn(0, (bookChapters.size - 1).coerceAtLeast(0))
-                                        }) {
+                                        IconButton(
+                                            onClick = {
+                                                bookChapters = bookChapters
+                                                    .filterIndexed { idx, _ -> idx != safeIdx }
+                                                    .mapIndexed { i, c -> c.copy(chapterNumber = i + 1) }
+                                                activeBookChapterIdx = safeIdx.coerceIn(0, (bookChapters.size - 1).coerceAtLeast(0))
+                                            },
+                                            modifier = Modifier.defaultMinSize(48.dp, 48.dp)
+                                        ) {
                                             Icon(Icons.Default.Delete, "Eliminar capítulo", tint = kuro.danger)
                                         }
                                     }
@@ -1063,12 +1103,13 @@ fun ImportModal(
                                                 if (idx == safeIdx) c.copy(bodyText = cleaned) else c
                                             }
                                         },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        shape = RoundedCornerShape(8.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.CleaningServices, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Limpiar saltos", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                        Text("Limpiar saltos", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary, maxLines = 1, softWrap = false)
                                     }
                                 }
 
@@ -1112,11 +1153,11 @@ fun ImportModal(
                                 )
                             },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(48.dp)
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Crear EPUB", color = kuro.textPrimary)
+                            Text("Crear EPUB", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                         }
                         Button(
                             enabled = !busy && nonEmptyBookChapters.isNotEmpty(),
@@ -1132,11 +1173,11 @@ fun ImportModal(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(48.dp)
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Crear y leer")
+                            Text("Crear y leer", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1153,18 +1194,21 @@ private fun FilterPillChip(
 ) {
     val kuro = LocalKuroColors.current
     Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(if (selected) kuro.accent else kuro.bgElevated)
             .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = if (selected) kuro.bgBase else kuro.textPrimary,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
