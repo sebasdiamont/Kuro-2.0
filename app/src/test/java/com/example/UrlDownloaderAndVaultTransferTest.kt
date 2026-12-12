@@ -5,6 +5,7 @@ import com.example.data.vault.PrivateVaultCrypto
 import com.example.data.web.AdGuardDnsBlocker
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.KuroDownloadWorker
+import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebSeriesCrawler
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -17,6 +18,8 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.SocketTimeoutException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -32,6 +35,30 @@ class UrlDownloaderAndVaultTransferTest {
             "HTTPS://Example.COM:443/manga/solo-leveling/ch-10/?utm_source=x&page=1#comments"
         )
         assertEquals("https://example.com/manga/solo-leveling/ch-10?page=1", cleaned)
+    }
+
+    @Test
+    fun imageResponseReader_stopsWhenServerKeepsTricklingData() {
+        val tricklingStream = object : InputStream() {
+            override fun read(): Int {
+                Thread.sleep(10L)
+                return 1
+            }
+        }
+
+        val error = try {
+            WebMangaCreator.readImageResponseBytes(
+                inputStream = tricklingStream,
+                expectedLength = 1,
+                isCancelledOrPaused = { false },
+                maxDurationMs = 25L
+            )
+            null
+        } catch (e: Exception) {
+            e
+        }
+
+        assertTrue(error is SocketTimeoutException)
     }
 
     @Test
