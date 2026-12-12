@@ -452,41 +452,27 @@ fun VideoDownloaderModal(
                                             .testTag("manual_downloader_page_input")
                                     )
                                     Button(
-                                        enabled = state.manualDownloaderPageUrl.trim().isNotBlank() &&
+                                        enabled = state.inputUrl.isNotBlank() &&
+                                            state.manualDownloaderPageUrl.isNotBlank() &&
                                             !state.isResolving &&
                                             !state.isDownloading,
                                         onClick = {
                                             onResolveWithManualPage(state.inputUrl, state.manualDownloaderPageUrl)
                                         },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = kuro.accent,
-                                            contentColor = Color.White,
-                                            disabledContainerColor = kuro.bgBase,
-                                            disabledContentColor = kuro.textMuted
+                                            containerColor = kuro.bgCard,
+                                            contentColor = kuro.accent
                                         ),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
+                                            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                             .testTag("manual_downloader_page_resolve_btn")
                                     ) {
-                                        if (state.isResolving) {
-                                            CircularProgressIndicator(
-                                                color = Color.White,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                text = state.resolveStatusText.ifBlank { "Procesando página…" },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        } else {
-                                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
-                                        }
+                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -499,11 +485,17 @@ fun VideoDownloaderModal(
                             OutlinedButton(
                                 enabled = !state.isResolving && !state.isDownloading,
                                 onClick = {
-                                    val cleanVideo = OnlineVideoDownloaderService.normalizeInputUrl(state.inputUrl)
+                                    val candidateInput = state.inputUrl.ifBlank {
+                                        runCatching { clipboard.getText()?.text?.trim().orEmpty() }
+                                            .getOrDefault("")
+                                            .takeIf { OnlineVideoDownloaderService.normalizeInputUrl(it).isNotBlank() }
+                                            .orEmpty()
+                                    }
+                                    val cleanVideo = OnlineVideoDownloaderService.normalizeInputUrl(candidateInput)
                                     if (cleanVideo.isNotBlank()) {
                                         runCatching { clipboard.setText(AnnotatedString(cleanVideo)) }
                                     }
-                                    onDownloadOnWeb(state.inputUrl)
+                                    onDownloadOnWeb(candidateInput)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -514,13 +506,13 @@ fun VideoDownloaderModal(
                                 Icon(Icons.Default.Language, contentDescription = null, tint = kuro.accent)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "Descargar en la web",
+                                    text = "Buscar en Google para descargar",
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary
                                 )
                             }
                             Text(
-                                text = "Busca directo en el navegador: «$previewWebQuery»",
+                                text = "Busca en Google: «$previewWebQuery»",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textMuted,
                                 maxLines = 1,
@@ -665,6 +657,26 @@ fun VideoDownloaderModal(
                                     Icon(Icons.Default.CloudDownload, null)
                                     Spacer(Modifier.width(8.dp))
                                     Text("Extraer esta página con servicios en línea")
+                                }
+                                val webCaptureQuery = remember(state.inputUrl) {
+                                    DynamicWebSearchVideoDownloader.buildWebSearchQueryForVideoUrl(state.inputUrl)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cleanVideo = OnlineVideoDownloaderService.normalizeInputUrl(state.inputUrl)
+                                        if (cleanVideo.isNotBlank()) {
+                                            runCatching { clipboard.setText(AnnotatedString(cleanVideo)) }
+                                        }
+                                        onDownloadOnWeb(state.inputUrl)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("web_capture_google_search_btn")
+                                ) {
+                                    Icon(Icons.Default.Language, null, tint = kuro.accent)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Buscar en Google: $webCaptureQuery", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

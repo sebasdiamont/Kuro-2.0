@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +95,7 @@ import com.example.data.model.VideoItem
 import com.example.ui.screens.formatVideoDuration
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import java.util.Locale
 
 @OptIn(UnstableApi::class)
 enum class VideoAspectMode(
@@ -130,7 +132,8 @@ internal fun VideoGestureFeedbackOverlay(
     scrubTargetMs: Long?,
     totalDurationMs: Long,
     doubleTapLabel: String?,
-    isBoost2xActive: Boolean
+    isBoost2xActive: Boolean,
+    zoomRatio: Float? = null
 ) {
     val kuro = LocalKuroColors.current
     Box(modifier = Modifier.fillMaxSize()) {
@@ -192,6 +195,39 @@ internal fun VideoGestureFeedbackOverlay(
                     Text(
                         text = "Velocidad 2.0x",
                         color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Top Zoom ratio badge
+        AnimatedVisibility(
+            visible = zoomRatio != null && !isBoost2xActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp)
+        ) {
+            val z = zoomRatio ?: 1.0f
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.border(1.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Icon(Icons.Default.ZoomIn, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Zoom ${String.format(Locale.US, "%.2fx", z)}",
+                        color = Color.White,
+                        fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -343,6 +379,7 @@ internal fun VideoPlayerHudOverlay(
     totalDurationMs: Long,
     bufferedRatio: Float,
     speed: Float,
+    zoomScale: Float,
     aspectMode: VideoAspectMode,
     isLandscapeLocked: Boolean,
     loopStartMs: Long?,
@@ -363,6 +400,8 @@ internal fun VideoPlayerHudOverlay(
     onCycleAspectMode: () -> Unit,
     onToggleLockControls: () -> Unit,
     onOpenSpeedSheet: () -> Unit,
+    onOpenZoomSheet: () -> Unit,
+    onResetZoom: () -> Unit,
     onOpenTracksSheet: () -> Unit,
     onToggleAbLoop: () -> Unit,
     onOpenSleepSheet: () -> Unit,
@@ -519,12 +558,25 @@ internal fun VideoPlayerHudOverlay(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                // Active mode badges (A-B Loop, Sleep Timer)
-                if (loopStartMs != null || sleepSecondsLeft != null || sleepAtEndOfVideo) {
+                // Active mode badges (Zoom, A-B Loop, Sleep Timer)
+                if (zoomScale > 1.02f || loopStartMs != null || sleepSecondsLeft != null || sleepAtEndOfVideo) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(bottom = 4.dp)
                     ) {
+                        if (zoomScale > 1.02f) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onResetZoom)
+                                    .testTag("video_player_zoom_reset_badge")
+                            ) {
+                                HudStatusBadge(
+                                    text = "Zoom ${String.format(Locale.US, "%.2fx", zoomScale)} · Restablecer",
+                                    color = kuro.accent
+                                )
+                            }
+                        }
                         if (loopStartMs != null) {
                             val txt = if (loopEndMs != null) {
                                 "Bucle A–B: ${formatVideoDuration(loopStartMs)} → ${formatVideoDuration(loopEndMs)}"
@@ -580,6 +632,12 @@ internal fun VideoPlayerHudOverlay(
                             label = if (speed == 1.0f) "1x" else "${speed}x",
                             active = speed != 1.0f,
                             onClick = onOpenSpeedSheet
+                        )
+                        HudMiniChipButton(
+                            icon = Icons.Default.ZoomIn,
+                            label = if (zoomScale > 1.02f) String.format(Locale.US, "%.1fx", zoomScale) else "Zoom",
+                            active = zoomScale > 1.02f,
+                            onClick = onOpenZoomSheet
                         )
                         HudMiniChipButton(
                             icon = Icons.Default.AspectRatio,
@@ -710,6 +768,92 @@ internal fun VideoSpeedSheet(
                         label = { Text("${sp}x", fontFamily = KuroMonoFont) }
                     )
                 }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+internal fun VideoZoomSheet(
+    currentZoom: Float,
+    onUpdateZoom: (Float) -> Unit,
+    onResetZoom: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgCard,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Zoom del vídeo",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+                Text(
+                    text = String.format(Locale.US, "%.2fx", currentZoom),
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.accent
+                )
+            }
+            Text(
+                text = "Pellizca con dos dedos en la pantalla para ajustar el zoom y arrastrar la imagen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = kuro.textSecondary
+            )
+            Slider(
+                value = currentZoom.coerceIn(1.0f, 4.0f),
+                onValueChange = onUpdateZoom,
+                valueRange = 1.0f..4.0f,
+                colors = SliderDefaults.colors(
+                    thumbColor = kuro.accent,
+                    activeTrackColor = kuro.accent
+                ),
+                modifier = Modifier.testTag("video_zoom_slider")
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f, 4.0f).forEach { z ->
+                    FilterChip(
+                        selected = kotlin.math.abs(currentZoom - z) < 0.05f,
+                        onClick = { onUpdateZoom(z) },
+                        label = { Text("${z}x", fontFamily = KuroMonoFont) }
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    onResetZoom()
+                    onDismiss()
+                },
+                enabled = currentZoom > 1.02f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("video_zoom_sheet_reset")
+            ) {
+                Text("Restablecer zoom (1.0x)", color = kuro.accent)
             }
             Spacer(modifier = Modifier.height(10.dp))
         }

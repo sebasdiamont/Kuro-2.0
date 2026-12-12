@@ -339,9 +339,23 @@ class VideoDownloaderAndSpeedTest {
             dyn.buildWebSearchQueryForVideoUrl("https://kick.com/streamer/clips/clip_123")
         )
         assertEquals(
+            "descargar video de YouTube gratis",
+            dyn.buildWebSearchQueryForVideoUrl("Mira este video youtu.be/dQw4w9WgXcQ brutal")
+        )
+        assertEquals(
+            "descargar video de YouTube gratis",
+            dyn.buildWebSearchQueryForVideoUrl("m.youtube.com/shorts/abc123")
+        )
+        assertEquals(
             "descargar video gratis online",
             dyn.buildWebSearchQueryForVideoUrl("")
         )
+
+        val defaultUrl = dyn.buildWebSearchUrlForVideoUrl(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        )
+        assertTrue(defaultUrl.startsWith("https://www.google.com/search?q="))
+        assertTrue(defaultUrl.contains("YouTube"))
 
         val googleUrl = dyn.buildWebSearchUrlForVideoUrl(
             "https://www.instagram.com/reel/CxAbC123_xy/",

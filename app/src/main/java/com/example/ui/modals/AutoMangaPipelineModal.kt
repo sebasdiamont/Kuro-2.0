@@ -1,6 +1,5 @@
 package com.example.ui.modals
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,7 +40,6 @@ import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NavigateNext
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
@@ -64,7 +61,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,13 +69,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,8 +85,6 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.Series
 import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.system.KuroDiagnostics
-import com.example.data.web.DynamicWebSearchMangaService
-import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -129,7 +120,6 @@ fun AutoMangaPipelineModal(
     val scope = rememberCoroutineScope()
 
     var mangaUrl by remember { mutableStateOf(initialUrl.trim()) }
-    var manualMangaPageUrl by remember { mutableStateOf("") }
     var phase by remember { mutableStateOf(AutoMangaPhase.INPUT) }
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -147,8 +137,6 @@ fun AutoMangaPipelineModal(
     var isLoadingMorePages by remember { mutableStateOf(false) }
 
     fun normalizeUrlInput(raw: String): String {
-        val clean = OnlineVideoDownloaderService.normalizeInputUrl(raw)
-        if (clean.isNotBlank()) return clean
         val trimmed = raw.trim()
         return if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
             trimmed
@@ -157,22 +145,10 @@ fun AutoMangaPipelineModal(
         }
     }
 
-    fun applyDiscoveredDraft(draft: WebSeriesCrawlDraft) {
-        discoveredDraft = draft
-        title = draft.seriesTitle.ifBlank { "Manga Web" }
-        author = draft.author.ifBlank { draft.siteName }
-        selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
-        chapterFilterQuery = ""
-        reverseOrder = false
-        rangeFrom = "1"
-        rangeTo = draft.chapters.size.toString()
-        phase = AutoMangaPhase.SELECTING
-    }
-
     fun analyzeUrl() {
         val raw = mangaUrl.trim()
         if (raw.isBlank() || (!raw.contains('.') && !raw.startsWith("http", ignoreCase = true))) {
-            errorText = "Introduce un enlace válido de la serie o capítulo (por ejemplo: https://sitio.com/manga/...)"
+            errorText = "Introduce un enlace válido de la serie o capítulo (por ejemplo: https://mangadex.org/title/...)"
             return
         }
         val cleanUrl = normalizeUrlInput(raw)
@@ -192,45 +168,24 @@ fun AutoMangaPipelineModal(
 
                 if (draft == null || draft.chapters.isEmpty()) {
                     errorText = draft?.warningMessage?.takeIf { it.isNotBlank() }
-                        ?: "No se detectaron capítulos automáticamente en esa URL. Puedes pegar otra página manualmente abajo o pulsar «Descargar en la web»."
-                    phase = AutoMangaPhase.INPUT
+                        ?: "No se detectaron capítulos automáticamente en esa URL. Puedes reintentar o abrirla en el Navegador Web de Kuro."
+                    phase = AutoMangaPhase.FAILED
                     return@launch
                 }
 
-                applyDiscoveredDraft(draft)
+                discoveredDraft = draft
+                title = draft.seriesTitle.ifBlank { "Manga Web" }
+                author = draft.author.ifBlank { draft.siteName }
+                selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
+                chapterFilterQuery = ""
+                reverseOrder = false
+                rangeFrom = "1"
+                rangeTo = draft.chapters.size.toString()
+                phase = AutoMangaPhase.SELECTING
             } catch (t: Throwable) {
                 val cat = KuroDiagnostics.recordError("auto_manga_pipeline", "DISCOVER", t)
                 errorText = t.message?.takeIf { it.isNotBlank() } ?: cat.userMessage
-                phase = AutoMangaPhase.INPUT
-            }
-        }
-    }
-
-    fun analyzeManualMangaPage() {
-        val cleanManual = manualMangaPageUrl.trim()
-        if (cleanManual.isBlank()) {
-            errorText = "Pega el enlace de la página que quieres usar para descargar."
-            return
-        }
-        val normalizedManual = normalizeUrlInput(cleanManual)
-        manualMangaPageUrl = normalizedManual
-        errorText = null
-        phase = AutoMangaPhase.ANALYZING
-        statusText = "Conectando con la página manual…"
-
-        scope.launch {
-            val result = DynamicWebSearchMangaService.resolveManualMangaPage(
-                context = context,
-                rawMangaUrl = mangaUrl,
-                rawManualPageUrl = normalizedManual,
-                adGuardEnabled = settings.adGuardDnsEnabled,
-                onStatus = { detail -> statusText = detail }
-            )
-            result.onSuccess { draft ->
-                applyDiscoveredDraft(draft)
-            }.onFailure { err ->
-                errorText = err.message ?: "No se pudieron detectar capítulos desde esa página manual."
-                phase = AutoMangaPhase.INPUT
+                phase = AutoMangaPhase.FAILED
             }
         }
     }
@@ -333,17 +288,8 @@ fun AutoMangaPipelineModal(
 
                 when (phase) {
                     AutoMangaPhase.INPUT -> {
-                        var showManualMangaOverride by remember {
-                            mutableStateOf(!errorText.isNullOrBlank() || manualMangaPageUrl.isNotBlank())
-                        }
-                        LaunchedEffect(errorText) {
-                            if (!errorText.isNullOrBlank()) {
-                                showManualMangaOverride = true
-                            }
-                        }
-
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .verticalScroll(rememberScrollState())
@@ -352,252 +298,34 @@ fun AutoMangaPipelineModal(
                             OutlinedTextField(
                                 value = mangaUrl,
                                 onValueChange = { mangaUrl = it; errorText = null },
-                                label = { Text("URL de la serie o capítulo de manga (cualquier dominio)") },
+                                label = { Text("URL de la serie o capítulo de manga") },
                                 placeholder = { Text("https://sitio.com/manga/nombre-obra") },
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { analyzeUrl() }),
                                 trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row {
                                         if (mangaUrl.isNotEmpty()) {
-                                            IconButton(
-                                                onClick = { mangaUrl = ""; errorText = null },
-                                                modifier = Modifier.size(48.dp)
-                                            ) {
+                                            IconButton(onClick = { mangaUrl = ""; errorText = null }) {
                                                 Icon(Icons.Default.Close, "Limpiar", tint = kuro.textMuted)
                                             }
                                         }
                                         IconButton(
                                             onClick = {
-                                                val clip = runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
+                                                val clip = clipboard.getText()?.text?.trim().orEmpty()
                                                 if (clip.isNotBlank()) {
                                                     mangaUrl = clip
                                                     errorText = null
                                                 }
                                             },
-                                            modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("auto_manga_paste_btn")
+                                            modifier = Modifier.testTag("auto_manga_paste_btn")
                                         ) {
                                             Icon(Icons.Default.ContentPaste, "Pegar", tint = kuro.accent)
                                         }
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("auto_manga_url_input")
                             )
-
-                            Button(
-                                onClick = ::analyzeUrl,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = kuro.accent,
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("auto_manga_analyze_btn")
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Detectar capítulos automáticamente", fontWeight = FontWeight.Bold)
-                            }
-
-                            if (!errorText.isNullOrBlank()) {
-                                Surface(
-                                    color = kuro.danger.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                                ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(12.dp)
-                                    ) {
-                                        Text(
-                                            text = errorText!!,
-                                            color = kuro.danger,
-                                            style = MaterialTheme.typography.bodySmall
-                                        )
-                                        val fallbackOpenTarget = manualMangaPageUrl.trim()
-                                            .takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-                                            ?: mangaUrl.trim().takeIf { it.contains('.') || it.startsWith("http", true) }
-                                        if (fallbackOpenTarget != null) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val target = normalizeUrlInput(fallbackOpenTarget)
-                                                    onDismiss()
-                                                    onOpenInBrowser(target)
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("auto_manga_open_browser_btn")
-                                            ) {
-                                                Icon(Icons.Default.Language, null, tint = kuro.accent)
-                                                Spacer(Modifier.width(8.dp))
-                                                Text("Abrir en Navegador Web Kuro", color = kuro.textPrimary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (!showManualMangaOverride) {
-                                TextButton(
-                                    onClick = { showManualMangaOverride = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("toggle_manual_manga_page_btn")
-                                ) {
-                                    Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp), tint = kuro.textSecondary)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "¿Prefieres poner el link de otra página de descarga manualmente?",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = kuro.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(visible = showManualMangaOverride) {
-                                Surface(
-                                    color = kuro.bgElevated,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(
-                                            1.dp,
-                                            if (!errorText.isNullOrBlank()) kuro.accent.copy(alpha = 0.55f) else kuro.border,
-                                            RoundedCornerShape(14.dp)
-                                        )
-                                ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(12.dp)
-                                    ) {
-                                        Text(
-                                            text = if (!errorText.isNullOrBlank()) {
-                                                "¿No encontró nada? Pega una página de descarga manualmente"
-                                            } else {
-                                                "Usar página de descarga o lectura manual"
-                                            },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary
-                                        )
-                                        Text(
-                                            text = "Pega cualquier web alternativa, mirror o descargador de manga y Kuro detectará los capítulos automáticamente.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = kuro.textSecondary
-                                        )
-                                        OutlinedTextField(
-                                            value = manualMangaPageUrl,
-                                            onValueChange = { manualMangaPageUrl = it; errorText = null },
-                                            label = { Text("Link de página de descarga") },
-                                            placeholder = { Text("https://...") },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                            keyboardActions = KeyboardActions(onGo = { analyzeManualMangaPage() }),
-                                            trailingIcon = {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    if (manualMangaPageUrl.isNotBlank()) {
-                                                        IconButton(
-                                                            onClick = { manualMangaPageUrl = "" },
-                                                            modifier = Modifier.size(48.dp)
-                                                        ) {
-                                                            Icon(Icons.Default.Close, "Limpiar página", tint = kuro.textMuted)
-                                                        }
-                                                    }
-                                                    IconButton(
-                                                        onClick = {
-                                                            val pasted = runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
-                                                            if (pasted.isNotBlank()) manualMangaPageUrl = pasted
-                                                        },
-                                                        modifier = Modifier
-                                                            .size(48.dp)
-                                                            .testTag("manual_manga_page_paste_btn")
-                                                    ) {
-                                                        Icon(Icons.Default.ContentPaste, "Pegar página", tint = kuro.accent)
-                                                    }
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("manual_manga_page_input")
-                                        )
-                                        Button(
-                                            enabled = manualMangaPageUrl.trim().isNotBlank(),
-                                            onClick = ::analyzeManualMangaPage,
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = kuro.accent,
-                                                contentColor = Color.White,
-                                                disabledContainerColor = kuro.bgCard,
-                                                disabledContentColor = kuro.textMuted
-                                            ),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 48.dp)
-                                                .testTag("manual_manga_page_resolve_btn")
-                                        ) {
-                                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
-
-                            val previewMangaQuery = remember(mangaUrl) {
-                                DynamicWebSearchMangaService.buildMangaWebSearchQuery(mangaUrl)
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val cleanManga = OnlineVideoDownloaderService.normalizeInputUrl(mangaUrl)
-                                        if (cleanManga.isNotBlank()) {
-                                            runCatching { clipboard.setText(AnnotatedString(cleanManga)) }
-                                        }
-                                        val searchUrl = DynamicWebSearchMangaService.buildMangaWebSearchUrl(
-                                            rawMangaUrl = mangaUrl,
-                                            searchEngine = settings.webSearchEngine
-                                        )
-                                        onDismiss()
-                                        onOpenInBrowser(searchUrl)
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("manga_download_on_web_btn")
-                                ) {
-                                    Icon(Icons.Default.Language, contentDescription = null, tint = kuro.accent)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = "Descargar en la web",
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary
-                                    )
-                                }
-                                Text(
-                                    text = "Busca directo en el navegador: «$previewMangaQuery»",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                )
-                            }
 
                             Surface(
                                 color = kuro.bgCard,
@@ -650,6 +378,39 @@ fun AutoMangaPipelineModal(
                                     }
                                 }
                             }
+
+                            Surface(
+                                color = kuro.infoAccent.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.infoAccent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Cómo funciona",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.infoAccent
+                                    )
+                                    Text(
+                                        text = "1. Analizamos el enlace y te mostramos todos los capítulos disponibles.\n2. Marcas exactamente qué capítulos quieres descargar.\n3. Kuro recorre capítulo a capítulo usando la misma captura de imágenes del navegador y los guarda en tu biblioteca.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
+                            }
+
+                            if (!errorText.isNullOrBlank()) {
+                                Text(
+                                    text = errorText!!,
+                                    color = kuro.danger,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
 
                         Row(
@@ -661,9 +422,27 @@ fun AutoMangaPipelineModal(
                             OutlinedButton(
                                 onClick = onDismiss,
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
-                                Text("Cerrar", maxLines = 1, softWrap = false)
+                                Text("Cancelar", maxLines = 1, softWrap = false)
+                            }
+                            Button(
+                                onClick = ::analyzeUrl,
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1.8f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("auto_manga_analyze_btn")
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Detectar capítulos",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

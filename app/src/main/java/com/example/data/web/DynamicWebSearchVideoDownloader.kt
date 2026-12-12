@@ -78,11 +78,21 @@ object DynamicWebSearchVideoDownloader {
     )
 
     fun recognizePlatform(videoUrl: String): PlatformInfo {
-        val host = runCatching { URL(videoUrl).host.lowercase(Locale.ROOT).removePrefix("www.").removePrefix("m.") }
-            .getOrDefault("")
+        val parsedHost = runCatching { URL(videoUrl).host }.getOrNull().orEmpty()
+        val fallbackHost = videoUrl.substringAfter("://", videoUrl)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringBefore(':')
+        val host = parsedHost.ifBlank { fallbackHost }
+            .lowercase(Locale.ROOT)
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
         val lower = videoUrl.lowercase(Locale.ROOT)
         return when {
-            host.endsWith("youtube.com") || host == "youtu.be" || host == "youtube-nocookie.com" -> {
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" || host.endsWith(".youtu.be") ||
+                host.contains("youtube-nocookie.com") || host.startsWith("youtube.") -> {
                 val isShorts = lower.contains("/shorts/")
                 PlatformInfo(
                     label = "YouTube",
@@ -233,12 +243,29 @@ object DynamicWebSearchVideoDownloader {
 
     fun extractDomainNameForSearch(rawVideoUrl: String): String {
         val cleanUrl = OnlineVideoDownloaderService.normalizeInputUrl(rawVideoUrl)
-        if (cleanUrl.isBlank()) return ""
-        val info = recognizePlatform(cleanUrl)
-        return when (info.label) {
-            "X / Twitter" -> "Twitter X"
-            "Web" -> ""
-            else -> info.label
+        if (cleanUrl.isNotBlank()) {
+            val info = recognizePlatform(cleanUrl)
+            val resolved = when (info.label) {
+                "X / Twitter" -> "Twitter X"
+                "Web" -> ""
+                else -> info.label
+            }
+            if (resolved.isNotBlank()) return resolved
+        }
+        val lower = rawVideoUrl.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("youtube") || lower.contains("youtu.be") -> "YouTube"
+            lower.contains("instagram") || lower.contains("instagr.am") -> "Instagram"
+            lower.contains("tiktok") -> "TikTok"
+            lower.contains("twitter.com") || lower.contains("x.com/") -> "Twitter X"
+            lower.contains("facebook") || lower.contains("fb.watch") -> "Facebook"
+            lower.contains("reddit") || lower.contains("redd.it") -> "Reddit"
+            lower.contains("vimeo") -> "Vimeo"
+            lower.contains("dailymotion") || lower.contains("dai.ly") -> "Dailymotion"
+            lower.contains("twitch.tv") -> "Twitch"
+            lower.contains("pinterest") || lower.contains("pin.it") -> "Pinterest"
+            lower.contains("threads.net") -> "Threads"
+            else -> ""
         }
     }
 
@@ -253,14 +280,14 @@ object DynamicWebSearchVideoDownloader {
 
     fun buildWebSearchUrlForVideoUrl(
         rawVideoUrl: String,
-        searchEngine: String = "duckduckgo"
+        searchEngine: String = "google"
     ): String {
         val query = buildWebSearchQueryForVideoUrl(rawVideoUrl)
         val encoded = runCatching { URLEncoder.encode(query, "UTF-8") }.getOrDefault(query)
-        return if (searchEngine.equals("google", ignoreCase = true)) {
-            "https://www.google.com/search?q=$encoded"
-        } else {
+        return if (searchEngine.equals("duckduckgo", ignoreCase = true)) {
             "https://duckduckgo.com/?q=$encoded"
+        } else {
+            "https://www.google.com/search?q=$encoded"
         }
     }
 
@@ -770,46 +797,6 @@ object DynamicWebSearchVideoDownloader {
                                     }.getOrNull()
                                 }
 
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val navUrl = request?.url?.toString().orEmpty()
-                                    if (formSubmitted.get() && isDownloaderMediaStreamUrl(navUrl)) {
-                                        val cookies = HiddenWebViewHost.getCookiesForUrl(navUrl)
-                                            .ifBlank { HiddenWebViewHost.getCookiesForUrl(site.url) }
-                                        val (ext, cleanMime) = WebPageVideoScanner.inferExtAndMime(navUrl)
-                                        val (qLabel, resText, _) = WebPageVideoScanner.inferQualityMeta(navUrl)
-                                        capturedDownloads.add(
-                                            VideoQualityOption(
-                                                id = "nav_${capturedDownloads.size}",
-                                                label = "$qLabel · ${ext.uppercase(Locale.ROOT)}",
-                                                qualityLabel = qLabel,
-                                                resolutionText = resText,
-                                                ext = ext,
-                                                mimeType = cleanMime,
-                                                downloadUrl = navUrl,
-                                                referer = site.url,
-                                                userAgent = siteUa,
-                                                cookies = cookies,
-                                                isHls = navUrl.contains(".m3u8", ignoreCase = true)
-                                            )
-                                        )
-                                        finishWith(
-                                            AutomationCapture(
-                                                pageTitle = view?.title.orEmpty(),
-                                                domJson = null,
-                                                directDownloads = capturedDownloads.toList(),
-                                                sniffedStreams = sniffedStreams.toList(),
-                                                cookies = cookies,
-                                                userAgent = siteUa
-                                            )
-                                        )
-                                        return true
-                                    }
-                                    return false
-                                }
-
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (finished.get()) return
                                     if (formSubmitted.compareAndSet(false, true)) {
@@ -870,35 +857,6 @@ object DynamicWebSearchVideoDownloader {
                                                 }
                                             }, delayMs)
                                         }
-                                    } else {
-                                        // Form triggered a page navigation: scan the newly loaded results page
-                                        handler.postDelayed({
-                                            if (finished.get()) return@postDelayed
-                                            runCatching {
-                                                webView.evaluateJavascript(buildResultLinkScannerJs(clickActionIfNeeded = true)) { raw ->
-                                                    val parsed = parseAutomationDomJson(
-                                                        rawEvalResult = raw,
-                                                        siteUrl = url ?: site.url,
-                                                        siteTitle = site.title,
-                                                        platformLabel = platformLabel,
-                                                        userAgent = siteUa,
-                                                        cookies = HiddenWebViewHost.getCookiesForUrl(url ?: site.url)
-                                                    )
-                                                    if (parsed != null && parsed.options.isNotEmpty()) {
-                                                        finishWith(
-                                                            AutomationCapture(
-                                                                pageTitle = webView.title.orEmpty(),
-                                                                domJson = raw,
-                                                                directDownloads = capturedDownloads.toList(),
-                                                                sniffedStreams = sniffedStreams.toList(),
-                                                                cookies = HiddenWebViewHost.getCookiesForUrl(url ?: site.url),
-                                                                userAgent = siteUa
-                                                            )
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }, 1_400L)
                                     }
                                 }
 

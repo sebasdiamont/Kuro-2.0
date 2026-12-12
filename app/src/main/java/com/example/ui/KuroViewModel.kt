@@ -4092,17 +4092,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openWebSearchForVideoUrl(rawVideoUrl: String) {
-        val searchEngine = settings.value.webSearchEngine
         val searchUrl = DynamicWebSearchVideoDownloader.buildWebSearchUrlForVideoUrl(
             rawVideoUrl = rawVideoUrl,
-            searchEngine = searchEngine
+            searchEngine = "google"
         )
         val hasVideoLink = OnlineVideoDownloaderService.normalizeInputUrl(rawVideoUrl).isNotBlank()
         dismissVideoDownloader()
         openWebUrl(searchUrl)
         navigateToTab(NavTab.WEB)
         if (hasVideoLink) {
-            showSnackbar("Enlace copiado · Elige una página en la web para descargar el vídeo")
+            showSnackbar("Enlace copiado · Elige una página en Google para descargar el vídeo")
         }
     }
 

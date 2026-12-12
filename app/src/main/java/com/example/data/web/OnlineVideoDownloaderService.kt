@@ -34,10 +34,15 @@ object OnlineVideoDownloaderService {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return ""
         val extracted = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-            .find(trimmed)?.value?.trimEnd('.', ',', ';', ')')
+            .find(trimmed)?.value?.trimEnd('.', ',', ';', ')', ']', '"', '\'')
         if (!extracted.isNullOrBlank()) return extracted
+        val bareDomain = Regex(
+            """(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s"'<>]*)?""",
+            RegexOption.IGNORE_CASE
+        ).find(trimmed)?.value?.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+        if (!bareDomain.isNullOrBlank()) return "https://$bareDomain"
         val firstToken = trimmed.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-        if (firstToken.isBlank()) return ""
+        if (firstToken.isBlank() || firstToken.contains(' ')) return ""
         return if (firstToken.startsWith("http://", ignoreCase = true) ||
             firstToken.startsWith("https://", ignoreCase = true)
         ) firstToken else "https://$firstToken"
