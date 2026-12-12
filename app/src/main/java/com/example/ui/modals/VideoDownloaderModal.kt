@@ -1,0 +1,847 @@
+package com.example.ui.modals
+
+import android.text.format.Formatter
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.model.VideoFolder
+import com.example.data.model.VideoItem
+import com.example.data.web.DetectedWebVideoItem
+import com.example.data.web.HighSpeedDownloadEngine
+import com.example.data.web.VideoQualityOption
+import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.LocalKuroColors
+
+enum class VideoDownloaderEntryMode {
+    URL_SERVICE,
+    WEB_PAGE_CAPTURE
+}
+
+data class VideoDownloaderUiState(
+    val isOpen: Boolean = false,
+    val mode: VideoDownloaderEntryMode = VideoDownloaderEntryMode.URL_SERVICE,
+    val inputUrl: String = "",
+    val pageTitle: String = "",
+    val serviceUsed: String = "",
+    val isResolving: Boolean = false,
+    val resolveStatusText: String = "",
+    val resolveError: String? = null,
+    val detectedVideos: List<DetectedWebVideoItem> = emptyList(),
+    val selectedVideoId: String? = null,
+    val selectedOptionId: String? = null,
+    val targetFolderId: String? = null,
+    val isDownloading: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val speedBytesPerSec: Long = 0L,
+    val activeConnections: Int = 1,
+    val downloadStatusText: String = "",
+    val downloadError: String? = null,
+    val completedVideo: VideoItem? = null,
+    val completedDeviceLocation: String? = null
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun VideoDownloaderModal(
+    state: VideoDownloaderUiState,
+    folders: List<VideoFolder>,
+    onUrlChange: (String) -> Unit,
+    onResolveUrl: (String) -> Unit,
+    onSelectVideo: (String) -> Unit,
+    onSelectQuality: (String) -> Unit,
+    onSelectFolder: (String?) -> Unit,
+    onStartDownload: (
+        video: DetectedWebVideoItem,
+        option: VideoQualityOption,
+        customTitle: String,
+        folderId: String?,
+        saveToDeviceDownloads: Boolean
+    ) -> Unit,
+    onCancelDownload: () -> Unit,
+    onPlayCompletedVideo: (VideoItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    val selectedVideo = remember(state.detectedVideos, state.selectedVideoId) {
+        state.detectedVideos.firstOrNull { it.id == state.selectedVideoId }
+            ?: state.detectedVideos.firstOrNull()
+    }
+    val selectedOption = remember(selectedVideo, state.selectedOptionId) {
+        selectedVideo?.options?.firstOrNull { it.id == state.selectedOptionId }
+            ?: selectedVideo?.options?.firstOrNull()
+    }
+
+    var customTitle by remember(selectedVideo?.id) {
+        mutableStateOf(selectedVideo?.title.orEmpty())
+    }
+    LaunchedEffect(selectedVideo?.id, selectedVideo?.title) {
+        if (selectedVideo != null && customTitle.isBlank()) {
+            customTitle = selectedVideo.title
+        }
+    }
+
+    var saveToDevice by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!state.isDownloading) onDismiss()
+        },
+        containerColor = kuro.bgCard,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(kuro.accentSubtle)
+                ) {
+                    Icon(
+                        imageVector = if (state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE) {
+                            Icons.Default.VideoLibrary
+                        } else {
+                            Icons.Default.CloudDownload
+                        },
+                        contentDescription = null,
+                        tint = kuro.accent
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE) {
+                            "Vídeos en esta página"
+                        } else {
+                            "Descargar vídeo por enlace"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    Text(
+                        text = "Sin límite de velocidad · Flujos paralelos",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.accent
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                // URL Input Section (shown in URL mode, or collapsible fallback in Web mode)
+                if (state.mode == VideoDownloaderEntryMode.URL_SERVICE) {
+                    OutlinedTextField(
+                        value = state.inputUrl,
+                        onValueChange = onUrlChange,
+                        enabled = !state.isResolving && !state.isDownloading,
+                        label = { Text("Enlace de TikTok, Instagram, YouTube, X, etc.") },
+                        placeholder = { Text("https://www.tiktok.com/...") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (state.inputUrl.isNotBlank() && !state.isResolving) {
+                                    onResolveUrl(state.inputUrl)
+                                }
+                            }
+                        ),
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (state.inputUrl.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { onUrlChange("") },
+                                        enabled = !state.isResolving && !state.isDownloading,
+                                        modifier = Modifier.size(44.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Limpiar", tint = kuro.textMuted)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                        if (pasted.isNotBlank()) onUrlChange(pasted)
+                                    },
+                                    enabled = !state.isResolving && !state.isDownloading,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .testTag("video_url_paste_btn")
+                                ) {
+                                    Icon(Icons.Default.ContentPaste, "Pegar enlace", tint = kuro.accent)
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("video_url_input")
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("TikTok", "Instagram", "YouTube", "X / Twitter", "Reddit", "Facebook", "MP4 / M3U8").forEach { tag ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(kuro.bgElevated)
+                                    .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        enabled = state.inputUrl.isNotBlank() && !state.isResolving && !state.isDownloading,
+                        onClick = { onResolveUrl(state.inputUrl) },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("video_url_resolve_btn")
+                    ) {
+                        if (state.isResolving) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = state.resolveStatusText.ifBlank { "Analizando enlace…" },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Icon(Icons.Default.Search, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Analizar enlace en línea", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    // Web Page Capture Header + Online Service fallback button
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Icon(Icons.Default.Language, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.pageTitle.ifBlank { "Página web activa" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = kuro.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = state.inputUrl,
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (state.inputUrl.startsWith("http", ignoreCase = true) && !state.isDownloading) {
+                                IconButton(
+                                    enabled = !state.isResolving,
+                                    onClick = { onResolveUrl(state.inputUrl) },
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .testTag("web_video_online_fallback_btn")
+                                ) {
+                                    if (state.isResolving) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp), color = kuro.accent)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, "Resolver con servicios en línea", tint = kuro.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.isResolving && state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp), color = kuro.accent)
+                        Text(
+                            text = state.resolveStatusText.ifBlank { "Consultando servicios en línea…" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary
+                        )
+                    }
+                }
+
+                state.resolveError?.let { err ->
+                    Surface(
+                        color = kuro.danger.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.danger,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                if (state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE &&
+                    !state.isResolving &&
+                    state.detectedVideos.isEmpty() &&
+                    state.resolveError == null
+                ) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Text(
+                                text = "No se detectaron streams directos en el DOM.",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = "Si la página usa un reproductor social o protegido, pulsa el botón para extraerlo mediante servicios en línea.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            if (state.inputUrl.startsWith("http", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = { onResolveUrl(state.inputUrl) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.CloudDownload, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Extraer esta página con servicios en línea")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Multi-video Picker (shown when >= 1 video is available)
+                if (state.detectedVideos.isNotEmpty()) {
+                    if (state.serviceUsed.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Detectado con ${state.serviceUsed} · ${state.detectedVideos.size} vídeo(s)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = kuro.success,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (state.detectedVideos.size > 1) {
+                        Text(
+                            text = "Elige el vídeo (${state.detectedVideos.size} encontrados)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.detectedVideos.forEachIndexed { idx, vid ->
+                                val isSel = vid.id == selectedVideo?.id
+                                Surface(
+                                    color = if (isSel) kuro.accentSubtle.copy(alpha = 0.55f) else kuro.bgElevated,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .border(
+                                            1.dp,
+                                            if (isSel) kuro.accent else kuro.border,
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !state.isDownloading) {
+                                            onSelectVideo(vid.id)
+                                            customTitle = vid.title
+                                        }
+                                        .testTag("video_picker_item_$idx")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(8.dp)
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(52.dp, 38.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.Black.copy(alpha = 0.35f))
+                                        ) {
+                                            if (vid.thumbnailUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = vid.thumbnailUrl,
+                                                    contentDescription = vid.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.matchParentSize()
+                                                )
+                                            } else {
+                                                Icon(Icons.Default.PlayArrow, null, tint = kuro.accent)
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = vid.title,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                color = kuro.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val metaText = buildString {
+                                                append("${vid.options.size} calidad(es)")
+                                                if (vid.durationText.isNotBlank()) append(" · ${vid.durationText}")
+                                            }
+                                            Text(
+                                                text = metaText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textSecondary
+                                            )
+                                        }
+                                        if (isSel) {
+                                            Icon(Icons.Default.CheckCircle, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Quality / Format Selection for the chosen video
+                    if (selectedVideo != null) {
+                        Text(
+                            text = "Calidad y formato",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            selectedVideo.options.forEachIndexed { optIdx, opt ->
+                                val isOptSel = opt.id == selectedOption?.id
+                                val sizeHint = if (opt.fileSizeBytes > 0L) {
+                                    " (${Formatter.formatShortFileSize(context, opt.fileSizeBytes)})"
+                                } else ""
+                                FilterChip(
+                                    selected = isOptSel,
+                                    enabled = !state.isDownloading,
+                                    onClick = { onSelectQuality(opt.id) },
+                                    leadingIcon = if (opt.isAudioOnly) {
+                                        { Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    label = {
+                                        Text(
+                                            text = "${opt.label}$sizeHint",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = kuro.accentSubtle,
+                                        selectedLabelColor = kuro.accent
+                                    ),
+                                    modifier = Modifier.testTag("video_quality_chip_$optIdx")
+                                )
+                            }
+                        }
+
+                        // Custom Title & Folder Assignment
+                        OutlinedTextField(
+                            value = customTitle,
+                            onValueChange = { customTitle = it },
+                            enabled = !state.isDownloading,
+                            label = { Text("Nombre del vídeo") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (folders.isNotEmpty()) {
+                            Text(
+                                text = "Carpeta de destino",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = kuro.textSecondary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = state.targetFolderId == null,
+                                    enabled = !state.isDownloading,
+                                    onClick = { onSelectFolder(null) },
+                                    label = { Text("Sin carpeta") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = kuro.accentSubtle,
+                                        selectedLabelColor = kuro.accent
+                                    )
+                                )
+                                folders.forEach { folder ->
+                                    FilterChip(
+                                        selected = state.targetFolderId == folder.id,
+                                        enabled = !state.isDownloading,
+                                        onClick = { onSelectFolder(folder.id) },
+                                        leadingIcon = { Icon(Icons.Default.Folder, null, modifier = Modifier.size(15.dp)) },
+                                        label = { Text(folder.name) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = kuro.accentSubtle,
+                                            selectedLabelColor = kuro.accent
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(kuro.bgElevated)
+                                .clickable(enabled = !state.isDownloading) { saveToDevice = !saveToDevice }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Copiar también a Descargas/Kuro",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = "Además de guardarlo en la Sala de Vídeos",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = saveToDevice,
+                                enabled = !state.isDownloading,
+                                onCheckedChange = { saveToDevice = it },
+                                colors = SwitchDefaults.colors(checkedTrackColor = kuro.accent)
+                            )
+                        }
+                    }
+                }
+
+                // Live Download Progress Card
+                AnimatedVisibility(visible = state.isDownloading) {
+                    Surface(
+                        color = kuro.accentSubtle.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = state.downloadStatusText.ifBlank { "Descargando a máxima velocidad…" },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${state.activeConnections} flujo(s)",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.accent
+                                )
+                            }
+
+                            if (state.totalBytes > 0L) {
+                                val pct = (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { pct },
+                                    color = kuro.accent,
+                                    trackColor = kuro.bgElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = kuro.accent,
+                                    trackColor = kuro.bgElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val dlLabel = buildString {
+                                    append(Formatter.formatShortFileSize(context, state.downloadedBytes))
+                                    if (state.totalBytes > 0L) {
+                                        append(" / ")
+                                        append(Formatter.formatShortFileSize(context, state.totalBytes))
+                                    }
+                                }
+                                Text(
+                                    text = dlLabel,
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary
+                                )
+                                Text(
+                                    text = HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec),
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.success
+                                )
+                            }
+                        }
+                    }
+                }
+
+                state.downloadError?.let { err ->
+                    Surface(
+                        color = kuro.danger.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.danger,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                state.completedVideo?.let { doneVid ->
+                    Surface(
+                        color = kuro.success.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.success.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .testTag("video_download_success_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Guardado en Sala de Vídeos",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.success
+                                    )
+                                    Text(
+                                        text = doneVid.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    state.completedDeviceLocation?.let { loc ->
+                                        Text(
+                                            text = loc,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { onPlayCompletedVideo(doneVid) },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reproducir ahora", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (state.isDownloading) {
+                Button(
+                    onClick = onCancelDownload,
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cancelar descarga")
+                }
+            } else if (selectedVideo != null && selectedOption != null) {
+                Button(
+                    onClick = {
+                        onStartDownload(
+                            selectedVideo,
+                            selectedOption,
+                            customTitle.ifBlank { selectedVideo.title },
+                            state.targetFolderId,
+                            saveToDevice
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("video_start_download_btn")
+                ) {
+                    Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Descargar (${selectedOption.qualityLabel})", maxLines = 1, softWrap = false)
+                }
+            }
+        },
+        dismissButton = {
+            if (!state.isDownloading) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Cerrar", color = kuro.textSecondary)
+                }
+            }
+        }
+    )
+}

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
@@ -130,6 +131,7 @@ fun VideosScreen(
     onDeleteVideos: (Set<String>) -> Unit,
     onSwitchShelf: (String) -> Unit,
     onBack: () -> Unit,
+    onOpenUrlDownloader: (folderId: String?) -> Unit = {},
     vaultConfigured: Boolean = false,
     vaultUnlocked: Boolean = false,
     vaultFolders: List<PrivateVaultFolder> = emptyList(),
@@ -283,6 +285,43 @@ fun VideosScreen(
                                         .testTag("videos_new_folder_btn")
                                 ) {
                                     Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
+                                }
+                            }
+                        }
+                    }
+
+                    if (!selectionMode) {
+                        Surface(
+                            color = kuro.accentSubtle.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenUrlDownloader(selectedFolderId) }
+                                .testTag("videos_url_download_btn")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Descargar vídeo por enlace (URL)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                    Text(
+                                        text = "TikTok, Instagram, YouTube, X, Reddit o enlaces directos sin límite de velocidad",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -451,17 +490,34 @@ fun VideosScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
-                            Button(
-                                onClick = { showImportModeDialog = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("videos_empty_import_btn")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Importar vídeos", maxLines = 1, softWrap = false)
+                                Button(
+                                    onClick = { onOpenUrlDownloader(selectedFolderId) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("videos_empty_url_download_btn")
+                                ) {
+                                    Icon(Icons.Default.CloudDownload, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Descargar por URL", maxLines = 1, softWrap = false)
+                                }
+                                OutlinedButton(
+                                    onClick = { showImportModeDialog = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("videos_empty_import_btn")
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, tint = kuro.accent)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Importar vídeos", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }
@@ -700,18 +756,37 @@ fun VideosScreen(
             }
         }
 
-        FloatingActionButton(
-            onClick = { showImportModeDialog = true },
-            containerColor = kuro.accent,
-            contentColor = Color.White,
-            shape = RoundedCornerShape(16.dp),
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
-                .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
-                .testTag("videos_fab_import")
         ) {
-            Icon(Icons.Default.Add, contentDescription = "Importar vídeo")
+            FloatingActionButton(
+                onClick = { onOpenUrlDownloader(selectedFolderId) },
+                containerColor = kuro.bgElevated,
+                contentColor = kuro.accent,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                    .testTag("videos_fab_url_download")
+            ) {
+                Icon(Icons.Default.CloudDownload, contentDescription = "Descargar vídeo por enlace")
+            }
+
+            FloatingActionButton(
+                onClick = { showImportModeDialog = true },
+                containerColor = kuro.accent,
+                contentColor = Color.White,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                    .testTag("videos_fab_import")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Importar vídeo")
+            }
         }
     }
 

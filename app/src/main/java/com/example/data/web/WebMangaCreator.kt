@@ -46,55 +46,17 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.FileInputStream
 import java.io.InputStream
-import java.net.SocketTimeoutException
 
 object WebMangaCreator {
-
-    private const val IMAGE_RESPONSE_TIMEOUT_MS = 90_000L
-    private const val MAX_IMAGE_RESPONSE_BYTES = 128L * 1024L * 1024L
-
-    private class ImageTransferTimeoutException(message: String) : SocketTimeoutException(message)
 
     init {
         runCatching {
             System.setProperty("http.keepAlive", "true")
-            System.setProperty("http.maxConnections", "24")
+            System.setProperty("http.maxConnections", "128")
         }
     }
 
     private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
-
-    internal fun readImageResponseBytes(
-        inputStream: InputStream,
-        expectedLength: Int,
-        isCancelledOrPaused: () -> Boolean,
-        maxDurationMs: Long = IMAGE_RESPONSE_TIMEOUT_MS,
-        maxBytes: Long = MAX_IMAGE_RESPONSE_BYTES
-    ): ByteArray {
-        val startedAtNanos = System.nanoTime()
-        val timeoutNanos = maxDurationMs * 1_000_000L
-        return BufferedInputStream(inputStream, 64 * 1024).use { bis ->
-            val out = ByteArrayOutputStream(expectedLength)
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                if (isCancelledOrPaused()) throw InterruptedException("Pausado")
-                if (System.nanoTime() - startedAtNanos >= timeoutNanos) {
-                    throw ImageTransferTimeoutException("Tiempo máximo de descarga de imagen superado")
-                }
-                val count = bis.read(buf)
-                if (count < 0) break
-                if (System.nanoTime() - startedAtNanos >= timeoutNanos) {
-                    throw ImageTransferTimeoutException("Tiempo máximo de descarga de imagen superado")
-                }
-                if (count == 0) continue
-                if (out.size().toLong() + count > maxBytes) {
-                    throw IOException("La imagen supera el tamaño máximo permitido")
-                }
-                out.write(buf, 0, count)
-            }
-            out.toByteArray()
-        }
-    }
 
     data class DiskStagedImageResult(
         val file: File? = null,
@@ -274,7 +236,7 @@ object WebMangaCreator {
         if (!diskCheck.hasEnoughSpace) {
             throw IOException("Espacio insuficiente para guardar el manga (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
         }
-        val concurrency = AdaptiveResourceManager.recommendProfile(context).mangaImageConcurrency
+        val concurrency = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context).coerceIn(8, 28)
 
         val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
@@ -293,7 +255,7 @@ object WebMangaCreator {
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
         try {
-            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(64 * 1024)).use { zos ->
+            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(512 * 1024)).use { zos ->
                 normalizedChapters.forEachIndexed { chIdx, stagedCh ->
                     val chNum = chIdx + 1
                     val chStartPage = totalSaved + 1
@@ -738,7 +700,7 @@ object WebMangaCreator {
             targetFile = destFile,
             validateStaging = { f -> f.exists() && f.length() > 0L }
         ) { tmp ->
-            BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { bos ->
+            BufferedOutputStream(FileOutputStream(tmp), 512 * 1024).use { bos ->
                 bos.write(payload.bytes)
                 bos.flush()
             }
@@ -778,7 +740,7 @@ object WebMangaCreator {
             targetFile = destFile,
             validateStaging = { f -> f.exists() && f.length() > 0L }
         ) { tmp ->
-            BufferedOutputStream(FileOutputStream(tmp), 64 * 1024).use { bos ->
+            BufferedOutputStream(FileOutputStream(tmp), 512 * 1024).use { bos ->
                 bos.write(finalBytes)
                 bos.flush()
             }
@@ -850,10 +812,10 @@ object WebMangaCreator {
         var firstImageFile: File? = null
         val builtChapters = mutableListOf<MangaChapter>()
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
-        val ioBuffer = ByteArray(128 * 1024)
+        val ioBuffer = ByteArray(512 * 1024)
 
         try {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 128 * 1024)).use { zos ->
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 512 * 1024)).use { zos ->
                 validChapters.forEachIndexed { chIdx, spec ->
                     if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
                     val chNum = chIdx + 1
@@ -1047,7 +1009,6 @@ object WebMangaCreator {
             if (rawOutcome == null) {
                 if (candidate != image.url && candidate != image.highResUrl) derivedFailed = true
                 lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
-                if (attempt.exceptionOrNull() is ImageTransferTimeoutException) break
                 continue
             }
             val (bytes, contentType, finalUrl) = rawOutcome
@@ -1320,8 +1281,6 @@ object WebMangaCreator {
                 break
             }
 
-            if (lastError is ImageTransferTimeoutException) break
-
             val isTransient = isRateLimited ||
                 statusCode in setOf(408, 500, 502, 503, 504) ||
                 lastError is java.net.SocketTimeoutException ||
@@ -1435,17 +1394,23 @@ object WebMangaCreator {
                 }
                 val contentType = conn.contentType?.lowercase().orEmpty()
                 val encoding = conn.contentEncoding?.lowercase().orEmpty()
-                val expectedLen = conn.contentLengthLong.takeIf { it in 1024L..24_000_000L }?.toInt() ?: (64 * 1024)
+                val expectedLen = conn.contentLengthLong.takeIf { it in 1024L..24_000_000L }?.toInt() ?: (512 * 1024)
                 val rawInput: InputStream = when {
                     encoding.contains("gzip") -> java.util.zip.GZIPInputStream(conn.inputStream)
                     encoding.contains("deflate") -> java.util.zip.InflaterInputStream(conn.inputStream)
                     else -> conn.inputStream
                 }
-                val bytes = readImageResponseBytes(
-                    inputStream = rawInput,
-                    expectedLength = expectedLen,
-                    isCancelledOrPaused = isCancelledOrPaused
-                )
+                val bytes = BufferedInputStream(rawInput, 512 * 1024).use { bis ->
+                    val out = ByteArrayOutputStream(expectedLen)
+                    val buf = ByteArray(512 * 1024)
+                    var n = bis.read(buf)
+                    while (n >= 0) {
+                        if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+                        if (n > 0) out.write(buf, 0, n)
+                        n = bis.read(buf)
+                    }
+                    out.toByteArray()
+                }
                 return Triple(bytes, contentType, currentUrl)
             } finally {
                 conn.disconnect()

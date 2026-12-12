@@ -69,13 +69,13 @@ class VideoLibraryManager(private val context: Context) {
                 var finalSize = reportedSize
                 if (mode == VideoStorageMode.INTERNAL) {
                     val dest = File(filesDir, "${id}_$safeName")
-                    val buf = ByteArray(128 * 1024)
+                    val buf = ByteArray(1024 * 1024)
                     AdaptiveResourceManager.writeFileAtomically(
                         targetFile = dest,
                         validateStaging = { f -> f.exists() && f.length() > 0L }
                     ) { tmp ->
                         context.contentResolver.openInputStream(uri)?.use { inp ->
-                            FileOutputStream(tmp).buffered(128 * 1024).use { out ->
+                            FileOutputStream(tmp).buffered(1024 * 1024).use { out ->
                                 var n = inp.read(buf)
                                 while (n >= 0) {
                                     out.write(buf, 0, n)
@@ -127,7 +127,8 @@ class VideoLibraryManager(private val context: Context) {
     suspend fun importVideoFile(
         sourceFile: File,
         displayFilename: String,
-        folderId: String? = null
+        folderId: String? = null,
+        moveIfPossible: Boolean = false
     ): Result<VideoItem> = withContext(Dispatchers.IO) {
         runCatching {
             require(sourceFile.exists() && sourceFile.length() > 0L) {
@@ -137,20 +138,26 @@ class VideoLibraryManager(private val context: Context) {
             val cleanName = displayFilename.ifBlank { sourceFile.name }
             val safeName = cleanName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "$id.mp4" }
             val dest = File(filesDir, "${id}_$safeName")
-            val buf = ByteArray(128 * 1024)
-            AdaptiveResourceManager.writeFileAtomically(
-                targetFile = dest,
-                validateStaging = { f -> f.exists() && f.length() > 0L }
-            ) { tmp ->
-                sourceFile.inputStream().use { inp ->
-                    FileOutputStream(tmp).buffered(128 * 1024).use { out ->
-                        var n = inp.read(buf)
-                        while (n >= 0) {
-                            out.write(buf, 0, n)
-                            n = inp.read(buf)
+            val movedDirectly = if (moveIfPossible) runCatching { sourceFile.renameTo(dest) }.getOrDefault(false) else false
+            if (!movedDirectly) {
+                val buf = ByteArray(1024 * 1024)
+                AdaptiveResourceManager.writeFileAtomically(
+                    targetFile = dest,
+                    validateStaging = { f -> f.exists() && f.length() > 0L }
+                ) { tmp ->
+                    sourceFile.inputStream().use { inp ->
+                        FileOutputStream(tmp).buffered(1024 * 1024).use { out ->
+                            var n = inp.read(buf)
+                            while (n >= 0) {
+                                out.write(buf, 0, n)
+                                n = inp.read(buf)
+                            }
+                            out.flush()
                         }
-                        out.flush()
                     }
+                }
+                if (moveIfPossible) {
+                    runCatching { sourceFile.delete() }
                 }
             }
 

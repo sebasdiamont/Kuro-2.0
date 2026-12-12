@@ -136,9 +136,9 @@ fun OnboardingScreen(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Webtoon / RTL / LTR", "EPUB / DOCX / PDF", "Web Translator")
+                    listOf("Webtoon / RTL / EPUB", "Video by URL", "Web Video & Quality Picker")
                 } else {
-                    listOf("Cascada / RTL / LTR", "EPUB / DOCX / PDF", "Traductor Web")
+                    listOf("Cascada / RTL / EPUB", "Vídeo por URL", "Selector Vídeo Web y Calidad")
                 }
             ),
             OnboardingSlide(

@@ -106,6 +106,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.TravelExplore
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -175,13 +176,16 @@ import com.example.data.model.WebSeriesCrawlDraft
 import com.example.data.model.WebTabState
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.AdGuardDnsBlocker
+import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DeviceDownloadExporter
 import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.InPageWebTranslator
 import com.example.data.web.KuroWebTranslatorBridge
+import com.example.data.web.SniffedVideoStream
 import com.example.data.web.WebBlobChunkAssembler
 import com.example.data.web.WebNovelExtractor
+import com.example.data.web.WebPageVideoScanner
 import com.example.data.web.WebSeriesCrawler
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -198,8 +202,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 class PersistentKuroWebHolder(
@@ -210,8 +216,30 @@ class PersistentKuroWebHolder(
     private val tabPool = LinkedHashMap<String, WebView>(4, 0.75f, true)
     val activeTranslationCount = mutableIntStateOf(0)
     private val chunkAssembler = WebBlobChunkAssembler(context.cacheDir)
+    private val sniffedVideosByTab = ConcurrentHashMap<String, MutableList<SniffedVideoStream>>()
     var onBlobDownloadCaptured: ((file: File, filename: String, mimeType: String?) -> Unit)? = null
     var onBlobDownloadError: ((String) -> Unit)? = null
+
+    fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
+        val list = sniffedVideosByTab.getOrPut(tabId) {
+            Collections.synchronizedList(mutableListOf())
+        }
+        synchronized(list) {
+            if (list.none { it.url == stream.url }) {
+                if (list.size >= 40) list.removeAt(0)
+                list.add(stream)
+            }
+        }
+    }
+
+    fun clearSniffedVideos(tabId: String) {
+        sniffedVideosByTab[tabId]?.clear()
+    }
+
+    fun getSniffedVideos(tabId: String): List<SniffedVideoStream> {
+        val list = sniffedVideosByTab[tabId] ?: return emptyList()
+        return synchronized(list) { list.toList() }
+    }
 
     var webView: WebView = createConfiguredWebView()
         private set
@@ -249,6 +277,7 @@ class PersistentKuroWebHolder(
     fun destroyRemovedTabs(activeTabIds: Set<String>) {
         val toRemove = tabPool.keys.filter { it !in activeTabIds }
         toRemove.forEach { key ->
+            sniffedVideosByTab.remove(key)
             tabPool.remove(key)?.let { wv ->
                 runCatching {
                     (wv.parent as? ViewGroup)?.removeView(wv)
@@ -424,6 +453,7 @@ fun WebBrowserScreen(
     onOpenBackgroundTasks: () -> Unit = {},
     onOpenAutoMangaPipeline: (String) -> Unit = {},
     onOpenAutoNovelPipeline: (String) -> Unit = {},
+    onVideosCaptured: (pageUrl: String, pageTitle: String, videos: List<DetectedWebVideoItem>) -> Unit = { _, _, _ -> },
     onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Importación no disponible"))
     }
@@ -666,9 +696,9 @@ fun WebBrowserScreen(
             }
 
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val reqUrl = request?.url?.toString().orEmpty()
                 val host = request?.url?.host?.lowercase() ?: return null
-                if (!adGuardEnabledState || host == allowOnceHostState) return null
-                if (AdGuardDnsBlocker.isHostBlocked(host, true)) {
+                if (adGuardEnabledState && host != allowOnceHostState && AdGuardDnsBlocker.isHostBlocked(host, true)) {
                     view?.post {
                         onIncrementBlocked()
                         if (request.isForMainFrame) {
@@ -677,12 +707,36 @@ fun WebBrowserScreen(
                     }
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
+                if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
+                    val uaHeader = request.requestHeaders?.get("User-Agent").orEmpty()
+                    val refHeader = request.requestHeaders?.get("Referer").orEmpty().ifBlank { activeLoadedUrlState }
+                    webHolder.recordSniffedVideo(
+                        activeWebTabId,
+                        SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader)
+                    )
+                }
                 return null
+            }
+
+            override fun onLoadResource(view: WebView?, url: String?) {
+                super.onLoadResource(view, url)
+                val u = url.orEmpty()
+                if (WebPageVideoScanner.isLikelyVideoStreamUrl(u)) {
+                    webHolder.recordSniffedVideo(
+                        activeWebTabId,
+                        SniffedVideoStream(
+                            url = u,
+                            referer = activeLoadedUrlState,
+                            userAgent = view?.settings?.userAgentString.orEmpty()
+                        )
+                    )
+                }
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 isPageLoading = true
                 blockedMainHost = null
+                webHolder.clearSniffedVideos(activeWebTabId)
                 if (!url.isNullOrBlank()) {
                     activeLoadedUrl = url
                     omniboxText = url
@@ -1368,6 +1422,44 @@ fun WebBrowserScreen(
                         onDismissRequest = { showCaptureMenu = false },
                         containerColor = kuro.bgCard
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("Descargar vídeo de esta página", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent) },
+                            onClick = {
+                                showCaptureMenu = false
+                                isScanning = true
+                                val currentPageUrl = webView.url ?: activeLoadedUrl
+                                val currentPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
+                                val cookies = runCatching {
+                                    CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
+                                }.getOrDefault("")
+                                val ua = webView.settings.userAgentString.orEmpty()
+                                val sniffed = webHolder.getSniffedVideos(activeWebTabId)
+                                webView.evaluateJavascript(WebPageVideoScanner.VIDEO_SCANNER_JS) { raw ->
+                                    ioScope.launch {
+                                        val parsed = WebPageVideoScanner.parseScannedVideosJson(
+                                            rawEvalResult = raw,
+                                            pageUrl = currentPageUrl,
+                                            pageTitle = currentPageTitle,
+                                            sniffedStreams = sniffed,
+                                            cookies = cookies,
+                                            userAgent = ua
+                                        )
+                                        val expanded = WebPageVideoScanner.expandHlsVariants(
+                                            items = parsed,
+                                            referer = currentPageUrl,
+                                            userAgent = ua,
+                                            cookies = cookies
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            isScanning = false
+                                            onVideosCaptured(currentPageUrl, currentPageTitle, expanded)
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_mode_video")
+                        )
                         DropdownMenuItem(
                             text = { Text("Capturar Imágenes (Manga)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
                             leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },

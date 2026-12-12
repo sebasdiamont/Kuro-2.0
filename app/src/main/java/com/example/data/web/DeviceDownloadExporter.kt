@@ -220,6 +220,31 @@ object DeviceDownloadExporter {
         referer: String = "",
         onProgressBytes: (Long, Long) -> Unit = { _, _ -> }
     ): StreamedDownloadResult = withContext(Dispatchers.IO) {
+        val res = HighSpeedDownloadEngine.downloadToFileFast(
+            urlStr = urlStr,
+            destFile = destFile,
+            initialCookies = initialCookies,
+            userAgent = userAgent,
+            referer = referer,
+            onProgress = { snap -> onProgressBytes(snap.downloadedBytes, snap.totalBytes) }
+        )
+        return@withContext StreamedDownloadResult(
+            file = res.file,
+            filename = res.filename,
+            mimeType = res.mimeType,
+            byteCount = res.byteCount
+        )
+    }
+
+    @Suppress("unused")
+    private suspend fun legacyStreamHttpDownloadToFile(
+        urlStr: String,
+        destFile: File,
+        initialCookies: String = "",
+        userAgent: String = "",
+        referer: String = "",
+        onProgressBytes: (Long, Long) -> Unit = { _, _ -> }
+    ): StreamedDownloadResult = withContext(Dispatchers.IO) {
         var currentUrl = urlStr.trim()
         var currentReferer = referer
         val mergedCookies = LinkedHashMap<String, String>()
@@ -354,7 +379,7 @@ object DeviceDownloadExporter {
                 ?: throw IOException("Android no permitió crear el archivo en Descargas/Kuro.")
             try {
                 resolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourceFile).use { inp -> inp.copyTo(out) }
+                    FileInputStream(sourceFile).use { inp -> inp.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES) }
                     out.flush()
                 } ?: throw IOException("No se pudo escribir en el destino de Descargas.")
                 val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
@@ -401,7 +426,7 @@ object DeviceDownloadExporter {
             throw IOException("El archivo de origen no existe o está vacío.")
         }
         context.contentResolver.openOutputStream(destUri)?.use { out ->
-            FileInputStream(sourceFile).use { inp -> inp.copyTo(out) }
+            FileInputStream(sourceFile).use { inp -> inp.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES) }
             out.flush()
         } ?: throw IOException("No se pudo escribir en la ubicación seleccionada.")
     }

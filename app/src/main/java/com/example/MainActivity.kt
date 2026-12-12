@@ -118,6 +118,7 @@ import com.example.ui.modals.BackgroundTaskMiniBanner
 import com.example.ui.modals.BackgroundTasksModal
 import com.example.ui.modals.ChapterDownloadMonitorSheet
 import com.example.ui.modals.ChapterManagerModal
+import com.example.ui.modals.VideoDownloaderModal
 import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
 import com.example.ui.modals.EditMetadataModal
@@ -229,6 +230,7 @@ fun KuroLibraryApp(
     val systemDiagnostics by viewModel.systemDiagnostics.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val videoFolders by viewModel.videoFolders.collectAsStateWithLifecycle()
+    val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
     val vaultConfigured by viewModel.vaultConfigured.collectAsStateWithLifecycle()
     val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
     val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
@@ -736,6 +738,9 @@ fun KuroLibraryApp(
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
                                             onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
                                             onOpenAutoMangaPipeline = { url -> viewModel.openAutoMangaPipelineModal(url) },
+                                            onVideosCaptured = { pageUrl, pageTitle, detectedVideos ->
+                                                viewModel.openWebVideoDownloader(pageUrl, pageTitle, detectedVideos)
+                                            },
                                             onImportDownloadedFile = viewModel::importExternalDownloadedFile
                                         )
                                     }
@@ -884,6 +889,9 @@ fun KuroLibraryApp(
                                                      }
                                                  },
                                                  onBack = { viewModel.handleBackPressed() },
+                                                 onOpenUrlDownloader = { folderId ->
+                                                     viewModel.openVideoUrlDownloader(folderId = folderId)
+                                                 },
                                                  vaultConfigured = vaultConfigured,
                                                  vaultUnlocked = vaultUnlocked,
                                                  vaultFolders = vaultFolders,
@@ -1537,6 +1545,25 @@ fun KuroLibraryApp(
                 controller = viewModel.audiobookController,
                 onPersistVoicePrefs = viewModel::persistAudiobookPrefs,
                 onDismiss = viewModel::dismissAudiobookSheet
+            )
+        }
+
+        if (videoDownloaderState.isOpen) {
+            VideoDownloaderModal(
+                state = videoDownloaderState,
+                folders = videoFolders,
+                onUrlChange = viewModel::updateVideoDownloaderUrl,
+                onResolveUrl = viewModel::resolveVideoDownloaderUrl,
+                onSelectVideo = viewModel::selectVideoDownloaderItem,
+                onSelectQuality = viewModel::selectVideoDownloaderQuality,
+                onSelectFolder = viewModel::selectVideoDownloaderFolder,
+                onStartDownload = viewModel::startVideoOptionDownload,
+                onCancelDownload = viewModel::cancelVideoDownloaderJob,
+                onPlayCompletedVideo = { vid ->
+                    viewModel.dismissVideoDownloader()
+                    viewModel.playVideo(vid)
+                },
+                onDismiss = viewModel::dismissVideoDownloader
             )
         }
 

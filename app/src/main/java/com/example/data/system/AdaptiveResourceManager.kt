@@ -71,22 +71,22 @@ object AdaptiveResourceManager {
 
         when {
             isLowRam || totalRamMb <= 2600L || availRamMb < 420L || jvmFreeHeapMb < 48L -> {
-                baseNovelConc = 4
-                baseMangaConc = 4
+                baseNovelConc = 8
+                baseMangaConc = 10
                 baseTransConc = 2
                 batchChars = 3200
                 maxImageDim = 1600
             }
             totalRamMb >= 5600L && availRamMb >= 1400L && jvmMaxHeapMb >= 256L -> {
-                baseNovelConc = 12
-                baseMangaConc = 12
+                baseNovelConc = 24
+                baseMangaConc = 28
                 baseTransConc = 4
                 batchChars = 4200
                 maxImageDim = 2200
             }
             else -> {
-                baseNovelConc = 8
-                baseMangaConc = 8
+                baseNovelConc = 16
+                baseMangaConc = 20
                 baseTransConc = 3
                 batchChars = 3800
                 maxImageDim = 2000
@@ -99,8 +99,8 @@ object AdaptiveResourceManager {
             totalRamMb = totalRamMb,
             jvmMaxHeapMb = jvmMaxHeapMb,
             freeStorageBytes = freeStorageBytes,
-            novelExtractConcurrency = (baseNovelConc / loadDivisor).coerceAtLeast(2),
-            mangaImageConcurrency = (baseMangaConc / loadDivisor).coerceAtLeast(2),
+            novelExtractConcurrency = (baseNovelConc / loadDivisor).coerceAtLeast(4),
+            mangaImageConcurrency = (baseMangaConc / loadDivisor).coerceAtLeast(6),
             translationConcurrency = if (loadDivisor > 1) (baseTransConc / loadDivisor).coerceAtLeast(1) else baseTransConc,
             translationBatchChars = batchChars,
             imageDecodeMaxDim = maxImageDim,
@@ -117,22 +117,18 @@ object AdaptiveResourceManager {
         when {
             isRateLimited -> {
                 recentSuccessStreak = 0
-                adaptivePenaltyLevel = (adaptivePenaltyLevel + 2).coerceAtMost(4)
+                adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(3)
             }
-            !isSuccess -> {
-                recentSuccessStreak = 0
-                adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(4)
-            }
-            durationMs < 2_400L -> {
+            isSuccess -> {
                 recentSuccessStreak++
-                if (recentSuccessStreak >= 3 && adaptivePenaltyLevel > 0) {
+                if (recentSuccessStreak >= 2 && adaptivePenaltyLevel > 0) {
                     adaptivePenaltyLevel--
                     recentSuccessStreak = 0
                 }
             }
-            durationMs > 10_000L -> {
+            else -> {
+                // Transient connection error: keep speed unlocked unless rate limited
                 recentSuccessStreak = 0
-                adaptivePenaltyLevel = (adaptivePenaltyLevel + 1).coerceAtMost(3)
             }
         }
     }
@@ -140,12 +136,12 @@ object AdaptiveResourceManager {
     fun recommendAdaptiveNetConcurrency(context: Context, activeHeavyOperations: Int = 1): Int {
         val profile = recommendProfile(context, activeHeavyOperations)
         val ceiling = when {
-            profile.isLowRamDevice -> 6
-            profile.totalRamMb >= 5600L -> 16
-            else -> 12
+            profile.isLowRamDevice -> 14
+            profile.totalRamMb >= 5600L -> 32
+            else -> 24
         }
         val adjusted = (ceiling - adaptivePenaltyLevel * 2) / activeHeavyOperations.coerceIn(1, 3)
-        return adjusted.coerceIn(3, 16)
+        return adjusted.coerceIn(6, 32)
     }
 
     fun ensureFreeSpace(

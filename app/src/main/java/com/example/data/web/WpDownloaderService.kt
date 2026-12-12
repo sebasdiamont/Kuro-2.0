@@ -350,7 +350,7 @@ object WpDownloaderService {
             )
         }
 
-        val concurrency = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context).coerceIn(4, 14)
+        val concurrency = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context).coerceIn(8, 24)
         val workerCount = concurrency.coerceAtMost(unlocked.size.coerceAtLeast(1))
         val channel = Channel<Pair<Int, DiscoveredChapterLink>>(unlocked.size)
         unlocked.forEachIndexed { idx, link -> channel.trySend(idx to link) }

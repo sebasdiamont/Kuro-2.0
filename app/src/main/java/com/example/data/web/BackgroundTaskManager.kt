@@ -2026,7 +2026,7 @@ class BackgroundTaskManager(
 
         val baseWebConc = WebSeriesCrawler.configuredMaxConcurrency.coerceIn(2, 6)
         val scanConc = if (activeCount <= 1) baseWebConc else (baseWebConc / activeCount).coerceIn(2, 4)
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(3, 10)
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(8, 28)
         val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)

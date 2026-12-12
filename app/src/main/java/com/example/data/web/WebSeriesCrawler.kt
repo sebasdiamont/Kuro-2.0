@@ -100,7 +100,7 @@ object WebSeriesCrawler {
     init {
         runCatching {
             System.setProperty("http.keepAlive", "true")
-            System.setProperty("http.maxConnections", "24")
+            System.setProperty("http.maxConnections", "128")
         }
     }
 
