@@ -371,4 +371,83 @@ class VideoDownloaderAndSpeedTest {
         assertTrue(ddgUrl.startsWith("https://duckduckgo.com/?q="))
         assertTrue(ddgUrl.contains("YouTube"))
     }
+
+    @Test
+    fun onlineVideoDownloaderService_parsesYoutubeTwitterAndRedditDirectPayloads() {
+        val svc = com.example.data.web.OnlineVideoDownloaderService
+
+        assertEquals("dQw4w9WgXcQ", svc.extractYoutubeVideoId("https://youtu.be/dQw4w9WgXcQ?t=5"))
+        assertEquals("abc123XYZ99", svc.extractYoutubeVideoId("https://www.youtube.com/shorts/abc123XYZ99"))
+
+        val ytJson = """
+            {
+              "videoDetails": {
+                "title": "Sample YouTube Video",
+                "lengthSeconds": "95",
+                "thumbnail": { "thumbnails": [ { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" } ] }
+              },
+              "streamingData": {
+                "formats": [
+                  { "url": "https://rr1.googlevideo.com/videoplayback?itag=18", "mimeType": "video/mp4; codecs=\"avc1\"", "qualityLabel": "360p", "height": 360 }
+                ],
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8"
+              }
+            }
+        """.trimIndent()
+        val ytRes = svc.parseYoutubePlayerResponseJson(ytJson, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!!
+        assertEquals("Sample YouTube Video", ytRes.title)
+        assertTrue(ytRes.videos.first().options.any { it.downloadUrl.contains("itag=18") })
+        assertTrue(ytRes.videos.first().options.any { it.isHls })
+
+        val xJson = """
+            {
+              "text": "Awesome anime clip",
+              "user": { "name": "Kuro Dev" },
+              "mediaDetails": [
+                {
+                  "type": "video",
+                  "media_url_https": "https://pbs.twimg.com/ext_tw_video_thumb/thumb.jpg",
+                  "video_info": {
+                    "duration_millis": 12000,
+                    "variants": [
+                      { "bitrate": 832000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/clip_720.mp4" },
+                      { "bitrate": 2176000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/clip_1080.mp4" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val xRes = svc.parseTwitterSyndicationJson(xJson, "https://x.com/kuro/status/123456")!!
+        assertEquals("https://video.twimg.com/ext_tw_video/clip_1080.mp4", xRes.videos.first().options.first().downloadUrl)
+
+        val redditJson = """
+            [
+              {
+                "data": {
+                  "children": [
+                    {
+                      "data": {
+                        "title": "Cool Reddit Clip",
+                        "is_video": true,
+                        "media": {
+                          "reddit_video": {
+                            "fallback_url": "https://v.redd.it/abc/DASH_720.mp4?source=fallback",
+                            "hls_url": "https://v.redd.it/abc/HLSPlaylist.m3u8",
+                            "height": 720,
+                            "duration": 30
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+        """.trimIndent()
+        val redditRes = svc.parseRedditPostJson(redditJson, "https://www.reddit.com/r/test/comments/abc/cool/")!!
+        assertEquals("Cool Reddit Clip", redditRes.title)
+        assertTrue(redditRes.videos.first().options.any { it.isHls })
+        assertTrue(redditRes.videos.first().options.any { it.downloadUrl.contains("DASH_720.mp4") })
+    }
 }

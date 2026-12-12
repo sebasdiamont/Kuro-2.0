@@ -398,9 +398,9 @@ object DynamicWebSearchVideoDownloader {
             val primaryQuery = queries.firstOrNull().orEmpty()
             val enc = runCatching { URLEncoder.encode(primaryQuery, "UTF-8") }.getOrDefault(primaryQuery)
             val webViewUrls = listOf(
-                "https://duckduckgo.com/?q=$enc",
+                "https://www.google.com/search?q=$enc",
                 "https://www.bing.com/search?q=$enc",
-                "https://www.google.com/search?q=$enc"
+                "https://duckduckgo.com/?q=$enc"
             )
             for (searchUrl in webViewUrls) {
                 val found = runCatching {
@@ -799,19 +799,9 @@ object DynamicWebSearchVideoDownloader {
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (finished.get()) return
-                                    if (formSubmitted.compareAndSet(false, true)) {
-                                        // 1. Fill the video URL into the downloader webpage form & submit
-                                        handler.postDelayed({
-                                            if (finished.get()) return@postDelayed
-                                            runCatching {
-                                                webView.evaluateJavascript(buildAutoFillAndSubmitJs(targetVideoUrl), null)
-                                            }
-                                        }, 900L)
-
-                                        // 2. Poll DOM for extracted download links / quality buttons
-                                        val pollDelays = listOf(3_200L, 5_600L, 8_200L, 11_000L, 14_000L)
-                                        pollDelays.forEachIndexed { idx, delayMs ->
-                                            val isLastPoll = idx == pollDelays.lastIndex
+                                    fun scheduleResultScan(delays: List<Long>) {
+                                        delays.forEachIndexed { idx, delayMs ->
+                                            val isLastPoll = idx == delays.lastIndex
                                             handler.postDelayed({
                                                 if (finished.get()) return@postDelayed
                                                 if (capturedDownloads.isNotEmpty()) {
@@ -857,6 +847,22 @@ object DynamicWebSearchVideoDownloader {
                                                 }
                                             }, delayMs)
                                         }
+                                    }
+
+                                    if (formSubmitted.compareAndSet(false, true)) {
+                                        // 1. Fill the video URL into the downloader webpage form & submit
+                                        handler.postDelayed({
+                                            if (finished.get()) return@postDelayed
+                                            runCatching {
+                                                webView.evaluateJavascript(buildAutoFillAndSubmitJs(targetVideoUrl), null)
+                                            }
+                                        }, 800L)
+
+                                        // 2. Poll DOM for extracted download links / quality buttons
+                                        scheduleResultScan(listOf(2_800L, 5_000L, 7_600L, 10_500L, 13_500L))
+                                    } else {
+                                        // Post-submit navigation/redirect completed: re-scan the new result page immediately
+                                        scheduleResultScan(listOf(900L, 2_600L, 5_200L))
                                     }
                                 }
 
@@ -1006,7 +1012,9 @@ object DynamicWebSearchVideoDownloader {
                 }
                 bestInput.dispatchEvent(new Event('input', { bubbles: true }));
                 bestInput.dispatchEvent(new Event('change', { bubbles: true }));
-                bestInput.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
+                bestInput.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', keyCode: 13 }));
+                bestInput.dispatchEvent(new KeyboardEvent('keypress', { bubbles: true, key: 'Enter', keyCode: 13 }));
+                bestInput.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', keyCode: 13 }));
 
                 var form = bestInput.closest('form');
                 var btn = null;
@@ -1194,7 +1202,7 @@ object DynamicWebSearchVideoDownloader {
 
     private fun verifyAnyOptionReachable(source: ResolvedVideoSource): Boolean {
         val firstOpt = source.videos.firstOrNull()?.options?.firstOrNull() ?: return false
-        return runCatching {
+        fun probeWithMethod(method: String): Boolean = runCatching {
             var curUrl = firstOpt.downloadUrl
             val ua = firstOpt.userAgent.ifBlank { MOBILE_UA }
             var hop = 0
@@ -1202,11 +1210,12 @@ object DynamicWebSearchVideoDownloader {
                 hop++
                 val conn = (URL(curUrl).openConnection() as? HttpURLConnection ?: return false).apply {
                     instanceFollowRedirects = false
-                    connectTimeout = 4_000
-                    readTimeout = 4_000
-                    requestMethod = if (firstOpt.isHls) "GET" else "HEAD"
+                    connectTimeout = 4_500
+                    readTimeout = 4_500
+                    requestMethod = method
                     setRequestProperty("User-Agent", ua)
                     setRequestProperty("Accept", "*/*")
+                    if (method == "GET") setRequestProperty("Range", "bytes=0-1023")
                     if (firstOpt.referer.isNotBlank()) setRequestProperty("Referer", firstOpt.referer)
                     if (firstOpt.cookies.isNotBlank()) setRequestProperty("Cookie", firstOpt.cookies)
                 }
@@ -1221,7 +1230,9 @@ object DynamicWebSearchVideoDownloader {
                         val ct = conn.contentType?.lowercase(Locale.ROOT).orEmpty()
                         return !ct.contains("text/html")
                     }
-                    if (code == 405 || code == 501) return true
+                    if (method == "HEAD" && (code == 400 || code == 403 || code == 405 || code == 501)) {
+                        return false // caller retries with Range GET
+                    }
                     return false
                 } finally {
                     runCatching { conn.disconnect() }
@@ -1229,6 +1240,9 @@ object DynamicWebSearchVideoDownloader {
             }
             false
         }.getOrDefault(false)
+
+        if (firstOpt.isHls) return probeWithMethod("GET")
+        return probeWithMethod("HEAD") || probeWithMethod("GET")
     }
 
     private fun unwrapEvaluateJsString(raw: String?): String? {

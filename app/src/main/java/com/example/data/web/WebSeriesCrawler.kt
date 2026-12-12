@@ -30,6 +30,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -300,13 +306,19 @@ object WebSeriesCrawler {
             // 4. Dedicated Manga / Webtoon DOM chapter containers + <select> + smart clustering
             if (items.length < 2) {
               var bigImgs = 0;
+              var readerImgsHint = 0;
               var allImgs = document.querySelectorAll('img');
               for (var ig = 0; ig < allImgs.length; ig++) {
                 var r = allImgs[ig].getBoundingClientRect();
+                var iSrc = allImgs[ig].getAttribute('data-src') || allImgs[ig].getAttribute('data-original') || allImgs[ig].getAttribute('data-lazy-src') || allImgs[ig].getAttribute('data-url') || allImgs[ig].getAttribute('src') || '';
                 if (r.width >= 280 || r.height >= 280) bigImgs++;
+                if (iSrc && !/^data:image\/svg/i.test(iSrc) && /chapter|page|manga|comic|scan|webtoon|wp-content\/uploads/i.test(iSrc + ' ' + (allImgs[ig].className || ''))) {
+                  readerImgsHint++;
+                }
               }
-              var hasMangaContainer = !!document.querySelector('.wp-manga-chapter, .listing-chapters_wrap, #chapterlist, .eplister, .chapter-list, #_listUl, [class*="manga-chapter"], [data-chapter-id]');
-              if (hasMangaContainer || /manga|comic|webtoon|manhwa|manhua|scan|lectormanga|mangadex|webtoons|bato|mangapill|asura|tmo|olympus|leercapitulo/i.test(host + ' ' + curUrl) || bigImgs >= 2) {
+              var readerDomCount = document.querySelectorAll('.reading-content img, #readerarea img, .container-chapter-reader img, #_imageList img, .chapter-content img, .page-break img').length;
+              var hasMangaContainer = !!document.querySelector('.wp-manga-chapter, .listing-chapters_wrap, #chapterlist, .eplister, .chapter-list, #_listUl, [class*="manga-chapter"], [data-chapter-id], .reading-content, #readerarea, .container-chapter-reader');
+              if (hasMangaContainer || /manga|comic|webtoon|manhwa|manhua|scan|lectormanga|mangadex|webtoons|bato|mangapill|asura|tmo|olympus|leercapitulo/i.test(host + ' ' + curUrl) || bigImgs >= 2 || readerDomCount >= 2 || readerImgsHint >= 2) {
                 suggestedType = 'MANGA';
               }
 
@@ -455,9 +467,10 @@ object WebSeriesCrawler {
               for (var rIdx = 0; rIdx < pageImgs.length; rIdx++) {
                 var imgEl = pageImgs[rIdx];
                 var rect = imgEl.getBoundingClientRect();
-                var srcHint = imgEl.getAttribute('data-src') || imgEl.getAttribute('data-original') || imgEl.getAttribute('data-lazy-src') || imgEl.getAttribute('src') || '';
-                if (!srcHint || /^data:image\/svg/i.test(srcHint)) continue;
-                if (rect.width >= 260 || rect.height >= 260 || (imgEl.naturalWidth || 0) >= 350 || /chapter|page|manga|comic|scan|webtoon/i.test(srcHint + ' ' + (imgEl.className || ''))) {
+                var srcHint = imgEl.getAttribute('data-full-url') || imgEl.getAttribute('data-original') || imgEl.getAttribute('data-lazy-src') || imgEl.getAttribute('data-src') || imgEl.getAttribute('data-url') || imgEl.getAttribute('src') || '';
+                if (!srcHint || /^data:image\/svg/i.test(srcHint) || /blank\./i.test(srcHint)) continue;
+                var inReaderBox = !!(imgEl.closest && imgEl.closest('.reading-content, #readerarea, .container-chapter-reader, #_imageList, .chapter-content, .page-break, .viewer_img'));
+                if (inReaderBox || rect.width >= 260 || rect.height >= 260 || (imgEl.naturalWidth || 0) >= 350 || /chapter|page|manga|comic|scan|webtoon|wp-content\/uploads/i.test(srcHint + ' ' + (imgEl.className || ''))) {
                   readerImgs++;
                 }
               }
@@ -617,15 +630,15 @@ object WebSeriesCrawler {
         onStatus?.invoke("Descubriendo capítulos…")
         HiddenWebViewHost.flushCookies()
 
-        // 1. Usar APIs estructuradas disponibles; los sitios sin API conservan el flujo WebView.
+        // 1. Vía rápida HTTP (APIs oficiales + Madara/Themesia/SSR estático; Cloudflare o SPAs vacías devuelven null y pasan a WebView real).
         val structuredApiDraft = withContext(Dispatchers.IO) {
-            runCatching { tryDiscoverChaptersViaHttp(cleanUrl, allowGenericHtmlFallback = false) }.getOrNull()
+            runCatching { tryDiscoverChaptersViaHttp(cleanUrl, allowGenericHtmlFallback = true) }.getOrNull()
         }
         if (structuredApiDraft != null && structuredApiDraft.chapters.isNotEmpty()) {
             KuroDiagnostics.record(
                 operation = "chapter_discovery",
                 stage = "API_FAST_OK",
-                message = "Índice API (${structuredApiDraft.chapters.size} cap., ${structuredApiDraft.suggestedType}) en ${KuroDiagnostics.sanitizeUrl(cleanUrl)}"
+                message = "Índice HTTP/API (${structuredApiDraft.chapters.size} cap., ${structuredApiDraft.suggestedType}) en ${KuroDiagnostics.sanitizeUrl(cleanUrl)}"
             )
             return structuredApiDraft
         }
@@ -703,20 +716,23 @@ object WebSeriesCrawler {
 
     internal fun parseWebtoonsEpisodeList(rawJson: String, sourceUrl: String): List<DiscoveredChapterLink> =
         runCatching {
-            val array = JSONObject(rawJson)
-                .optJSONObject("result")
-                ?.optJSONArray("episodeList")
+            val root = Json { ignoreUnknownKeys = true; isLenient = true }
+                .parseToJsonElement(rawJson) as? JsonObject ?: return emptyList()
+            val array = (root["result"] as? JsonObject)?.get("episodeList") as? JsonArray
                 ?: return emptyList()
             val entries = buildList {
-                for (idx in 0 until array.length()) {
-                    val episode = array.optJSONObject(idx) ?: continue
-                    val rawViewerUrl = episode.optString("viewerLink").trim()
+                for (element in array) {
+                    val episode = element as? JsonObject ?: continue
+                    val rawViewerUrl = runCatching { episode["viewerLink"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
                     val viewerUrl = resolveAbsUrl(sourceUrl, rawViewerUrl) ?: continue
                     val viewerHost = runCatching { URI(viewerUrl).host?.lowercase().orEmpty() }.getOrDefault("")
                     if (!isWebtoonsHost(viewerHost)) continue
-                    val episodeNo = episode.optInt("episodeNo", -1)
+                    val episodeNo = runCatching { episode["episodeNo"]?.jsonPrimitive?.intOrNull }.getOrNull()
+                        ?: runCatching { episode["episodeNo"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() }.getOrNull()
+                        ?: -1
                     if (episodeNo < 0) continue
-                    val title = decodeHtmlEntitiesSafely(episode.optString("episodeTitle").trim())
+                    val rawTitle = runCatching { episode["episodeTitle"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
+                    val title = decodeHtmlEntitiesSafely(rawTitle)
                         .ifBlank { "Episode $episodeNo" }
                     add(Triple(episodeNo, title, viewerUrl))
                 }
@@ -2095,8 +2111,7 @@ object WebSeriesCrawler {
             )
         }
 
-        // 1. Solo MangaDex official @home server JSON (no scraping HTML genérico:
-        // el resto de sitios entran siempre al WebView real idéntico a «Capturar Imágenes (Manga)»).
+        // 1. MangaDex official @home server JSON
         if (host.contains("mangadex.org")) {
             val chId = Regex("""mangadex\.org/chapter/([0-9a-fA-F-]{36})""").find(url)?.groupValues?.getOrNull(1)
             if (!chId.isNullOrBlank()) {
@@ -2117,6 +2132,28 @@ object WebSeriesCrawler {
                         )
                     }
                 }
+            }
+        }
+
+        // 2. Vía rápida HTML estática para lectores SSR (Themesia ts_reader, Madara, lectores HTML sin Cloudflare)
+        val cookies = HiddenWebViewHost.getCookiesForUrl(url)
+        val html = httpGetText(url, cookies, url)
+        if (!html.isNullOrBlank() && !isCloudflareChallengeText(html)) {
+            val fastImgs = parseThemesiaReaderScriptImages(html, url)
+                .ifEmpty { parseGenericHtmlMangaImages(html, url) }
+                .filter { it.url.startsWith("http", ignoreCase = true) }
+            if (fastImgs.size >= 3) {
+                return CrawledChapterMangaResult(
+                    stagedChapter = StagedWebChapter(
+                        id = "crawl_http_${chapterLink.index}_${System.currentTimeMillis()}",
+                        chapterNumber = chapterLink.index,
+                        title = chapterLink.title.ifBlank { extractTitleTag(html).ifBlank { "Capítulo ${chapterLink.index}" } },
+                        pageUrl = url,
+                        userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
+                        cookies = cookies,
+                        images = fastImgs
+                    )
+                )
             }
         }
         return null
@@ -3212,4 +3249,276 @@ object WebSeriesCrawler {
         HiddenWebViewHost.stripWebViewToken(current).ifBlank {
             HiddenWebViewHost.resolveBrowserUserAgent(null)
         }
+
+    fun normalizeMangaInputUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        val firstHttp = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(trimmed)?.value
+        if (!firstHttp.isNullOrBlank()) return firstHttp.trimEnd('.', ',', ';', ')', ']')
+        if (trimmed.contains('.') && !trimmed.contains(' ')) return "https://$trimmed"
+        return trimmed
+    }
+
+    fun extractMangaDomainNameForSearch(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val candidateUrl = normalizeMangaInputUrl(trimmed)
+        val hasUrlShape = candidateUrl.startsWith("http://", true) || candidateUrl.startsWith("https://", true)
+        if (!hasUrlShape) return ""
+        val rawHost = runCatching {
+            URI(candidateUrl).host?.lowercase()?.removePrefix("www.")?.removePrefix("m.")?.trim()
+        }.getOrNull().orEmpty()
+        if (rawHost.isBlank()) return ""
+        return when {
+            rawHost.contains("mangadex") -> "MangaDex"
+            rawHost.contains("webtoons") -> "Webtoon"
+            rawHost.contains("tumangaonline") || rawHost.contains("zonatmo") || rawHost.contains("lectortmo") -> "TMO"
+            rawHost.contains("olympus") -> "Olympus"
+            rawHost.contains("leercapitulo") -> "LeerCapitulo"
+            rawHost.contains("asura") -> "Asura Scans"
+            rawHost.contains("bato.") || rawHost == "bato.to" -> "Bato.to"
+            rawHost.contains("mangapill") -> "Mangapill"
+            rawHost.contains("mangaplus") -> "MangaPlus"
+            rawHost.contains("inmanga") -> "InManga"
+            rawHost.contains("manganato") || rawHost.contains("chapmanganato") -> "Manganato"
+            else -> rawHost
+        }
+    }
+
+    fun buildWebSearchQueryForMangaUrl(rawUrl: String): String {
+        val domainName = extractMangaDomainNameForSearch(rawUrl)
+        if (domainName.isNotBlank()) return "descargar manga de $domainName gratis"
+        val plain = rawUrl.trim()
+        if (plain.isNotBlank() && !plain.contains("://") && !plain.contains(".com", true)) {
+            return "descargar manga $plain gratis"
+        }
+        return "descargar manga gratis online"
+    }
+
+    fun buildWebSearchUrlForMangaUrl(
+        rawUrl: String,
+        searchEngine: String = "google"
+    ): String {
+        val query = buildWebSearchQueryForMangaUrl(rawUrl)
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        return when (searchEngine.trim().lowercase()) {
+            "duckduckgo" -> "https://duckduckgo.com/?q=$encoded"
+            else -> "https://www.google.com/search?q=$encoded"
+        }
+    }
+
+    private fun deriveMangaSearchQueryFromInput(rawInput: String): String {
+        val clean = normalizeMangaInputUrl(rawInput)
+        if (clean.isBlank()) return ""
+        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) {
+            return clean
+        }
+        val segments = runCatching {
+            URI(clean).path.orEmpty().split('/').filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+        val ignored = setOf(
+            "manga", "mangas", "comic", "comics", "webtoon", "series", "title", "titles",
+            "chapter", "chapters", "capitulo", "capitulos", "read", "leer", "ver", "viewer",
+            "en", "es", "es-la", "pt", "fr", "library", "book", "list"
+        )
+        val pickedSlug = segments
+            .filterNot { seg ->
+                val lower = seg.lowercase()
+                lower in ignored ||
+                    lower.matches(Regex("""[0-9a-f-]{24,36}""")) ||
+                    lower.matches(Regex("""(?:cap|ch|ep|chapter|capitulo)?[-_]?\d+(?:\.\d+)?"""))
+            }
+            .maxByOrNull { it.length }
+            .orEmpty()
+        return pickedSlug
+            .replace('-', ' ')
+            .replace('_', ' ')
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    suspend fun resolveMangaWithManualPage(
+        context: Context,
+        rawMangaUrlOrTitle: String,
+        rawManualPageUrl: String,
+        adGuardEnabled: Boolean,
+        onStatus: ((String) -> Unit)? = null
+    ): WebSeriesCrawlDraft? {
+        val manualUrl = normalizeMangaInputUrl(rawManualPageUrl)
+        if (!manualUrl.startsWith("http://", true) && !manualUrl.startsWith("https://", true)) {
+            return null
+        }
+
+        onStatus?.invoke("Analizando página alternativa…")
+        val directDraft = discoverChaptersFromUrlOffscreen(
+            context = context,
+            url = manualUrl,
+            adGuardEnabled = adGuardEnabled,
+            onStatus = onStatus
+        )
+        if (directDraft != null && directDraft.chapters.isNotEmpty()) {
+            return directDraft
+        }
+
+        val query = deriveMangaSearchQueryFromInput(rawMangaUrlOrTitle)
+        if (query.length < 2) {
+            return directDraft
+        }
+
+        onStatus?.invoke("Buscando «$query» dentro de la página…")
+        val quotedQuery = JSONObject.quote(query)
+        val searchScript = """
+            (function() {
+              try {
+                var q = $quotedQuery;
+                var inputs = Array.from(document.querySelectorAll(
+                  'input[type="search"], input[name*="s" i], input[name*="q" i], input[name*="search" i], input[placeholder*="buscar" i], input[placeholder*="search" i], input[type="text"]'
+                )).filter(function(el) {
+                  var r = el.getBoundingClientRect();
+                  return r.width > 40 && r.height > 12 && !el.disabled && !el.readOnly;
+                });
+                if (!inputs.length) return JSON.stringify({ found: false });
+                var inp = inputs[0];
+                inp.focus();
+                var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
+                var setter = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                if (setter && setter.set) setter.set.call(inp, q);
+                else inp.value = q;
+                inp.dispatchEvent(new Event('input', { bubbles: true }));
+                inp.dispatchEvent(new Event('change', { bubbles: true }));
+                var form = inp.form || inp.closest('form');
+                if (form) {
+                  var btn = form.querySelector('button[type="submit"], input[type="submit"], button');
+                  if (btn) btn.click();
+                  else form.submit();
+                } else {
+                  inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                  inp.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                }
+                return JSON.stringify({ submitted: true });
+              } catch (e) {
+                return JSON.stringify({ error: String(e) });
+              }
+            })();
+        """.trimIndent()
+
+        val matchedSeriesUrl = withContext(Dispatchers.Main) {
+            withTimeoutOrNull(25_000L) {
+                suspendCancellableCoroutine<String?> { cont ->
+                    val attached = HiddenWebViewHost.createAndAttachWebView(
+                        context = context,
+                        allowImages = false
+                    )
+                    val webView = attached.webView
+                    var done = false
+                    var submittedSearch = false
+                    var destroyed = false
+
+                    fun finish(url: String?) {
+                        if (done) return
+                        done = true
+                        destroyed = true
+                        attached.cleanup()
+                        if (cont.isActive) cont.resume(url)
+                    }
+
+                    cont.invokeOnCancellation {
+                        destroyed = true
+                        webView.post { attached.cleanup() }
+                    }
+
+                    val pickSeriesJs = """
+                        (function() {
+                          var words = ${quotedQuery}.toLowerCase().split(/\s+/).filter(function(w){ return w.length >= 2; });
+                          var anchors = Array.from(document.querySelectorAll('a[href]'));
+                          var cur = window.location.href;
+                          var best = null;
+                          var bestScore = -1;
+                          for (var i = 0; i < anchors.length; i++) {
+                            var a = anchors[i];
+                            var href = a.href || '';
+                            if (!href || href === cur || href.indexOf('http') !== 0) continue;
+                            if (/login|register|genre|tag|privacy|dmca|comment|search|page=\d+/i.test(href)) continue;
+                            var txt = ((a.innerText || a.title || '') + ' ' + href).toLowerCase();
+                            var score = 0;
+                            for (var w = 0; w < words.length; w++) {
+                              if (txt.indexOf(words[w]) !== -1) score += 10;
+                            }
+                            if (/manga|comic|webtoon|series|title|leer/i.test(href)) score += 3;
+                            if (score > bestScore && score >= 10) {
+                              bestScore = score;
+                              best = href;
+                            }
+                          }
+                          return best || '';
+                        })();
+                    """.trimIndent()
+
+                    webView.webChromeClient = WebChromeClient()
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
+                            val h = request?.url?.host?.lowercase().orEmpty()
+                            return adGuardEnabled && AdGuardDnsBlocker.matchesLocalAdBlocklist(h)
+                        }
+
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            if (!adGuardEnabled) return null
+                            val h = request?.url?.host?.lowercase() ?: return null
+                            return if (AdGuardDnsBlocker.isHostBlocked(h, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            } else null
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (destroyed || done) return
+                            if (!submittedSearch) {
+                                webView.postDelayed({
+                                    if (destroyed || done) return@postDelayed
+                                    submittedSearch = true
+                                    webView.evaluateJavascript(searchScript) {
+                                        webView.postDelayed({
+                                            if (!destroyed && !done) {
+                                                webView.evaluateJavascript(pickSeriesJs) { rawPick: String? ->
+                                                    val cleanPick = rawPick?.trim()?.trim('"')
+                                                        ?.replace("\\\"", "\"")
+                                                        ?.replace("\\/", "/")
+                                                        ?.takeIf { it.startsWith("http", true) }
+                                                    if (!cleanPick.isNullOrBlank()) finish(cleanPick)
+                                                }
+                                            }
+                                        }, 2_200L)
+                                    }
+                                }, 700L)
+                            } else {
+                                webView.postDelayed({
+                                    if (destroyed || done) return@postDelayed
+                                    webView.evaluateJavascript(pickSeriesJs) { rawPick: String? ->
+                                        val cleanPick = rawPick?.trim()?.trim('"')
+                                            ?.replace("\\\"", "\"")
+                                            ?.replace("\\/", "/")
+                                            ?.takeIf { it.startsWith("http", true) }
+                                        finish(cleanPick)
+                                    }
+                                }, 900L)
+                            }
+                        }
+                    }
+                    webView.loadUrl(manualUrl)
+                }
+            }
+        }
+
+        if (!matchedSeriesUrl.isNullOrBlank()) {
+            onStatus?.invoke("Cargando ficha encontrada…")
+            return discoverChaptersFromUrlOffscreen(
+                context = context,
+                url = matchedSeriesUrl,
+                adGuardEnabled = adGuardEnabled,
+                onStatus = onStatus
+            )
+        }
+        return directDraft
+    }
 }

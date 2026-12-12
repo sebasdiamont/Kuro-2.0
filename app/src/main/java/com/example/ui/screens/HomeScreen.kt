@@ -295,30 +295,12 @@ fun HomeScreen(
                         onOpenDetails = { onOpenDetails(heroManga) },
                         onRead = { onRead(heroManga) }
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        HomeStatPill(
-                            icon = Icons.AutoMirrored.Filled.MenuBook,
-                            text = "$readingCount leyendo",
-                            tint = kuro.accent,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HomeStatPill(
-                            icon = Icons.Default.CheckCircle,
-                            text = "$completedCount leídas",
-                            tint = kuro.success,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HomeStatPill(
-                            icon = Icons.Default.FolderSpecial,
-                            text = "${mangas.size} total",
-                            tint = kuro.textSecondary,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    Text(
+                        text = "$readingCount leyendo · $completedCount leídas · ${mangas.size} total",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
             }
         }
@@ -738,40 +720,6 @@ private fun HeroReadingSpotlightCard(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HomeStatPill(
-    icon: ImageVector,
-    text: String,
-    tint: Color,
-    modifier: Modifier = Modifier
-) {
-    val kuro = LocalKuroColors.current
-    Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier
-            .heightIn(min = 40.dp)
-            .border(1.dp, kuro.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall,
-                color = kuro.textSecondary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }

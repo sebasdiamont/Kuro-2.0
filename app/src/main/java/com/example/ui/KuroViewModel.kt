@@ -94,6 +94,7 @@ import com.example.data.web.DynamicWebSearchVideoDownloader
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.data.web.ManualMangaStagingStore
+import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.TranslationProgress
@@ -101,6 +102,11 @@ import com.example.data.web.VideoQualityOption
 import com.example.data.web.WebSeriesCrawler
 import com.example.data.web.WebTextStorage
 import com.example.data.web.WebTranslatorService
+import com.example.data.web.WpDownloaderService
+import com.example.ui.modals.AutoMangaDownloaderUiState
+import com.example.ui.modals.AutoMangaPhase
+import com.example.ui.modals.AutoNovelDownloaderUiState
+import com.example.ui.modals.AutoNovelPhase
 import com.example.ui.modals.VideoDownloaderEntryMode
 import com.example.ui.modals.VideoDownloaderUiState
 import kotlinx.coroutines.CancellationException
@@ -157,12 +163,8 @@ data class KuroUiState(
     // Video & Private Vault Active Playback
     val activeVideo: VideoItem? = null,
     val activePrivateItemId: String? = null,
-    // Audiobook & Auto Pipelines (Novel + Manga)
+    // Audiobook
     val showAudiobookSheet: Boolean = false,
-    val showAutoNovelPipelineModal: Boolean = false,
-    val autoNovelInitialUrl: String = "",
-    val showAutoMangaPipelineModal: Boolean = false,
-    val autoMangaInitialUrl: String = "",
     // Web Browser & Capture (Multi-Tab)
     val webTabs: List<WebTabState> = listOf(WebTabState(id = "tab_main")),
     val activeWebTabId: String = "tab_main",
@@ -261,6 +263,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private var videoDownloadJob: Job? = null
     @Volatile
     private var videoDownloadCancelled = false
+
+    private val _autoMangaDownloaderState = MutableStateFlow(AutoMangaDownloaderUiState())
+    val autoMangaDownloaderState: StateFlow<AutoMangaDownloaderUiState> = _autoMangaDownloaderState.asStateFlow()
+    private var autoMangaResolveJob: Job? = null
+
+    private val _autoNovelDownloaderState = MutableStateFlow(AutoNovelDownloaderUiState())
+    val autoNovelDownloaderState: StateFlow<AutoNovelDownloaderUiState> = _autoNovelDownloaderState.asStateFlow()
+    private var autoNovelPipelineJob: Job? = null
 
     val vaultConfigured: StateFlow<Boolean> = privateVaultManager.isConfigured
     val vaultUnlocked: StateFlow<Boolean> = privateVaultManager.isUnlocked
@@ -455,11 +465,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             dismissAudiobookSheet()
             return true
         }
-        if (st.showAutoNovelPipelineModal) {
+        if (_autoNovelDownloaderState.value.isOpen) {
             dismissAutoNovelPipelineModal()
             return true
         }
-        if (st.showAutoMangaPipelineModal) {
+        if (_autoMangaDownloaderState.value.isOpen) {
             dismissAutoMangaPipelineModal()
             return true
         }
@@ -3062,8 +3072,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     crawlBatchQueue = emptyList(),
                     isAutoCrawling = false,
                     autoCrawlProgressText = null,
-                    activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
-                    snackbarMessage = "Descarga por capítulos iniciada (${combinedQueue.size} cap.)."
+                    snackbarMessage = "Descarga iniciada en segundo plano (${combinedQueue.size} cap.) · Toca el banner para ver"
                 )
             }
             return
@@ -3663,31 +3672,650 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     // Automated Novel Link Pipeline (WP Downloader -> DOCX -> Translate Docs -> Dual EPUB)
     fun openAutoNovelPipelineModal(initialUrl: String = "") {
-        _uiState.update {
-            it.copy(
-                showAutoNovelPipelineModal = true,
-                autoNovelInitialUrl = initialUrl
-            )
+        val cur = _autoNovelDownloaderState.value
+        val curSettings = settings.value
+        val defaultLang = curSettings.webTranslationTargetLang.takeIf { it != "auto" && it.isNotBlank() } ?: "es"
+        val defaultProvider = DocumentTranslationProvider.fromId(curSettings.translatorProviderId)
+        if (cur.phase.isRunning && initialUrl.isBlank()) {
+            _autoNovelDownloaderState.update { it.copy(isOpen = true) }
+            return
         }
+        if (cur.phase.isRunning) {
+            _autoNovelDownloaderState.update { it.copy(isOpen = true) }
+            return
+        }
+        _autoNovelDownloaderState.value = AutoNovelDownloaderUiState(
+            isOpen = true,
+            novelUrl = initialUrl.trim(),
+            targetLang = defaultLang,
+            selectedProvider = defaultProvider
+        )
     }
 
     fun dismissAutoNovelPipelineModal() {
-        _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
+        _autoNovelDownloaderState.update { it.copy(isOpen = false) }
     }
 
-    // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> Per-Chapter Capture Queue)
-    fun openAutoMangaPipelineModal(initialUrl: String = "") {
-        if (!KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) return
-        _uiState.update {
+    fun updateAutoNovelUrl(url: String) {
+        _autoNovelDownloaderState.update { it.copy(novelUrl = url, errorText = null) }
+    }
+
+    fun updateAutoNovelSource(source: NovelAcquisitionSource) {
+        _autoNovelDownloaderState.update { it.copy(preferredSource = source) }
+    }
+
+    fun updateAutoNovelTranslateEnabled(enabled: Boolean) {
+        _autoNovelDownloaderState.update { it.copy(translateEnabled = enabled) }
+    }
+
+    fun updateAutoNovelProvider(provider: DocumentTranslationProvider) {
+        _autoNovelDownloaderState.update { it.copy(selectedProvider = provider) }
+    }
+
+    fun updateAutoNovelTargetLang(lang: String) {
+        _autoNovelDownloaderState.update { it.copy(targetLang = lang) }
+    }
+
+    fun resetAutoNovelToInput() {
+        autoNovelPipelineJob?.cancel()
+        _autoNovelDownloaderState.update {
             it.copy(
-                showAutoMangaPipelineModal = true,
-                autoMangaInitialUrl = initialUrl
+                phase = AutoNovelPhase.INPUT,
+                statusText = "",
+                progressRatio = 0f,
+                errorText = null
             )
         }
     }
 
+    fun cancelAutoNovelPipeline() {
+        autoNovelPipelineJob?.cancel()
+        _autoNovelDownloaderState.update {
+            it.copy(
+                phase = AutoNovelPhase.INPUT,
+                statusText = "",
+                progressRatio = 0f,
+                errorText = "Proceso cancelado."
+            )
+        }
+    }
+
+    fun startAutoNovelPipeline() {
+        val current = _autoNovelDownloaderState.value
+        if (current.phase.isRunning) return
+        val rawInput = current.novelUrl.trim()
+        if (rawInput.isBlank() || (!rawInput.contains('.') && !rawInput.startsWith("http", ignoreCase = true))) {
+            _autoNovelDownloaderState.update {
+                it.copy(errorText = "Introduce un enlace válido (ejemplo: https://www.wattpad.com/story/...)")
+            }
+            return
+        }
+        val urlClean = if (rawInput.startsWith("http://", true) || rawInput.startsWith("https://", true)) {
+            rawInput
+        } else {
+            "https://$rawInput"
+        }
+        val adGuard = settings.value.adGuardDnsEnabled
+        val targetLang = current.targetLang
+        val preferredSource = current.preferredSource
+        val translateEnabled = current.translateEnabled
+        val selectedProvider = current.selectedProvider
+
+        _autoNovelDownloaderState.update {
+            it.copy(
+                novelUrl = urlClean,
+                errorText = null,
+                phase = AutoNovelPhase.ACQUIRING_EPUB,
+                progressRatio = 0f,
+                statusText = "Identificando plataforma y descargando capítulos…",
+                builtTranslatedItem = null
+            )
+        }
+
+        autoNovelPipelineJob?.cancel()
+        autoNovelPipelineJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            var stagingEpub: File? = null
+            try {
+                val acq = WpDownloaderService.acquireNovelAsValidatedEpub(
+                    context = ctx,
+                    repository = repository,
+                    novelUrl = urlClean,
+                    seriesId = null,
+                    adGuardEnabled = adGuard,
+                    preferredSource = preferredSource,
+                    onStatus = { msg ->
+                        _autoNovelDownloaderState.update { st -> st.copy(statusText = msg) }
+                    }
+                )
+                _autoNovelDownloaderState.update { it.copy(acquired = acq) }
+                if (acq.epubFile.absolutePath.contains("kuro_novel_pipeline")) {
+                    stagingEpub = acq.epubFile
+                }
+
+                _autoNovelDownloaderState.update {
+                    it.copy(statusText = "Guardando versión original validada (${acq.chapters.size} cap.)…")
+                }
+                val originalManga = repository.importValidatedEpubFromWeb(
+                    sourceEpubFile = acq.epubFile,
+                    title = acq.title,
+                    author = acq.author,
+                    summary = acq.summary,
+                    sourceUrl = urlClean,
+                    seriesId = null,
+                    coverBytesOverride = acq.coverBytes
+                )
+                if (acq.isComplete) {
+                    offlineStatusStore.recordComplete(originalManga.id, originalManga.pageCount, urlClean)
+                } else {
+                    offlineStatusStore.recordPartial(
+                        mangaId = originalManga.id,
+                        savedUnits = acq.chapters.size,
+                        expectedUnits = acq.expectedChapterCount,
+                        failedItems = emptyList(),
+                        sourceUrl = urlClean,
+                        lastError = acq.warningMessage ?: "Capítulos parciales"
+                    )
+                }
+                _autoNovelDownloaderState.update { it.copy(savedOriginalItem = originalManga) }
+                notifyAutoNovelOriginalSaved(originalManga)
+
+                if (!translateEnabled) {
+                    _autoNovelDownloaderState.update {
+                        it.copy(
+                            builtTranslatedItem = originalManga,
+                            phase = AutoNovelPhase.COMPLETED,
+                            statusText = "EPUB original validado y guardado (${acq.sourceUsed})."
+                        )
+                    }
+                    return@launch
+                }
+
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        phase = AutoNovelPhase.TRANSLATING_INTERNAL,
+                        progressRatio = 0f,
+                        statusText = "Traduciendo ${acq.chapters.size} capítulos con ${selectedProvider.labelEs}…"
+                    )
+                }
+                val translatedTitle = "${acq.title} (${targetLang.uppercase()})"
+                val sourceForTranslation = originalManga.internalFilePath?.let { File(it) }?.takeIf { it.exists() } ?: acq.epubFile
+                val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
+                    context = ctx,
+                    sourceEpub = sourceForTranslation,
+                    outputTitle = translatedTitle,
+                    author = acq.author,
+                    summary = acq.summary,
+                    sourceLang = "auto",
+                    targetLang = targetLang,
+                    provider = selectedProvider,
+                    adGuardEnabled = adGuard,
+                    onStatus = { msg, done, tot ->
+                        _autoNovelDownloaderState.update { st ->
+                            st.copy(
+                                statusText = msg,
+                                progressRatio = if (tot > 0) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else st.progressRatio
+                            )
+                        }
+                    }
+                )
+
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        phase = AutoNovelPhase.REBUILDING_EPUB,
+                        statusText = "Guardando y validando EPUB traducido…"
+                    )
+                }
+                val created = repository.createNovelEpubFromWeb(
+                    title = translatedTitle,
+                    author = translatedRes.author,
+                    summary = translatedRes.summary,
+                    sourceUrl = "",
+                    seriesId = null,
+                    chapters = translatedRes.chapters,
+                    coverBytesOverride = translatedRes.coverBytes
+                )
+                val valid = withContext(Dispatchers.IO) {
+                    FileParserService.openEpubSession(ctx, created)?.chapters?.isNotEmpty() == true
+                }
+                if (!valid) error("El EPUB traducido no superó la validación offline.")
+                offlineStatusStore.recordComplete(created.id, created.pageCount, urlClean)
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        builtTranslatedItem = created,
+                        phase = AutoNovelPhase.COMPLETED,
+                        statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
+                    )
+                }
+                notifyAutoNovelTranslatedCreated(created)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "PIPELINE_INTERNAL", t)
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        errorText = t.message?.takeIf { m -> m.isNotBlank() } ?: cat.userMessage,
+                        phase = AutoNovelPhase.FAILED
+                    )
+                }
+            } finally {
+                stagingEpub?.let { f -> runCatching { f.delete() } }
+            }
+        }
+    }
+
+    fun retryAutoNovelTranslation(overrideProvider: DocumentTranslationProvider) {
+        val current = _autoNovelDownloaderState.value
+        val original = current.savedOriginalItem ?: return
+        val sourceFile = original.internalFilePath?.let { File(it) }?.takeIf { it.exists() } ?: return
+        val adGuard = settings.value.adGuardDnsEnabled
+        val targetLang = current.targetLang
+        val novelUrl = current.novelUrl
+
+        _autoNovelDownloaderState.update {
+            it.copy(
+                selectedProvider = overrideProvider,
+                errorText = null,
+                phase = AutoNovelPhase.TRANSLATING_INTERNAL,
+                progressRatio = 0f,
+                statusText = "Reintentando traducción con ${overrideProvider.labelEs}…"
+            )
+        }
+        autoNovelPipelineJob?.cancel()
+        autoNovelPipelineJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            try {
+                val translatedTitle = "${original.title} (${targetLang.uppercase()})"
+                val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
+                    context = ctx,
+                    sourceEpub = sourceFile,
+                    outputTitle = translatedTitle,
+                    author = original.author,
+                    summary = original.description,
+                    sourceLang = "auto",
+                    targetLang = targetLang,
+                    provider = overrideProvider,
+                    adGuardEnabled = adGuard,
+                    onStatus = { msg, done, tot ->
+                        _autoNovelDownloaderState.update { st ->
+                            st.copy(
+                                statusText = msg,
+                                progressRatio = if (tot > 0) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else st.progressRatio
+                            )
+                        }
+                    }
+                )
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        phase = AutoNovelPhase.REBUILDING_EPUB,
+                        statusText = "Guardando y validando EPUB traducido…"
+                    )
+                }
+                val created = repository.createNovelEpubFromWeb(
+                    title = translatedTitle,
+                    author = translatedRes.author,
+                    summary = translatedRes.summary,
+                    sourceUrl = "",
+                    seriesId = null,
+                    chapters = translatedRes.chapters,
+                    coverBytesOverride = translatedRes.coverBytes
+                )
+                val valid = withContext(Dispatchers.IO) {
+                    FileParserService.openEpubSession(ctx, created)?.chapters?.isNotEmpty() == true
+                }
+                if (!valid) error("El EPUB traducido no superó la validación offline.")
+                offlineStatusStore.recordComplete(created.id, created.pageCount, novelUrl)
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        builtTranslatedItem = created,
+                        phase = AutoNovelPhase.COMPLETED,
+                        statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
+                    )
+                }
+                notifyAutoNovelTranslatedCreated(created)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "PIPELINE_RETRY_TRANSLATE", t)
+                _autoNovelDownloaderState.update {
+                    it.copy(
+                        errorText = t.message?.takeIf { m -> m.isNotBlank() } ?: cat.userMessage,
+                        phase = AutoNovelPhase.FAILED
+                    )
+                }
+            }
+        }
+    }
+
+    // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> Background Capture Queue)
+    fun openAutoMangaPipelineModal(initialUrl: String = "") {
+        if (!KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) return
+        val cur = _autoMangaDownloaderState.value
+        if (cur.isAnalyzing) {
+            _autoMangaDownloaderState.update { it.copy(isOpen = true) }
+            return
+        }
+        _autoMangaDownloaderState.value = AutoMangaDownloaderUiState(
+            isOpen = true,
+            inputUrl = initialUrl.trim(),
+            direction = settings.value.defaultReadingDirection
+        )
+    }
+
     fun dismissAutoMangaPipelineModal() {
-        _uiState.update { it.copy(showAutoMangaPipelineModal = false) }
+        _autoMangaDownloaderState.update { it.copy(isOpen = false) }
+    }
+
+    fun updateAutoMangaUrl(url: String) {
+        _autoMangaDownloaderState.update { it.copy(inputUrl = url, errorText = null) }
+    }
+
+    fun updateManualMangaPageUrl(url: String) {
+        _autoMangaDownloaderState.update { it.copy(manualMangaPageUrl = url, errorText = null) }
+    }
+
+    fun updateAutoMangaDirection(direction: ReadingDirection) {
+        _autoMangaDownloaderState.update { it.copy(direction = direction) }
+    }
+
+    fun updateAutoMangaTitle(title: String) {
+        _autoMangaDownloaderState.update { it.copy(title = title) }
+    }
+
+    fun updateAutoMangaAuthor(author: String) {
+        _autoMangaDownloaderState.update { it.copy(author = author) }
+    }
+
+    fun selectAutoMangaSeries(seriesId: String?) {
+        _autoMangaDownloaderState.update { it.copy(selectedSeriesId = seriesId) }
+    }
+
+    fun updateAutoMangaFilterQuery(query: String) {
+        _autoMangaDownloaderState.update { it.copy(chapterFilterQuery = query) }
+    }
+
+    fun toggleAutoMangaChapter(canonicalUrl: String) {
+        _autoMangaDownloaderState.update { st ->
+            val next = if (canonicalUrl in st.selectedKeys) st.selectedKeys - canonicalUrl else st.selectedKeys + canonicalUrl
+            st.copy(selectedKeys = next)
+        }
+    }
+
+    fun selectAllAutoMangaChapters() {
+        _autoMangaDownloaderState.update { st ->
+            val draft = st.discoveredDraft ?: return@update st
+            st.copy(selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet())
+        }
+    }
+
+    fun selectNoAutoMangaChapters() {
+        _autoMangaDownloaderState.update { it.copy(selectedKeys = emptySet()) }
+    }
+
+    fun invertAutoMangaChapters() {
+        _autoMangaDownloaderState.update { st ->
+            val draft = st.discoveredDraft ?: return@update st
+            val unlocked = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
+            st.copy(selectedKeys = unlocked - st.selectedKeys)
+        }
+    }
+
+    fun toggleAutoMangaReverseOrder() {
+        _autoMangaDownloaderState.update { it.copy(reverseOrder = !it.reverseOrder) }
+    }
+
+    fun updateAutoMangaRangeFrom(value: String) {
+        _autoMangaDownloaderState.update { it.copy(rangeFrom = value) }
+    }
+
+    fun updateAutoMangaRangeTo(value: String) {
+        _autoMangaDownloaderState.update { it.copy(rangeTo = value) }
+    }
+
+    fun applyAutoMangaRange() {
+        _autoMangaDownloaderState.update { st ->
+            val draft = st.discoveredDraft ?: return@update st
+            val a = st.rangeFrom.toIntOrNull() ?: 1
+            val b = st.rangeTo.toIntOrNull() ?: draft.chapters.size
+            val lo = minOf(a, b)
+            val hi = maxOf(a, b)
+            val next = draft.chapters
+                .filter { !it.isLocked && it.discoveryOrder in lo..hi }
+                .map { it.canonicalUrl }
+                .toSet()
+            st.copy(selectedKeys = next)
+        }
+    }
+
+    fun resetAutoMangaToInput() {
+        autoMangaResolveJob?.cancel()
+        _autoMangaDownloaderState.update {
+            it.copy(
+                phase = AutoMangaPhase.INPUT,
+                statusText = "",
+                errorText = null,
+                isLoadingMorePages = false
+            )
+        }
+    }
+
+    fun cancelAutoMangaAnalysis() {
+        autoMangaResolveJob?.cancel()
+        _autoMangaDownloaderState.update {
+            it.copy(
+                phase = AutoMangaPhase.INPUT,
+                statusText = "",
+                errorText = "Análisis cancelado.",
+                isLoadingMorePages = false
+            )
+        }
+    }
+
+    fun openWebSearchForMangaUrl(rawMangaUrl: String) {
+        val searchUrl = WebSeriesCrawler.buildWebSearchUrlForMangaUrl(
+            rawUrl = rawMangaUrl,
+            searchEngine = "google"
+        )
+        val hasTarget = WebSeriesCrawler.normalizeMangaInputUrl(rawMangaUrl).isNotBlank()
+        dismissAutoMangaPipelineModal()
+        openWebUrl(searchUrl)
+        navigateToTab(NavTab.WEB)
+        if (hasTarget) {
+            showSnackbar("Enlace copiado · Elige una página en Google para descargar el manga")
+        }
+    }
+
+    fun analyzeAutoMangaUrl(rawInput: String = _autoMangaDownloaderState.value.inputUrl) {
+        val raw = rawInput.trim()
+        if (raw.isBlank() || (!raw.contains('.') && !raw.startsWith("http", ignoreCase = true))) {
+            _autoMangaDownloaderState.update {
+                it.copy(errorText = "Introduce un enlace válido de la serie o capítulo (ej. https://mangadex.org/title/...)")
+            }
+            return
+        }
+        val cleanUrl = WebSeriesCrawler.normalizeMangaInputUrl(raw)
+        val adGuard = settings.value.adGuardDnsEnabled
+        autoMangaResolveJob?.cancel()
+        _autoMangaDownloaderState.update {
+            it.copy(
+                inputUrl = cleanUrl,
+                errorText = null,
+                phase = AutoMangaPhase.ANALYZING,
+                statusText = "Conectando con el sitio y detectando capítulos…"
+            )
+        }
+        autoMangaResolveJob = viewModelScope.launch {
+            try {
+                val draft = WebSeriesCrawler.discoverChaptersFromUrlOffscreen(
+                    context = getApplication(),
+                    url = cleanUrl,
+                    adGuardEnabled = adGuard,
+                    onStatus = { detail ->
+                        _autoMangaDownloaderState.update { st -> st.copy(statusText = detail) }
+                    }
+                )?.copy(suggestedType = CrawlTargetType.MANGA)
+
+                if (draft == null || draft.chapters.isEmpty()) {
+                    _autoMangaDownloaderState.update { st ->
+                        st.copy(
+                            errorText = draft?.warningMessage?.takeIf { w -> w.isNotBlank() }
+                                ?: "No se detectaron capítulos automáticamente en esa URL. Puedes probar otra página o buscar en Google.",
+                            phase = AutoMangaPhase.FAILED,
+                            statusText = ""
+                        )
+                    }
+                    return@launch
+                }
+
+                _autoMangaDownloaderState.update { st ->
+                    st.copy(
+                        discoveredDraft = draft,
+                        title = draft.seriesTitle.ifBlank { "Manga Web" },
+                        author = draft.author.ifBlank { draft.siteName },
+                        selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet(),
+                        chapterFilterQuery = "",
+                        reverseOrder = false,
+                        rangeFrom = "1",
+                        rangeTo = draft.chapters.size.toString(),
+                        phase = AutoMangaPhase.SELECTING,
+                        statusText = "",
+                        errorText = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val cat = KuroDiagnostics.recordError("auto_manga_pipeline", "DISCOVER", t)
+                _autoMangaDownloaderState.update { st ->
+                    st.copy(
+                        errorText = t.message?.takeIf { m -> m.isNotBlank() } ?: cat.userMessage,
+                        phase = AutoMangaPhase.FAILED,
+                        statusText = ""
+                    )
+                }
+            }
+        }
+    }
+
+    fun resolveAutoMangaWithManualPage(rawMangaUrl: String, rawManualPageUrl: String) {
+        val manualClean = WebSeriesCrawler.normalizeMangaInputUrl(rawManualPageUrl)
+        if (manualClean.isBlank() || (!manualClean.startsWith("http://", true) && !manualClean.startsWith("https://", true))) {
+            _autoMangaDownloaderState.update {
+                it.copy(errorText = "Introduce el enlace completo de la página alternativa (https://...)")
+            }
+            return
+        }
+        val adGuard = settings.value.adGuardDnsEnabled
+        autoMangaResolveJob?.cancel()
+        _autoMangaDownloaderState.update {
+            it.copy(
+                inputUrl = rawMangaUrl,
+                manualMangaPageUrl = manualClean,
+                errorText = null,
+                phase = AutoMangaPhase.ANALYZING,
+                statusText = "Buscando manga en página alternativa…"
+            )
+        }
+        autoMangaResolveJob = viewModelScope.launch {
+            try {
+                val draft = WebSeriesCrawler.resolveMangaWithManualPage(
+                    context = getApplication(),
+                    rawMangaUrlOrTitle = rawMangaUrl,
+                    rawManualPageUrl = manualClean,
+                    adGuardEnabled = adGuard,
+                    onStatus = { detail ->
+                        _autoMangaDownloaderState.update { st -> st.copy(statusText = detail) }
+                    }
+                )?.copy(suggestedType = CrawlTargetType.MANGA)
+
+                if (draft == null || draft.chapters.isEmpty()) {
+                    _autoMangaDownloaderState.update { st ->
+                        st.copy(
+                            errorText = draft?.warningMessage?.takeIf { w -> w.isNotBlank() }
+                                ?: "No se encontraron capítulos en esa página alternativa.",
+                            phase = AutoMangaPhase.FAILED,
+                            statusText = ""
+                        )
+                    }
+                    return@launch
+                }
+
+                _autoMangaDownloaderState.update { st ->
+                    st.copy(
+                        discoveredDraft = draft,
+                        title = draft.seriesTitle.ifBlank { "Manga Web" },
+                        author = draft.author.ifBlank { draft.siteName },
+                        selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet(),
+                        chapterFilterQuery = "",
+                        reverseOrder = false,
+                        rangeFrom = "1",
+                        rangeTo = draft.chapters.size.toString(),
+                        phase = AutoMangaPhase.SELECTING,
+                        statusText = "",
+                        errorText = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val cat = KuroDiagnostics.recordError("auto_manga_pipeline", "MANUAL_PAGE", t)
+                _autoMangaDownloaderState.update { st ->
+                    st.copy(
+                        errorText = t.message?.takeIf { m -> m.isNotBlank() } ?: cat.userMessage,
+                        phase = AutoMangaPhase.FAILED,
+                        statusText = ""
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMoreAutoMangaChapters(nextUrl: String) {
+        val curDraft = _autoMangaDownloaderState.value.discoveredDraft ?: return
+        if (_autoMangaDownloaderState.value.isLoadingMorePages) return
+        val adGuard = settings.value.adGuardDnsEnabled
+        _autoMangaDownloaderState.update { it.copy(isLoadingMorePages = true) }
+        viewModelScope.launch {
+            runCatching {
+                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(
+                    context = getApplication(),
+                    url = nextUrl,
+                    adGuardEnabled = adGuard
+                )
+            }.onSuccess { nextDraft ->
+                _autoMangaDownloaderState.update { st ->
+                    val latest = st.discoveredDraft ?: return@update st.copy(isLoadingMorePages = false)
+                    if (nextDraft != null && nextDraft.chapters.isNotEmpty()) {
+                        val existingUrls = latest.chapters.map { it.canonicalUrl }.toHashSet()
+                        val fresh = nextDraft.chapters.filter { it.canonicalUrl !in existingUrls }
+                        val merged = (latest.chapters + fresh).mapIndexed { idx, ch ->
+                            ch.copy(index = idx + 1, discoveryOrder = idx + 1)
+                        }
+                        st.copy(
+                            discoveredDraft = latest.copy(
+                                chapters = merged,
+                                nextPageUrl = nextDraft.nextPageUrl?.takeIf { it != nextUrl }
+                            ),
+                            selectedKeys = st.selectedKeys + fresh.filter { !it.isLocked }.map { it.canonicalUrl },
+                            rangeTo = merged.size.toString(),
+                            isLoadingMorePages = false
+                        )
+                    } else {
+                        st.copy(
+                            discoveredDraft = latest.copy(nextPageUrl = null),
+                            isLoadingMorePages = false
+                        )
+                    }
+                }
+            }.onFailure {
+                _autoMangaDownloaderState.update {
+                    it.copy(
+                        errorText = "No se pudo cargar la página siguiente de capítulos.",
+                        isLoadingMorePages = false
+                    )
+                }
+            }
+        }
     }
 
     fun openLibraryTranslate(mangaId: String) {
@@ -3755,7 +4383,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun fallbackKuroChunkTranslateNovel(acq: NovelEpubAcquisitionResult, targetLang: String) {
         val workDirTitle = "${acq.title} ($targetLang)"
-        _uiState.update { it.copy(showAutoNovelPipelineModal = false) }
+        _autoNovelDownloaderState.update { it.copy(isOpen = false) }
         viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true) }
             val curSettings = settings.value
@@ -4037,7 +4665,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     // Online & Web Page Video Downloader Actions
     fun openVideoUrlDownloader(initialUrl: String = "", folderId: String? = null) {
         val current = _videoDownloaderState.value
-        if (current.isDownloading) {
+        if (current.isDownloading || current.isResolving) {
             _videoDownloaderState.update { it.copy(isOpen = true) }
             return
         }
@@ -4056,7 +4684,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         folderId: String? = null
     ) {
         val current = _videoDownloaderState.value
-        if (current.isDownloading) {
+        if (current.isDownloading || current.isResolving) {
             _videoDownloaderState.update { it.copy(isOpen = true) }
             return
         }
@@ -4076,10 +4704,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissVideoDownloader() {
-        val st = _videoDownloaderState.value
-        if (!st.isDownloading) {
-            videoResolveJob?.cancel()
-            _videoDownloaderState.update { it.copy(isOpen = false) }
+        _videoDownloaderState.update { it.copy(isOpen = false) }
+    }
+
+    fun cancelVideoResolveJob() {
+        videoResolveJob?.cancel()
+        _videoDownloaderState.update {
+            it.copy(
+                isResolving = false,
+                resolveStatusText = "",
+                resolveError = "Análisis cancelado."
+            )
         }
     }
 

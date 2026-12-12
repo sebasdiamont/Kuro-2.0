@@ -231,6 +231,8 @@ fun KuroLibraryApp(
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val videoFolders by viewModel.videoFolders.collectAsStateWithLifecycle()
     val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
+    val autoMangaState by viewModel.autoMangaDownloaderState.collectAsStateWithLifecycle()
+    val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
     val vaultConfigured by viewModel.vaultConfigured.collectAsStateWithLifecycle()
     val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
     val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
@@ -445,8 +447,8 @@ fun KuroLibraryApp(
     val shouldInterceptBack = uiState.activeVideo != null ||
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
-        (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && uiState.showAutoMangaPipelineModal) ||
-        uiState.showAutoNovelPipelineModal ||
+        (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && autoMangaState.isOpen) ||
+        autoNovelState.isOpen ||
         uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
         uiState.crawlExtractionReport != null ||
@@ -499,11 +501,20 @@ fun KuroLibraryApp(
         }
 
         val useNavRail = widthSizeClass != WindowWidthSizeClass.Compact
-        val activeDownloadsCount = remember(backgroundTasks) {
+        val activeDownloadsCount = remember(
+            backgroundTasks,
+            videoDownloaderState.isDownloading,
+            videoDownloaderState.isResolving,
+            autoMangaState.isAnalyzing,
+            autoNovelState.phase
+        ) {
             backgroundTasks.count {
                 it.status == BackgroundTaskStatus.RUNNING ||
                     it.status == BackgroundTaskStatus.QUEUED
-            }
+            } +
+                (if (videoDownloaderState.isDownloading || videoDownloaderState.isResolving) 1 else 0) +
+                (if (autoMangaState.isAnalyzing) 1 else 0) +
+                (if (autoNovelState.phase.isRunning) 1 else 0)
         }
         var hasVisitedWebTab by remember { mutableStateOf(uiState.currentTab == NavTab.WEB) }
         LaunchedEffect(uiState.currentTab) {
@@ -656,6 +667,166 @@ fun KuroLibraryApp(
                             tasks = backgroundTasks,
                             onOpenTasks = viewModel::openBackgroundTasksModal
                         )
+
+                        if ((videoDownloaderState.isDownloading || videoDownloaderState.isResolving) && !videoDownloaderState.isOpen) {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openVideoUrlDownloader() }
+                                    .testTag("minimized_video_downloader_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = kuro.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = videoDownloaderState.pageTitle.ifBlank {
+                                                if (videoDownloaderState.isDownloading) "Descargando vídeo" else "Analizando vídeo"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.totalBytes > 0L) {
+                                            val pct = ((videoDownloaderState.downloadedBytes * 100L) / videoDownloaderState.totalBytes).coerceIn(0L, 100L)
+                                            "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"
+                                        } else {
+                                            videoDownloaderState.downloadStatusText.ifBlank {
+                                                videoDownloaderState.resolveStatusText.ifBlank { "En segundo plano · Toca para abrir" }
+                                            }
+                                        }
+                                        Text(
+                                            text = pctText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (videoDownloaderState.isDownloading) viewModel.cancelVideoDownloaderJob()
+                                            else viewModel.cancelVideoResolveJob()
+                                        },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (autoMangaState.isAnalyzing && !autoMangaState.isOpen) {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openAutoMangaPipelineModal() }
+                                    .testTag("minimized_auto_manga_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = kuro.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Analizando manga",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = autoMangaState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = viewModel::cancelAutoMangaAnalysis,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Cancelar análisis de manga", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (autoNovelState.phase.isRunning && !autoNovelState.isOpen) {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.openAutoNovelPipelineModal() }
+                                    .testTag("minimized_auto_novel_banner")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = kuro.accent,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Novela automática",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = autoNovelState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = viewModel::cancelAutoNovelPipeline,
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, "Cancelar novela", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
 
                         if (uiState.isLoading) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -1563,6 +1734,7 @@ fun KuroLibraryApp(
                 onSelectFolder = viewModel::selectVideoDownloaderFolder,
                 onSelectDestination = viewModel::selectVideoDownloaderDestination,
                 onStartDownload = viewModel::startVideoOptionDownload,
+                onCancelResolve = viewModel::cancelVideoResolveJob,
                 onCancelDownload = viewModel::cancelVideoDownloaderJob,
                 onPlayCompletedVideo = { vid ->
                     viewModel.dismissVideoDownloader()
@@ -1577,14 +1749,18 @@ fun KuroLibraryApp(
             )
         }
 
-        if (uiState.showAutoNovelPipelineModal) {
+        if (autoNovelState.isOpen) {
             AutoNovelPipelineModal(
-                initialUrl = uiState.autoNovelInitialUrl,
-                settings = settings,
-                repository = viewModel.repository,
-                offlineStatusStore = viewModel.offlineStatusStore,
-                onOriginalSaved = viewModel::notifyAutoNovelOriginalSaved,
-                onTranslatedCreated = viewModel::notifyAutoNovelTranslatedCreated,
+                state = autoNovelState,
+                onUrlChange = viewModel::updateAutoNovelUrl,
+                onSourceChange = viewModel::updateAutoNovelSource,
+                onTranslateEnabledChange = viewModel::updateAutoNovelTranslateEnabled,
+                onProviderChange = viewModel::updateAutoNovelProvider,
+                onTargetLangChange = viewModel::updateAutoNovelTargetLang,
+                onStartPipeline = viewModel::startAutoNovelPipeline,
+                onRetryTranslation = viewModel::retryAutoNovelTranslation,
+                onCancelPipeline = viewModel::cancelAutoNovelPipeline,
+                onResetToInput = viewModel::resetAutoNovelToInput,
                 onReadCreated = { created ->
                     viewModel.dismissAutoNovelPipelineModal()
                     viewModel.openMangaReader(created)
@@ -1592,16 +1768,37 @@ fun KuroLibraryApp(
                 onOpenInBrowser = { url ->
                     viewModel.dismissAutoNovelPipelineModal()
                     viewModel.openWebUrl(url)
+                    viewModel.navigateToTab(NavTab.WEB)
                 },
                 onDismiss = viewModel::dismissAutoNovelPipelineModal
             )
         }
 
-        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && uiState.showAutoMangaPipelineModal) {
+        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && autoMangaState.isOpen) {
             AutoMangaPipelineModal(
-                initialUrl = uiState.autoMangaInitialUrl,
-                settings = settings,
+                state = autoMangaState,
                 seriesList = seriesList,
+                onUrlChange = viewModel::updateAutoMangaUrl,
+                onManualPageUrlChange = viewModel::updateManualMangaPageUrl,
+                onDirectionChange = viewModel::updateAutoMangaDirection,
+                onAnalyzeUrl = viewModel::analyzeAutoMangaUrl,
+                onResolveWithManualPage = viewModel::resolveAutoMangaWithManualPage,
+                onSearchGoogle = viewModel::openWebSearchForMangaUrl,
+                onCancelAnalysis = viewModel::cancelAutoMangaAnalysis,
+                onResetToInput = viewModel::resetAutoMangaToInput,
+                onTitleChange = viewModel::updateAutoMangaTitle,
+                onAuthorChange = viewModel::updateAutoMangaAuthor,
+                onSelectSeries = viewModel::selectAutoMangaSeries,
+                onChapterFilterChange = viewModel::updateAutoMangaFilterQuery,
+                onToggleChapter = viewModel::toggleAutoMangaChapter,
+                onSelectAll = viewModel::selectAllAutoMangaChapters,
+                onSelectNone = viewModel::selectNoAutoMangaChapters,
+                onInvertSelection = viewModel::invertAutoMangaChapters,
+                onToggleReverseOrder = viewModel::toggleAutoMangaReverseOrder,
+                onRangeFromChange = viewModel::updateAutoMangaRangeFrom,
+                onRangeToChange = viewModel::updateAutoMangaRangeTo,
+                onApplyRange = viewModel::applyAutoMangaRange,
+                onLoadNextPage = viewModel::loadMoreAutoMangaChapters,
                 onStartAutoMangaCrawl = { draft, title, author, selectedLinks, readingDirection, seriesId ->
                     viewModel.dismissAutoMangaPipelineModal()
                     viewModel.startAutoChapterCrawl(

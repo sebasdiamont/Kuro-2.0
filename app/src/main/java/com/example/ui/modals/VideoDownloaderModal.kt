@@ -150,6 +150,7 @@ fun VideoDownloaderModal(
         folderId: String?,
         destination: ExternalDownloadDestination
     ) -> Unit,
+    onCancelResolve: () -> Unit = {},
     onCancelDownload: () -> Unit,
     onPlayCompletedVideo: (VideoItem) -> Unit,
     onOpenInWebBrowser: (String) -> Unit = {},
@@ -186,9 +187,7 @@ fun VideoDownloaderModal(
     }
 
     AlertDialog(
-        onDismissRequest = {
-            if (!state.isDownloading) onDismiss()
-        },
+        onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
         title = {
             Row(
@@ -1106,6 +1105,14 @@ fun VideoDownloaderModal(
                 ) {
                     Text("Cancelar descarga")
                 }
+            } else if (state.isResolving) {
+                Button(
+                    onClick = onCancelResolve,
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Detener análisis")
+                }
             } else if (selectedVideo != null && selectedOption != null) {
                 Button(
                     onClick = {
@@ -1139,13 +1146,16 @@ fun VideoDownloaderModal(
             }
         },
         dismissButton = {
-            if (!state.isDownloading) {
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Cerrar", color = kuro.textSecondary)
-                }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("video_downloader_dismiss_btn")
+            ) {
+                Text(
+                    text = if (state.isDownloading || state.isResolving) "Segundo plano" else "Cerrar",
+                    color = kuro.textSecondary
+                )
             }
         }
     )

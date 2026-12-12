@@ -330,21 +330,21 @@ fun VideosScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Icon(Icons.Default.CloudDownload, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Descargar vídeo por enlace (URL)",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary
-                                    )
-                                    Text(
-                                        text = "TikTok, Instagram, YouTube, X, Reddit o enlaces directos sin límite de velocidad",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = "Descargar vídeo por enlace (URL)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "YouTube · TikTok · X",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

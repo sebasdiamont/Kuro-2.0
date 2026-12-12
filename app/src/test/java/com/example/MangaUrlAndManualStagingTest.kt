@@ -191,4 +191,49 @@ class MangaUrlAndManualStagingTest {
         assertEquals("https://webtoon-phinf.pstatic.net/page-1.jpg?type=q90", images.first().url)
         assertTrue(images.all { it.selected })
     }
+
+    @Test
+    fun mangaGoogleSearchHelpersAndSingleChapterHtmlFallback_workAccurately() {
+        assertEquals(
+            "descargar manga de MangaDex gratis",
+            WebSeriesCrawler.buildWebSearchQueryForMangaUrl("https://mangadex.org/title/abc-123/solo-leveling")
+        )
+        assertEquals(
+            "descargar manga de TMO gratis",
+            WebSeriesCrawler.buildWebSearchQueryForMangaUrl("https://zonatmo.com/library/manga/1234/obra")
+        )
+        assertEquals(
+            "descargar manga Chainsaw Man gratis",
+            WebSeriesCrawler.buildWebSearchQueryForMangaUrl("Chainsaw Man")
+        )
+        assertEquals(
+            "descargar manga gratis online",
+            WebSeriesCrawler.buildWebSearchQueryForMangaUrl("")
+        )
+
+        val googleSearchUrl = WebSeriesCrawler.buildWebSearchUrlForMangaUrl("https://mangadex.org/title/abc-123")
+        assertTrue(googleSearchUrl.startsWith("https://www.google.com/search?q="))
+        assertTrue(googleSearchUrl.contains("MangaDex"))
+
+        val singleChapterHtml = """
+            <html>
+              <head><title>Capítulo 42 - Obra Demo</title></head>
+              <body>
+                <div class="reading-content">
+                  <img data-src="https://cdn.example.com/ch42/01.jpg" />
+                  <img data-src="https://cdn.example.com/ch42/02.jpg" />
+                  <img data-src="https://cdn.example.com/ch42/03.jpg" />
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+        val singleDraft = WebSeriesCrawler.parseGenericHtmlChaptersAndFallback(
+            html = singleChapterHtml,
+            baseUrl = "https://scans.example.com/manga/obra-demo/chapter-42/"
+        )
+        assertNotNull(singleDraft)
+        assertEquals(CrawlTargetType.MANGA, singleDraft!!.suggestedType)
+        assertEquals(1, singleDraft.chapters.size)
+        assertEquals("https://scans.example.com/manga/obra-demo/chapter-42/", singleDraft.chapters.first().url)
+    }
 }

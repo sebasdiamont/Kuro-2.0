@@ -149,8 +149,8 @@ fun DownloadsScreen(
             .background(kuro.bgBase)
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxSize()
@@ -159,20 +159,20 @@ fun DownloadsScreen(
             item {
                 Surface(
                     color = kuro.bgCard,
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(24.dp))
+                        .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier
                             .background(
                                 Brush.verticalGradient(
                                     listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
                                 )
                             )
-                            .padding(16.dp)
+                            .padding(14.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -469,10 +469,10 @@ fun DownloadsScreen(
                             ) {
                                 Icon(Icons.Default.CloudOff, null, tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "Procesamiento local en tu dispositivo",
+                                    text = "Procesamiento local en dispositivo",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = kuro.textPrimary,
-                                    maxLines = 2,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
