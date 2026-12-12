@@ -194,4 +194,160 @@ class VideoDownloaderAndSpeedTest {
         assertTrue(EnglishKuroStrings.slide3Body.contains("TikTok", ignoreCase = true))
         assertTrue(EnglishKuroStrings.slide3Body.contains("Download video", ignoreCase = true))
     }
+
+    @Test
+    fun videoDownloaderDestination_supportsDeviceOnlyAndForegroundNotificationFormatting() {
+        val initialState = com.example.ui.modals.VideoDownloaderUiState()
+        assertEquals(com.example.data.web.ExternalDownloadDestination.APP_AND_DEVICE, initialState.destination)
+
+        val deviceOnly = initialState.copy(
+            destination = com.example.data.web.ExternalDownloadDestination.DEVICE_ONLY,
+            completedVideo = null,
+            completedDeviceLocation = "Guardado en Descargas/Kuro/clip.mp4",
+            completedFilename = "clip.mp4"
+        )
+        assertEquals(com.example.data.web.ExternalDownloadDestination.DEVICE_ONLY, deviceOnly.destination)
+        assertEquals("clip.mp4", deviceOnly.completedFilename)
+
+        val formatted = com.example.data.video.VideoDownloadForegroundService.formatNotificationContent(
+            downloadedBytes = 25L * 1024L * 1024L,
+            totalBytes = 100L * 1024L * 1024L,
+            speedBytesPerSec = 42L * 1024L * 1024L,
+            activeConnections = 16,
+            statusText = ""
+        )
+        assertTrue(formatted.contains("25%"))
+        assertTrue(formatted.contains("42"))
+        assertTrue(formatted.contains("16 flujos"))
+    }
+
+    @Test
+    fun youtubeOnlineResolvers_extractVideoIdsAndParseAllServices() {
+        val yt = com.example.data.web.YouTubeOnlineResolvers
+        assertEquals("dQw4w9WgXcQ", yt.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=12s"))
+        assertEquals("dQw4w9WgXcQ", yt.extractYouTubeVideoId("https://youtu.be/dQw4w9WgXcQ?si=abc"))
+        assertEquals("dQw4w9WgXcQ", yt.extractYouTubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ?feature=share"))
+        assertEquals("dQw4w9WgXcQ", yt.extractYouTubeVideoId("https://m.youtube.com/live/dQw4w9WgXcQ"))
+        assertEquals("dQw4w9WgXcQ", yt.extractYouTubeVideoId("https://www.youtube.com/embed/dQw4w9WgXcQ"))
+
+        val innerTubeJson = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": {
+                "title": "Test YouTube Clip",
+                "author": "Kuro Channel",
+                "lengthSeconds": "125",
+                "thumbnail": { "thumbnails": [ { "url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq.jpg" } ] }
+              },
+              "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8",
+                "formats": [
+                  { "url": "https://rr1.googlevideo.com/videoplayback?itag=22", "mimeType": "video/mp4; codecs=\"avc1\"", "qualityLabel": "720p", "width": 1280, "height": 720, "contentLength": "12000000" },
+                  { "signatureCipher": "s=encrypted", "mimeType": "video/mp4", "qualityLabel": "360p", "height": 360 }
+                ],
+                "adaptiveFormats": [
+                  { "url": "https://rr1.googlevideo.com/videoplayback?itag=140", "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 128000, "contentLength": "2000000" }
+                ]
+              }
+            }
+        """.trimIndent()
+        val itParsed = yt.parseInnerTubePlayerJson(innerTubeJson, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!!
+        assertEquals("Test YouTube Clip", itParsed.title)
+        assertEquals("02:05", itParsed.videos.first().durationText)
+        assertEquals(3, itParsed.videos.first().options.size)
+        assertTrue(itParsed.videos.first().options.first().isHls)
+        assertTrue(itParsed.videos.first().options.any { it.qualityLabel == "720p" })
+        assertTrue(itParsed.videos.first().options.any { it.isAudioOnly })
+
+        val pipedJson = """
+            {
+              "title": "Piped Video",
+              "uploader": "Creator",
+              "thumbnailUrl": "https://pipedproxy.example/thumb.jpg",
+              "duration": 65,
+              "hls": "https://pipedproxy.example/master.m3u8",
+              "videoStreams": [
+                { "url": "https://pipedproxy.example/videoonly.mp4", "videoOnly": true, "quality": "1080p", "format": "MPEG_4" },
+                { "url": "https://pipedproxy.example/muxed720.mp4", "videoOnly": false, "quality": "720p", "format": "MPEG_4" }
+              ],
+              "audioStreams": [
+                { "url": "https://pipedproxy.example/audio.m4a", "bitrate": 131000, "format": "M4A" }
+              ]
+            }
+        """.trimIndent()
+        val pipedParsed = yt.parsePipedStreamsJson(pipedJson, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://pipedapi.kavin.rocks")!!
+        assertFalse(pipedParsed.videos.first().options.any { it.downloadUrl.contains("videoonly.mp4") })
+        assertTrue(pipedParsed.videos.first().options.any { it.downloadUrl.contains("muxed720.mp4") })
+
+        val invJson = """
+            {
+              "title": "Invidious Video",
+              "author": "Inv Author",
+              "lengthSeconds": 90,
+              "videoThumbnails": [ { "url": "/vi/dQw4w9WgXcQ/maxres.jpg" } ],
+              "hlsUrl": "/api/manifest/hls_variant/id/dQw4w9WgXcQ/master.m3u8?local=true",
+              "formatStreams": [
+                { "url": "/latest_version?id=dQw4w9WgXcQ&itag=22&local=true", "qualityLabel": "720p", "resolution": "720p", "container": "mp4", "type": "video/mp4" }
+              ]
+            }
+        """.trimIndent()
+        val invParsed = yt.parseInvidiousVideoJson(invJson, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://inv.nadeko.net")!!
+        assertTrue(invParsed.videos.first().options.any { it.downloadUrl.startsWith("https://inv.nadeko.net/latest_version") })
+
+        val startJson = """{"success":true,"id":"job_999","info":{"title":"Cloud Clip","image":"https://img.example/a.jpg"}}"""
+        val startParsed = yt.parseOceanSaverStartJson(startJson)!!
+        assertEquals("job_999", startParsed.first)
+        val progParsed = yt.parseOceanSaverProgressJson("""{"success":1,"progress":1000,"download_url":"https://cdn.oceansaver.in/dl/123.mp4"}""")!!
+        assertEquals("https://cdn.oceansaver.in/dl/123.mp4", progParsed.first)
+        assertFalse(progParsed.second)
+
+        val watchHtml = """<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"title":"Embedded YT"}};</script>"""
+        val extracted = yt.extractYtInitialPlayerResponseJson(watchHtml)!!
+        assertTrue(extracted.contains("\"Embedded YT\""))
+    }
+
+    @Test
+    fun socialVideoResolvers_parseInstagramTwitterFacebookVimeoAndDailymotion() {
+        val soc = com.example.data.web.SocialVideoResolvers
+        assertEquals("CxAbC123_xy", soc.extractInstagramShortcode("https://www.instagram.com/reel/CxAbC123_xy/?igsh=123"))
+
+        val igHtml = """<script>window.__additionalDataLoaded({"video_url":"https:\/\/cdninstagram.com\/v\/reel.mp4?a=1\u0026b=2","caption":"IG Reel"});</script>"""
+        val igParsed = soc.parseInstagramEmbedHtml(igHtml, "https://www.instagram.com/reel/CxAbC123_xy/")!!
+        assertEquals("https://cdninstagram.com/v/reel.mp4?a=1&b=2", igParsed.videos.first().options.first().downloadUrl)
+
+        val twPath = soc.extractTwitterStatusPath("https://x.com/kurodev/status/180011223344/video/1?s=20")!!
+        assertEquals("kurodev/status/180011223344" to "180011223344", twPath)
+
+        val synJson = """
+            {
+              "text": "Syndication Clip",
+              "user": { "name": "Kuro" },
+              "mediaDetails": [
+                {
+                  "media_url_https": "https://pbs.twimg.com/thumb.jpg",
+                  "video_info": {
+                    "variants": [
+                      { "content_type": "video/mp4", "bitrate": 832000, "url": "https://video.twimg.com/ext/vid/640x360/a.mp4" },
+                      { "content_type": "video/mp4", "bitrate": 2176000, "url": "https://video.twimg.com/ext/vid/1280x720/a.mp4" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val twParsed = soc.parseTwitterSyndicationJson(synJson, "https://x.com/kurodev/status/180011223344")!!
+        assertEquals("720p", twParsed.videos.first().options.first().qualityLabel)
+
+        val fbHtml = """<script>{"browser_native_hd_url":"https:\/\/video.fbcdn.net\/hd.mp4?k=1","browser_native_sd_url":"https:\/\/video.fbcdn.net\/sd.mp4"}</script>"""
+        val fbParsed = soc.parseFacebookHtml(fbHtml, "https://www.facebook.com/watch/?v=123")!!
+        assertEquals(2, fbParsed.videos.first().options.size)
+
+        val vimeoJson = """{"video":{"title":"Vimeo Short"},"request":{"files":{"progressive":[{"url":"https://vod.vimeo.com/720.mp4","quality":"720p","width":1280,"height":720}]}}}"""
+        val vmParsed = soc.parseVimeoConfigJson(vimeoJson, "https://vimeo.com/12345")!!
+        assertEquals("720p", vmParsed.videos.first().options.first().qualityLabel)
+
+        val dmJson = """{"title":"DM Clip","qualities":{"720":[{"type":"video/mp4","url":"https://cdn.dm.com/720.mp4"}],"auto":[{"type":"application/x-mpegURL","url":"https://cdn.dm.com/master.m3u8"}]}}"""
+        val dmParsed = soc.parseDailymotionMetaJson(dmJson, "https://www.dailymotion.com/video/x8abc")!!
+        assertEquals(2, dmParsed.videos.first().options.size)
+    }
 }

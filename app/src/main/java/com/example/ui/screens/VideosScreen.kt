@@ -10,6 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,12 +48,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Sort
@@ -73,20 +80,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -108,6 +122,7 @@ import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class VideoSortOrder(val label: String) {
     RECENT("Recientes"),
@@ -132,6 +147,7 @@ fun VideosScreen(
     onSwitchShelf: (String) -> Unit,
     onBack: () -> Unit,
     onOpenUrlDownloader: (folderId: String?) -> Unit = {},
+    onExportVideoToDevice: (VideoItem) -> Unit = {},
     vaultConfigured: Boolean = false,
     vaultUnlocked: Boolean = false,
     vaultFolders: List<PrivateVaultFolder> = emptyList(),
@@ -185,11 +201,17 @@ fun VideosScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(kuro.bgBase)
     ) {
+        val density = LocalDensity.current
+        val maxW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val maxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        var fabOffsetX by remember { mutableFloatStateOf(0f) }
+        var fabOffsetY by remember { mutableFloatStateOf(0f) }
+
         Column(modifier = Modifier.fillMaxSize()) {
             LibrarySectionSwitcherStrip(
                 activeSection = "videos",
@@ -527,7 +549,7 @@ fun VideosScreen(
                     val columns = (maxWidth / 210.dp).toInt().coerceIn(1, 4)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 168.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
@@ -704,7 +726,9 @@ fun VideosScreen(
                                             Box {
                                                 IconButton(
                                                     onClick = { itemMenu = true },
-                                                    modifier = Modifier.size(48.dp)
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("video_item_menu_btn_${video.id}")
                                                 ) {
                                                     Icon(Icons.Default.MoreVert, "Opciones de vídeo", tint = kuro.textMuted)
                                                 }
@@ -715,6 +739,14 @@ fun VideosScreen(
                                                         onClick = {
                                                             itemMenu = false
                                                             onPlayVideo(video)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Guardar en dispositivo") },
+                                                        leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = kuro.accent) },
+                                                        onClick = {
+                                                            itemMenu = false
+                                                            onExportVideoToDevice(video)
                                                         }
                                                     )
                                                     DropdownMenuItem(
@@ -756,36 +788,83 @@ fun VideosScreen(
             }
         }
 
-        Column(
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Surface(
+            color = kuro.bgCard.copy(alpha = 0.92f),
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
+                .offset { IntOffset(fabOffsetX.roundToInt(), fabOffsetY.roundToInt()) }
+                .zIndex(4f)
+                .shadow(10.dp, RoundedCornerShape(22.dp))
+                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                .pointerInput(maxW, maxH) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var dragDeltaX = 0f
+                        var dragDeltaY = 0f
+                        val overSlop = awaitTouchSlopOrCancellation(down.id) { change, over ->
+                            change.consume()
+                            dragDeltaX = over.x
+                            dragDeltaY = over.y
+                        }
+                        if (overSlop != null) {
+                            fabOffsetX = (fabOffsetX + dragDeltaX).coerceIn(-(maxW - 180f).coerceAtLeast(0f), 16f)
+                            fabOffsetY = (fabOffsetY + dragDeltaY).coerceIn(-(maxH - 260f).coerceAtLeast(0f), 16f)
+                            drag(overSlop.id) { change ->
+                                val delta = change.positionChange()
+                                change.consume()
+                                fabOffsetX = (fabOffsetX + delta.x).coerceIn(-(maxW - 180f).coerceAtLeast(0f), 16f)
+                                fabOffsetY = (fabOffsetY + delta.y).coerceIn(-(maxH - 260f).coerceAtLeast(0f), 16f)
+                            }
+                        }
+                    }
+                }
+                .testTag("videos_floating_dock")
         ) {
-            FloatingActionButton(
-                onClick = { onOpenUrlDownloader(selectedFolderId) },
-                containerColor = kuro.bgElevated,
-                contentColor = kuro.accent,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
-                    .testTag("videos_fab_url_download")
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Default.CloudDownload, contentDescription = "Descargar vídeo por enlace")
-            }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(99.dp))
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragIndicator,
+                        contentDescription = "Arrastrar botones flotantes",
+                        tint = kuro.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
 
-            FloatingActionButton(
-                onClick = { showImportModeDialog = true },
-                containerColor = kuro.accent,
-                contentColor = Color.White,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
-                    .testTag("videos_fab_import")
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Importar vídeo")
+                FloatingActionButton(
+                    onClick = { onOpenUrlDownloader(selectedFolderId) },
+                    containerColor = kuro.bgElevated,
+                    contentColor = kuro.accent,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
+                        .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                        .testTag("videos_fab_url_download")
+                ) {
+                    Icon(Icons.Default.CloudDownload, contentDescription = "Descargar vídeo por enlace")
+                }
+
+                FloatingActionButton(
+                    onClick = { showImportModeDialog = true },
+                    containerColor = kuro.accent,
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = 56.dp, minHeight = 56.dp)
+                        .testTag("videos_fab_import")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Importar vídeo")
+                }
             }
         }
     }

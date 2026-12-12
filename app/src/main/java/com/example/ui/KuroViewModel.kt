@@ -81,6 +81,7 @@ import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.DiagnosticEvent
 import com.example.data.system.KuroDiagnostics
 import com.example.data.vault.PrivateVaultManager
+import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.video.VideoLibraryManager
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
@@ -89,6 +90,7 @@ import com.example.data.web.BackgroundTaskManagerRegistry
 import com.example.data.web.CrawlBatchStore
 import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DeviceDownloadExporter
+import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.data.web.ManualMangaStagingStore
 import com.example.data.web.NovelEpubAcquisitionResult
@@ -4092,19 +4094,32 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 selectedOptionId = vid?.options?.firstOrNull()?.id,
                 downloadError = null,
                 completedVideo = null,
-                completedDeviceLocation = null
+                completedDeviceLocation = null,
+                completedDeviceUri = null,
+                completedFilename = null
             )
         }
     }
 
     fun selectVideoDownloaderQuality(optionId: String) {
         _videoDownloaderState.update {
-            it.copy(selectedOptionId = optionId, downloadError = null, completedVideo = null, completedDeviceLocation = null)
+            it.copy(
+                selectedOptionId = optionId,
+                downloadError = null,
+                completedVideo = null,
+                completedDeviceLocation = null,
+                completedDeviceUri = null,
+                completedFilename = null
+            )
         }
     }
 
     fun selectVideoDownloaderFolder(folderId: String?) {
         _videoDownloaderState.update { it.copy(targetFolderId = folderId) }
+    }
+
+    fun selectVideoDownloaderDestination(destination: ExternalDownloadDestination) {
+        _videoDownloaderState.update { it.copy(destination = destination) }
     }
 
     fun resolveVideoDownloaderUrl(rawUrl: String) {
@@ -4119,7 +4134,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 resolveError = null,
                 downloadError = null,
                 completedVideo = null,
-                completedDeviceLocation = null
+                completedDeviceLocation = null,
+                completedDeviceUri = null,
+                completedFilename = null
             )
         }
         videoResolveJob = viewModelScope.launch {
@@ -4159,12 +4176,19 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class VideoDownloadOutcome(
+        val libraryItem: VideoItem?,
+        val deviceLocation: String?,
+        val deviceUri: String?,
+        val finalFilename: String
+    )
+
     fun startVideoOptionDownload(
         video: DetectedWebVideoItem,
         option: VideoQualityOption,
         customTitle: String,
         folderId: String?,
-        saveToDeviceDownloads: Boolean
+        destination: ExternalDownloadDestination
     ) {
         if (_videoDownloaderState.value.isDownloading) return
         videoDownloadJob?.cancel()
@@ -4175,110 +4199,204 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             fallback = "video_kuro"
         )
         val ext = option.ext.ifBlank { "mp4" }
-        val baseDisplayName = if (safeTitle.endsWith(".$ext", ignoreCase = true)) safeTitle else "$safeTitle.$ext"
+        val notifTitle = customTitle.ifBlank { video.title }.ifBlank { "Descargando vídeo" }
+        val initialConns = if (option.isHls) {
+            HighSpeedDownloadEngine.DEFAULT_HLS_CONCURRENCY
+        } else {
+            HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
+        }
+        val initialStatus = if (option.isHls) {
+            "Descargando segmentos HLS en paralelo…"
+        } else {
+            "Descargando a máxima velocidad…"
+        }
 
         _videoDownloaderState.update {
             it.copy(
+                destination = destination,
                 isDownloading = true,
                 downloadedBytes = 0L,
                 totalBytes = option.fileSizeBytes,
                 speedBytesPerSec = 0L,
-                activeConnections = if (option.isHls) HighSpeedDownloadEngine.DEFAULT_HLS_CONCURRENCY else HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS,
-                downloadStatusText = if (option.isHls) "Descargando segmentos HLS en paralelo…" else "Descargando a máxima velocidad…",
+                activeConnections = initialConns,
+                downloadStatusText = initialStatus,
                 downloadError = null,
                 completedVideo = null,
-                completedDeviceLocation = null
+                completedDeviceLocation = null,
+                completedDeviceUri = null,
+                completedFilename = null
             )
         }
+
+        VideoDownloadForegroundService.onCancelRequested = { cancelVideoDownloaderJob() }
+        VideoDownloadForegroundService.startOrUpdate(
+            context = app,
+            title = notifTitle,
+            status = initialStatus,
+            downloadedBytes = 0L,
+            totalBytes = option.fileSizeBytes,
+            speedBps = 0L,
+            connections = initialConns
+        )
 
         videoDownloadJob = viewModelScope.launch {
             val stageDir = File(app.filesDir, "kuro_videos/staging").apply { mkdirs() }
             val stageFile = File(stageDir, "dl_${System.currentTimeMillis()}.$ext")
-            val result = runCatching {
-                val dlRes = if (option.isHls) {
-                    HighSpeedDownloadEngine.downloadHlsToFileFast(
-                        m3u8Url = option.downloadUrl,
-                        destFile = stageFile,
-                        initialCookies = option.cookies,
-                        userAgent = option.userAgent,
-                        referer = option.referer.ifBlank { video.sourcePageUrl },
-                        extraHeaders = option.headers,
-                        isCancelled = { videoDownloadCancelled },
-                        onProgress = { snap ->
-                            _videoDownloaderState.update { st ->
-                                st.copy(
-                                    downloadedBytes = snap.downloadedBytes,
-                                    totalBytes = snap.totalBytes,
-                                    speedBytesPerSec = snap.speedBytesPerSec,
-                                    activeConnections = snap.activeConnections
-                                )
+            var lastServiceNotifMs = System.currentTimeMillis()
+
+            val result = try {
+                runCatching {
+                    val dlRes = if (option.isHls) {
+                        HighSpeedDownloadEngine.downloadHlsToFileFast(
+                            m3u8Url = option.downloadUrl,
+                            destFile = stageFile,
+                            initialCookies = option.cookies,
+                            userAgent = option.userAgent,
+                            referer = option.referer.ifBlank { video.sourcePageUrl },
+                            extraHeaders = option.headers,
+                            isCancelled = { videoDownloadCancelled },
+                            onProgress = { snap ->
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        downloadedBytes = snap.downloadedBytes,
+                                        totalBytes = snap.totalBytes,
+                                        speedBytesPerSec = snap.speedBytesPerSec,
+                                        activeConnections = snap.activeConnections
+                                    )
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastServiceNotifMs >= 450L) {
+                                    lastServiceNotifMs = now
+                                    VideoDownloadForegroundService.startOrUpdate(
+                                        context = app,
+                                        title = notifTitle,
+                                        status = initialStatus,
+                                        downloadedBytes = snap.downloadedBytes,
+                                        totalBytes = snap.totalBytes,
+                                        speedBps = snap.speedBytesPerSec,
+                                        connections = snap.activeConnections
+                                    )
+                                }
                             }
-                        }
-                    )
-                } else {
-                    HighSpeedDownloadEngine.downloadToFileFast(
-                        urlStr = option.downloadUrl,
-                        destFile = stageFile,
-                        initialCookies = option.cookies,
-                        userAgent = option.userAgent,
-                        referer = option.referer.ifBlank { video.sourcePageUrl },
-                        extraHeaders = option.headers,
-                        isCancelled = { videoDownloadCancelled },
-                        onProgress = { snap ->
-                            _videoDownloaderState.update { st ->
-                                st.copy(
-                                    downloadedBytes = snap.downloadedBytes,
-                                    totalBytes = snap.totalBytes,
-                                    speedBytesPerSec = snap.speedBytesPerSec,
-                                    activeConnections = snap.activeConnections
-                                )
+                        )
+                    } else {
+                        HighSpeedDownloadEngine.downloadToFileFast(
+                            urlStr = option.downloadUrl,
+                            destFile = stageFile,
+                            initialCookies = option.cookies,
+                            userAgent = option.userAgent,
+                            referer = option.referer.ifBlank { video.sourcePageUrl },
+                            extraHeaders = option.headers,
+                            isCancelled = { videoDownloadCancelled },
+                            onProgress = { snap ->
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        downloadedBytes = snap.downloadedBytes,
+                                        totalBytes = snap.totalBytes,
+                                        speedBytesPerSec = snap.speedBytesPerSec,
+                                        activeConnections = snap.activeConnections
+                                    )
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastServiceNotifMs >= 450L) {
+                                    lastServiceNotifMs = now
+                                    VideoDownloadForegroundService.startOrUpdate(
+                                        context = app,
+                                        title = notifTitle,
+                                        status = initialStatus,
+                                        downloadedBytes = snap.downloadedBytes,
+                                        totalBytes = snap.totalBytes,
+                                        speedBps = snap.speedBytesPerSec,
+                                        connections = snap.activeConnections
+                                    )
+                                }
                             }
+                        )
+                    }
+
+                    val resolvedExt = dlRes.filename.substringAfterLast('.', ext).ifBlank { ext }
+                    val finalDisplayName = if (safeTitle.contains('.') && safeTitle.substringAfterLast('.').length in 2..5) {
+                        safeTitle
+                    } else {
+                        "$safeTitle.$resolvedExt"
+                    }
+
+                    var deviceLoc: String? = null
+                    var deviceUriStr: String? = null
+                    var exportedFinalName = finalDisplayName
+                    if (destination != ExternalDownloadDestination.APP_ONLY) {
+                        val copyStatus = "Guardando en Descargas/Kuro…"
+                        _videoDownloaderState.update { it.copy(downloadStatusText = copyStatus) }
+                        VideoDownloadForegroundService.startOrUpdate(
+                            context = app,
+                            title = notifTitle,
+                            status = copyStatus,
+                            downloadedBytes = dlRes.byteCount,
+                            totalBytes = dlRes.byteCount,
+                            speedBps = 0L,
+                            connections = 1
+                        )
+                        val exported = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                            context = app,
+                            sourceFile = dlRes.file,
+                            desiredFilename = finalDisplayName,
+                            mimeType = dlRes.mimeType ?: option.mimeType
+                        )
+                        exportedFinalName = exported.finalFilename
+                        deviceUriStr = exported.uri?.toString()
+                        deviceLoc = if (destination == ExternalDownloadDestination.DEVICE_ONLY) {
+                            "Guardado en ${exported.displayLocation}"
+                        } else {
+                            "Guardado también en ${exported.displayLocation}"
                         }
+                    }
+
+                    val imported: VideoItem? = if (destination != ExternalDownloadDestination.DEVICE_ONLY) {
+                        _videoDownloaderState.update { it.copy(downloadStatusText = "Indexando vídeo en la biblioteca…") }
+                        videoLibraryManager.importVideoFile(
+                            sourceFile = dlRes.file,
+                            displayFilename = finalDisplayName,
+                            folderId = folderId,
+                            moveIfPossible = true
+                        ).getOrThrow()
+                    } else {
+                        runCatching { dlRes.file.delete() }
+                        null
+                    }
+
+                    VideoDownloadOutcome(
+                        libraryItem = imported,
+                        deviceLocation = deviceLoc,
+                        deviceUri = deviceUriStr,
+                        finalFilename = exportedFinalName
                     )
                 }
-
-                val resolvedExt = dlRes.filename.substringAfterLast('.', ext).ifBlank { ext }
-                val finalDisplayName = if (safeTitle.contains('.') && safeTitle.substringAfterLast('.').length in 2..5) {
-                    safeTitle
-                } else {
-                    "$safeTitle.$resolvedExt"
-                }
-
-                var deviceLoc: String? = null
-                if (saveToDeviceDownloads) {
-                    _videoDownloaderState.update { it.copy(downloadStatusText = "Copiando a Descargas/Kuro…") }
-                    val exported = DeviceDownloadExporter.saveFileToDeviceDownloads(
-                        context = app,
-                        sourceFile = dlRes.file,
-                        desiredFilename = finalDisplayName,
-                        mimeType = dlRes.mimeType ?: option.mimeType
-                    )
-                    deviceLoc = "Guardado también en ${exported.displayLocation}"
-                }
-
-                _videoDownloaderState.update { it.copy(downloadStatusText = "Indexando vídeo en la biblioteca…") }
-                val imported = videoLibraryManager.importVideoFile(
-                    sourceFile = dlRes.file,
-                    displayFilename = finalDisplayName,
-                    folderId = folderId,
-                    moveIfPossible = true
-                ).getOrThrow()
-
-                imported to deviceLoc
+            } finally {
+                VideoDownloadForegroundService.stop(app)
             }
 
-            result.onSuccess { (videoItem, devLoc) ->
+            result.onSuccess { outcome ->
                 refreshStorageStats()
                 _videoDownloaderState.update {
                     it.copy(
                         isDownloading = false,
                         downloadStatusText = "",
                         downloadError = null,
-                        completedVideo = videoItem,
-                        completedDeviceLocation = devLoc
+                        completedVideo = outcome.libraryItem,
+                        completedDeviceLocation = outcome.deviceLocation,
+                        completedDeviceUri = outcome.deviceUri,
+                        completedFilename = outcome.finalFilename
                     )
                 }
-                showSnackbar("Vídeo guardado: \"${videoItem.title}\"")
+                val snackMsg = when {
+                    outcome.libraryItem != null && outcome.deviceLocation != null ->
+                        "Vídeo guardado en Kuro y en Descargas/Kuro"
+                    outcome.libraryItem != null ->
+                        "Vídeo guardado: \"${outcome.libraryItem.title}\""
+                    else ->
+                        outcome.deviceLocation ?: "Vídeo guardado en el dispositivo"
+                }
+                showSnackbar(snackMsg)
             }.onFailure { err ->
                 runCatching { stageFile.delete() }
                 if (err is CancellationException || videoDownloadCancelled) {
@@ -4305,8 +4423,52 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelVideoDownloaderJob() {
         videoDownloadCancelled = true
         videoDownloadJob?.cancel()
+        VideoDownloadForegroundService.stop(getApplication())
         _videoDownloaderState.update {
             it.copy(isDownloading = false, downloadStatusText = "", downloadError = "Descarga cancelada.")
+        }
+    }
+
+    fun exportVideoToDevice(video: VideoItem) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val desiredName = DeviceDownloadExporter.sanitizeFilename(
+                video.originalFilename.ifBlank { "${video.title}.mp4" },
+                fallback = "${video.title.ifBlank { "video_kuro" }}.mp4"
+            )
+            var tempCopy: File? = null
+            try {
+                val sourceFile: File? = when {
+                    !video.internalPath.isNullOrBlank() && File(video.internalPath).exists() ->
+                        File(video.internalPath)
+                    !video.fileUri.isNullOrBlank() -> {
+                        val tmp = File(app.cacheDir, "export_${System.currentTimeMillis()}_$desiredName")
+                        tempCopy = tmp
+                        app.contentResolver.openInputStream(Uri.parse(video.fileUri))?.use { inp ->
+                            tmp.outputStream().buffered(HighSpeedDownloadEngine.COPY_BUFFER_BYTES).use { out ->
+                                inp.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES)
+                                out.flush()
+                            }
+                        }
+                        tmp.takeIf { it.exists() && it.length() > 0L }
+                    }
+                    else -> null
+                }
+                if (sourceFile == null) {
+                    showSnackbar("No se pudo acceder al archivo de vídeo para copiarlo.")
+                    return@launch
+                }
+                val res = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                    context = app,
+                    sourceFile = sourceFile,
+                    desiredFilename = desiredName
+                )
+                showSnackbar("Copiado a ${res.displayLocation}")
+            } catch (t: Throwable) {
+                showSnackbar(t.message ?: "Error al guardar el vídeo en el dispositivo.")
+            } finally {
+                runCatching { tempCopy?.delete() }
+            }
         }
     }
 

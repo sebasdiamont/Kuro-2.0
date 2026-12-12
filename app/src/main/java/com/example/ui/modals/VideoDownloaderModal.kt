@@ -1,6 +1,13 @@
 package com.example.ui.modals
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,8 +40,11 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
@@ -72,10 +82,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.web.DetectedWebVideoItem
+import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.data.web.VideoQualityOption
 import com.example.ui.theme.KuroMonoFont
@@ -99,6 +111,7 @@ data class VideoDownloaderUiState(
     val selectedVideoId: String? = null,
     val selectedOptionId: String? = null,
     val targetFolderId: String? = null,
+    val destination: ExternalDownloadDestination = ExternalDownloadDestination.APP_AND_DEVICE,
     val isDownloading: Boolean = false,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
@@ -107,7 +120,9 @@ data class VideoDownloaderUiState(
     val downloadStatusText: String = "",
     val downloadError: String? = null,
     val completedVideo: VideoItem? = null,
-    val completedDeviceLocation: String? = null
+    val completedDeviceLocation: String? = null,
+    val completedDeviceUri: String? = null,
+    val completedFilename: String? = null
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -120,15 +135,17 @@ fun VideoDownloaderModal(
     onSelectVideo: (String) -> Unit,
     onSelectQuality: (String) -> Unit,
     onSelectFolder: (String?) -> Unit,
+    onSelectDestination: (ExternalDownloadDestination) -> Unit,
     onStartDownload: (
         video: DetectedWebVideoItem,
         option: VideoQualityOption,
         customTitle: String,
         folderId: String?,
-        saveToDeviceDownloads: Boolean
+        destination: ExternalDownloadDestination
     ) -> Unit,
     onCancelDownload: () -> Unit,
     onPlayCompletedVideo: (VideoItem) -> Unit,
+    onOpenInWebBrowser: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -153,7 +170,13 @@ fun VideoDownloaderModal(
         }
     }
 
-    var saveToDevice by remember { mutableStateOf(false) }
+    var pendingDownloadTrigger by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        pendingDownloadTrigger?.invoke()
+        pendingDownloadTrigger = null
+    }
 
     AlertDialog(
         onDismissRequest = {
@@ -383,12 +406,26 @@ fun VideoDownloaderModal(
                             .fillMaxWidth()
                             .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     ) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.danger,
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(12.dp)
-                        )
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.danger
+                            )
+                            if (state.mode == VideoDownloaderEntryMode.URL_SERVICE && state.inputUrl.startsWith("http", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = { onOpenInWebBrowser(state.inputUrl) },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.Language, null, tint = kuro.accent)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Abrir en Navegador Web Kuro", color = kuro.textPrimary)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -580,9 +617,53 @@ fun VideoDownloaderModal(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        if (folders.isNotEmpty()) {
+                        // Destination Selector (App only, Device only, or Both)
+                        Text(
+                            text = "¿Dónde guardarlo?",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                Triple(ExternalDownloadDestination.APP_ONLY, "Solo en Kuro", Icons.Default.VideoLibrary),
+                                Triple(ExternalDownloadDestination.DEVICE_ONLY, "Solo en dispositivo", Icons.Default.PhoneAndroid),
+                                Triple(ExternalDownloadDestination.APP_AND_DEVICE, "App y dispositivo", Icons.Default.SaveAlt)
+                            ).forEach { (dest, label, icon) ->
+                                val isSel = state.destination == dest
+                                FilterChip(
+                                    selected = isSel,
+                                    enabled = !state.isDownloading,
+                                    onClick = { onSelectDestination(dest) },
+                                    leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = kuro.accentSubtle,
+                                        selectedLabelColor = kuro.accent
+                                    ),
+                                    modifier = Modifier.testTag("video_dest_${dest.id}")
+                                )
+                            }
+                        }
+                        Text(
+                            text = when (state.destination) {
+                                ExternalDownloadDestination.APP_ONLY ->
+                                    "Se guarda únicamente dentro de la Sala de Vídeos de Kuro."
+                                ExternalDownloadDestination.DEVICE_ONLY ->
+                                    "Se guarda directo en Descargas/Kuro del dispositivo (sin ocupar espacio en Kuro)."
+                                ExternalDownloadDestination.APP_AND_DEVICE ->
+                                    "Se guarda en la Sala de Vídeos de Kuro y además en Descargas/Kuro del dispositivo."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textSecondary
+                        )
+
+                        if (state.destination != ExternalDownloadDestination.DEVICE_ONLY && folders.isNotEmpty()) {
                             Text(
-                                text = "Carpeta de destino",
+                                text = "Carpeta en Sala de Vídeos",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = kuro.textSecondary
                             )
@@ -614,36 +695,6 @@ fun VideoDownloaderModal(
                                     )
                                 }
                             }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(kuro.bgElevated)
-                                .clickable(enabled = !state.isDownloading) { saveToDevice = !saveToDevice }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Copiar también a Descargas/Kuro",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = kuro.textPrimary
-                                )
-                                Text(
-                                    text = "Además de guardarlo en la Sala de Vídeos",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textSecondary
-                                )
-                            }
-                            Switch(
-                                checked = saveToDevice,
-                                enabled = !state.isDownloading,
-                                onCheckedChange = { saveToDevice = it },
-                                colors = SwitchDefaults.colors(checkedTrackColor = kuro.accent)
-                            )
                         }
                     }
                 }
@@ -725,6 +776,12 @@ fun VideoDownloaderModal(
                                     color = kuro.success
                                 )
                             }
+
+                            Text(
+                                text = "Puedes salir de la app mientras se descarga (mantenla abierta en segundo plano).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
+                            )
                         }
                     }
                 }
@@ -746,7 +803,9 @@ fun VideoDownloaderModal(
                     }
                 }
 
-                state.completedVideo?.let { doneVid ->
+                val hasCompletion = state.completedVideo != null || state.completedDeviceLocation != null
+                if (hasCompletion) {
+                    val doneVid = state.completedVideo
                     Surface(
                         color = kuro.success.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(14.dp),
@@ -766,18 +825,21 @@ fun VideoDownloaderModal(
                                 Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Guardado en Sala de Vídeos",
+                                        text = if (doneVid != null) "Guardado en Sala de Vídeos" else "Guardado en el dispositivo",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = kuro.success
                                     )
-                                    Text(
-                                        text = doneVid.title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    val displayTitle = doneVid?.title ?: state.completedFilename.orEmpty()
+                                    if (displayTitle.isNotBlank()) {
+                                        Text(
+                                            text = displayTitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     state.completedDeviceLocation?.let { loc ->
                                         Text(
                                             text = loc,
@@ -787,15 +849,35 @@ fun VideoDownloaderModal(
                                     }
                                 }
                             }
-                            Button(
-                                onClick = { onPlayCompletedVideo(doneVid) },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.PlayArrow, null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Reproducir ahora", fontWeight = FontWeight.Bold)
+                            if (doneVid != null) {
+                                Button(
+                                    onClick = { onPlayCompletedVideo(doneVid) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reproducir ahora", fontWeight = FontWeight.Bold)
+                                }
+                            } else if (!state.completedDeviceUri.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                setDataAndType(Uri.parse(state.completedDeviceUri), "video/*")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(viewIntent)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, null, tint = kuro.success)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Abrir en reproductor del dispositivo", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                                }
                             }
                         }
                     }
@@ -814,13 +896,23 @@ fun VideoDownloaderModal(
             } else if (selectedVideo != null && selectedOption != null) {
                 Button(
                     onClick = {
-                        onStartDownload(
-                            selectedVideo,
-                            selectedOption,
-                            customTitle.ifBlank { selectedVideo.title },
-                            state.targetFolderId,
-                            saveToDevice
-                        )
+                        val trigger = {
+                            onStartDownload(
+                                selectedVideo,
+                                selectedOption,
+                                customTitle.ifBlank { selectedVideo.title },
+                                state.targetFolderId,
+                                state.destination
+                            )
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            pendingDownloadTrigger = trigger
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            trigger()
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                     modifier = Modifier

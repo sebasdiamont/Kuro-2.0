@@ -892,6 +892,7 @@ fun KuroLibraryApp(
                                                  onOpenUrlDownloader = { folderId ->
                                                      viewModel.openVideoUrlDownloader(folderId = folderId)
                                                  },
+                                                 onExportVideoToDevice = viewModel::exportVideoToDevice,
                                                  vaultConfigured = vaultConfigured,
                                                  vaultUnlocked = vaultUnlocked,
                                                  vaultFolders = vaultFolders,
@@ -1557,11 +1558,16 @@ fun KuroLibraryApp(
                 onSelectVideo = viewModel::selectVideoDownloaderItem,
                 onSelectQuality = viewModel::selectVideoDownloaderQuality,
                 onSelectFolder = viewModel::selectVideoDownloaderFolder,
+                onSelectDestination = viewModel::selectVideoDownloaderDestination,
                 onStartDownload = viewModel::startVideoOptionDownload,
                 onCancelDownload = viewModel::cancelVideoDownloaderJob,
                 onPlayCompletedVideo = { vid ->
                     viewModel.dismissVideoDownloader()
                     viewModel.playVideo(vid)
+                },
+                onOpenInWebBrowser = { url ->
+                    viewModel.dismissVideoDownloader()
+                    viewModel.openWebUrl(url)
                 },
                 onDismiss = viewModel::dismissVideoDownloader
             )

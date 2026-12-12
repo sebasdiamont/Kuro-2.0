@@ -1400,23 +1400,62 @@ object WebMangaCreator {
                     encoding.contains("deflate") -> java.util.zip.InflaterInputStream(conn.inputStream)
                     else -> conn.inputStream
                 }
-                val bytes = BufferedInputStream(rawInput, 512 * 1024).use { bis ->
-                    val out = ByteArrayOutputStream(expectedLen)
-                    val buf = ByteArray(512 * 1024)
-                    var n = bis.read(buf)
-                    while (n >= 0) {
-                        if (isCancelledOrPaused()) throw InterruptedException("Pausado")
-                        if (n > 0) out.write(buf, 0, n)
-                        n = bis.read(buf)
-                    }
-                    out.toByteArray()
-                }
+                val bytes = readImageResponseBytes(
+                    inputStream = rawInput,
+                    expectedLength = expectedLen,
+                    isCancelledOrPaused = isCancelledOrPaused
+                )
                 return Triple(bytes, contentType, currentUrl)
             } finally {
                 conn.disconnect()
             }
         }
         return null
+    }
+
+    internal fun readImageResponseBytes(
+        inputStream: InputStream,
+        expectedLength: Int,
+        isCancelledOrPaused: () -> Boolean,
+        maxDurationMs: Long = 45_000L
+    ): ByteArray {
+        val initialCap = expectedLength.takeIf { it in 1024..24_000_000 } ?: (512 * 1024)
+        val deadlineNs = System.nanoTime() + (maxDurationMs.coerceAtLeast(1L) * 1_000_000L)
+        val singleByteOnly = runCatching {
+            inputStream.javaClass.getMethod(
+                "read",
+                ByteArray::class.java,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ).declaringClass == InputStream::class.java
+        }.getOrDefault(false)
+
+        return inputStream.use { stream ->
+            val out = ByteArrayOutputStream(initialCap)
+            if (singleByteOnly) {
+                while (true) {
+                    if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+                    if (System.nanoTime() > deadlineNs) {
+                        throw java.net.SocketTimeoutException("Tiempo de espera agotado leyendo imagen")
+                    }
+                    val b = stream.read()
+                    if (b < 0) break
+                    out.write(b)
+                }
+            } else {
+                val buf = ByteArray(512 * 1024)
+                while (true) {
+                    if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+                    if (System.nanoTime() > deadlineNs) {
+                        throw java.net.SocketTimeoutException("Tiempo de espera agotado leyendo imagen")
+                    }
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    if (n > 0) out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
+        }
     }
 
     private fun detectRejectionReason(bytes: ByteArray, contentType: String): String {

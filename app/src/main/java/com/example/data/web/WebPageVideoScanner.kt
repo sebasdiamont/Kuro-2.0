@@ -73,6 +73,10 @@ object WebPageVideoScanner {
             // Skip individual HLS/DASH transport chunks; keep full files or .m3u8 playlists
             return false
         }
+        if (lower.contains("googlevideo.com") && lower.contains("range=")) {
+            // Skip partial DASH MSE segments
+            return false
+        }
         if (lower.contains("doubleclick") || lower.contains("googlesyndication") || lower.contains("adsystem") ||
             lower.contains("/ads/") || lower.contains("analytics") || lower.contains("pixel.")
         ) {

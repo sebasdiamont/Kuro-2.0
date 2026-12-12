@@ -14,7 +14,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -38,11 +37,13 @@ object OnlineVideoDownloaderService {
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     private val COBALT_API_ENDPOINTS = listOf(
-        "https://api.cobalt.tools/",
         "https://cobalt-api.kwiatekmiki.com/",
         "https://cobalt.canine.tools/",
         "https://cobalt-backend.canine.tools/",
-        "https://capi.3kh0.net/"
+        "https://capi.3kh0.net/",
+        "https://cobalt.omega.gg/",
+        "https://api.cobalt.tools/",
+        "https://co.wuk.sh/api/json"
     )
 
     fun normalizeInputUrl(raw: String): String {
@@ -65,7 +66,7 @@ object OnlineVideoDownloaderService {
             lower.contains("vimeo.com") -> "Vimeo"
             lower.contains("twitch.tv") -> "Twitch"
             lower.contains("pinterest.") -> "Pinterest"
-            lower.contains("dailymotion.") -> "Dailymotion"
+            lower.contains("dailymotion.") || lower.contains("dai.ly") -> "Dailymotion"
             else -> runCatching { URL(url).host.removePrefix("www.") }.getOrDefault("Web")
         }
     }
@@ -121,35 +122,85 @@ object OnlineVideoDownloaderService {
             )
         }
 
-        // 2. Platform-specialized fast online resolvers (TikWM for TikTok, VxTwitter for X, Reddit JSON)
-        if (platform == "TikTok") {
-            onStatus("Consultando servicio en línea para TikTok (HD sin marca de agua)…")
-            resolveTikTokViaTikWm(cleanUrl)?.let { return@withContext Result.success(it) }
-        }
-        if (platform == "X / Twitter") {
-            onStatus("Consultando extractor en línea para X / Twitter…")
-            resolveTwitterViaVxTwitter(cleanUrl)?.let { return@withContext Result.success(it) }
-        }
-        if (platform == "Reddit") {
-            onStatus("Consultando flujos de Reddit…")
-            resolveRedditVideo(cleanUrl)?.let { return@withContext Result.success(it) }
+        // 2. Multi-service platform resolvers (always using multiple independent online services!)
+        when (platform) {
+            "YouTube" -> {
+                YouTubeOnlineResolvers.resolveYouTubeVideo(cleanUrl, ::resolveViaCobaltApis, onStatus)?.let {
+                    return@withContext Result.success(it)
+                }
+            }
+            "TikTok" -> {
+                onStatus("Consultando servicios en línea para TikTok…")
+                resolveTikTokViaTikWm(cleanUrl)?.let { return@withContext Result.success(it) }
+                resolveViaCobaltApis(cleanUrl, "TikTok")?.let { return@withContext Result.success(it) }
+                SocialVideoResolvers.resolveViaOceanSaverGeneric(cleanUrl, "TikTok")?.let {
+                    return@withContext Result.success(it)
+                }
+            }
+            "Instagram" -> {
+                onStatus("Consultando múltiples extractores para Instagram…")
+                SocialVideoResolvers.resolveInstagram(cleanUrl, ::resolveViaCobaltApis)?.let {
+                    return@withContext Result.success(it)
+                }
+            }
+            "X / Twitter" -> {
+                onStatus("Consultando múltiples servicios para X / Twitter…")
+                SocialVideoResolvers.resolveTwitter(cleanUrl, ::resolveViaCobaltApis)?.let {
+                    return@withContext Result.success(it)
+                }
+            }
+            "Facebook" -> {
+                onStatus("Consultando extractores de Facebook…")
+                SocialVideoResolvers.resolveFacebook(cleanUrl, ::resolveViaCobaltApis)?.let {
+                    return@withContext Result.success(it)
+                }
+            }
+            "Reddit" -> {
+                onStatus("Consultando servicios para Reddit…")
+                SocialVideoResolvers.resolveReddit(cleanUrl, ::resolveViaCobaltApis)?.let {
+                    return@withContext Result.success(it)
+                }
+            }
+            "Vimeo" -> {
+                onStatus("Consultando Vimeo Player API y servidores…")
+                SocialVideoResolvers.resolveVimeo(cleanUrl, ::resolveViaCobaltApis)?.let {
+                    val expanded = WebPageVideoScanner.expandHlsVariants(it.videos, cleanUrl, BROWSER_UA)
+                    return@withContext Result.success(it.copy(videos = expanded))
+                }
+            }
+            "Dailymotion" -> {
+                onStatus("Consultando Dailymotion API y servidores…")
+                SocialVideoResolvers.resolveDailymotion(cleanUrl, ::resolveViaCobaltApis)?.let {
+                    val expanded = WebPageVideoScanner.expandHlsVariants(it.videos, cleanUrl, BROWSER_UA)
+                    return@withContext Result.success(it.copy(videos = expanded))
+                }
+            }
+            else -> {
+                // Generic: race Cobalt + HTML metadata + OceanSaver
+                onStatus("Consultando servidores de descarga en línea ($platform)…")
+                resolveViaCobaltApis(cleanUrl, platform)?.let { resolved ->
+                    val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
+                    return@withContext Result.success(resolved.copy(videos = expanded))
+                }
+            }
         }
 
-        // 3. Multi-instance Cobalt online downloader API (TikTok, Instagram, YouTube, X, FB, Reddit, Vimeo, etc.)
-        onStatus("Consultando servidores de descarga en línea ($platform)…")
-        resolveViaCobaltApis(cleanUrl, platform)?.let { resolved ->
-            val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
-            return@withContext Result.success(resolved.copy(videos = expanded))
-        }
-
-        // 4. Direct HTTP HTML video metadata scan (Instagram / Facebook / Vimeo / generic video pages)
+        // 3. Multi-UA HTML metadata scan (Browser UA + Bot preview UA)
         onStatus("Buscando streams de vídeo en la página…")
         resolveViaHtmlMetadata(cleanUrl, platform)?.let { resolved ->
             val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
             return@withContext Result.success(resolved.copy(videos = expanded))
         }
 
-        // 5. Offscreen WebView capture on target URL + online downloader web fallback
+        // 4. Universal cloud muxer fallback if not yet tried for generic sites
+        if (platform !in setOf("YouTube", "TikTok", "Instagram", "X / Twitter", "Facebook")) {
+            onStatus("Consultando extractor en la nube ($platform)…")
+            SocialVideoResolvers.resolveViaOceanSaverGeneric(cleanUrl, platform)?.let {
+                return@withContext Result.success(it)
+            }
+        }
+
+        // 5. Offscreen WebView capture on target URL with play trigger + network stream sniffer
         onStatus("Ejecutando analizador web profundo ($platform)…")
         resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
             val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
@@ -158,8 +209,8 @@ object OnlineVideoDownloaderService {
 
         Result.failure(
             IllegalStateException(
-                "No se pudo extraer un stream descargable de $platform desde servicios en línea. " +
-                    "Prueba abrir la página en la pestaña Web y tocar el botón flotante → «Descargar vídeo»."
+                "No se pudo extraer un stream descargable de $platform desde los servicios en línea. " +
+                    "Prueba abrir el enlace en la pestaña Web de Kuro y tocar el botón flotante → «Descargar vídeo de esta página»."
             )
         )
     }
@@ -255,217 +306,20 @@ object OnlineVideoDownloaderService {
         }.getOrNull()
     }
 
-    private fun resolveTwitterViaVxTwitter(url: String): ResolvedVideoSource? {
-        return runCatching {
-            val parsed = URL(url)
-            val path = parsed.path.trimStart('/')
-            if (path.isBlank()) return null
-            val endpoints = listOf(
-                "https://api.vxtwitter.com/$path",
-                "https://api.fxtwitter.com/$path"
-            )
-            for (ep in endpoints) {
-                val jsonStr = HighSpeedDownloadEngine.fetchTextFast(ep, userAgent = BROWSER_UA) ?: continue
-                val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: continue
-
-                // vxtwitter format
-                val mediaExt = root.optJSONArray("media_extended")
-                if (mediaExt != null && mediaExt.length() > 0) {
-                    val text = root.optString("text").trim().ifBlank { "X Video" }.take(90)
-                    val author = root.optString("user_name").ifBlank { root.optString("user_screen_name") }
-                    val videos = mutableListOf<DetectedWebVideoItem>()
-                    for (i in 0 until mediaExt.length()) {
-                        val m = mediaExt.optJSONObject(i) ?: continue
-                        val type = m.optString("type")
-                        if (type != "video" && type != "gif") continue
-                        val mUrl = m.optString("url").trim()
-                        if (!mUrl.startsWith("http")) continue
-                        val thumb = m.optString("thumbnail_url").trim()
-                        val (qLabel, resText, _) = WebPageVideoScanner.inferQualityMeta(mUrl)
-                        videos.add(
-                            DetectedWebVideoItem(
-                                id = "x_vid_$i",
-                                title = if (mediaExt.length() > 1) "$text (#${i + 1})" else text,
-                                sourcePageUrl = url,
-                                thumbnailUrl = thumb,
-                                options = listOf(
-                                    VideoQualityOption(
-                                        id = "x_opt_${i}_0",
-                                        label = "$qLabel · MP4",
-                                        qualityLabel = qLabel,
-                                        resolutionText = resText,
-                                        ext = "mp4",
-                                        mimeType = "video/mp4",
-                                        downloadUrl = mUrl
-                                    )
-                                )
-                            )
-                        )
-                    }
-                    if (videos.isNotEmpty()) {
-                        return ResolvedVideoSource(
-                            pageUrl = url,
-                            title = text,
-                            author = author,
-                            platform = "X / Twitter",
-                            thumbnailUrl = videos.first().thumbnailUrl,
-                            videos = videos,
-                            serviceUsed = "VxTwitter API"
-                        )
-                    }
-                }
-
-                // fxtwitter format
-                val tweet = root.optJSONObject("tweet") ?: continue
-                val fxVideos = tweet.optJSONObject("media")?.optJSONArray("videos") ?: continue
-                val text = tweet.optString("text").trim().ifBlank { "X Video" }.take(90)
-                val author = tweet.optJSONObject("author")?.optString("name").orEmpty()
-                val items = mutableListOf<DetectedWebVideoItem>()
-                for (i in 0 until fxVideos.length()) {
-                    val fv = fxVideos.optJSONObject(i) ?: continue
-                    val thumb = fv.optString("thumbnail_url").trim()
-                    val variants = fv.optJSONArray("variants")
-                    val opts = mutableListOf<Pair<Int, VideoQualityOption>>()
-                    if (variants != null) {
-                        for (j in 0 until variants.length()) {
-                            val va = variants.optJSONObject(j) ?: continue
-                            val vUrl = va.optString("url").trim()
-                            if (!vUrl.startsWith("http") || vUrl.contains(".m3u8")) continue
-                            val bitrate = va.optInt("bitrate", 0)
-                            val (qLabel, resText, rank) = WebPageVideoScanner.inferQualityMeta(vUrl)
-                            val label = if (qLabel == "Calidad original" && bitrate > 0) "${bitrate / 1000} kbps" else qLabel
-                            opts.add(
-                                (rank * 10000 + bitrate) to VideoQualityOption(
-                                    id = "fx_opt_${i}_$j",
-                                    label = "$label · MP4",
-                                    qualityLabel = label,
-                                    resolutionText = resText,
-                                    ext = "mp4",
-                                    mimeType = "video/mp4",
-                                    downloadUrl = vUrl
-                                )
-                            )
-                        }
-                    }
-                    val mainUrl = fv.optString("url").trim()
-                    if (opts.isEmpty() && mainUrl.startsWith("http")) {
-                        opts.add(
-                            0 to VideoQualityOption(
-                                id = "fx_main_$i",
-                                label = "Original · MP4",
-                                qualityLabel = "Original",
-                                ext = "mp4",
-                                mimeType = "video/mp4",
-                                downloadUrl = mainUrl
-                            )
-                        )
-                    }
-                    if (opts.isNotEmpty()) {
-                        items.add(
-                            DetectedWebVideoItem(
-                                id = "fx_vid_$i",
-                                title = if (fxVideos.length() > 1) "$text (#${i + 1})" else text,
-                                sourcePageUrl = url,
-                                thumbnailUrl = thumb,
-                                options = opts.sortedByDescending { it.first }.map { it.second }
-                            )
-                        )
-                    }
-                }
-                if (items.isNotEmpty()) {
-                    return ResolvedVideoSource(
-                        pageUrl = url,
-                        title = text,
-                        author = author,
-                        platform = "X / Twitter",
-                        thumbnailUrl = items.first().thumbnailUrl,
-                        videos = items,
-                        serviceUsed = "FxTwitter API"
-                    )
-                }
-            }
-            null
-        }.getOrNull()
-    }
-
-    private suspend fun resolveRedditVideo(url: String): ResolvedVideoSource? {
-        return runCatching {
-            val probe = HighSpeedDownloadEngine.probeRemoteResource(url, userAgent = BROWSER_UA)
-            val resolvedUrl = probe.finalUrl.ifBlank { url }.substringBefore('?').trimEnd('/')
-            val jsonUrl = "$resolvedUrl.json?raw_json=1"
-            val raw = HighSpeedDownloadEngine.fetchTextFast(jsonUrl, userAgent = BROWSER_UA) ?: return null
-            val arr = JSONArray(raw)
-            val postData = arr.optJSONObject(0)
-                ?.optJSONObject("data")
-                ?.optJSONArray("children")
-                ?.optJSONObject(0)
-                ?.optJSONObject("data")
-                ?: return null
-
-            val title = postData.optString("title").trim().ifBlank { "Reddit Video" }
-            val author = postData.optString("author").trim()
-            val thumb = postData.optString("thumbnail").takeIf { it.startsWith("http") }.orEmpty()
-
-            val mediaObj = postData.optJSONObject("secure_media")
-                ?: postData.optJSONObject("media")
-                ?: postData.optJSONArray("crosspost_parent_list")?.optJSONObject(0)?.optJSONObject("secure_media")
-            val redditVid = mediaObj?.optJSONObject("reddit_video") ?: return null
-            val fallbackUrl = redditVid.optString("fallback_url").trim()
-            val hlsUrl = redditVid.optString("hls_url").trim()
-            val height = redditVid.optInt("height", 0)
-
-            val options = mutableListOf<VideoQualityOption>()
-            if (hlsUrl.startsWith("http")) {
-                options.add(
-                    VideoQualityOption(
-                        id = "rd_hls",
-                        label = "HLS Con Audio · MP4",
-                        qualityLabel = if (height > 0) "${height}p + Audio" else "HLS + Audio",
-                        ext = "mp4",
-                        mimeType = "application/x-mpegURL",
-                        downloadUrl = hlsUrl,
-                        isHls = true
-                    )
-                )
-            }
-            if (fallbackUrl.startsWith("http")) {
-                options.add(
-                    VideoQualityOption(
-                        id = "rd_mp4",
-                        label = (if (height > 0) "${height}p Directo" else "MP4 Directo") + " · MP4",
-                        qualityLabel = if (height > 0) "${height}p Directo" else "Directo",
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = fallbackUrl
-                    )
-                )
-            }
-            if (options.isEmpty()) return null
-            ResolvedVideoSource(
-                pageUrl = url,
-                title = title,
-                author = author,
-                platform = "Reddit",
-                thumbnailUrl = thumb,
-                videos = listOf(
-                    DetectedWebVideoItem(
-                        id = "reddit_0",
-                        title = title,
-                        sourcePageUrl = url,
-                        thumbnailUrl = thumb,
-                        options = options
-                    )
-                ),
-                serviceUsed = "Reddit Media"
-            )
-        }.getOrNull()
-    }
-
     private suspend fun resolveViaCobaltApis(url: String, platform: String): ResolvedVideoSource? = coroutineScope {
-        for (endpoint in COBALT_API_ENDPOINTS) {
-            val firstResp = queryCobaltEndpoint(endpoint, url, videoQuality = "1080", downloadMode = "auto") ?: continue
-            val status = firstResp.optString("status")
+        val probes = COBALT_API_ENDPOINTS.map { endpoint ->
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(7_500L) {
+                    val resp = queryCobaltEndpoint(endpoint, url, videoQuality = "1080", downloadMode = "auto")
+                        ?: return@withTimeoutOrNull null
+                    val st = resp.optString("status")
+                    if (st == "picker" || st == "tunnel" || st == "redirect") endpoint to resp else null
+                }
+            }
+        }.awaitAll().filterNotNull()
 
+        for ((endpoint, firstResp) in probes) {
+            val status = firstResp.optString("status")
             if (status == "picker") {
                 val pickerArr = firstResp.optJSONArray("picker") ?: continue
                 val items = mutableListOf<DetectedWebVideoItem>()
@@ -513,7 +367,6 @@ object OnlineVideoDownloaderService {
                 val mainFilename = firstResp.optString("filename").trim()
                 val title = mainFilename.substringBeforeLast('.').ifBlank { "$platform Video" }
 
-                // Probe additional quality tiers in parallel from the same responsive Cobalt mirror
                 val extraSpecs = listOf(
                     Triple("2160", "auto", "2160p (4K)"),
                     Triple("720", "auto", "720p HD"),
@@ -617,10 +470,11 @@ object OnlineVideoDownloaderService {
         videoQuality: String,
         downloadMode: String
     ): JSONObject? {
+        val isLegacyV7 = endpoint.endsWith("/api/json")
         return runCatching {
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 9_000
-                readTimeout = 14_000
+                connectTimeout = 6_000
+                readTimeout = 8_000
                 requestMethod = "POST"
                 doOutput = true
                 setRequestProperty("Accept", "application/json")
@@ -628,12 +482,23 @@ object OnlineVideoDownloaderService {
                 setRequestProperty("User-Agent", BROWSER_UA)
             }
             try {
-                val payload = JSONObject().apply {
-                    put("url", targetUrl)
-                    put("videoQuality", videoQuality)
-                    put("downloadMode", downloadMode)
-                    put("filenameStyle", "pretty")
-                }.toString()
+                val payload = if (isLegacyV7) {
+                    JSONObject().apply {
+                        put("url", targetUrl)
+                        put("vQuality", videoQuality)
+                        put("vCodec", "h264")
+                        put("isAudioOnly", downloadMode == "audio")
+                        put("filenamePattern", "pretty")
+                    }.toString()
+                } else {
+                    JSONObject().apply {
+                        put("url", targetUrl)
+                        put("videoQuality", videoQuality)
+                        put("downloadMode", downloadMode)
+                        put("youtubeVideoCodec", "h264")
+                        put("filenameStyle", "pretty")
+                    }.toString()
+                }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { w ->
                     w.write(payload)
                     w.flush()
@@ -650,76 +515,84 @@ object OnlineVideoDownloaderService {
     }
 
     private fun resolveViaHtmlMetadata(url: String, platform: String): ResolvedVideoSource? {
-        return runCatching {
-            val html = HighSpeedDownloadEngine.fetchTextFast(url, userAgent = BROWSER_UA) ?: return null
-            if (html.length < 100) return null
+        val uas = listOf(
+            BROWSER_UA,
+            "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+        )
+        for (ua in uas) {
+            val parsed = runCatching {
+                val html = HighSpeedDownloadEngine.fetchTextFast(url, userAgent = ua) ?: return@runCatching null
+                if (html.length < 100) return@runCatching null
 
-            val title = Regex("""<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1)
-                ?: Regex("""<title>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                val title = Regex("""<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .find(html)?.groupValues?.getOrNull(1)
-                ?: "$platform Video"
+                    ?: Regex("""<title>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)
+                    ?: "$platform Video"
 
-            val thumb = Regex("""<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1).orEmpty()
+                val thumb = Regex("""<meta[^>]+(?:property|name)=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1).orEmpty()
 
-            val candidateUrls = linkedSetOf<String>()
-            val ogVidPatterns = listOf(
-                Regex("""<meta[^>]+property=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-                Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:video(?::secure_url|:url)?["']""", RegexOption.IGNORE_CASE),
-                Regex(""""(?:video_url|playable_url_quality_hd|playable_url|contentUrl|hd_src|sd_src)"\s*:\s*"(https?:[^"]+)"""", RegexOption.IGNORE_CASE),
-                Regex("""https?:\\?/\\?/[^"'\s<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
-            )
-            ogVidPatterns.forEach { re ->
-                re.findAll(html).take(12).forEach { m ->
-                    val raw = m.groupValues.lastOrNull { it.startsWith("http") } ?: m.value
-                    val unescaped = raw
-                        .replace("\\u0026", "&")
-                        .replace("\\/", "/")
-                        .replace("&amp;", "&")
-                        .trim()
-                    if (WebPageVideoScanner.isLikelyVideoStreamUrl(unescaped)) {
-                        candidateUrls.add(unescaped)
+                val candidateUrls = linkedSetOf<String>()
+                val ogVidPatterns = listOf(
+                    Regex("""<meta[^>]+(?:property|name)=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+                    Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:video(?::secure_url|:url)?["']""", RegexOption.IGNORE_CASE),
+                    Regex(""""(?:video_url|playable_url_quality_hd|playable_url|contentUrl|hd_src|sd_src|browser_native_hd_url|browser_native_sd_url)"\s*:\s*"(https?:[^"]+)"""", RegexOption.IGNORE_CASE),
+                    Regex("""https?:\\?/\\?/[^"'\s<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
+                )
+                ogVidPatterns.forEach { re ->
+                    re.findAll(html).take(12).forEach { m ->
+                        val raw = m.groupValues.lastOrNull { it.startsWith("http") } ?: m.value
+                        val unescaped = raw
+                            .replace("\\u0026", "&")
+                            .replace("\\/", "/")
+                            .replace("&amp;", "&")
+                            .trim()
+                        if (WebPageVideoScanner.isLikelyVideoStreamUrl(unescaped)) {
+                            candidateUrls.add(unescaped)
+                        }
                     }
                 }
-            }
-            if (candidateUrls.isEmpty()) return null
+                if (candidateUrls.isEmpty()) return@runCatching null
 
-            val opts = candidateUrls.mapIndexed { idx, vUrl ->
-                val (qLabel, resText, rank) = WebPageVideoScanner.inferQualityMeta(vUrl)
-                val (ext, mime) = WebPageVideoScanner.inferExtAndMime(vUrl)
-                val isHls = vUrl.contains(".m3u8", ignoreCase = true)
-                rank to VideoQualityOption(
-                    id = "html_opt_$idx",
-                    label = "$qLabel · ${if (isHls) "HLS" else ext.uppercase(Locale.ROOT)}",
-                    qualityLabel = qLabel,
-                    resolutionText = resText,
-                    ext = ext,
-                    mimeType = mime,
-                    downloadUrl = vUrl,
-                    referer = url,
-                    userAgent = BROWSER_UA,
-                    isHls = isHls
-                )
-            }.sortedByDescending { it.first }.map { it.second }
-
-            ResolvedVideoSource(
-                pageUrl = url,
-                title = title.trim().take(120),
-                platform = platform,
-                thumbnailUrl = thumb,
-                videos = listOf(
-                    DetectedWebVideoItem(
-                        id = "html_vid_0",
-                        title = title.trim().take(120),
-                        sourcePageUrl = url,
-                        thumbnailUrl = thumb,
-                        options = opts
+                val opts = candidateUrls.mapIndexed { idx, vUrl ->
+                    val (qLabel, resText, rank) = WebPageVideoScanner.inferQualityMeta(vUrl)
+                    val (ext, mime) = WebPageVideoScanner.inferExtAndMime(vUrl)
+                    val isHls = vUrl.contains(".m3u8", ignoreCase = true)
+                    rank to VideoQualityOption(
+                        id = "html_opt_$idx",
+                        label = "$qLabel · ${if (isHls) "HLS" else ext.uppercase(Locale.ROOT)}",
+                        qualityLabel = qLabel,
+                        resolutionText = resText,
+                        ext = ext,
+                        mimeType = mime,
+                        downloadUrl = vUrl,
+                        referer = url,
+                        userAgent = ua,
+                        isHls = isHls
                     )
-                ),
-                serviceUsed = "Extractor HTML"
-            )
-        }.getOrNull()
+                }.sortedByDescending { it.first }.map { it.second }
+
+                ResolvedVideoSource(
+                    pageUrl = url,
+                    title = title.trim().take(120),
+                    platform = platform,
+                    thumbnailUrl = thumb,
+                    videos = listOf(
+                        DetectedWebVideoItem(
+                            id = "html_vid_0",
+                            title = title.trim().take(120),
+                            sourcePageUrl = url,
+                            thumbnailUrl = thumb,
+                            options = opts
+                        )
+                    ),
+                    serviceUsed = "Extractor HTML"
+                )
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     private suspend fun resolveViaOffscreenWebView(
@@ -772,12 +645,20 @@ object OnlineVideoDownloaderService {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             if (finished || scheduledScan) return
                             scheduledScan = true
+                            // Wake lazy HTML5 players before scanning DOM & sniffed CDN requests
+                            handler.postDelayed({
+                                if (finished) return@postDelayed
+                                webView.evaluateJavascript(
+                                    "(function(){var v=document.querySelector('video');if(v){try{v.muted=true;v.play();}catch(e){}}var b=document.querySelector('[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],.ytp-large-play-button');if(b){try{b.click();}catch(e){}}})();",
+                                    null
+                                )
+                            }, 1_400L)
                             handler.postDelayed({
                                 if (finished) return@postDelayed
                                 webView.evaluateJavascript(WebPageVideoScanner.VIDEO_SCANNER_JS) { raw ->
                                     complete(raw)
                                 }
-                            }, 2_800L)
+                            }, 4_500L)
                         }
 
                         override fun onReceivedError(
