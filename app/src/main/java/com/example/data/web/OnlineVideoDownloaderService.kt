@@ -9,44 +9,26 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.ByteArrayInputStream
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
- * Resolves social & web video links (TikTok, Instagram, YouTube, X/Twitter, Reddit, Facebook,
- * Vimeo, direct MP4/WebM/M3U8, etc.) using public online video downloader services +
- * native metadata & offscreen WebView service fallback.
+ * Resolves social & web video links (YouTube, Instagram, TikTok, X/Twitter, Reddit, Facebook,
+ * Vimeo, direct MP4/WebM/M3U8, etc.) by recognizing the platform, dynamically searching the web
+ * for up-to-date online downloader services (with zero hardcoded downloader site URLs), and
+ * falling back to native page metadata & offscreen WebView capture on the source link.
  */
 object OnlineVideoDownloaderService {
 
     private const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-
-    private val COBALT_API_ENDPOINTS = listOf(
-        "https://cobalt-api.kwiatekmiki.com/",
-        "https://cobalt.canine.tools/",
-        "https://cobalt-backend.canine.tools/",
-        "https://capi.3kh0.net/",
-        "https://cobalt.omega.gg/",
-        "https://api.cobalt.tools/",
-        "https://co.wuk.sh/api/json"
-    )
 
     fun normalizeInputUrl(raw: String): String {
         val trimmed = raw.trim()
@@ -61,22 +43,8 @@ object OnlineVideoDownloaderService {
         ) firstToken else "https://$firstToken"
     }
 
-    fun detectPlatformLabel(url: String): String {
-        val lower = url.lowercase(Locale.ROOT)
-        return when {
-            lower.contains("tiktok.com") -> "TikTok"
-            lower.contains("instagram.com") || lower.contains("instagr.am") -> "Instagram"
-            lower.contains("youtube.com") || lower.contains("youtu.be") -> "YouTube"
-            lower.contains("twitter.com") || lower.contains("x.com") -> "X / Twitter"
-            lower.contains("facebook.com") || lower.contains("fb.watch") -> "Facebook"
-            lower.contains("reddit.com") || lower.contains("redd.it") -> "Reddit"
-            lower.contains("vimeo.com") -> "Vimeo"
-            lower.contains("twitch.tv") -> "Twitch"
-            lower.contains("pinterest.") -> "Pinterest"
-            lower.contains("dailymotion.") || lower.contains("dai.ly") -> "Dailymotion"
-            else -> runCatching { URL(url).host.removePrefix("www.") }.getOrDefault("Web")
-        }
-    }
+    fun detectPlatformLabel(url: String): String =
+        DynamicWebSearchVideoDownloader.recognizePlatform(url).label
 
     suspend fun resolveVideoUrl(
         context: Context,
@@ -91,133 +59,76 @@ object OnlineVideoDownloaderService {
             }
             val platform = detectPlatformLabel(cleanUrl)
 
-        // 1. Direct video file / HLS stream probe
-        val looksDirect = WebPageVideoScanner.isLikelyVideoStreamUrl(cleanUrl)
-        onStatus("Analizando enlace ($platform)…")
-        val directProbe = runCatching {
-            HighSpeedDownloadEngine.probeRemoteResource(cleanUrl, userAgent = BROWSER_UA)
-        }.getOrNull()
-        val mimeLower = directProbe?.mimeType?.lowercase(Locale.ROOT).orEmpty()
-        if (looksDirect || mimeLower.startsWith("video/") || mimeLower.contains("mpegurl")) {
-            val isHls = cleanUrl.contains(".m3u8", ignoreCase = true) || mimeLower.contains("mpegurl")
-            val (ext, mime) = WebPageVideoScanner.inferExtAndMime(cleanUrl, mimeLower)
-            val baseItem = DetectedWebVideoItem(
-                id = "direct_0",
-                title = cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Vídeo directo" },
-                sourcePageUrl = cleanUrl,
-                options = listOf(
-                    VideoQualityOption(
-                        id = "direct_opt_0",
-                        label = if (isHls) "HLS Adaptativo · MP4" else "Original · ${ext.uppercase(Locale.ROOT)}",
-                        qualityLabel = if (isHls) "HLS Adaptativo" else "Original",
-                        ext = ext,
-                        mimeType = mime,
-                        downloadUrl = directProbe?.finalUrl?.ifBlank { cleanUrl } ?: cleanUrl,
-                        fileSizeBytes = directProbe?.contentLength ?: -1L,
-                        isHls = isHls
+            // 1. Direct video file / HLS stream probe
+            val looksDirect = WebPageVideoScanner.isLikelyVideoStreamUrl(cleanUrl)
+            onStatus("Analizando enlace ($platform)…")
+            val directProbe = runCatching {
+                HighSpeedDownloadEngine.probeRemoteResource(cleanUrl, userAgent = BROWSER_UA)
+            }.getOrNull()
+            val mimeLower = directProbe?.mimeType?.lowercase(Locale.ROOT).orEmpty()
+            if (looksDirect || mimeLower.startsWith("video/") || mimeLower.contains("mpegurl")) {
+                val isHls = cleanUrl.contains(".m3u8", ignoreCase = true) || mimeLower.contains("mpegurl")
+                val (ext, mime) = WebPageVideoScanner.inferExtAndMime(cleanUrl, mimeLower)
+                val baseItem = DetectedWebVideoItem(
+                    id = "direct_0",
+                    title = cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Vídeo directo" },
+                    sourcePageUrl = cleanUrl,
+                    options = listOf(
+                        VideoQualityOption(
+                            id = "direct_opt_0",
+                            label = if (isHls) "HLS Adaptativo · MP4" else "Original · ${ext.uppercase(Locale.ROOT)}",
+                            qualityLabel = if (isHls) "HLS Adaptativo" else "Original",
+                            ext = ext,
+                            mimeType = mime,
+                            downloadUrl = directProbe?.finalUrl?.ifBlank { cleanUrl } ?: cleanUrl,
+                            fileSizeBytes = directProbe?.contentLength ?: -1L,
+                            isHls = isHls
+                        )
                     )
                 )
-            )
-            val expanded = if (isHls) WebPageVideoScanner.expandHlsVariants(listOf(baseItem), cleanUrl, BROWSER_UA) else listOf(baseItem)
-            return@withContext Result.success(
-                ResolvedVideoSource(
-                    pageUrl = cleanUrl,
-                    title = expanded.first().title,
-                    platform = platform,
-                    videos = expanded,
-                    serviceUsed = "Descarga directa"
+                val expanded = if (isHls) WebPageVideoScanner.expandHlsVariants(listOf(baseItem), cleanUrl, BROWSER_UA) else listOf(baseItem)
+                return@withContext Result.success(
+                    ResolvedVideoSource(
+                        pageUrl = cleanUrl,
+                        title = expanded.first().title,
+                        platform = platform,
+                        videos = expanded,
+                        serviceUsed = "Descarga directa"
+                    )
                 )
-            )
-        }
+            }
 
-        // 2. Multi-service platform resolvers (always using multiple independent online services!)
-        when (platform) {
-            "YouTube" -> {
-                YouTubeOnlineResolvers.resolveYouTubeVideo(cleanUrl, ::resolveViaCobaltApis, onStatus)?.let {
-                    return@withContext Result.success(it)
-                }
+            // 2. Dynamic live web search for up-to-date online video downloader websites for this platform
+            DynamicWebSearchVideoDownloader.resolveViaLiveWebSearch(
+                context = context,
+                videoUrl = cleanUrl,
+                adGuardEnabled = adGuardEnabled,
+                onStatus = onStatus
+            )?.let { resolved ->
+                return@withContext Result.success(resolved)
             }
-            "TikTok" -> {
-                onStatus("Consultando servicios en línea para TikTok…")
-                resolveTikTokViaTikWm(cleanUrl)?.let { return@withContext Result.success(it) }
-                resolveViaCobaltApis(cleanUrl, "TikTok")?.let { return@withContext Result.success(it) }
-                SocialVideoResolvers.resolveViaOceanSaverGeneric(cleanUrl, "TikTok")?.let {
-                    return@withContext Result.success(it)
-                }
-            }
-            "Instagram" -> {
-                onStatus("Consultando múltiples extractores para Instagram…")
-                SocialVideoResolvers.resolveInstagram(cleanUrl, ::resolveViaCobaltApis)?.let {
-                    return@withContext Result.success(it)
-                }
-            }
-            "X / Twitter" -> {
-                onStatus("Consultando múltiples servicios para X / Twitter…")
-                SocialVideoResolvers.resolveTwitter(cleanUrl, ::resolveViaCobaltApis)?.let {
-                    return@withContext Result.success(it)
-                }
-            }
-            "Facebook" -> {
-                onStatus("Consultando extractores de Facebook…")
-                SocialVideoResolvers.resolveFacebook(cleanUrl, ::resolveViaCobaltApis)?.let {
-                    return@withContext Result.success(it)
-                }
-            }
-            "Reddit" -> {
-                onStatus("Consultando servicios para Reddit…")
-                SocialVideoResolvers.resolveReddit(cleanUrl, ::resolveViaCobaltApis)?.let {
-                    return@withContext Result.success(it)
-                }
-            }
-            "Vimeo" -> {
-                onStatus("Consultando Vimeo Player API y servidores…")
-                SocialVideoResolvers.resolveVimeo(cleanUrl, ::resolveViaCobaltApis)?.let {
-                    val expanded = WebPageVideoScanner.expandHlsVariants(it.videos, cleanUrl, BROWSER_UA)
-                    return@withContext Result.success(it.copy(videos = expanded))
-                }
-            }
-            "Dailymotion" -> {
-                onStatus("Consultando Dailymotion API y servidores…")
-                SocialVideoResolvers.resolveDailymotion(cleanUrl, ::resolveViaCobaltApis)?.let {
-                    val expanded = WebPageVideoScanner.expandHlsVariants(it.videos, cleanUrl, BROWSER_UA)
-                    return@withContext Result.success(it.copy(videos = expanded))
-                }
-            }
-            else -> {
-                // Generic: race Cobalt + HTML metadata + OceanSaver
-                onStatus("Consultando servidores de descarga en línea ($platform)…")
-                resolveViaCobaltApis(cleanUrl, platform)?.let { resolved ->
-                    val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
-                    return@withContext Result.success(resolved.copy(videos = expanded))
-                }
-            }
-        }
 
-        // 3. Multi-UA HTML metadata scan (Browser UA + Bot preview UA)
-        onStatus("Buscando streams de vídeo en la página…")
-        resolveViaHtmlMetadata(cleanUrl, platform)?.let { resolved ->
-            val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
-            return@withContext Result.success(resolved.copy(videos = expanded))
-        }
-
-        // 4. Universal cloud muxer fallback if not yet tried for generic sites
-        if (platform !in setOf("YouTube", "TikTok", "Instagram", "X / Twitter", "Facebook")) {
-            onStatus("Consultando extractor en la nube ($platform)…")
-            SocialVideoResolvers.resolveViaOceanSaverGeneric(cleanUrl, platform)?.let {
-                return@withContext Result.success(it)
+            // 3. Fallback: inspect the target video URL's own HTML metadata (OpenGraph / <video>)
+            onStatus("Buscando streams directos en el enlace ($platform)…")
+            resolveViaHtmlMetadata(cleanUrl, platform)?.let { resolved ->
+                val expanded = runCatching {
+                    WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
+                }.getOrDefault(resolved.videos)
+                return@withContext Result.success(resolved.copy(videos = expanded))
             }
-        }
 
-        // 5. Offscreen WebView capture on target URL with play trigger + network stream sniffer
-        onStatus("Ejecutando analizador web profundo ($platform)…")
-        resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
-            val expanded = WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
-            return@withContext Result.success(resolved.copy(videos = expanded))
-        }
+            // 4. Fallback: offscreen WebView capture directly on the source video URL
+            onStatus("Ejecutando analizador web profundo ($platform)…")
+            resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
+                val expanded = runCatching {
+                    WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
+                }.getOrDefault(resolved.videos)
+                return@withContext Result.success(resolved.copy(videos = expanded))
+            }
 
             Result.failure(
                 IllegalStateException(
-                    "No se pudo extraer un stream descargable de $platform desde los servicios en línea. " +
+                    "No se pudo extraer un stream descargable de $platform mediante los servicios buscados en la web. " +
                         "Prueba abrir el enlace en la pestaña Web de Kuro y tocar el botón flotante → «Descargar vídeo de esta página»."
                 )
             )
@@ -231,305 +142,6 @@ object OnlineVideoDownloaderService {
                 )
             )
         }
-    }
-
-    private fun resolveTikTokViaTikWm(url: String): ResolvedVideoSource? {
-        return runCatching {
-            val encoded = URLEncoder.encode(url, "UTF-8")
-            val apiUrl = "https://www.tikwm.com/api/?url=$encoded&hd=1"
-            val jsonStr = HighSpeedDownloadEngine.fetchTextFast(apiUrl, userAgent = BROWSER_UA) ?: return null
-            val root = JSONObject(jsonStr)
-            if (root.optInt("code", -1) != 0) return null
-            val data = root.optJSONObject("data") ?: return null
-            val title = data.optString("title").trim().ifBlank { "TikTok Video" }
-            val thumb = data.optString("cover").ifBlank { data.optString("origin_cover") }
-            val author = data.optJSONObject("author")?.optString("nickname").orEmpty()
-            val options = mutableListOf<VideoQualityOption>()
-
-            val hdPlay = data.optString("hdplay").trim()
-            if (hdPlay.startsWith("http")) {
-                options.add(
-                    VideoQualityOption(
-                        id = "tk_hd",
-                        label = "HD Sin marca de agua · MP4",
-                        qualityLabel = "HD (Sin marca)",
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = hdPlay,
-                        fileSizeBytes = data.optLong("hd_size", -1L)
-                    )
-                )
-            }
-            val play = data.optString("play").trim()
-            if (play.startsWith("http") && play != hdPlay) {
-                options.add(
-                    VideoQualityOption(
-                        id = "tk_sd",
-                        label = "Estándar Sin marca · MP4",
-                        qualityLabel = "SD (Sin marca)",
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = play,
-                        fileSizeBytes = data.optLong("size", -1L)
-                    )
-                )
-            }
-            val wmPlay = data.optString("wmplay").trim()
-            if (wmPlay.startsWith("http")) {
-                options.add(
-                    VideoQualityOption(
-                        id = "tk_wm",
-                        label = "Con marca de agua · MP4",
-                        qualityLabel = "Original",
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = wmPlay,
-                        fileSizeBytes = data.optLong("wm_size", -1L)
-                    )
-                )
-            }
-            val music = data.optString("music").trim()
-            if (music.startsWith("http")) {
-                options.add(
-                    VideoQualityOption(
-                        id = "tk_audio",
-                        label = "Solo Audio · MP3",
-                        qualityLabel = "Audio MP3",
-                        ext = "mp3",
-                        mimeType = "audio/mpeg",
-                        downloadUrl = music,
-                        isAudioOnly = true
-                    )
-                )
-            }
-
-            if (options.isEmpty()) return null
-            ResolvedVideoSource(
-                pageUrl = url,
-                title = title,
-                author = author,
-                platform = "TikTok",
-                thumbnailUrl = thumb,
-                videos = listOf(
-                    DetectedWebVideoItem(
-                        id = "tikwm_0",
-                        title = title,
-                        sourcePageUrl = url,
-                        thumbnailUrl = thumb,
-                        options = options
-                    )
-                ),
-                serviceUsed = "TikWM Online"
-            )
-        }.getOrNull()
-    }
-
-    private suspend fun resolveViaCobaltApis(url: String, platform: String): ResolvedVideoSource? = coroutineScope {
-        val probes = COBALT_API_ENDPOINTS.map { endpoint ->
-            async(Dispatchers.IO) {
-                withTimeoutOrNull(7_500L) {
-                    val resp = queryCobaltEndpoint(endpoint, url, videoQuality = "1080", downloadMode = "auto")
-                        ?: return@withTimeoutOrNull null
-                    val st = resp.optString("status")
-                    if (st == "picker" || st == "tunnel" || st == "redirect") endpoint to resp else null
-                }
-            }
-        }.awaitAll().filterNotNull()
-
-        for ((endpoint, firstResp) in probes) {
-            val status = firstResp.optString("status")
-            if (status == "picker") {
-                val pickerArr = firstResp.optJSONArray("picker") ?: continue
-                val items = mutableListOf<DetectedWebVideoItem>()
-                for (i in 0 until pickerArr.length()) {
-                    val p = pickerArr.optJSONObject(i) ?: continue
-                    val pType = p.optString("type")
-                    val pUrl = p.optString("url").trim()
-                    if (!pUrl.startsWith("http")) continue
-                    if (pType != "video" && pType != "gif" && !WebPageVideoScanner.isLikelyVideoStreamUrl(pUrl)) continue
-                    val thumb = p.optString("thumb").trim()
-                    items.add(
-                        DetectedWebVideoItem(
-                            id = "cobalt_pick_$i",
-                            title = "$platform · Vídeo #${items.size + 1}",
-                            sourcePageUrl = url,
-                            thumbnailUrl = thumb,
-                            options = listOf(
-                                VideoQualityOption(
-                                    id = "cobalt_pick_opt_$i",
-                                    label = "HD · MP4",
-                                    qualityLabel = "HD",
-                                    ext = "mp4",
-                                    mimeType = "video/mp4",
-                                    downloadUrl = pUrl
-                                )
-                            )
-                        )
-                    )
-                }
-                if (items.isNotEmpty()) {
-                    return@coroutineScope ResolvedVideoSource(
-                        pageUrl = url,
-                        title = "$platform (${items.size} vídeos)",
-                        platform = platform,
-                        thumbnailUrl = items.first().thumbnailUrl,
-                        videos = items,
-                        serviceUsed = "Cobalt Online"
-                    )
-                }
-            }
-
-            if (status == "tunnel" || status == "redirect") {
-                val mainStreamUrl = firstResp.optString("url").trim()
-                if (!mainStreamUrl.startsWith("http")) continue
-                val mainFilename = firstResp.optString("filename").trim()
-                val title = mainFilename.substringBeforeLast('.').ifBlank { "$platform Video" }
-
-                val extraSpecs = listOf(
-                    Triple("2160", "auto", "2160p (4K)"),
-                    Triple("720", "auto", "720p HD"),
-                    Triple("480", "auto", "480p SD"),
-                    Triple("1080", "audio", "Solo Audio")
-                )
-                val extraResults = extraSpecs.map { (q, mode, label) ->
-                    async(Dispatchers.IO) {
-                        val resp = queryCobaltEndpoint(endpoint, url, videoQuality = q, downloadMode = mode)
-                        val st = resp?.optString("status")
-                        val u = resp?.optString("url")?.trim().orEmpty()
-                        if ((st == "tunnel" || st == "redirect") && u.startsWith("http")) {
-                            Triple(q, mode to label, u)
-                        } else null
-                    }
-                }.awaitAll().filterNotNull()
-
-                val options = mutableListOf<VideoQualityOption>()
-                val seenUrls = HashSet<String>()
-
-                extraResults.firstOrNull { it.first == "2160" }?.let { (_, _, u4k) ->
-                    if (seenUrls.add(u4k)) {
-                        options.add(
-                            VideoQualityOption(
-                                id = "cb_2160",
-                                label = "2160p (4K) · MP4",
-                                qualityLabel = "2160p (4K)",
-                                ext = "mp4",
-                                mimeType = "video/mp4",
-                                downloadUrl = u4k
-                            )
-                        )
-                    }
-                }
-                if (seenUrls.add(mainStreamUrl)) {
-                    options.add(
-                        VideoQualityOption(
-                            id = "cb_1080",
-                            label = "1080p Full HD · MP4",
-                            qualityLabel = "1080p HD",
-                            ext = "mp4",
-                            mimeType = "video/mp4",
-                            downloadUrl = mainStreamUrl
-                        )
-                    )
-                }
-                extraResults.filter { it.first == "720" || it.first == "480" }.forEach { (q, pair, u) ->
-                    if (seenUrls.add(u)) {
-                        options.add(
-                            VideoQualityOption(
-                                id = "cb_$q",
-                                label = "${pair.second} · MP4",
-                                qualityLabel = pair.second,
-                                ext = "mp4",
-                                mimeType = "video/mp4",
-                                downloadUrl = u
-                            )
-                        )
-                    }
-                }
-                extraResults.firstOrNull { it.second.first == "audio" }?.let { (_, _, uAud) ->
-                    if (seenUrls.add(uAud)) {
-                        options.add(
-                            VideoQualityOption(
-                                id = "cb_audio",
-                                label = "Solo Audio · MP3",
-                                qualityLabel = "Solo Audio",
-                                ext = "mp3",
-                                mimeType = "audio/mpeg",
-                                downloadUrl = uAud,
-                                isAudioOnly = true
-                            )
-                        )
-                    }
-                }
-
-                if (options.isNotEmpty()) {
-                    return@coroutineScope ResolvedVideoSource(
-                        pageUrl = url,
-                        title = title,
-                        platform = platform,
-                        videos = listOf(
-                            DetectedWebVideoItem(
-                                id = "cobalt_0",
-                                title = title,
-                                sourcePageUrl = url,
-                                options = options
-                            )
-                        ),
-                        serviceUsed = "Cobalt Online"
-                    )
-                }
-            }
-        }
-        null
-    }
-
-    private fun queryCobaltEndpoint(
-        endpoint: String,
-        targetUrl: String,
-        videoQuality: String,
-        downloadMode: String
-    ): JSONObject? {
-        val isLegacyV7 = endpoint.endsWith("/api/json")
-        return runCatching {
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6_000
-                readTimeout = 8_000
-                requestMethod = "POST"
-                doOutput = true
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", BROWSER_UA)
-            }
-            try {
-                val payload = if (isLegacyV7) {
-                    JSONObject().apply {
-                        put("url", targetUrl)
-                        put("vQuality", videoQuality)
-                        put("vCodec", "h264")
-                        put("isAudioOnly", downloadMode == "audio")
-                        put("filenamePattern", "pretty")
-                    }.toString()
-                } else {
-                    JSONObject().apply {
-                        put("url", targetUrl)
-                        put("videoQuality", videoQuality)
-                        put("downloadMode", downloadMode)
-                        put("youtubeVideoCodec", "h264")
-                        put("filenameStyle", "pretty")
-                    }.toString()
-                }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { w ->
-                    w.write(payload)
-                    w.flush()
-                }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
-                if (code !in 200..299 || body.isBlank()) return null
-                JSONObject(body)
-            } finally {
-                conn.disconnect()
-            }
-        }.getOrNull()
     }
 
     private fun resolveViaHtmlMetadata(url: String, platform: String): ResolvedVideoSource? {
@@ -620,7 +232,7 @@ object OnlineVideoDownloaderService {
         adGuardEnabled: Boolean
     ): ResolvedVideoSource? {
         val scanResult = runCatching {
-            withTimeoutOrNull(26_000L) {
+            withTimeoutOrNull(22_000L) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<Pair<String?, List<SniffedVideoStream>>> { cont ->
                         val handler = Handler(Looper.getMainLooper())
