@@ -830,6 +830,7 @@ fun KuroLibraryApp(
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
+                                                onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
                                                 onBatchFavorite = viewModel::batchToggleFavorite,
                                                 onBatchAssignCollections = { ids, cols -> viewModel.batchAssignCollections(ids, cols.toList()) },
                                                 onBatchDelete = { ids -> viewModel.batchDeleteMangas(ids, internalOnly = false) },

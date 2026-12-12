@@ -770,6 +770,46 @@ object DynamicWebSearchVideoDownloader {
                                     }.getOrNull()
                                 }
 
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val navUrl = request?.url?.toString().orEmpty()
+                                    if (formSubmitted.get() && isDownloaderMediaStreamUrl(navUrl)) {
+                                        val cookies = HiddenWebViewHost.getCookiesForUrl(navUrl)
+                                            .ifBlank { HiddenWebViewHost.getCookiesForUrl(site.url) }
+                                        val (ext, cleanMime) = WebPageVideoScanner.inferExtAndMime(navUrl)
+                                        val (qLabel, resText, _) = WebPageVideoScanner.inferQualityMeta(navUrl)
+                                        capturedDownloads.add(
+                                            VideoQualityOption(
+                                                id = "nav_${capturedDownloads.size}",
+                                                label = "$qLabel · ${ext.uppercase(Locale.ROOT)}",
+                                                qualityLabel = qLabel,
+                                                resolutionText = resText,
+                                                ext = ext,
+                                                mimeType = cleanMime,
+                                                downloadUrl = navUrl,
+                                                referer = site.url,
+                                                userAgent = siteUa,
+                                                cookies = cookies,
+                                                isHls = navUrl.contains(".m3u8", ignoreCase = true)
+                                            )
+                                        )
+                                        finishWith(
+                                            AutomationCapture(
+                                                pageTitle = view?.title.orEmpty(),
+                                                domJson = null,
+                                                directDownloads = capturedDownloads.toList(),
+                                                sniffedStreams = sniffedStreams.toList(),
+                                                cookies = cookies,
+                                                userAgent = siteUa
+                                            )
+                                        )
+                                        return true
+                                    }
+                                    return false
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (finished.get()) return
                                     if (formSubmitted.compareAndSet(false, true)) {
@@ -830,6 +870,35 @@ object DynamicWebSearchVideoDownloader {
                                                 }
                                             }, delayMs)
                                         }
+                                    } else {
+                                        // Form triggered a page navigation: scan the newly loaded results page
+                                        handler.postDelayed({
+                                            if (finished.get()) return@postDelayed
+                                            runCatching {
+                                                webView.evaluateJavascript(buildResultLinkScannerJs(clickActionIfNeeded = true)) { raw ->
+                                                    val parsed = parseAutomationDomJson(
+                                                        rawEvalResult = raw,
+                                                        siteUrl = url ?: site.url,
+                                                        siteTitle = site.title,
+                                                        platformLabel = platformLabel,
+                                                        userAgent = siteUa,
+                                                        cookies = HiddenWebViewHost.getCookiesForUrl(url ?: site.url)
+                                                    )
+                                                    if (parsed != null && parsed.options.isNotEmpty()) {
+                                                        finishWith(
+                                                            AutomationCapture(
+                                                                pageTitle = webView.title.orEmpty(),
+                                                                domJson = raw,
+                                                                directDownloads = capturedDownloads.toList(),
+                                                                sniffedStreams = sniffedStreams.toList(),
+                                                                cookies = HiddenWebViewHost.getCookiesForUrl(url ?: site.url),
+                                                                userAgent = siteUa
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }, 1_400L)
                                     }
                                 }
 

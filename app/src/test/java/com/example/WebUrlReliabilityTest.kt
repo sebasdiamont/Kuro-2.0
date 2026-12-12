@@ -21,7 +21,7 @@ class WebUrlReliabilityTest {
 
     @Test
     fun timeoutsAndConcurrency_useIncreasedLimitsAndSafeClamping() {
-        assertFalse(KuroFeatureFlags.ENABLE_AUTO_MANGA_URL)
+        assertTrue(KuroFeatureFlags.ENABLE_AUTO_MANGA_URL)
         assertEquals(90_000L, WebSeriesCrawler.OFFSCREEN_SCRIPT_TIMEOUT_MS)
         assertEquals(85_000L, WebSeriesCrawler.OFFSCREEN_BATCH_TIMEOUT_MS)
         assertEquals(20_000L, WebSeriesCrawler.BLOB_RESOLUTION_TIMEOUT_MS)

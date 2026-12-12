@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Collection
+import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.ViewMode
@@ -107,6 +109,7 @@ fun LibraryScreen(
     collections: List<Collection> = emptyList(),
     onTranslate: ((MangaItem) -> Unit)? = null,
     onTranslateExternalBook: () -> Unit = {},
+    onOpenAutoManga: () -> Unit = {},
     onBatchFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onBatchAssignCollections: (Set<String>, Set<String>) -> Unit = { _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
@@ -222,6 +225,52 @@ fun LibraryScreen(
                             imageVector = Icons.Default.Checklist,
                             contentDescription = "Selección múltiple",
                             tint = if (selectionMode) kuro.accent else kuro.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL &&
+            !selectionMode &&
+            (normalizedShelf == "manga" || normalizedShelf == "all")
+        ) {
+            Surface(
+                color = kuro.accentSubtle.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .heightIn(min = 48.dp)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenAutoManga)
+                    .testTag("library_manga_url_download_btn")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudDownload,
+                        contentDescription = null,
+                        tint = kuro.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Descargar manga por enlace",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = "Cualquier dominio · Elige capítulos o busca en la web",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

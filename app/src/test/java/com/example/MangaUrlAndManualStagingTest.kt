@@ -191,4 +191,51 @@ class MangaUrlAndManualStagingTest {
         assertEquals("https://webtoon-phinf.pstatic.net/page-1.jpg?type=q90", images.first().url)
         assertTrue(images.all { it.selected })
     }
+
+    @Test
+    fun dynamicWebSearchMangaService_extractsDomainQueriesAndParsesManualFormDraft() {
+        val svc = com.example.data.web.DynamicWebSearchMangaService
+
+        val slugInfo = svc.extractMangaDomainInfo("https://www.zonatmo.com/library/manga/12345/solo-leveling")
+        assertEquals("zonatmo.com", slugInfo.domain)
+        assertEquals("solo leveling", slugInfo.titleSlug)
+        assertEquals(
+            "descargar manga solo leveling de zonatmo.com gratis",
+            svc.buildMangaWebSearchQuery("https://www.zonatmo.com/library/manga/12345/solo-leveling")
+        )
+
+        // UUID path segment is skipped so query cleanly uses the domain
+        assertEquals(
+            "descargar manga de mangadex.org gratis",
+            svc.buildMangaWebSearchQuery("https://mangadex.org/title/32d76d19-8a05-4db0-9fc2-e0b0648fe9d0")
+        )
+        assertEquals(
+            "descargar manga gratis online",
+            svc.buildMangaWebSearchQuery("")
+        )
+
+        val googleSearch = svc.buildMangaWebSearchUrl("https://mangadex.org/title/123", searchEngine = "google")
+        assertTrue(googleSearch.startsWith("https://www.google.com/search?q="))
+        assertTrue(googleSearch.contains("mangadex.org"))
+
+        val ddgSearch = svc.buildMangaWebSearchUrl("https://www.webtoons.com/es/fantasy/tower-of-god/list", searchEngine = "duckduckgo")
+        assertTrue(ddgSearch.startsWith("https://duckduckgo.com/?q="))
+        assertTrue(ddgSearch.contains("webtoons.com"))
+
+        val formJson = """
+            {
+              "title": "Solo Leveling",
+              "chapters": [
+                { "url": "https://mirror.example.org/manga/solo-leveling/chapter-1", "label": "Capítulo 1" },
+                { "url": "https://mirror.example.org/manga/solo-leveling/chapter-2", "label": "Capítulo 2" }
+              ]
+            }
+        """.trimIndent()
+        val draft = svc.parseFormMangaDraft(formJson, "https://mirror.example.org/", "mirror.example.org")
+        assertNotNull(draft)
+        assertEquals("Solo Leveling", draft!!.seriesTitle)
+        assertEquals("Manual: mirror.example.org", draft.siteName)
+        assertEquals(2, draft.chapters.size)
+        assertEquals("Capítulo 1", draft.chapters[0].title)
+    }
 }

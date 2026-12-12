@@ -452,27 +452,41 @@ fun VideoDownloaderModal(
                                             .testTag("manual_downloader_page_input")
                                     )
                                     Button(
-                                        enabled = state.inputUrl.isNotBlank() &&
-                                            state.manualDownloaderPageUrl.isNotBlank() &&
+                                        enabled = state.manualDownloaderPageUrl.trim().isNotBlank() &&
                                             !state.isResolving &&
                                             !state.isDownloading,
                                         onClick = {
                                             onResolveWithManualPage(state.inputUrl, state.manualDownloaderPageUrl)
                                         },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = kuro.bgCard,
-                                            contentColor = kuro.accent
+                                            containerColor = kuro.accent,
+                                            contentColor = Color.White,
+                                            disabledContainerColor = kuro.bgBase,
+                                            disabledContentColor = kuro.textMuted
                                         ),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
-                                            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
                                             .testTag("manual_downloader_page_resolve_btn")
                                     ) {
-                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
+                                        if (state.isResolving) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = state.resolveStatusText.ifBlank { "Procesando página…" },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
