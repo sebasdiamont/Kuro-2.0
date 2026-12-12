@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.model.KuroFeatureFlags
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskStatus
 import com.example.ui.modals.TaskTelemetryCard
@@ -223,19 +224,21 @@ fun DownloadsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = onOpenAutoManga,
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp)
-                                    .testTag("downloads_manga_by_url_btn")
-                            ) {
-                                Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Manga por URL", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                                Button(
+                                    onClick = onOpenAutoManga,
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = RoundedCornerShape(16.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp)
+                                        .testTag("downloads_manga_by_url_btn")
+                                ) {
+                                    Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Manga por URL", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                             OutlinedButton(
                                 onClick = onOpenAutoNovel,

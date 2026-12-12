@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.Collection
+import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingStatus
 import com.example.data.model.ViewMode
@@ -205,7 +206,8 @@ fun HomeScreen(
                         onOpenAutoManga = onOpenAutoManga,
                         onOpenAutoNovel = onOpenAutoNovel,
                         onOpenImport = onOpenImport,
-                        onTranslateExternalBook = onTranslateExternalBook
+                        onTranslateExternalBook = onTranslateExternalBook,
+                        onOpenWeb = { onNavigateTab(NavTab.WEB) }
                     )
                 }
             }
@@ -331,7 +333,8 @@ fun HomeScreen(
                     onOpenAutoManga = onOpenAutoManga,
                     onOpenAutoNovel = onOpenAutoNovel,
                     onOpenImport = onOpenImport,
-                    onTranslateExternalBook = onTranslateExternalBook
+                    onTranslateExternalBook = onTranslateExternalBook,
+                    onOpenWeb = { onNavigateTab(NavTab.WEB) }
                 )
             }
         }
@@ -485,7 +488,8 @@ private fun HomeStudioActionGrid(
     onOpenAutoManga: () -> Unit,
     onOpenAutoNovel: () -> Unit,
     onOpenImport: () -> Unit,
-    onTranslateExternalBook: () -> Unit
+    onTranslateExternalBook: () -> Unit,
+    onOpenWeb: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     FlowRow(
@@ -494,17 +498,31 @@ private fun HomeStudioActionGrid(
         maxItemsInEachRow = 2,
         modifier = Modifier.fillMaxWidth()
     ) {
-        StudioActionCard(
-            title = "Manga por URL",
-            subtitle = "Elegir capítulos y bajar",
-            icon = Icons.Default.Collections,
-            accent = kuro.accent,
-            highlighted = true,
-            onClick = onOpenAutoManga,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("home_action_manga_url")
-        )
+        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+            StudioActionCard(
+                title = "Manga por URL",
+                subtitle = "Elegir capítulos y bajar",
+                icon = Icons.Default.Collections,
+                accent = kuro.accent,
+                highlighted = true,
+                onClick = onOpenAutoManga,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("home_action_manga_url")
+            )
+        } else {
+            StudioActionCard(
+                title = "Navegador Web",
+                subtitle = "Capturar capítulos",
+                icon = Icons.Default.Public,
+                accent = kuro.accent,
+                highlighted = true,
+                onClick = onOpenWeb,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("home_action_web")
+            )
+        }
         StudioActionCard(
             title = "Novela por URL",
             subtitle = "EPUB + traducción",

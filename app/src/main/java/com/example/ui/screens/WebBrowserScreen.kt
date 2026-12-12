@@ -19,6 +19,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.data.model.KuroFeatureFlags
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.WebPageImageScanner
 import androidx.compose.animation.AnimatedVisibility
@@ -1433,15 +1434,17 @@ fun WebBrowserScreen(
                             },
                             modifier = Modifier.testTag("capture_mode_translate")
                         )
-                        DropdownMenuItem(
-                            text = { Text("Manga por enlace (Auto por capítulos)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
-                            leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
-                            onClick = {
-                                showCaptureMenu = false
-                                onOpenAutoMangaPipeline(activeLoadedUrl)
-                            },
-                            modifier = Modifier.testTag("capture_mode_auto_manga_pipeline")
-                        )
+                        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                            DropdownMenuItem(
+                                text = { Text("Manga por enlace (Auto por capítulos)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                                leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
+                                onClick = {
+                                    showCaptureMenu = false
+                                    onOpenAutoMangaPipeline(activeLoadedUrl)
+                                },
+                                modifier = Modifier.testTag("capture_mode_auto_manga_pipeline")
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Novela por enlace (Auto EPUB + Traducción)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.success) },
@@ -2358,33 +2361,35 @@ private fun WebStartPortal(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
-                                onClick = { onOpenAutoMangaPipeline(prefillUrl) },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp)
-                                    .testTag("portal_auto_manga_pipeline_button")
-                            ) {
-                                Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column {
-                                    Text(
-                                        text = "Manga por URL",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "Elegir capítulos",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.85f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                                Button(
+                                    onClick = { onOpenAutoMangaPipeline(prefillUrl) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 52.dp)
+                                        .testTag("portal_auto_manga_pipeline_button")
+                                ) {
+                                    Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column {
+                                        Text(
+                                            text = "Manga por URL",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Elegir capítulos",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                             OutlinedButton(

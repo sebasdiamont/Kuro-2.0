@@ -3,6 +3,11 @@ package com.example.data.model
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+object KuroFeatureFlags {
+    /** Toggle to true to re-enable the automated Manga-by-URL entry points in the UI. */
+    const val ENABLE_AUTO_MANGA_URL: Boolean = false
+}
+
 @Serializable
 enum class ReadingDirection(val label: String) {
     @SerialName("webtoon") WEBTOON("Cascada"),

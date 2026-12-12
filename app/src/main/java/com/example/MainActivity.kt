@@ -96,6 +96,7 @@ import com.example.data.model.BackupCustomOptions
 import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.CrawlTargetType
+import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
@@ -442,7 +443,7 @@ fun KuroLibraryApp(
     val shouldInterceptBack = uiState.activeVideo != null ||
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
-        uiState.showAutoMangaPipelineModal ||
+        (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && uiState.showAutoMangaPipelineModal) ||
         uiState.showAutoNovelPipelineModal ||
         uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
@@ -1559,7 +1560,7 @@ fun KuroLibraryApp(
             )
         }
 
-        if (uiState.showAutoMangaPipelineModal) {
+        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && uiState.showAutoMangaPipelineModal) {
             AutoMangaPipelineModal(
                 initialUrl = uiState.autoMangaInitialUrl,
                 settings = settings,

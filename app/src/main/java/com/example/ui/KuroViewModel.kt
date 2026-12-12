@@ -27,6 +27,7 @@ import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.ImportItemStatus
 import com.example.data.model.ImportQueueItem
+import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.LocalBookChapterDraft
 import com.example.data.model.LocalMangaChapterDraft
 import com.example.data.model.MangaItem
@@ -3657,6 +3658,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> Per-Chapter Capture Queue)
     fun openAutoMangaPipelineModal(initialUrl: String = "") {
+        if (!KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) return
         _uiState.update {
             it.copy(
                 showAutoMangaPipelineModal = true,
