@@ -309,4 +309,52 @@ class VideoDownloaderAndSpeedTest {
             )
         )
     }
+
+    @Test
+    fun dynamicWebSearchVideoDownloader_buildsDomainBasedWebSearchQueriesAndUrls() {
+        val dyn = com.example.data.web.DynamicWebSearchVideoDownloader
+
+        assertEquals(
+            "descargar video de YouTube gratis",
+            dyn.buildWebSearchQueryForVideoUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        )
+        assertEquals(
+            "descargar video de YouTube gratis",
+            dyn.buildWebSearchQueryForVideoUrl("https://youtu.be/dQw4w9WgXcQ")
+        )
+        assertEquals(
+            "descargar video de Instagram gratis",
+            dyn.buildWebSearchQueryForVideoUrl("https://www.instagram.com/reel/CxAbC123_xy/")
+        )
+        assertEquals(
+            "descargar video de TikTok gratis",
+            dyn.buildWebSearchQueryForVideoUrl("https://vm.tiktok.com/ZM12345/")
+        )
+        assertEquals(
+            "descargar video de Twitter X gratis",
+            dyn.buildWebSearchQueryForVideoUrl("https://x.com/user/status/1800112233")
+        )
+        assertEquals(
+            "descargar video de kick.com gratis",
+            dyn.buildWebSearchQueryForVideoUrl("https://kick.com/streamer/clips/clip_123")
+        )
+        assertEquals(
+            "descargar video gratis online",
+            dyn.buildWebSearchQueryForVideoUrl("")
+        )
+
+        val googleUrl = dyn.buildWebSearchUrlForVideoUrl(
+            "https://www.instagram.com/reel/CxAbC123_xy/",
+            searchEngine = "google"
+        )
+        assertTrue(googleUrl.startsWith("https://www.google.com/search?q="))
+        assertTrue(googleUrl.contains("Instagram"))
+
+        val ddgUrl = dyn.buildWebSearchUrlForVideoUrl(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            searchEngine = "duckduckgo"
+        )
+        assertTrue(ddgUrl.startsWith("https://duckduckgo.com/?q="))
+        assertTrue(ddgUrl.contains("YouTube"))
+    }
 }

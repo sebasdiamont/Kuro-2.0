@@ -78,6 +78,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,8 +88,10 @@ import coil.compose.AsyncImage
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
 import com.example.data.web.DetectedWebVideoItem
+import com.example.data.web.DynamicWebSearchVideoDownloader
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
+import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.VideoQualityOption
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -102,6 +105,7 @@ data class VideoDownloaderUiState(
     val isOpen: Boolean = false,
     val mode: VideoDownloaderEntryMode = VideoDownloaderEntryMode.URL_SERVICE,
     val inputUrl: String = "",
+    val manualDownloaderPageUrl: String = "",
     val pageTitle: String = "",
     val serviceUsed: String = "",
     val isResolving: Boolean = false,
@@ -131,7 +135,10 @@ fun VideoDownloaderModal(
     state: VideoDownloaderUiState,
     folders: List<VideoFolder>,
     onUrlChange: (String) -> Unit,
+    onManualDownloaderPageUrlChange: (String) -> Unit = {},
     onResolveUrl: (String) -> Unit,
+    onResolveWithManualPage: (String, String) -> Unit = { _, _ -> },
+    onDownloadOnWeb: (String) -> Unit = {},
     onSelectVideo: (String) -> Unit,
     onSelectQuality: (String) -> Unit,
     onSelectFolder: (String?) -> Unit,
@@ -332,6 +339,182 @@ fun VideoDownloaderModal(
                             Text("Analizar enlace en línea", fontWeight = FontWeight.Bold)
                         }
                     }
+
+                    // Manual downloader page fallback & "Descargar en la web" actions (same URL section)
+                    if (state.detectedVideos.isEmpty()) {
+                        var showManualOverride by remember {
+                            mutableStateOf(state.resolveError != null || state.manualDownloaderPageUrl.isNotBlank())
+                        }
+                        LaunchedEffect(state.resolveError) {
+                            if (state.resolveError != null) {
+                                showManualOverride = true
+                            }
+                        }
+
+                        if (!showManualOverride) {
+                            TextButton(
+                                enabled = !state.isResolving && !state.isDownloading,
+                                onClick = { showManualOverride = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("toggle_manual_downloader_page_btn")
+                            ) {
+                                Icon(Icons.Default.OpenInNew, null, modifier = Modifier.size(16.dp), tint = kuro.textSecondary)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "¿Prefieres poner el link de una página de descarga manualmente?",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = kuro.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showManualOverride) {
+                            Surface(
+                                color = kuro.bgElevated,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        1.dp,
+                                        if (state.resolveError != null) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                                        RoundedCornerShape(14.dp)
+                                    )
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = if (state.resolveError != null) {
+                                            "¿No encontró nada? Pega una página de descarga manualmente"
+                                        } else {
+                                            "Usar página de descarga manual"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                    Text(
+                                        text = "Pega el enlace de cualquier web descargadora y Kuro le enviará tu vídeo automáticamente.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                    OutlinedTextField(
+                                        value = state.manualDownloaderPageUrl,
+                                        onValueChange = onManualDownloaderPageUrlChange,
+                                        enabled = !state.isResolving && !state.isDownloading,
+                                        label = { Text("Link de página de descarga") },
+                                        placeholder = { Text("https://...") },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                        keyboardActions = KeyboardActions(
+                                            onGo = {
+                                                if (state.inputUrl.isNotBlank() &&
+                                                    state.manualDownloaderPageUrl.isNotBlank() &&
+                                                    !state.isResolving
+                                                ) {
+                                                    onResolveWithManualPage(state.inputUrl, state.manualDownloaderPageUrl)
+                                                }
+                                            }
+                                        ),
+                                        trailingIcon = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (state.manualDownloaderPageUrl.isNotBlank()) {
+                                                    IconButton(
+                                                        onClick = { onManualDownloaderPageUrlChange("") },
+                                                        enabled = !state.isResolving && !state.isDownloading,
+                                                        modifier = Modifier.size(48.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Close, "Limpiar página", tint = kuro.textMuted)
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        val pasted = runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
+                                                        if (pasted.isNotBlank()) onManualDownloaderPageUrlChange(pasted)
+                                                    },
+                                                    enabled = !state.isResolving && !state.isDownloading,
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("manual_downloader_page_paste_btn")
+                                                ) {
+                                                    Icon(Icons.Default.ContentPaste, "Pegar página", tint = kuro.accent)
+                                                }
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("manual_downloader_page_input")
+                                    )
+                                    Button(
+                                        enabled = state.inputUrl.isNotBlank() &&
+                                            state.manualDownloaderPageUrl.isNotBlank() &&
+                                            !state.isResolving &&
+                                            !state.isDownloading,
+                                        onClick = {
+                                            onResolveWithManualPage(state.inputUrl, state.manualDownloaderPageUrl)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = kuro.bgCard,
+                                            contentColor = kuro.accent
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                            .testTag("manual_downloader_page_resolve_btn")
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Usar esta página para descargar", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        val previewWebQuery = remember(state.inputUrl) {
+                            DynamicWebSearchVideoDownloader.buildWebSearchQueryForVideoUrl(state.inputUrl)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(
+                                enabled = !state.isResolving && !state.isDownloading,
+                                onClick = {
+                                    val cleanVideo = OnlineVideoDownloaderService.normalizeInputUrl(state.inputUrl)
+                                    if (cleanVideo.isNotBlank()) {
+                                        runCatching { clipboard.setText(AnnotatedString(cleanVideo)) }
+                                    }
+                                    onDownloadOnWeb(state.inputUrl)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("download_on_web_btn")
+                            ) {
+                                Icon(Icons.Default.Language, contentDescription = null, tint = kuro.accent)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Descargar en la web",
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                            }
+                            Text(
+                                text = "Busca directo en el navegador: «$previewWebQuery»",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
                 } else {
                     // Web Page Capture Header + Online Service fallback button
                     Surface(
@@ -415,9 +598,13 @@ fun VideoDownloaderModal(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.danger
                             )
-                            if (state.mode == VideoDownloaderEntryMode.URL_SERVICE && state.inputUrl.startsWith("http", ignoreCase = true)) {
+                            val fallbackWebTarget = state.manualDownloaderPageUrl
+                                .trim()
+                                .takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                                ?: state.inputUrl.trim().takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+                            if (state.mode == VideoDownloaderEntryMode.URL_SERVICE && fallbackWebTarget != null) {
                                 OutlinedButton(
-                                    onClick = { onOpenInWebBrowser(state.inputUrl) },
+                                    onClick = { onOpenInWebBrowser(fallbackWebTarget) },
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 ) {
                                     Icon(Icons.Default.Language, null, tint = kuro.accent)

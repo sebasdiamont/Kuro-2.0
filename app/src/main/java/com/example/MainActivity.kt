@@ -1554,7 +1554,10 @@ fun KuroLibraryApp(
                 state = videoDownloaderState,
                 folders = videoFolders,
                 onUrlChange = viewModel::updateVideoDownloaderUrl,
+                onManualDownloaderPageUrlChange = viewModel::updateManualDownloaderPageUrl,
                 onResolveUrl = viewModel::resolveVideoDownloaderUrl,
+                onResolveWithManualPage = viewModel::resolveVideoDownloaderWithManualPage,
+                onDownloadOnWeb = viewModel::openWebSearchForVideoUrl,
                 onSelectVideo = viewModel::selectVideoDownloaderItem,
                 onSelectQuality = viewModel::selectVideoDownloaderQuality,
                 onSelectFolder = viewModel::selectVideoDownloaderFolder,
@@ -1568,6 +1571,7 @@ fun KuroLibraryApp(
                 onOpenInWebBrowser = { url ->
                     viewModel.dismissVideoDownloader()
                     viewModel.openWebUrl(url)
+                    viewModel.navigateToTab(NavTab.WEB)
                 },
                 onDismiss = viewModel::dismissVideoDownloader
             )

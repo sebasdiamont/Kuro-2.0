@@ -231,6 +231,84 @@ object DynamicWebSearchVideoDownloader {
         return unverifiedFallback
     }
 
+    fun extractDomainNameForSearch(rawVideoUrl: String): String {
+        val cleanUrl = OnlineVideoDownloaderService.normalizeInputUrl(rawVideoUrl)
+        if (cleanUrl.isBlank()) return ""
+        val info = recognizePlatform(cleanUrl)
+        return when (info.label) {
+            "X / Twitter" -> "Twitter X"
+            "Web" -> ""
+            else -> info.label
+        }
+    }
+
+    fun buildWebSearchQueryForVideoUrl(rawVideoUrl: String): String {
+        val domainName = extractDomainNameForSearch(rawVideoUrl)
+        return if (domainName.isBlank()) {
+            "descargar video gratis online"
+        } else {
+            "descargar video de $domainName gratis"
+        }
+    }
+
+    fun buildWebSearchUrlForVideoUrl(
+        rawVideoUrl: String,
+        searchEngine: String = "duckduckgo"
+    ): String {
+        val query = buildWebSearchQueryForVideoUrl(rawVideoUrl)
+        val encoded = runCatching { URLEncoder.encode(query, "UTF-8") }.getOrDefault(query)
+        return if (searchEngine.equals("google", ignoreCase = true)) {
+            "https://www.google.com/search?q=$encoded"
+        } else {
+            "https://duckduckgo.com/?q=$encoded"
+        }
+    }
+
+    suspend fun resolveWithManualDownloaderPage(
+        context: Context,
+        videoUrl: String,
+        downloaderPageUrl: String,
+        adGuardEnabled: Boolean,
+        onStatus: (String) -> Unit = {}
+    ): ResolvedVideoSource? {
+        val cleanVideoUrl = OnlineVideoDownloaderService.normalizeInputUrl(videoUrl)
+        val cleanDownloaderUrl = OnlineVideoDownloaderService.normalizeInputUrl(downloaderPageUrl)
+        if (cleanVideoUrl.isBlank() || cleanDownloaderUrl.isBlank()) return null
+
+        val parsed = runCatching { URL(cleanDownloaderUrl) }.getOrNull() ?: return null
+        val host = parsed.host.lowercase(Locale.ROOT).removePrefix("www.")
+        if (host.isBlank() || !host.contains('.')) return null
+
+        val platformInfo = recognizePlatform(cleanVideoUrl)
+        val site = DiscoveredDownloaderSite(
+            url = cleanDownloaderUrl,
+            host = host,
+            title = host,
+            score = 100
+        )
+        onStatus("Abriendo $host y enviando enlace…")
+        val candidate = runCatching {
+            automateDownloaderSite(
+                context = context,
+                site = site,
+                targetVideoUrl = cleanVideoUrl,
+                platformLabel = platformInfo.label,
+                adGuardEnabled = adGuardEnabled,
+                timeoutMs = 22_000L
+            )
+        }.getOrNull() ?: return null
+
+        val expanded = runCatching {
+            WebPageVideoScanner.expandHlsVariants(candidate.videos, site.url, MOBILE_UA)
+        }.getOrDefault(candidate.videos)
+
+        val updated = candidate.copy(
+            videos = expanded,
+            serviceUsed = "Manual: $host"
+        )
+        return if (updated.videos.any { it.options.isNotEmpty() }) updated else null
+    }
+
     internal suspend fun discoverDownloaderSites(
         context: Context,
         platformInfo: PlatformInfo,
@@ -593,10 +671,11 @@ object DynamicWebSearchVideoDownloader {
         site: DiscoveredDownloaderSite,
         targetVideoUrl: String,
         platformLabel: String,
-        adGuardEnabled: Boolean
+        adGuardEnabled: Boolean,
+        timeoutMs: Long = 18_000L
     ): ResolvedVideoSource? {
         val outcome = runCatching {
-            withTimeoutOrNull(18_000L) {
+            withTimeoutOrNull(timeoutMs) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<AutomationCapture?> { cont ->
                         val handler = Handler(Looper.getMainLooper())

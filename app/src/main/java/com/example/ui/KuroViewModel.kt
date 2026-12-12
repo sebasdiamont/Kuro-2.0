@@ -90,6 +90,7 @@ import com.example.data.web.BackgroundTaskManagerRegistry
 import com.example.data.web.CrawlBatchStore
 import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DeviceDownloadExporter
+import com.example.data.web.DynamicWebSearchVideoDownloader
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.data.web.ManualMangaStagingStore
@@ -4084,6 +4085,87 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateVideoDownloaderUrl(url: String) {
         _videoDownloaderState.update { it.copy(inputUrl = url, resolveError = null) }
+    }
+
+    fun updateManualDownloaderPageUrl(url: String) {
+        _videoDownloaderState.update { it.copy(manualDownloaderPageUrl = url, resolveError = null) }
+    }
+
+    fun openWebSearchForVideoUrl(rawVideoUrl: String) {
+        val searchEngine = settings.value.webSearchEngine
+        val searchUrl = DynamicWebSearchVideoDownloader.buildWebSearchUrlForVideoUrl(
+            rawVideoUrl = rawVideoUrl,
+            searchEngine = searchEngine
+        )
+        val hasVideoLink = OnlineVideoDownloaderService.normalizeInputUrl(rawVideoUrl).isNotBlank()
+        dismissVideoDownloader()
+        openWebUrl(searchUrl)
+        navigateToTab(NavTab.WEB)
+        if (hasVideoLink) {
+            showSnackbar("Enlace copiado · Elige una página en la web para descargar el vídeo")
+        }
+    }
+
+    fun resolveVideoDownloaderWithManualPage(rawVideoUrl: String, rawDownloaderPageUrl: String) {
+        if (_videoDownloaderState.value.isDownloading) return
+        videoResolveJob?.cancel()
+        val adGuard = settings.value.adGuardDnsEnabled
+        _videoDownloaderState.update {
+            it.copy(
+                inputUrl = rawVideoUrl,
+                manualDownloaderPageUrl = rawDownloaderPageUrl,
+                isResolving = true,
+                resolveStatusText = "Conectando con la página manual…",
+                resolveError = null,
+                downloadError = null,
+                completedVideo = null,
+                completedDeviceLocation = null,
+                completedDeviceUri = null,
+                completedFilename = null
+            )
+        }
+        videoResolveJob = viewModelScope.launch {
+            val res = try {
+                OnlineVideoDownloaderService.resolveWithManualPage(
+                    context = getApplication(),
+                    rawVideoUrl = rawVideoUrl,
+                    rawDownloaderPageUrl = rawDownloaderPageUrl,
+                    adGuardEnabled = adGuard,
+                    onStatus = { msg ->
+                        _videoDownloaderState.update { st -> st.copy(resolveStatusText = msg) }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            res.onSuccess { resolved ->
+                val firstVid = resolved.videos.firstOrNull()
+                val firstOpt = firstVid?.options?.firstOrNull()
+                _videoDownloaderState.update { st ->
+                    st.copy(
+                        isResolving = false,
+                        resolveStatusText = "",
+                        resolveError = null,
+                        pageTitle = resolved.title.ifBlank { st.pageTitle },
+                        serviceUsed = resolved.serviceUsed,
+                        detectedVideos = resolved.videos,
+                        selectedVideoId = firstVid?.id,
+                        selectedOptionId = firstOpt?.id
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _videoDownloaderState.update { st ->
+                    st.copy(
+                        isResolving = false,
+                        resolveStatusText = "",
+                        resolveError = err.message ?: "No se pudo extraer el vídeo con esa página."
+                    )
+                }
+            }
+        }
     }
 
     fun selectVideoDownloaderItem(videoId: String) {

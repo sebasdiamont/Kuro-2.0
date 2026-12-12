@@ -144,6 +144,54 @@ object OnlineVideoDownloaderService {
         }
     }
 
+    suspend fun resolveWithManualPage(
+        context: Context,
+        rawVideoUrl: String,
+        rawDownloaderPageUrl: String,
+        adGuardEnabled: Boolean = true,
+        onStatus: (String) -> Unit = {}
+    ): Result<ResolvedVideoSource> = withContext(Dispatchers.IO) {
+        try {
+            val cleanVideoUrl = normalizeInputUrl(rawVideoUrl)
+            if (cleanVideoUrl.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Primero pega el enlace del vídeo."))
+            }
+            val cleanPageUrl = normalizeInputUrl(rawDownloaderPageUrl)
+            val parsedPage = runCatching { URL(cleanPageUrl) }.getOrNull()
+            val host = parsedPage?.host?.lowercase(Locale.ROOT)?.removePrefix("www.").orEmpty()
+            if (cleanPageUrl.isBlank() || host.isBlank() || !host.contains('.')) {
+                return@withContext Result.failure(IllegalArgumentException("Pega un enlace válido de una página de descarga."))
+            }
+
+            val resolved = DynamicWebSearchVideoDownloader.resolveWithManualDownloaderPage(
+                context = context,
+                videoUrl = cleanVideoUrl,
+                downloaderPageUrl = cleanPageUrl,
+                adGuardEnabled = adGuardEnabled,
+                onStatus = onStatus
+            )
+            if (resolved != null) {
+                Result.success(resolved)
+            } else {
+                Result.failure(
+                    IllegalStateException(
+                        "No se pudo extraer automáticamente el vídeo desde $host. " +
+                            "Puedes abrir esa página en el Navegador Web de Kuro o pulsar «Descargar en la web»."
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(
+                IllegalStateException(
+                    t.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo procesar esa página de descarga manual."
+                )
+            )
+        }
+    }
+
     private fun resolveViaHtmlMetadata(url: String, platform: String): ResolvedVideoSource? {
         val uas = listOf(
             BROWSER_UA,
