@@ -7,6 +7,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -24,6 +25,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -49,9 +51,14 @@ object OnlineVideoDownloaderService {
     fun normalizeInputUrl(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return ""
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) trimmed else "https://$trimmed"
+        val extracted = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.value?.trimEnd('.', ',', ';', ')')
+        if (!extracted.isNullOrBlank()) return extracted
+        val firstToken = trimmed.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        if (firstToken.isBlank()) return ""
+        return if (firstToken.startsWith("http://", ignoreCase = true) ||
+            firstToken.startsWith("https://", ignoreCase = true)
+        ) firstToken else "https://$firstToken"
     }
 
     fun detectPlatformLabel(url: String): String {
@@ -77,11 +84,12 @@ object OnlineVideoDownloaderService {
         adGuardEnabled: Boolean = true,
         onStatus: (String) -> Unit = {}
     ): Result<ResolvedVideoSource> = withContext(Dispatchers.IO) {
-        val cleanUrl = normalizeInputUrl(rawInputUrl)
-        if (cleanUrl.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Pega un enlace de vídeo válido."))
-        }
-        val platform = detectPlatformLabel(cleanUrl)
+        try {
+            val cleanUrl = normalizeInputUrl(rawInputUrl)
+            if (cleanUrl.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Pega un enlace de vídeo válido."))
+            }
+            val platform = detectPlatformLabel(cleanUrl)
 
         // 1. Direct video file / HLS stream probe
         val looksDirect = WebPageVideoScanner.isLikelyVideoStreamUrl(cleanUrl)
@@ -207,12 +215,22 @@ object OnlineVideoDownloaderService {
             return@withContext Result.success(resolved.copy(videos = expanded))
         }
 
-        Result.failure(
-            IllegalStateException(
-                "No se pudo extraer un stream descargable de $platform desde los servicios en línea. " +
-                    "Prueba abrir el enlace en la pestaña Web de Kuro y tocar el botón flotante → «Descargar vídeo de esta página»."
+            Result.failure(
+                IllegalStateException(
+                    "No se pudo extraer un stream descargable de $platform desde los servicios en línea. " +
+                        "Prueba abrir el enlace en la pestaña Web de Kuro y tocar el botón flotante → «Descargar vídeo de esta página»."
+                )
             )
-        )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(
+                IllegalStateException(
+                    t.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo analizar ese enlace en este momento."
+                )
+            )
+        }
     }
 
     private fun resolveTikTokViaTikWm(url: String): ResolvedVideoSource? {
@@ -601,81 +619,98 @@ object OnlineVideoDownloaderService {
         platform: String,
         adGuardEnabled: Boolean
     ): ResolvedVideoSource? {
-        val scanResult = withTimeoutOrNull(26_000L) {
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<Pair<String?, List<SniffedVideoStream>>> { cont ->
-                    val attached = HiddenWebViewHost.createAndAttachWebView(context, allowImages = true)
-                    val webView = attached.webView
-                    val handler = Handler(Looper.getMainLooper())
-                    val sniffed = Collections.synchronizedList(mutableListOf<SniffedVideoStream>())
-                    var finished = false
-                    var scheduledScan = false
+        val scanResult = runCatching {
+            withTimeoutOrNull(26_000L) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine<Pair<String?, List<SniffedVideoStream>>> { cont ->
+                        val handler = Handler(Looper.getMainLooper())
+                        val finished = AtomicBoolean(false)
+                        val scheduledScan = AtomicBoolean(false)
+                        val sniffed = Collections.synchronizedList(mutableListOf<SniffedVideoStream>())
 
-                    fun complete(rawJson: String?) {
-                        if (finished) return
-                        finished = true
-                        handler.post { attached.cleanup() }
-                        if (cont.isActive) cont.resume(rawJson to sniffed.toList())
-                    }
+                        val attached = runCatching {
+                            HiddenWebViewHost.createAndAttachWebView(context, allowImages = true)
+                        }.getOrNull()
+                        if (attached == null) {
+                            if (cont.isActive) cont.resume(null to emptyList())
+                            return@suspendCancellableCoroutine
+                        }
+                        val webView = attached.webView
 
-                    cont.invokeOnCancellation { complete(null) }
-
-                    webView.webViewClient = object : WebViewClient() {
-                        override fun shouldInterceptRequest(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): WebResourceResponse? {
-                            val reqUrl = request?.url?.toString().orEmpty()
-                            val host = request?.url?.host?.lowercase(Locale.ROOT).orEmpty()
-                            if (adGuardEnabled && host.isNotBlank() && AdGuardDnsBlocker.isHostBlocked(host, true, false)) {
-                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        fun complete(rawJson: String?) {
+                            if (!finished.compareAndSet(false, true)) return
+                            handler.post {
+                                runCatching { handler.removeCallbacksAndMessages(null) }
+                                runCatching { attached.cleanup() }
                             }
-                            if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
-                                sniffed.add(
-                                    SniffedVideoStream(
-                                        url = reqUrl,
-                                        referer = targetUrl,
-                                        userAgent = BROWSER_UA
-                                    )
-                                )
-                            }
-                            return null
+                            if (cont.isActive) cont.resume(rawJson to sniffed.toList())
                         }
 
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            if (finished || scheduledScan) return
-                            scheduledScan = true
-                            // Wake lazy HTML5 players before scanning DOM & sniffed CDN requests
-                            handler.postDelayed({
-                                if (finished) return@postDelayed
-                                webView.evaluateJavascript(
-                                    "(function(){var v=document.querySelector('video');if(v){try{v.muted=true;v.play();}catch(e){}}var b=document.querySelector('[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],.ytp-large-play-button');if(b){try{b.click();}catch(e){}}})();",
-                                    null
-                                )
-                            }, 1_400L)
-                            handler.postDelayed({
-                                if (finished) return@postDelayed
-                                webView.evaluateJavascript(WebPageVideoScanner.VIDEO_SCANNER_JS) { raw ->
-                                    complete(raw)
+                        cont.invokeOnCancellation { complete(null) }
+
+                        runCatching {
+                            webView.webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): WebResourceResponse? {
+                                    return runCatching {
+                                        val reqUrl = request?.url?.toString().orEmpty()
+                                        val host = request?.url?.host?.lowercase(Locale.ROOT).orEmpty()
+                                        if (adGuardEnabled && host.isNotBlank() && AdGuardDnsBlocker.isHostBlocked(host, true, false)) {
+                                            return@runCatching WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                        }
+                                        if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
+                                            sniffed.add(
+                                                SniffedVideoStream(
+                                                    url = reqUrl,
+                                                    referer = targetUrl,
+                                                    userAgent = BROWSER_UA
+                                                )
+                                            )
+                                        }
+                                        null
+                                    }.getOrNull()
                                 }
-                            }, 4_500L)
-                        }
 
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: android.webkit.WebResourceError?
-                        ) {
-                            if (request?.isForMainFrame == true) {
-                                complete(null)
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (finished.get() || !scheduledScan.compareAndSet(false, true)) return
+                                    handler.postDelayed({
+                                        if (finished.get()) return@postDelayed
+                                        runCatching {
+                                            webView.evaluateJavascript(
+                                                "(function(){var v=document.querySelector('video');if(v){try{v.muted=true;v.play();}catch(e){}}var b=document.querySelector('[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],.ytp-large-play-button');if(b){try{b.click();}catch(e){}}})();",
+                                                null
+                                            )
+                                        }
+                                    }, 1_400L)
+                                    handler.postDelayed({
+                                        if (finished.get()) return@postDelayed
+                                        runCatching {
+                                            webView.evaluateJavascript(WebPageVideoScanner.VIDEO_SCANNER_JS) { raw ->
+                                                complete(raw)
+                                            }
+                                        }.onFailure { complete(null) }
+                                    }, 4_500L)
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: android.webkit.WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        complete(null)
+                                    }
+                                }
                             }
-                        }
-                    }
 
-                    webView.loadUrl(targetUrl)
+                            webView.loadUrl(targetUrl)
+                        }.onFailure { complete(null) }
+                    }
                 }
             }
-        } ?: return null
+        }.getOrNull() ?: return null
 
         val (rawJson, sniffed) = scanResult
         val cookies = HiddenWebViewHost.getCookiesForUrl(targetUrl)

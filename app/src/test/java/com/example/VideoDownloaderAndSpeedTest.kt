@@ -350,4 +350,23 @@ class VideoDownloaderAndSpeedTest {
         val dmParsed = soc.parseDailymotionMetaJson(dmJson, "https://www.dailymotion.com/video/x8abc")!!
         assertEquals(2, dmParsed.videos.first().options.size)
     }
+
+    @Test
+    fun networkErrorsAndShareText_neverThrowUncaughtExceptions() {
+        // Unreachable / invalid domain must return null rather than throwing UnknownHostException
+        val deadText = HighSpeedDownloadEngine.fetchTextFast("https://nonexistent.invalid.kuro.example/reel/abc")
+        assertEquals(null, deadText)
+        assertEquals(null, HighSpeedDownloadEngine.fetchBytesFast("not-a-valid-url"))
+
+        // Share text with caption around URL should extract clean link
+        val extractedIg = com.example.data.web.OnlineVideoDownloaderService.normalizeInputUrl(
+            "Mira este reel en Instagram https://www.instagram.com/reel/CxAbC123_xy/?igsh=123 brutal!"
+        )
+        assertEquals("https://www.instagram.com/reel/CxAbC123_xy/?igsh=123", extractedIg)
+
+        // Non-primitive JSON fields must not throw IllegalArgumentException
+        val ytErrorObj = """{"error":{"code":403,"message":"blocked"},"playabilityStatus":{"status":"ERROR"}}"""
+        assertEquals(null, com.example.data.web.YouTubeOnlineResolvers.parseInvidiousVideoJson(ytErrorObj, "https://youtu.be/dQw4w9WgXcQ", "https://inv.nadeko.net"))
+        assertEquals(null, com.example.data.web.SocialVideoResolvers.parseDailymotionMetaJson("""{"title":{"nested":true},"qualities":{"bad":"not_array"}}""", "https://www.dailymotion.com/video/x8abc"))
+    }
 }

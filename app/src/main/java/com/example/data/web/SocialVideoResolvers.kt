@@ -1,5 +1,6 @@
 package com.example.data.web
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -7,7 +8,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -62,18 +65,18 @@ object SocialVideoResolvers {
     ): ResolvedVideoSource? = coroutineScope {
         val shortcode = extractInstagramShortcode(url)
         val tasks = mutableListOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { cobaltResolver(url, "Instagram") } },
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { fetchInstagramBotMirrors(url, shortcode) } }
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { cobaltResolver(url, "Instagram") } } },
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { fetchInstagramBotMirrors(url, shortcode) } } }
         )
         if (!shortcode.isNullOrBlank()) {
-            tasks += async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { fetchInstagramEmbed(url, shortcode) } }
+            tasks += async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { fetchInstagramEmbed(url, shortcode) } } }
         }
         val candidates = tasks.awaitAll().filterNotNull()
         for (c in candidates) {
             if (verifyAnyOptionReachable(c)) return@coroutineScope c
         }
-        // Fallback: OceanSaver cloud downloader
-        withTimeoutOrNull(15_000L) { resolveViaOceanSaverGeneric(url, "Instagram") }
+        safeCall { withTimeoutOrNull(15_000L) { resolveViaOceanSaverGeneric(url, "Instagram") } }
+            ?: candidates.firstOrNull()
     }
 
     private fun fetchInstagramEmbed(originalUrl: String, shortcode: String): ResolvedVideoSource? {
@@ -98,6 +101,9 @@ object SocialVideoResolvers {
         val urls = linkedSetOf<String>()
         val patterns = listOf(
             Regex(""""video_url"\s*:\s*"(https?:[^"]+)""""),
+            Regex(""""playable_url"\s*:\s*"(https?:[^"]+)""""),
+            Regex(""""playback_url"\s*:\s*"(https?:[^"]+)""""),
+            Regex(""""video_versions"\s*:\s*\[\s*\{[^}]*?"url"\s*:\s*"(https?:[^"]+)""""),
             Regex(""""contentUrl"\s*:\s*"(https?:[^"]+)""""),
             Regex("""<video[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE),
             Regex("""<source[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE),
@@ -156,7 +162,7 @@ object SocialVideoResolvers {
         )
     }
 
-    private fun fetchInstagramBotMirrors(originalUrl: String, shortcode: String?): ResolvedVideoSource? {
+    private suspend fun fetchInstagramBotMirrors(originalUrl: String, shortcode: String?): ResolvedVideoSource? = coroutineScope {
         val candidates = buildList {
             if (!shortcode.isNullOrBlank()) {
                 add("https://www.ddinstagram.com/reel/$shortcode" to "DDInstagram")
@@ -165,14 +171,17 @@ object SocialVideoResolvers {
             }
             add(originalUrl to "Instagram Crawler")
         }
-        for ((target, label) in candidates) {
-            val html = HighSpeedDownloadEngine.fetchTextFast(
-                urlStr = target,
-                userAgent = BOT_UA
-            ) ?: continue
-            parseMetaOgVideoHtml(html, originalUrl, "Instagram", label, BOT_UA)?.let { return it }
-        }
-        return null
+        candidates.map { (target, label) ->
+            async(Dispatchers.IO) {
+                safeCall {
+                    val html = HighSpeedDownloadEngine.fetchTextFast(
+                        urlStr = target,
+                        userAgent = BOT_UA
+                    ) ?: return@safeCall null
+                    parseMetaOgVideoHtml(html, originalUrl, "Instagram", label, BOT_UA)
+                }
+            }
+        }.awaitAll().firstOrNull { it != null }
     }
 
     // =========================================================================
@@ -196,20 +205,21 @@ object SocialVideoResolvers {
         val tweetId = parsed?.second
 
         val tasks = mutableListOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { cobaltResolver(url, "X / Twitter") } }
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { cobaltResolver(url, "X / Twitter") } } }
         )
         if (!statusPath.isNullOrBlank()) {
-            tasks += async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { queryVxAndFxTwitter(url, statusPath) } }
+            tasks += async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { queryVxAndFxTwitter(url, statusPath) } } }
         }
         if (!tweetId.isNullOrBlank()) {
-            tasks += async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { queryTwitterSyndication(url, tweetId) } }
+            tasks += async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { queryTwitterSyndication(url, tweetId) } } }
         }
 
         val candidates = tasks.awaitAll().filterNotNull()
         for (c in candidates) {
             if (verifyAnyOptionReachable(c)) return@coroutineScope c
         }
-        withTimeoutOrNull(14_000L) { resolveViaOceanSaverGeneric(url, "X / Twitter") }
+        safeCall { withTimeoutOrNull(14_000L) { resolveViaOceanSaverGeneric(url, "X / Twitter") } }
+            ?: candidates.firstOrNull()
     }
 
     private fun queryVxAndFxTwitter(originalUrl: String, statusPath: String): ResolvedVideoSource? {
@@ -424,15 +434,16 @@ object SocialVideoResolvers {
         val resolvedUrl = probe?.finalUrl?.takeIf { it.startsWith("http") } ?: url
 
         val tasks = listOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { fetchFacebookDirectHtml(resolvedUrl) } },
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { fetchFacebookCrawlerMeta(resolvedUrl) } },
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { cobaltResolver(resolvedUrl, "Facebook") } }
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { fetchFacebookDirectHtml(resolvedUrl) } } },
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { fetchFacebookCrawlerMeta(resolvedUrl) } } },
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { cobaltResolver(resolvedUrl, "Facebook") } } }
         )
         val candidates = tasks.awaitAll().filterNotNull()
         for (c in candidates) {
             if (verifyAnyOptionReachable(c)) return@coroutineScope c
         }
-        withTimeoutOrNull(15_000L) { resolveViaOceanSaverGeneric(resolvedUrl, "Facebook") }
+        safeCall { withTimeoutOrNull(15_000L) { resolveViaOceanSaverGeneric(resolvedUrl, "Facebook") } }
+            ?: candidates.firstOrNull()
     }
 
     private fun fetchFacebookDirectHtml(url: String): ResolvedVideoSource? {
@@ -551,15 +562,15 @@ object SocialVideoResolvers {
             .trimEnd('/')
 
         val tasks = listOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { queryRedditJson(resolvedUrl, url) } },
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { queryRedditMirrors(resolvedUrl, url) } },
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { cobaltResolver(resolvedUrl, "Reddit") } }
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { queryRedditJson(resolvedUrl, url) } } },
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { queryRedditMirrors(resolvedUrl, url) } } },
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { cobaltResolver(resolvedUrl, "Reddit") } } }
         )
         val candidates = tasks.awaitAll().filterNotNull()
         for (c in candidates) {
             if (verifyAnyOptionReachable(c)) return@coroutineScope c
         }
-        null
+        candidates.firstOrNull()
     }
 
     private fun queryRedditJson(resolvedUrl: String, originalUrl: String): ResolvedVideoSource? {
@@ -666,12 +677,13 @@ object SocialVideoResolvers {
         val idMatch = Regex("""vimeo\.com/(?:video/|channels/[^/]+/|groups/[^/]+/videos/)?(\d+)""").find(url)
         val vidId = idMatch?.groupValues?.getOrNull(1)
         val tasks = mutableListOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { cobaltResolver(url, "Vimeo") } }
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { cobaltResolver(url, "Vimeo") } } }
         )
         if (!vidId.isNullOrBlank()) {
-            tasks += async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { queryVimeoConfig(vidId, url) } }
+            tasks += async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { queryVimeoConfig(vidId, url) } } }
         }
-        tasks.awaitAll().filterNotNull().firstOrNull { verifyAnyOptionReachable(it) }
+        val candidates = tasks.awaitAll().filterNotNull()
+        candidates.firstOrNull { verifyAnyOptionReachable(it) } ?: candidates.firstOrNull()
     }
 
     private fun queryVimeoConfig(videoId: String, originalUrl: String): ResolvedVideoSource? {
@@ -757,32 +769,35 @@ object SocialVideoResolvers {
     ): ResolvedVideoSource? = coroutineScope {
         val vidId = Regex("""(?:dailymotion\.com/video/|dai\.ly/)([A-Za-z0-9]+)""").find(url)?.groupValues?.getOrNull(1)
         val tasks = mutableListOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(8_000L) { cobaltResolver(url, "Dailymotion") } }
+            async(Dispatchers.IO) { safeCall { withTimeoutOrNull(8_000L) { cobaltResolver(url, "Dailymotion") } } }
         )
         if (!vidId.isNullOrBlank()) {
             tasks += async(Dispatchers.IO) {
-                withTimeoutOrNull(8_000L) {
-                    val raw = HighSpeedDownloadEngine.fetchTextFast(
-                        "https://www.dailymotion.com/player/metadata/video/$vidId",
-                        referer = "https://www.dailymotion.com/",
-                        userAgent = DESKTOP_UA
-                    ) ?: return@withTimeoutOrNull null
-                    parseDailymotionMetaJson(raw, url)
+                safeCall {
+                    withTimeoutOrNull(8_000L) {
+                        val raw = HighSpeedDownloadEngine.fetchTextFast(
+                            "https://www.dailymotion.com/player/metadata/video/$vidId",
+                            referer = "https://www.dailymotion.com/",
+                            userAgent = DESKTOP_UA
+                        ) ?: return@withTimeoutOrNull null
+                        parseDailymotionMetaJson(raw, url)
+                    }
                 }
             }
         }
-        tasks.awaitAll().filterNotNull().firstOrNull { verifyAnyOptionReachable(it) }
+        val candidates = tasks.awaitAll().filterNotNull()
+        candidates.firstOrNull { verifyAnyOptionReachable(it) } ?: candidates.firstOrNull()
     }
 
     fun parseDailymotionMetaJson(rawJson: String, originalUrl: String): ResolvedVideoSource? {
         return runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject
             val title = root.str("title").orEmpty().ifBlank { "Dailymotion Video" }
-            val thumb = root["posters"]?.jsonObject?.values?.lastOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
+            val thumb = root["posters"]?.jsonObject?.values?.lastOrNull()?.let { it as? JsonPrimitive }?.contentOrNull.orEmpty()
             val qualities = root["qualities"]?.jsonObject ?: return null
             val opts = mutableListOf<Pair<Int, VideoQualityOption>>()
             qualities.forEach { (qKey, el) ->
-                val arr = el.jsonArray
+                val arr = el as? JsonArray ?: return@forEach
                 arr.forEachIndexed { idx, sEl ->
                     val sObj = sEl.jsonObject
                     val type = sObj.str("type").orEmpty()
@@ -1025,6 +1040,16 @@ object SocialVideoResolvers {
         .replace("&amp;", "&")
         .trim()
 
-    private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
-    private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
+    private suspend inline fun <T> safeCall(crossinline block: suspend () -> T?): T? {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 }

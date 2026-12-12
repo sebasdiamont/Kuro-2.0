@@ -1,5 +1,6 @@
 package com.example.data.web
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -11,6 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -115,42 +117,72 @@ object YouTubeOnlineResolvers {
         val tier1Channel = Channel<ResolvedVideoSource?>(Channel.UNLIMITED)
         val tier1Jobs = listOf(
             launch(Dispatchers.IO) {
-                val res = runCatching { withTimeoutOrNull(9_000L) { queryInnerTubePool(videoId, canonicalUrl) } }.getOrNull()
-                tier1Channel.trySend(res)
+                var res: ResolvedVideoSource? = null
+                try {
+                    res = withTimeoutOrNull(9_000L) { queryInnerTubePool(videoId, canonicalUrl) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                } finally {
+                    tier1Channel.trySend(res)
+                }
             },
             launch(Dispatchers.IO) {
-                val res = runCatching { withTimeoutOrNull(9_000L) { queryPipedPool(videoId, canonicalUrl) } }.getOrNull()
-                tier1Channel.trySend(res)
+                var res: ResolvedVideoSource? = null
+                try {
+                    res = withTimeoutOrNull(9_000L) { queryPipedPool(videoId, canonicalUrl) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                } finally {
+                    tier1Channel.trySend(res)
+                }
             },
             launch(Dispatchers.IO) {
-                val res = runCatching { withTimeoutOrNull(9_000L) { queryInvidiousPool(videoId, canonicalUrl) } }.getOrNull()
-                tier1Channel.trySend(res)
+                var res: ResolvedVideoSource? = null
+                try {
+                    res = withTimeoutOrNull(9_000L) { queryInvidiousPool(videoId, canonicalUrl) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                } finally {
+                    tier1Channel.trySend(res)
+                }
             },
             launch(Dispatchers.IO) {
-                val res = runCatching { withTimeoutOrNull(9_500L) { cobaltResolver(canonicalUrl, "YouTube") } }.getOrNull()
-                tier1Channel.trySend(res)
+                var res: ResolvedVideoSource? = null
+                try {
+                    res = withTimeoutOrNull(9_500L) { cobaltResolver(canonicalUrl, "YouTube") }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                } finally {
+                    tier1Channel.trySend(res)
+                }
             }
         )
 
         var winner: ResolvedVideoSource? = null
         var unverifiedFallback: ResolvedVideoSource? = null
-        for (i in tier1Jobs.indices) {
-            val candidate = tier1Channel.receive() ?: continue
-            val expanded = runCatching {
-                WebPageVideoScanner.expandHlsVariants(candidate.videos, canonicalUrl, WEB_UA)
-            }.getOrDefault(candidate.videos)
-            val isCobaltOrCloud = candidate.serviceUsed.contains("Cobalt", ignoreCase = true) ||
-                candidate.serviceUsed.contains("Cloud", ignoreCase = true)
-            if (isCobaltOrCloud) {
-                winner = candidate.copy(pageUrl = canonicalUrl, platform = "YouTube", videos = expanded)
-                break
-            }
-            val verified = filterVerifiedVideoItems(expanded)
-            if (verified.isNotEmpty()) {
-                winner = candidate.copy(pageUrl = canonicalUrl, platform = "YouTube", videos = verified)
-                break
-            } else if (unverifiedFallback == null && expanded.any { it.options.isNotEmpty() }) {
-                unverifiedFallback = candidate.copy(pageUrl = canonicalUrl, platform = "YouTube", videos = expanded)
+        withTimeoutOrNull(11_000L) {
+            for (i in tier1Jobs.indices) {
+                val candidate = tier1Channel.receive() ?: continue
+                val expanded = runCatching {
+                    WebPageVideoScanner.expandHlsVariants(candidate.videos, canonicalUrl, WEB_UA)
+                }.getOrDefault(candidate.videos)
+                val isCobaltOrCloud = candidate.serviceUsed.contains("Cobalt", ignoreCase = true) ||
+                    candidate.serviceUsed.contains("Cloud", ignoreCase = true)
+                if (isCobaltOrCloud) {
+                    winner = candidate.copy(pageUrl = canonicalUrl, platform = "YouTube", videos = expanded)
+                    break
+                }
+                val verified = filterVerifiedVideoItems(expanded)
+                if (verified.isNotEmpty()) {
+                    winner = candidate.copy(pageUrl = canonicalUrl, platform = "YouTube", videos = verified)
+                    break
+                } else if (unverifiedFallback == null && expanded.any { it.options.isNotEmpty() }) {
+                    unverifiedFallback = candidate.copy(pageUrl = canonicalUrl, platform = "YouTube", videos = expanded)
+                }
             }
         }
         tier1Jobs.forEach { it.cancel() }
@@ -159,8 +191,24 @@ object YouTubeOnlineResolvers {
         // Tier 2: Cloud server-side YouTube muxer services (OceanSaver / Loader.to) + Watch HTML extractor
         onStatus("Probando servidores alternativos de descarga YouTube…")
         val tier2Tasks = listOf(
-            async(Dispatchers.IO) { withTimeoutOrNull(18_000L) { queryOceanSaverPool(videoId, canonicalUrl) } },
-            async(Dispatchers.IO) { withTimeoutOrNull(9_000L) { queryWatchHtmlPlayer(videoId, canonicalUrl) } }
+            async(Dispatchers.IO) {
+                try {
+                    withTimeoutOrNull(18_000L) { queryOceanSaverPool(videoId, canonicalUrl) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            },
+            async(Dispatchers.IO) {
+                try {
+                    withTimeoutOrNull(9_000L) { queryWatchHtmlPlayer(videoId, canonicalUrl) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+            }
         )
         val tier2Candidates = tier2Tasks.awaitAll().filterNotNull()
         for (candidate in tier2Candidates) {
@@ -187,14 +235,15 @@ object YouTubeOnlineResolvers {
             val verifiedItems = mutableListOf<DetectedWebVideoItem>()
             for (item in items) {
                 if (item.options.isEmpty()) continue
-                val headProbes = item.options.take(3).map { opt ->
+                val toProbe = item.options.take(6)
+                val headProbes = toProbe.map { opt ->
                     async(Dispatchers.IO) {
                         opt to isStreamReachable(opt)
                     }
                 }.awaitAll()
                 val topWorking = headProbes.filter { it.second }.map { it.first }
                 if (topWorking.isNotEmpty()) {
-                    val remaining = item.options.drop(3)
+                    val remaining = item.options.drop(toProbe.size)
                     verifiedItems.add(item.copy(options = topWorking + remaining))
                 }
             }
@@ -975,8 +1024,8 @@ object YouTubeOnlineResolvers {
         }.getOrNull()
     }
 
-    private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
-    private fun JsonObject.int(key: String): Int? = this[key]?.jsonPrimitive?.intOrNull
-    private fun JsonObject.long(key: String): Long? = this[key]?.jsonPrimitive?.longOrNull
-    private fun JsonObject.bool(key: String): Boolean? = this[key]?.jsonPrimitive?.booleanOrNull
+    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+    private fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+    private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+    private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 }

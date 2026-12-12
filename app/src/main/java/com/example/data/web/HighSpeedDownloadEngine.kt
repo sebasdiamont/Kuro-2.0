@@ -853,8 +853,15 @@ object HighSpeedDownloadEngine {
         cookies: String = "",
         extraHeaders: Map<String, String> = emptyMap()
     ): String? {
-        val bytes = fetchBytesFast(urlStr, referer, userAgent, cookies, extraHeaders) ?: return null
-        return bytes.toString(Charsets.UTF_8)
+        val bytes = fetchBytesFast(
+            urlStr = urlStr,
+            referer = referer,
+            userAgent = userAgent,
+            cookies = cookies,
+            extraHeaders = extraHeaders,
+            maxBytes = 8 * 1024 * 1024
+        ) ?: return null
+        return runCatching { bytes.toString(Charsets.UTF_8) }.getOrNull()
     }
 
     fun fetchBytesFast(
@@ -862,10 +869,16 @@ object HighSpeedDownloadEngine {
         referer: String = "",
         userAgent: String = "",
         cookies: String = "",
-        extraHeaders: Map<String, String> = emptyMap()
-    ): ByteArray? {
+        extraHeaders: Map<String, String> = emptyMap(),
+        maxBytes: Int = -1
+    ): ByteArray? = runCatching {
         configureUnlimitedNetworking()
         var currentUrl = urlStr.trim()
+        if (!currentUrl.startsWith("http://", ignoreCase = true) &&
+            !currentUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return@runCatching null
+        }
         var currentReferer = referer
         val jar = LinkedHashMap<String, String>()
         absorbCookieHeader(jar, cookies)
@@ -876,7 +889,7 @@ object HighSpeedDownloadEngine {
             hop++
             val parsed = URL(currentUrl)
             val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+            val conn = (parsed.openConnection() as? HttpURLConnection ?: return@runCatching null).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
                 readTimeout = 30_000
@@ -892,22 +905,44 @@ object HighSpeedDownloadEngine {
                     }
                 }
                 if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: return null
+                    val loc = conn.getHeaderField("Location") ?: return@runCatching null
+                    val nextUrl = runCatching { URL(parsed, loc).toString() }.getOrNull() ?: return@runCatching null
+                    if (!nextUrl.startsWith("http://", ignoreCase = true) &&
+                        !nextUrl.startsWith("https://", ignoreCase = true)
+                    ) {
+                        return@runCatching null
+                    }
                     currentReferer = currentUrl
-                    currentUrl = URL(parsed, loc).toString()
+                    currentUrl = nextUrl
                     continue
                 }
-                if (code !in 200..299) return null
+                if (code !in 200..299) return@runCatching null
                 val rawIn: InputStream = when (conn.contentEncoding?.lowercase(Locale.ROOT).orEmpty()) {
                     "gzip" -> GZIPInputStream(conn.inputStream)
                     "deflate" -> InflaterInputStream(conn.inputStream)
                     else -> conn.inputStream
                 }
-                return BufferedInputStream(rawIn, STREAM_BUFFER_BYTES).use { it.readBytes() }
+                return@runCatching BufferedInputStream(rawIn, STREAM_BUFFER_BYTES).use { inp ->
+                    if (maxBytes <= 0) {
+                        inp.readBytes()
+                    } else {
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (total < maxBytes) {
+                            val toRead = minOf(buf.size, maxBytes - total)
+                            val n = inp.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                        }
+                        out.toByteArray()
+                    }
+                }
             } finally {
-                conn.disconnect()
+                runCatching { conn.disconnect() }
             }
         }
-        return null
-    }
+        null
+    }.getOrNull()
 }

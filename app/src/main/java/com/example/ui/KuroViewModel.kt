@@ -4140,14 +4140,20 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         videoResolveJob = viewModelScope.launch {
-            val res = OnlineVideoDownloaderService.resolveVideoUrl(
-                context = getApplication(),
-                rawInputUrl = rawUrl,
-                adGuardEnabled = adGuard,
-                onStatus = { msg ->
-                    _videoDownloaderState.update { st -> st.copy(resolveStatusText = msg) }
-                }
-            )
+            val res = try {
+                OnlineVideoDownloaderService.resolveVideoUrl(
+                    context = getApplication(),
+                    rawInputUrl = rawUrl,
+                    adGuardEnabled = adGuard,
+                    onStatus = { msg ->
+                        _videoDownloaderState.update { st -> st.copy(resolveStatusText = msg) }
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
             res.onSuccess { resolved ->
                 val firstVid = resolved.videos.firstOrNull()
                 val firstOpt = firstVid?.options?.firstOrNull()

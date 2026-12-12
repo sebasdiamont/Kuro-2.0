@@ -263,7 +263,7 @@ fun VideoDownloaderModal(
                                 }
                                 IconButton(
                                     onClick = {
-                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                        val pasted = runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
                                         if (pasted.isNotBlank()) onUrlChange(pasted)
                                     },
                                     enabled = !state.isResolving && !state.isDownloading,
