@@ -46,8 +46,14 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.FileInputStream
 import java.io.InputStream
+import java.net.SocketTimeoutException
 
 object WebMangaCreator {
+
+    private const val IMAGE_RESPONSE_TIMEOUT_MS = 90_000L
+    private const val MAX_IMAGE_RESPONSE_BYTES = 128L * 1024L * 1024L
+
+    private class ImageTransferTimeoutException(message: String) : SocketTimeoutException(message)
 
     init {
         runCatching {
@@ -57,6 +63,38 @@ object WebMangaCreator {
     }
 
     private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
+
+    internal fun readImageResponseBytes(
+        inputStream: InputStream,
+        expectedLength: Int,
+        isCancelledOrPaused: () -> Boolean,
+        maxDurationMs: Long = IMAGE_RESPONSE_TIMEOUT_MS,
+        maxBytes: Long = MAX_IMAGE_RESPONSE_BYTES
+    ): ByteArray {
+        val startedAtNanos = System.nanoTime()
+        val timeoutNanos = maxDurationMs * 1_000_000L
+        return BufferedInputStream(inputStream, 64 * 1024).use { bis ->
+            val out = ByteArrayOutputStream(expectedLength)
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                if (isCancelledOrPaused()) throw InterruptedException("Pausado")
+                if (System.nanoTime() - startedAtNanos >= timeoutNanos) {
+                    throw ImageTransferTimeoutException("Tiempo máximo de descarga de imagen superado")
+                }
+                val count = bis.read(buf)
+                if (count < 0) break
+                if (System.nanoTime() - startedAtNanos >= timeoutNanos) {
+                    throw ImageTransferTimeoutException("Tiempo máximo de descarga de imagen superado")
+                }
+                if (count == 0) continue
+                if (out.size().toLong() + count > maxBytes) {
+                    throw IOException("La imagen supera el tamaño máximo permitido")
+                }
+                out.write(buf, 0, count)
+            }
+            out.toByteArray()
+        }
+    }
 
     data class DiskStagedImageResult(
         val file: File? = null,
@@ -1009,6 +1047,7 @@ object WebMangaCreator {
             if (rawOutcome == null) {
                 if (candidate != image.url && candidate != image.highResUrl) derivedFailed = true
                 lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
+                if (attempt.exceptionOrNull() is ImageTransferTimeoutException) break
                 continue
             }
             val (bytes, contentType, finalUrl) = rawOutcome
@@ -1281,6 +1320,8 @@ object WebMangaCreator {
                 break
             }
 
+            if (lastError is ImageTransferTimeoutException) break
+
             val isTransient = isRateLimited ||
                 statusCode in setOf(408, 500, 502, 503, 504) ||
                 lastError is java.net.SocketTimeoutException ||
@@ -1400,17 +1441,11 @@ object WebMangaCreator {
                     encoding.contains("deflate") -> java.util.zip.InflaterInputStream(conn.inputStream)
                     else -> conn.inputStream
                 }
-                val bytes = BufferedInputStream(rawInput, 64 * 1024).use { bis ->
-                    val out = ByteArrayOutputStream(expectedLen)
-                    val buf = ByteArray(64 * 1024)
-                    var n = bis.read(buf)
-                    while (n >= 0) {
-                        if (isCancelledOrPaused()) throw InterruptedException("Pausado")
-                        if (n > 0) out.write(buf, 0, n)
-                        n = bis.read(buf)
-                    }
-                    out.toByteArray()
-                }
+                val bytes = readImageResponseBytes(
+                    inputStream = rawInput,
+                    expectedLength = expectedLen,
+                    isCancelledOrPaused = isCancelledOrPaused
+                )
                 return Triple(bytes, contentType, currentUrl)
             } finally {
                 conn.disconnect()

@@ -35,6 +35,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
+import java.net.SocketException
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
@@ -616,8 +617,7 @@ object WebSeriesCrawler {
         onStatus?.invoke("Descubriendo capítulos…")
         HiddenWebViewHost.flushCookies()
 
-        // 1. Solo APIs estructuradas oficiales (MangaDex, Wattpad, AO3, RoyalRoad, ScribbleHub)
-        // para no saltarse el navegador real en sitios web/SPAs de manga.
+        // 1. Usar APIs estructuradas disponibles; los sitios sin API conservan el flujo WebView.
         val structuredApiDraft = withContext(Dispatchers.IO) {
             runCatching { tryDiscoverChaptersViaHttp(cleanUrl, allowGenericHtmlFallback = false) }.getOrNull()
         }
@@ -688,6 +688,123 @@ object WebSeriesCrawler {
         }
     }
 
+    private fun isWebtoonsHost(host: String): Boolean =
+        host == "webtoons.com" || host.endsWith(".webtoons.com")
+
+    private fun webtoonsQueryParameter(url: String, key: String): String? =
+        runCatching {
+            URI(url).rawQuery.orEmpty()
+                .split('&')
+                .firstOrNull { it.substringBefore('=').equals(key, ignoreCase = true) }
+                ?.substringAfter('=', "")
+                ?.let { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+    internal fun parseWebtoonsEpisodeList(rawJson: String, sourceUrl: String): List<DiscoveredChapterLink> =
+        runCatching {
+            val array = JSONObject(rawJson)
+                .optJSONObject("result")
+                ?.optJSONArray("episodeList")
+                ?: return emptyList()
+            val entries = buildList {
+                for (idx in 0 until array.length()) {
+                    val episode = array.optJSONObject(idx) ?: continue
+                    val rawViewerUrl = episode.optString("viewerLink").trim()
+                    val viewerUrl = resolveAbsUrl(sourceUrl, rawViewerUrl) ?: continue
+                    val viewerHost = runCatching { URI(viewerUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+                    if (!isWebtoonsHost(viewerHost)) continue
+                    val episodeNo = episode.optInt("episodeNo", -1)
+                    if (episodeNo < 0) continue
+                    val title = decodeHtmlEntitiesSafely(episode.optString("episodeTitle").trim())
+                        .ifBlank { "Episode $episodeNo" }
+                    add(Triple(episodeNo, title, viewerUrl))
+                }
+            }.sortedBy { it.first }
+
+            entries.mapIndexed { index, entry ->
+                val (_, title, viewerUrl) = entry
+                val canonicalUrl = normalizeChapterUrl(viewerUrl).ifBlank { viewerUrl }
+                DiscoveredChapterLink(
+                    id = canonicalUrl,
+                    index = index + 1,
+                    title = title,
+                    url = viewerUrl,
+                    canonicalUrl = canonicalUrl,
+                    discoveryOrder = index + 1,
+                    selected = true,
+                    status = DiscoveredChapterStatus.SELECTED
+                )
+            }
+        }.getOrDefault(emptyList())
+
+    internal fun parseWebtoonsChapterImages(html: String, chapterUrl: String): List<ExtractedWebImage> {
+        val imageTagRegex = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
+        val attrRegex = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+        val seen = linkedSetOf<String>()
+        return buildList {
+            for (tag in imageTagRegex.findAll(html)) {
+                val attrs = attrRegex.findAll(tag.groupValues[1])
+                    .associate { match ->
+                        match.groupValues[1].lowercase() to
+                            (match.groupValues[2].ifBlank { match.groupValues[3] })
+                    }
+                val classes = attrs["class"].orEmpty().split(Regex("""\s+"""))
+                if ("_images" !in classes && !attrs["data-url"].orEmpty().contains("webtoon-phinf.pstatic.net")) continue
+                val rawImageUrl = attrs["data-url"]?.takeIf { it.isNotBlank() }
+                    ?: attrs["src"]?.takeIf { it.contains("webtoon-phinf.pstatic.net") }
+                    ?: continue
+                val imageUrl = resolveAbsUrl(chapterUrl, decodeHtmlEntitiesSafely(rawImageUrl)) ?: continue
+                if (!imageUrl.startsWith("https://", ignoreCase = true) || !seen.add(imageUrl)) continue
+                add(
+                    ExtractedWebImage(
+                        id = "webtoon_${size}",
+                        url = imageUrl,
+                        highResUrl = imageUrl,
+                        selected = true
+                    )
+                )
+            }
+        }
+    }
+
+    private fun httpGetWebtoonsText(
+        targetUrl: String,
+        referer: String,
+        locale: String,
+        cookies: String,
+        accept: String
+    ): String? {
+        val cookieHeader = webtoonsCookieHeader(cookies, locale)
+        repeat(2) { attempt ->
+            try {
+                return httpGetText(
+                    targetUrl = targetUrl,
+                    cookies = cookieHeader,
+                    referer = referer,
+                    additionalHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to accept)
+                )
+            } catch (e: SocketException) {
+                if (attempt == 1) throw e
+            }
+        }
+        return null
+    }
+
+    private fun webtoonsCookieHeader(cookies: String, locale: String): String {
+        val mergedCookies = linkedMapOf<String, String>()
+        cookies.split(';').forEach { segment ->
+            val separator = segment.indexOf('=')
+            if (separator > 0) {
+                mergedCookies[segment.substring(0, separator).trim()] = segment.substring(separator + 1).trim()
+            }
+        }
+        mergedCookies["ageGatePass"] = "true"
+        mergedCookies["locale"] = locale
+        mergedCookies["needGDPR"] = "false"
+        return mergedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
     private fun tryDiscoverChaptersViaHttp(
         rawUrl: String,
         allowGenericHtmlFallback: Boolean = true
@@ -695,6 +812,82 @@ object WebSeriesCrawler {
         val url = rawUrl.trim()
         val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
         val cookies = HiddenWebViewHost.getCookiesForUrl(url)
+
+        if (isWebtoonsHost(host)) {
+            val titleNo = (webtoonsQueryParameter(url, "title_no")
+                ?: webtoonsQueryParameter(url, "titleNo"))
+                ?.takeIf { it.toLongOrNull() != null }
+                ?: return null
+            val isCanvas = runCatching {
+                URI(url).path.orEmpty().split('/').any { it.equals("canvas", ignoreCase = true) }
+            }.getOrDefault(false)
+            val locale = runCatching { URI(url).path.orEmpty().split('/').firstOrNull { it.isNotBlank() } }
+                .getOrNull()
+                ?.takeIf { it.matches(Regex("[a-zA-Z-]{2,8}")) }
+                ?: "en"
+            val apiUrl = buildString {
+                append("https://m.webtoons.com/api/v1/")
+                append(if (isCanvas) "canvas" else "webtoon")
+                append("/$titleNo/episodes?pageSize=99999")
+                if (isCanvas) append("&readingLanguageCode=$locale")
+            }
+            val apiJson = httpGetWebtoonsText(
+                targetUrl = apiUrl,
+                referer = "https://m.webtoons.com/",
+                locale = locale,
+                cookies = cookies,
+                accept = "application/json, text/plain, */*"
+            ) ?: return null
+            val episodes = parseWebtoonsEpisodeList(apiJson, url)
+            if (episodes.isEmpty()) return null
+
+            val requestedEpisode = (
+                webtoonsQueryParameter(url, "episode_no")
+                    ?: webtoonsQueryParameter(url, "episodeNo")
+                )?.toIntOrNull()
+            val selectedEpisodes = if (requestedEpisode != null) {
+                episodes.filter {
+                    (
+                        webtoonsQueryParameter(it.url, "episode_no")
+                            ?: webtoonsQueryParameter(it.url, "episodeNo")
+                        )?.toIntOrNull() == requestedEpisode
+                }
+            } else {
+                episodes
+            }
+            if (selectedEpisodes.isEmpty()) return null
+
+            val pageHtml = httpGetWebtoonsText(
+                targetUrl = url,
+                referer = "https://m.webtoons.com/",
+                locale = locale,
+                cookies = cookies,
+                accept = "text/html,application/xhtml+xml"
+            )
+            val seriesTitle = pageHtml?.let {
+                extractMetaContent(it, "og:title")
+                    .ifBlank { extractRegexText(it, """<h1[^>]*>(.*?)</h1>""") }
+                    .substringBefore(" | WEBTOON")
+                    .ifBlank { "Webtoon $titleNo" }
+            } ?: "Webtoon $titleNo"
+            val author = pageHtml?.let {
+                extractMetaContent(it, "com-linewebtoon:webtoon:author")
+                    .ifBlank { extractRegexText(it, """class=["'][^"']*author_area[^"']*["'][^>]*>(.*?)</[^>]+>""") }
+            }.orEmpty()
+            val summary = pageHtml?.let { extractMetaContent(it, "og:description") }.orEmpty()
+            val coverUrl = pageHtml?.let { extractMetaContent(it, "og:image") }.orEmpty()
+
+            return WebSeriesCrawlDraft(
+                sourceUrl = url,
+                siteName = "Webtoon",
+                seriesTitle = seriesTitle,
+                author = author.ifBlank { "Webtoon" },
+                summary = summary,
+                coverUrl = coverUrl,
+                suggestedType = CrawlTargetType.MANGA,
+                chapters = selectedEpisodes
+            )
+        }
 
         // 1. MangaDex Series or Chapter URL -> Official REST API (SPA bypass)
         if (host.contains("mangadex.org")) {
@@ -1579,7 +1772,12 @@ object WebSeriesCrawler {
         return CrawledChapterNovelResult(chapter = chapter)
     }
 
-    private fun httpGetText(targetUrl: String, cookies: String, referer: String): String? {
+    private fun httpGetText(
+        targetUrl: String,
+        cookies: String,
+        referer: String,
+        additionalHeaders: Map<String, String> = emptyMap()
+    ): String? {
         var current = targetUrl
         repeat(4) {
             val urlObj = URL(current)
@@ -1594,6 +1792,7 @@ object WebSeriesCrawler {
                 setRequestProperty("Connection", "keep-alive")
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
                 if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+                additionalHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
             }
             try {
                 val code = conn.responseCode
@@ -1822,7 +2021,7 @@ object WebSeriesCrawler {
      * en WebBrowserScreen (`WebPageImageScanner.PAGE_IMAGE_SCANNER_JS` + `parseScannedImagesJson`),
      * abriendo automáticamente cada enlace de capítulo en un WebView real adjunto a ventana (invisible),
      * con User-Agent real de navegador, cookies, AdGuard DNS + anti-redirección y scroll progresivo.
-     * Solo MangaDex usa primero su API oficial @home/server.
+     * Webtoon y MangaDex usan primero sus APIs oficiales.
      */
     suspend fun extractSingleMangaChapterFast(
         context: Context,
@@ -1868,6 +2067,33 @@ object WebSeriesCrawler {
     ): CrawledChapterMangaResult? {
         val url = chapterLink.url.trim()
         val host = runCatching { URI(url).host?.lowercase().orEmpty() }.getOrDefault("")
+
+        if (isWebtoonsHost(host)) {
+            val locale = runCatching {
+                URI(url).path.orEmpty().split('/').firstOrNull { it.isNotBlank() }
+            }.getOrNull()?.takeIf { it.matches(Regex("[a-zA-Z-]{2,8}")) } ?: "en"
+            val cookies = webtoonsCookieHeader(HiddenWebViewHost.getCookiesForUrl(url), locale)
+            val html = httpGetWebtoonsText(
+                targetUrl = url,
+                referer = "https://m.webtoons.com/",
+                locale = locale,
+                cookies = cookies,
+                accept = "text/html,application/xhtml+xml"
+            ) ?: return null
+            val images = parseWebtoonsChapterImages(html, url)
+            if (images.isEmpty()) return null
+            return CrawledChapterMangaResult(
+                stagedChapter = StagedWebChapter(
+                    id = "crawl_webtoon_${chapterLink.index}_${System.currentTimeMillis()}",
+                    chapterNumber = chapterLink.index,
+                    title = chapterLink.title.ifBlank { extractTitleTag(html).ifBlank { "Capítulo ${chapterLink.index}" } },
+                    pageUrl = url,
+                    userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
+                    cookies = cookies,
+                    images = images
+                )
+            )
+        }
 
         // 1. Solo MangaDex official @home server JSON (no scraping HTML genérico:
         // el resto de sitios entran siempre al WebView real idéntico a «Capturar Imágenes (Manga)»).

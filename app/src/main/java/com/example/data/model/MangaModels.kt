@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 
 object KuroFeatureFlags {
     /** Toggle to true to re-enable the automated Manga-by-URL entry points in the UI. */
-    const val ENABLE_AUTO_MANGA_URL: Boolean = false
+    const val ENABLE_AUTO_MANGA_URL: Boolean = true
 }
 
 @Serializable

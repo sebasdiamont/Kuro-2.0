@@ -2657,7 +2657,7 @@ class BackgroundTaskManager(
                     }
 
                     val consumerJobs = (0 until dlConc).map {
-                        launch {
+                        launch(Dispatchers.IO) {
                             for (item in pageChannel) {
                                 try {
                                     ensureTaskRunningOrThrow(taskId)

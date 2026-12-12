@@ -147,4 +147,48 @@ class MangaUrlAndManualStagingTest {
         assertEquals("Capítulo 1", draft.chapters.first().title)
         assertEquals("Capítulo 10", draft.chapters.last().title)
     }
+
+    @Test
+    fun parseWebtoonsEpisodeList_usesEpisodeApiLinksInReadingOrder() {
+        val json = """
+            {
+              "result": {
+                "episodeList": [
+                  {"episodeNo": 2, "episodeTitle": "Capítulo 2", "viewerLink": "/es/fantasy/series/episode/viewer?title_no=7948&episode_no=2"},
+                  {"episodeNo": 1, "episodeTitle": "Capítulo 1", "viewerLink": "/es/fantasy/series/episode/viewer?title_no=7948&episode_no=1"}
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val chapters = WebSeriesCrawler.parseWebtoonsEpisodeList(
+            rawJson = json,
+            sourceUrl = "https://m.webtoons.com/es/fantasy/series/list?title_no=7948"
+        )
+
+        assertEquals(2, chapters.size)
+        assertEquals("Capítulo 1", chapters.first().title)
+        assertEquals("https://m.webtoons.com/es/fantasy/series/episode/viewer?title_no=7948&episode_no=1", chapters.first().url)
+        assertTrue(chapters.all { it.selected })
+    }
+
+    @Test
+    fun parseWebtoonsChapterImages_usesImageDataUrlsAndDeduplicates() {
+        val html = """
+            <div id="_imageList">
+              <img data-url="//webtoon-phinf.pstatic.net/page-1.jpg?type=q90" class="_images" />
+              <img class="_images" data-url="https://webtoon-phinf.pstatic.net/page-2.jpg" />
+              <img class="_images" data-url="https://webtoon-phinf.pstatic.net/page-1.jpg?type=q90" />
+            </div>
+        """.trimIndent()
+
+        val images = WebSeriesCrawler.parseWebtoonsChapterImages(
+            html = html,
+            chapterUrl = "https://www.webtoons.com/es/fantasy/series/episode/viewer?title_no=7948&episode_no=1"
+        )
+
+        assertEquals(2, images.size)
+        assertEquals("https://webtoon-phinf.pstatic.net/page-1.jpg?type=q90", images.first().url)
+        assertTrue(images.all { it.selected })
+    }
 }
