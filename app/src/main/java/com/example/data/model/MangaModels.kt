@@ -864,7 +864,9 @@ data class ExtractedWebImage(
     val selected: Boolean = true,
     val highResUrl: String? = null,
     val viewerPageUrl: String? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val isLowQuality: Boolean = false,
+    val qualityReason: String = ""
 )
 
 data class CapturedImageDiagnostic(
@@ -910,8 +912,17 @@ data class StagedWebChapter(
 data class MangaAutoPilotState(
     val isActive: Boolean = false,
     val isVisualExpanded: Boolean = false,
+    val targetType: CrawlTargetType = CrawlTargetType.MANGA,
     val taskId: String = "",
     val seriesTitle: String = "",
+    val author: String = "",
+    val summary: String = "",
+    val sourceUrl: String = "",
+    val coverUrl: String = "",
+    val seriesId: String? = null,
+    val translateTargetLang: String? = null,
+    val openEditorBeforeSave: Boolean = false,
+    val openReaderAfter: Boolean = true,
     val queue: List<DiscoveredChapterLink> = emptyList(),
     val currentIndex: Int = 0,
     val completedChaptersCount: Int = 0,

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -118,6 +119,7 @@ fun AutoNovelPipelineModal(
     onResetToInput: () -> Unit,
     onReadCreated: (MangaItem) -> Unit,
     onOpenInBrowser: ((String) -> Unit)? = null,
+    onStartLiveWebPilot: ((String, String?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -310,6 +312,24 @@ fun AutoNovelPipelineModal(
 
                             if (!state.errorText.isNullOrBlank()) {
                                 Text(state.errorText, color = kuro.danger, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (onStartLiveWebPilot != null && state.novelUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onStartLiveWebPilot(
+                                            state.novelUrl,
+                                            if (state.translateEnabled) state.targetLang else null
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auto_novel_input_live_pilot_btn")
+                                ) {
+                                    Icon(Icons.Default.Language, contentDescription = null, tint = kuro.accent)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Descargar capítulo a capítulo en Navegador", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
 
@@ -512,6 +532,25 @@ fun AutoNovelPipelineModal(
                                     Icon(Icons.Default.Translate, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
                                     Text("Reintentar solo traducción", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (onStartLiveWebPilot != null && state.novelUrl.isNotBlank()) {
+                                Button(
+                                    onClick = {
+                                        onStartLiveWebPilot(
+                                            state.novelUrl,
+                                            if (state.translateEnabled) state.targetLang else null
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auto_novel_live_pilot_btn")
+                                ) {
+                                    Icon(Icons.Default.Language, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Descargar capítulo a capítulo en Navegador", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (onOpenInBrowser != null && state.novelUrl.isNotBlank()) {

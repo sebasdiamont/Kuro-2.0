@@ -158,6 +158,7 @@ fun AutoChapterCrawlerModal(
     var translateTargetLang by remember { mutableStateOf(if (s.isEnglish) "en" else "es") }
     var showLangMenu by remember { mutableStateOf(false) }
     var openEditorBeforeSave by remember { mutableStateOf(false) }
+    var novelLiveBrowserPilot by remember { mutableStateOf(false) }
     var showTranslationConsent by remember { mutableStateOf(false) }
     var showSaveBatchDialog by remember { mutableStateOf(false) }
     var saveBatchName by remember { mutableStateOf("") }
@@ -204,7 +205,7 @@ fun AutoChapterCrawlerModal(
             if (translateEnabled) translateTargetLang else null,
             openEditorBeforeSave,
             !openEditorBeforeSave,
-            targetType == CrawlTargetType.MANGA
+            (targetType == CrawlTargetType.MANGA) || (targetType == CrawlTargetType.NOVEL && novelLiveBrowserPilot)
         )
     }
 
@@ -677,6 +678,27 @@ fun AutoChapterCrawlerModal(
                                             enabled = !isRunning,
                                             onCheckedChange = { openEditorBeforeSave = it },
                                             colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accentSecondary)
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text("Piloto automático en Navegador Web", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = kuro.textPrimary)
+                                            Text(
+                                                "Entra capítulo a capítulo en pantalla si el sitio bloquea la descarga directa.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textMuted
+                                            )
+                                        }
+                                        Switch(
+                                            checked = novelLiveBrowserPilot,
+                                            enabled = !isRunning,
+                                            onCheckedChange = { novelLiveBrowserPilot = it },
+                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent),
+                                            modifier = Modifier.testTag("crawler_novel_live_pilot_switch")
                                         )
                                     }
                                 }

@@ -176,8 +176,9 @@ fun WebNovelCaptureModal(
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary
                             )
+                            val totalChaptersCount = stagedChapters.size + selectedCount
                             Text(
-                                text = "${draft.siteName} · $selectedCount cap. ($totalWords palabras)",
+                                text = "${draft.siteName} · $totalChaptersCount cap. ($totalWords palabras)",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.accent

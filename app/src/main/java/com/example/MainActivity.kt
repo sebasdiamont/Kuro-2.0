@@ -734,6 +734,7 @@ fun KuroLibraryApp(
                                             autoPilotState = mangaAutoPilotState,
                                             onAutoPilotStatus = viewModel::updateMangaAutoPilotStatus,
                                             onAutoPilotChapterExtracted = viewModel::onAutoPilotChapterExtracted,
+                                            onAutoPilotNovelChapterExtracted = viewModel::onAutoPilotNovelChapterExtracted,
                                             onAutoPilotChapterSkipped = viewModel::onAutoPilotChapterSkipped,
                                             onTogglePauseAutoPilot = viewModel::togglePauseMangaAutoPilot,
                                             onSkipAutoPilotChapter = viewModel::skipCurrentAutoPilotChapter,
@@ -1230,11 +1231,9 @@ fun KuroLibraryApp(
                 progress = uiState.webCreateProgress,
                 onMoveChapter = viewModel::reorderStagedWebChapter,
                 onRemoveChapter = viewModel::removeStagedWebChapter,
+                onUpdateChapter = viewModel::updateStagedWebChapter,
                 onBuildNow = { title, author, dir, sid, openAfter ->
                     viewModel.finalizeStagedWebMangaWithMeta(title, author, dir, sid, openAfter)
-                },
-                onEnqueueBackground = { title, author, dir, sid ->
-                    viewModel.enqueueStagedWebMangaToBackground(title, author, dir, sid)
                 },
                 onDiscardAll = viewModel::clearStagedWebChapters,
                 onDismiss = viewModel::dismissStagedMangaReview
@@ -1855,6 +1854,9 @@ private fun AutoNovelPipelineModalHost(viewModel: KuroViewModel) {
                 viewModel.dismissAutoNovelPipelineModal()
                 viewModel.openWebUrl(url)
                 viewModel.navigateToTab(NavTab.WEB)
+            },
+            onStartLiveWebPilot = { url, lang ->
+                viewModel.startNovelLiveAutoPilotFromUrl(url, lang)
             },
             onDismiss = viewModel::dismissAutoNovelPipelineModal
         )

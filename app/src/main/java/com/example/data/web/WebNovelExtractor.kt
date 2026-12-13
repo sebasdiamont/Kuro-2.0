@@ -93,16 +93,31 @@ object WebNovelExtractor {
             function cleanParasFromEl(el) {
               if (!el) return { html: '', plain: '', words: 0, imgCount: 0 };
               var clone = el.cloneNode(true);
+              var totalTextLen = ((clone.innerText || clone.textContent || '').trim()).length || 1;
               var bad = clone.querySelectorAll(
-                'script, style, noscript, iframe, button, [role="button"], input, select, textarea, svg, ' +
+                'script, style, noscript, iframe, form, button, [role="button"], input, select, textarea, svg, ' +
+                'nav, header, footer, aside, ' +
                 '.sr-only, [aria-hidden="true"], .landmark, .hidden, [hidden], ' +
-                '.chapter-comment, .comments, .comment-marker, .comment-marker-container, .comment-count, .num-comment, ' +
-                '[class*="comment-marker"], [class*="inline-comment"], [data-testid*="comment"], ' +
-                '.part-footer, .recommendation, .component-wrapper, ' +
+                '.chapter-comment, .comments, #comments, #disqus_thread, .disqus, .giscus, .utterances, .fb-comments, ' +
+                '#respond, .comment-respond, .comment-form, .comment-list, .commentlist, .wp-block-comments, ' +
+                '.comment-marker, .comment-marker-container, .comment-count, .num-comment, .reply, .leave-reply, ' +
+                '[class*="comment-marker"], [class*="inline-comment"], [class*="comment-box"], [data-testid*="comment"], ' +
+                '.part-footer, .recommendation, .recommendations, .related, .related-posts, .component-wrapper, ' +
                 '.para-comment, .comment-num, .j_para_comment, .cha-bts, .author-words, .lock-tip, ' +
+                '.nav-links, .chapter-nav, .chapternav, .prev-next, .next-prev, .pager, .pagination, .breadcrumb, .breadcrumbs, ' +
+                '.toc, .table-of-contents, .share, .sharedaddy, .social-share, [class*="share-"], ' +
+                '.cookie, #cookie, .gdpr, .consent, .newsletter, .subscribe, .patreon, .kofi, .ko-fi, .donate, .donation, .support-box, ' +
                 '.actions, ul.actions, .module h3.heading, .ad, [class*="ad-"], [class*="promo"]'
               );
-              for (var b = 0; b < bad.length; b++) { bad[b].remove(); }
+              for (var b = 0; b < bad.length; b++) {
+                var badEl = bad[b];
+                var bLen = ((badEl.innerText || badEl.textContent || '').trim()).length;
+                var bTag = (badEl.tagName || '').toUpperCase();
+                var isExplicitCommentRoot = badEl.id === 'comments' || badEl.id === 'disqus_thread' || badEl.id === 'respond';
+                if (isExplicitCommentRoot || bLen < totalTextLen * 0.48 || (bTag !== 'DIV' && bTag !== 'SECTION')) {
+                  badEl.remove();
+                }
+              }
 
               // Strip inline numeric comment badges attached inside paragraphs (e.g. Wattpad comment bubbles)
               var badgeNodes = clone.querySelectorAll('p span, p a, p sup, div span, div a');
@@ -119,10 +134,11 @@ object WebNovelExtractor {
               var plainLines = [];
               var seenImgs = {};
               var imgCount = 0;
+              var junkLineRe = /^(?:prev(?:ious)?|next|siguiente|anterior|table of contents|tabla de contenido|leave a reply|deja un comentario|comments?|comentarios?|share this|compartir|donate|patreon|ko-fi|advertisement|publicidad|\d+\s*(?:comments?|comentarios?))$/i;
 
               function emitText(rawText) {
                 var t = (rawText || '').replace(/\s+/g, ' ').trim();
-                if (t.length > 0) {
+                if (t.length > 0 && !junkLineRe.test(t)) {
                   plainLines.push(t);
                   blocks.push('<p>' + escHtml(t) + '</p>');
                 }

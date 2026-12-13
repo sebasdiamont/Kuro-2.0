@@ -1556,7 +1556,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 pageUrl = draft.pageUrl,
                 userAgent = draft.userAgent,
                 cookies = draft.cookies,
-                images = selected
+                images = images
             )
             st.copy(
                 stagedWebChapters = st.stagedWebChapters + newCh,
@@ -1567,6 +1567,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 webCaptureDraft = if (closeModalToContinue) null else st.webCaptureDraft,
                 snackbarMessage = "Capítulo $nextNum confirmado (${selected.size} págs.). Navega al siguiente capítulo."
             )
+        }
+        persistManualMangaStaging()
+    }
+
+    fun updateStagedWebChapter(updated: StagedWebChapter) {
+        _uiState.update { st ->
+            val next = st.stagedWebChapters.map { ch ->
+                if (ch.id == updated.id) updated else ch
+            }
+            st.copy(stagedWebChapters = next)
         }
         persistManualMangaStaging()
     }
@@ -1643,48 +1653,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
-    }
-
-    fun enqueueStagedWebMangaToBackground(
-        title: String,
-        author: String,
-        direction: ReadingDirection,
-        seriesId: String?
-    ) {
-        val st = _uiState.value
-        if (st.stagedWebChapters.isEmpty()) {
-            showSnackbar("No hay capítulos capturados para enviar a Descargas.")
-            return
-        }
-        val selectedPages = st.stagedWebChapters.sumOf { ch -> ch.images.count { it.selected } }
-        if (selectedPages <= 0) {
-            showSnackbar("Los capítulos acumulados no tienen imágenes seleccionadas.")
-            return
-        }
-        runCatching {
-            val task = backgroundTaskManager.enqueueManualMangaTask(
-                title = title.trim().ifBlank { st.stagedMangaTitle.ifBlank { "Manga Web" } },
-                author = author.trim().ifBlank { st.stagedMangaAuthor.ifBlank { "Web" } },
-                readingDirection = direction,
-                seriesId = seriesId,
-                chapters = st.stagedWebChapters,
-                adGuardEnabled = settings.value.adGuardDnsEnabled
-            )
-            _uiState.update {
-                it.copy(
-                    stagedWebChapters = emptyList(),
-                    stagedMangaTitle = "",
-                    stagedMangaAuthor = "",
-                    stagedMangaDirection = null,
-                    stagedMangaSeriesId = null,
-                    showStagedMangaReviewDialog = false,
-                    snackbarMessage = "Manga enviado a Descargas y Tareas: \"${task.title}\""
-                )
-            }
-            viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
-        }.onFailure { err ->
-            showSnackbar(err.message ?: "No se pudo encolar la captura manual.")
-        }
     }
 
     fun finalizeStagedWebMangaWithMeta(
@@ -3191,6 +3159,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 isVisualExpanded = true,
                 taskId = pilotTaskId,
                 seriesTitle = workTitle,
+                targetType = CrawlTargetType.MANGA,
+                author = workAuthor,
+                sourceUrl = draft.sourceUrl,
+                coverUrl = draft.coverUrl,
+                seriesId = seriesId,
                 queue = combinedQueue,
                 currentIndex = 0,
                 completedChaptersCount = 0,
@@ -3222,6 +3195,59 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
+            return
+        }
+
+        if (targetType == CrawlTargetType.NOVEL && useLiveBrowserPilot && appendToExistingMangaId == null) {
+            autoCrawlJob?.cancel()
+            val workTitle = title.ifBlank { draft.seriesTitle }.ifBlank { "Novela Web" }
+            val workAuthor = author.ifBlank { draft.author }.ifBlank { draft.siteName }
+            val firstUrl = combinedQueue.first().url
+            val pilotTaskId = "pilot_novel_${System.currentTimeMillis()}"
+            _mangaAutoPilotState.value = MangaAutoPilotState(
+                isActive = true,
+                isVisualExpanded = true,
+                taskId = pilotTaskId,
+                seriesTitle = workTitle,
+                targetType = CrawlTargetType.NOVEL,
+                author = workAuthor,
+                summary = draft.summary,
+                sourceUrl = draft.sourceUrl,
+                coverUrl = draft.coverUrl,
+                seriesId = seriesId,
+                translateTargetLang = translateTargetLang,
+                openEditorBeforeSave = openEditorBeforeSave,
+                openReaderAfter = openReaderAfter,
+                queue = combinedQueue,
+                currentIndex = 0,
+                completedChaptersCount = 0,
+                extractedPagesTotal = 0,
+                statusText = "Entrando al Cap. 1/${combinedQueue.size} (Novela)…",
+                isPaused = false
+            )
+            _uiState.update { st ->
+                val label = firstUrl.removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { "Web" }
+                val updatedTabs = st.webTabs.map { tab ->
+                    if (tab.id == st.activeWebTabId) tab.copy(url = firstUrl, scrollY = 0, title = label) else tab
+                }
+                st.copy(
+                    currentTab = NavTab.WEB,
+                    webTabs = updatedTabs,
+                    webCurrentUrl = firstUrl,
+                    pendingWebRestoreScrollY = 0,
+                    autoCrawlDraft = null,
+                    crawlBatchQueue = emptyList(),
+                    isAutoCrawling = false,
+                    autoCrawlProgressText = null,
+                    stagedNovelChapters = emptyList(),
+                    stagedNovelTitle = workTitle,
+                    stagedNovelAuthor = workAuthor,
+                    stagedNovelSummary = draft.summary,
+                    stagedNovelSourceUrl = draft.sourceUrl,
+                    stagedNovelSeriesId = seriesId,
+                    snackbarMessage = "Piloto automático de novela en Web (${combinedQueue.size} cap.)"
+                )
+            }
             return
         }
 
@@ -4222,16 +4248,51 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun startNovelLiveAutoPilotFromUrl(rawUrl: String, translateTargetLang: String? = null) {
+        val clean = rawUrl.trim().let {
+            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
+        }
+        dismissAutoNovelPipelineModal()
+        autoNovelPipelineJob?.cancel()
+        val adGuard = settings.value.adGuardDnsEnabled
+        val ctx = getApplication<Application>()
+        showSnackbar("Analizando capítulos de novela para descarga en Navegador…")
+        viewModelScope.launch {
+            val draft = runCatching {
+                WebSeriesCrawler.discoverChaptersFromUrlOffscreen(ctx, clean, adGuard)
+            }.getOrNull()
+            val selectable = draft?.chapters?.filter { !it.isLocked }.orEmpty()
+            if (draft != null && selectable.isNotEmpty()) {
+                startAutoChapterCrawl(
+                    draft = draft,
+                    title = draft.seriesTitle,
+                    author = draft.author,
+                    selectedLinks = selectable,
+                    targetType = CrawlTargetType.NOVEL,
+                    readingDirection = settings.value.defaultReadingDirection,
+                    seriesId = null,
+                    translateTargetLang = translateTargetLang,
+                    openEditorBeforeSave = false,
+                    openReaderAfter = true,
+                    useLiveBrowserPilot = true
+                )
+            } else {
+                openWebUrl(clean)
+                navigateToTab(NavTab.WEB)
+                showSnackbar("No se detectó índice automático; entra al Cap. 1 y usa Capturar Novela o Detectar capítulos.")
+            }
+        }
+    }
+
     fun onAutoPilotChapterExtracted(taskId: String, chapterIndex: Int, chapter: StagedWebChapter) {
         val cur = _mangaAutoPilotState.value
-        if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
-        val selected = chapter.images.filter { it.selected }
-        if (selected.isEmpty()) {
-            onAutoPilotChapterSkipped(taskId, chapterIndex, "Sin imágenes seleccionadas")
+        if (!cur.isActive || cur.targetType != CrawlTargetType.MANGA || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
+        val selectedCount = chapter.images.count { it.selected }
+        if (selectedCount == 0) {
+            onAutoPilotChapterSkipped(taskId, chapterIndex, "Sin imágenes válidas seleccionadas")
             return
         }
         val nextIdx = chapterIndex + 1
-        val addedPages = selected.size
 
         if (nextIdx >= cur.queue.size) {
             _uiState.update { st ->
@@ -4240,15 +4301,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     id = "staged_pilot_${taskId}_$nextNum",
                     chapterNumber = nextNum,
                     title = chapter.title.ifBlank { "Capítulo $nextNum" },
-                    images = selected
+                    images = chapter.images
                 )
                 st.copy(
                     stagedWebChapters = st.stagedWebChapters + stagedCh,
                     showStagedMangaReviewDialog = true,
-                    snackbarMessage = "Capítulos capturados (${cur.completedChaptersCount + 1}) · construyendo manga…"
+                    snackbarMessage = "Descargando ${cur.completedChaptersCount + 1} capítulo(s) capturados…"
                 )
             }
             _mangaAutoPilotState.value = MangaAutoPilotState()
+            persistManualMangaStaging()
             finalizeStagedWebManga(openAfter = false)
         } else {
             val nextUrl = cur.queue[nextIdx].url
@@ -4258,7 +4320,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     id = "staged_pilot_${taskId}_$nextNum",
                     chapterNumber = nextNum,
                     title = chapter.title.ifBlank { "Capítulo $nextNum" },
-                    images = selected
+                    images = chapter.images
                 )
                 val updatedTabs = st.webTabs.map { tab ->
                     if (tab.id == st.activeWebTabId) tab.copy(url = nextUrl, scrollY = 0) else tab
@@ -4274,9 +4336,182 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     currentIndex = nextIdx,
                     completedChaptersCount = it.completedChaptersCount + 1,
-                    extractedPagesTotal = it.extractedPagesTotal + addedPages,
+                    extractedPagesTotal = it.extractedPagesTotal + selectedCount,
                     statusText = "Cap. ${chapterIndex + 1} (+1) listo · yendo a Cap. ${nextIdx + 1}/${it.queue.size}…"
                 )
+            }
+        }
+    }
+
+    fun onAutoPilotNovelChapterExtracted(
+        taskId: String,
+        chapterIndex: Int,
+        chapter: ExtractedNovelChapter,
+        draft: WebNovelDraft
+    ) {
+        val cur = _mangaAutoPilotState.value
+        if (!cur.isActive || cur.targetType != CrawlTargetType.NOVEL || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
+        if (chapter.htmlBody.isBlank() || chapter.wordCount < 15) {
+            onAutoPilotChapterSkipped(taskId, chapterIndex, "Sin texto legible de novela")
+            return
+        }
+        val nextIdx = chapterIndex + 1
+        val wordsAdded = chapter.wordCount.coerceAtLeast(1)
+
+        if (nextIdx >= cur.queue.size) {
+            _uiState.update { st ->
+                val nextNum = st.stagedNovelChapters.size + 1
+                val stagedCh = chapter.copy(
+                    id = "staged_novel_pilot_${taskId}_$nextNum",
+                    chapterNumber = nextNum,
+                    selected = true
+                )
+                st.copy(
+                    stagedNovelChapters = st.stagedNovelChapters + stagedCh,
+                    stagedNovelTitle = st.stagedNovelTitle.ifBlank { draft.title.ifBlank { "Novela Web" } },
+                    stagedNovelAuthor = st.stagedNovelAuthor.ifBlank { draft.author.ifBlank { draft.siteName } },
+                    stagedNovelSummary = st.stagedNovelSummary.ifBlank { draft.summary },
+                    stagedNovelSourceUrl = st.stagedNovelSourceUrl.ifBlank { draft.pageUrl }
+                )
+            }
+            _mangaAutoPilotState.value = MangaAutoPilotState()
+            completeNovelLiveAutoPilot(cur)
+        } else {
+            val nextUrl = cur.queue[nextIdx].url
+            _uiState.update { st ->
+                val nextNum = st.stagedNovelChapters.size + 1
+                val stagedCh = chapter.copy(
+                    id = "staged_novel_pilot_${taskId}_$nextNum",
+                    chapterNumber = nextNum,
+                    selected = true
+                )
+                val updatedTabs = st.webTabs.map { tab ->
+                    if (tab.id == st.activeWebTabId) tab.copy(url = nextUrl, scrollY = 0) else tab
+                }
+                st.copy(
+                    stagedNovelChapters = st.stagedNovelChapters + stagedCh,
+                    stagedNovelTitle = st.stagedNovelTitle.ifBlank { draft.title.ifBlank { "Novela Web" } },
+                    stagedNovelAuthor = st.stagedNovelAuthor.ifBlank { draft.author.ifBlank { draft.siteName } },
+                    stagedNovelSummary = st.stagedNovelSummary.ifBlank { draft.summary },
+                    stagedNovelSourceUrl = st.stagedNovelSourceUrl.ifBlank { draft.pageUrl },
+                    webTabs = updatedTabs,
+                    webCurrentUrl = nextUrl,
+                    pendingWebRestoreScrollY = 0
+                )
+            }
+            _mangaAutoPilotState.update {
+                it.copy(
+                    currentIndex = nextIdx,
+                    completedChaptersCount = it.completedChaptersCount + 1,
+                    extractedPagesTotal = it.extractedPagesTotal + wordsAdded,
+                    statusText = "Cap. ${chapterIndex + 1} (+1) listo ($wordsAdded pal.) · Cap. ${nextIdx + 1}/${it.queue.size}…"
+                )
+            }
+        }
+    }
+
+    private fun completeNovelLiveAutoPilot(pilotState: MangaAutoPilotState) {
+        val st = _uiState.value
+        val chaptersSnap = st.stagedNovelChapters.mapIndexed { idx, ch -> ch.copy(chapterNumber = idx + 1) }
+        if (chaptersSnap.isEmpty()) {
+            showSnackbar("No se extrajeron capítulos con texto de la novela.")
+            return
+        }
+        val targetLang = pilotState.translateTargetLang?.takeIf { it.isNotBlank() && it != "auto" }
+        if (targetLang == null && !pilotState.openEditorBeforeSave) {
+            finalizeStagedNovelEpub(openAfter = pilotState.openReaderAfter)
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                val finalChapters = if (targetLang != null) {
+                    _uiState.update {
+                        it.copy(
+                            isTranslatingWeb = true,
+                            translationProgress = TranslationProgress(
+                                currentChapter = 0,
+                                totalChapters = chaptersSnap.size,
+                                currentChunk = 0,
+                                totalChunks = chaptersSnap.size,
+                                chapterTitle = "Traduciendo novela capturada…"
+                            )
+                        )
+                    }
+                    WebTranslatorService.translateChaptersAsGroupedDocument(
+                        chapters = chaptersSnap,
+                        sourceLang = "auto",
+                        targetLang = targetLang,
+                        onProgress = { prog ->
+                            _uiState.update { cur -> cur.copy(translationProgress = prog) }
+                        }
+                    )
+                } else {
+                    chaptersSnap
+                }
+
+                if (pilotState.openEditorBeforeSave) {
+                    val editable = WebTextStorage.fromExtractedChapters(finalChapters)
+                    val payload = EditableWebBookPayload(
+                        mangaId = null,
+                        title = st.stagedNovelTitle.ifBlank { pilotState.seriesTitle.ifBlank { "Novela Web" } },
+                        author = st.stagedNovelAuthor.ifBlank { pilotState.author },
+                        summary = st.stagedNovelSummary.ifBlank { pilotState.summary },
+                        sourceUrl = st.stagedNovelSourceUrl.ifBlank { pilotState.sourceUrl },
+                        seriesId = st.stagedNovelSeriesId ?: pilotState.seriesId,
+                        chapters = editable
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isTranslatingWeb = false,
+                            translationProgress = null,
+                            webTextEditorPayload = payload,
+                            snackbarMessage = "Capítulos listos (${finalChapters.size}) en el Editor."
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isTranslatingWeb = false,
+                            translationProgress = null,
+                            isCreatingWebManga = true
+                        )
+                    }
+                    val created = repository.createNovelEpubFromWeb(
+                        title = st.stagedNovelTitle.ifBlank { pilotState.seriesTitle.ifBlank { "Novela Web" } },
+                        author = st.stagedNovelAuthor.ifBlank { pilotState.author },
+                        summary = st.stagedNovelSummary.ifBlank { pilotState.summary },
+                        sourceUrl = st.stagedNovelSourceUrl.ifBlank { pilotState.sourceUrl },
+                        seriesId = st.stagedNovelSeriesId ?: pilotState.seriesId,
+                        chapters = finalChapters,
+                        coverUrl = pilotState.coverUrl?.takeIf { it.isNotBlank() }
+                    )
+                    refreshStorageStats()
+                    offlineStatusStore.recordComplete(created.id, created.pageCount, pilotState.sourceUrl)
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            stagedNovelChapters = emptyList(),
+                            stagedNovelTitle = "",
+                            stagedNovelAuthor = "",
+                            stagedNovelSummary = "",
+                            stagedNovelSourceUrl = "",
+                            stagedNovelSeriesId = null,
+                            snackbarMessage = "\"${created.title}\" guardado como EPUB (${created.pageCount} caps.)",
+                            activeReaderManga = if (pilotState.openReaderAfter) created else it.activeReaderManga,
+                            readerStartPage = if (pilotState.openReaderAfter) 1 else it.readerStartPage,
+                            isReaderMinimized = if (pilotState.openReaderAfter) false else it.isReaderMinimized
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTranslatingWeb = false,
+                        translationProgress = null,
+                        isCreatingWebManga = false,
+                        snackbarMessage = err.message ?: "Error al finalizar la novela"
+                    )
+                }
             }
         }
     }
@@ -4287,17 +4522,28 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val nextIdx = chapterIndex + 1
         if (nextIdx >= cur.queue.size) {
             _mangaAutoPilotState.value = MangaAutoPilotState()
-            if (_uiState.value.stagedWebChapters.isNotEmpty()) {
-                _uiState.update {
-                    it.copy(
-                        showStagedMangaReviewDialog = true,
-                        snackbarMessage = "Captura automática finalizada · construyendo capítulos guardados…"
-                    )
+            if (cur.targetType == CrawlTargetType.NOVEL) {
+                if (_uiState.value.stagedNovelChapters.isNotEmpty()) {
+                    completeNovelLiveAutoPilot(cur)
+                } else {
+                    _uiState.update {
+                        it.copy(snackbarMessage = "No se pudo extraer texto de la novela ($reason).")
+                    }
                 }
-                finalizeStagedWebManga(openAfter = false)
             } else {
-                _uiState.update {
-                    it.copy(snackbarMessage = "No se detectaron imágenes para descargar ($reason).")
+                if (_uiState.value.stagedWebChapters.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            showStagedMangaReviewDialog = true,
+                            snackbarMessage = "Descargando ${it.stagedWebChapters.size} capítulo(s) capturados…"
+                        )
+                    }
+                    persistManualMangaStaging()
+                    finalizeStagedWebManga(openAfter = false)
+                } else {
+                    _uiState.update {
+                        it.copy(snackbarMessage = "No se detectaron imágenes para descargar ($reason).")
+                    }
                 }
             }
         } else {

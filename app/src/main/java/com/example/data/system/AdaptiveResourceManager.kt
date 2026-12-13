@@ -136,12 +136,12 @@ object AdaptiveResourceManager {
     fun recommendAdaptiveNetConcurrency(context: Context, activeHeavyOperations: Int = 1): Int {
         val profile = recommendProfile(context, activeHeavyOperations)
         val ceiling = when {
-            profile.isLowRamDevice -> 14
-            profile.totalRamMb >= 5600L -> 32
-            else -> 24
+            profile.isLowRamDevice -> 16
+            profile.totalRamMb >= 5600L -> 40
+            else -> 32
         }
         val adjusted = (ceiling - adaptivePenaltyLevel * 2) / activeHeavyOperations.coerceIn(1, 3)
-        return adjusted.coerceIn(6, 32)
+        return adjusted.coerceIn(8, 40)
     }
 
     fun ensureFreeSpace(

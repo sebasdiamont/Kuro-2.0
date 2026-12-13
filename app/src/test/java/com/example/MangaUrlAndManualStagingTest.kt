@@ -7,6 +7,7 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.StagedWebChapter
 import com.example.data.web.ManualMangaStagingStore
 import com.example.data.web.WebMangaCreator
+import com.example.data.web.WebPageImageScanner
 import com.example.data.web.WebSeriesCrawler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -293,4 +294,107 @@ class MangaUrlAndManualStagingTest {
         assertEquals(2, queue[1].index)
         assertEquals("https://mirror.example.com/cap-1-hd", queue[1].url)
     }
+
+    @Test
+    fun webPageImageScanner_assessImageQuality_flagsThumbnailsAndPreservesValidPages() {
+        val lowResThumb = WebPageImageScanner.assessImageQuality(
+            url = "https://cdn.example.com/ch1/page-1.jpg",
+            width = 240,
+            height = 340,
+            isCanvas = false,
+            highResUrl = null,
+            viewerPageUrl = null,
+            inNoiseContainer = false
+        )
+        assertTrue(lowResThumb.isLowQuality)
+        assertTrue(lowResThumb.reason.contains("240"))
+
+        val thumbUrl = WebPageImageScanner.assessImageQuality(
+            url = "https://cdn.example.com/thumbs/page-1.jpg",
+            width = 0,
+            height = 0,
+            isCanvas = false,
+            highResUrl = null,
+            viewerPageUrl = null,
+            inNoiseContainer = false
+        )
+        assertTrue(thumbUrl.isLowQuality)
+
+        val sidebarPromo = WebPageImageScanner.assessImageQuality(
+            url = "https://cdn.example.com/recommended/series.jpg",
+            width = 720,
+            height = 1080,
+            isCanvas = false,
+            highResUrl = null,
+            viewerPageUrl = null,
+            inNoiseContainer = true
+        )
+        assertTrue(sidebarPromo.isLowQuality)
+
+        val validMangaPage = WebPageImageScanner.assessImageQuality(
+            url = "https://cdn.example.com/ch1/001.webp",
+            width = 720,
+            height = 1080,
+            isCanvas = false,
+            highResUrl = null,
+            viewerPageUrl = null,
+            inNoiseContainer = false
+        )
+        assertFalse(validMangaPage.isLowQuality)
+
+        val validWebtoonStrip = WebPageImageScanner.assessImageQuality(
+            url = "https://cdn.example.com/ch1/strip_03.jpg",
+            width = 800,
+            height = 340,
+            isCanvas = false,
+            highResUrl = null,
+            viewerPageUrl = null,
+            inNoiseContainer = false
+        )
+        assertFalse(validWebtoonStrip.isLowQuality)
+    }
+
+    @Test
+    fun manualMangaStagingStore_preservesLowQualityFlagAndDisabledSelection() {
+        val stagingRoot = tempFolder.newFolder("kuro_staging_lq")
+        val store = ManualMangaStagingStore(stagingRoot)
+        val ch = StagedWebChapter(
+            id = "ch_lq",
+            chapterNumber = 1,
+            title = "Cap 1",
+            pageUrl = "https://manga.example.com/c1",
+            userAgent = "UA",
+            cookies = "",
+            images = listOf(
+                ExtractedWebImage(
+                    id = "valid_1",
+                    url = "https://cdn.example.com/01.jpg",
+                    width = 800,
+                    height = 1200,
+                    selected = true,
+                    isLowQuality = false
+                ),
+                ExtractedWebImage(
+                    id = "thumb_2",
+                    url = "https://cdn.example.com/thumb/02.jpg",
+                    width = 240,
+                    height = 320,
+                    selected = false,
+                    isLowQuality = true,
+                    qualityReason = "Baja resolución (240×320 px)"
+                )
+            )
+        )
+        store.save("Obra LQ", "Autor", ReadingDirection.WEBTOON, null, listOf(ch))
+        val restored = ManualMangaStagingStore(stagingRoot).load()
+        assertNotNull(restored)
+        val imgs = restored!!.chapters.first().images
+        assertEquals(2, imgs.size)
+        assertTrue(imgs[0].selected)
+        assertFalse(imgs[0].isLowQuality)
+        assertFalse(imgs[1].selected)
+        assertTrue(imgs[1].isLowQuality)
+        assertEquals("Baja resolución (240×320 px)", imgs[1].qualityReason)
+    }
 }
+
