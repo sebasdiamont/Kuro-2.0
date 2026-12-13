@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,7 +90,8 @@ fun DownloadsScreen(
     onOpenCreatedBook: (String) -> Unit,
     onClearFinished: () -> Unit,
     onOpenAutoNovel: () -> Unit,
-    onOpenAutoManga: () -> Unit = {},
+    onGoToLibraryManga: () -> Unit = {},
+    onGoToVideos: () -> Unit = {},
     onTranslateExternalBook: () -> Unit = {},
     onPauseAllTasks: () -> Unit = {},
     onResumeAllTasks: () -> Unit = {},
@@ -195,13 +197,13 @@ fun DownloadsScreen(
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = "Centro de Descargas",
+                                        text = "Cola de Descargas",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = kuro.textPrimary
                                     )
                                     Text(
-                                        text = "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa/error · ${completedTasks.size} listas",
+                                        text = "${activeTasks.size} activas · ${pausedOrFailedTasks.size} pausa · ${completedTasks.size} listas",
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary
@@ -220,51 +222,51 @@ fun DownloadsScreen(
                             }
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                                Button(
-                                    onClick = onOpenAutoManga,
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = RoundedCornerShape(16.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 52.dp)
-                                        .testTag("downloads_manga_by_url_btn")
-                                ) {
-                                    Icon(Icons.Default.Collections, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Manga por URL", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenAutoNovel,
-                                shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 52.dp)
-                                    .testTag("downloads_novel_by_url_btn")
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Novela por URL", color = kuro.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                                OutlinedButton(
+                                    onClick = onGoToLibraryManga,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("downloads_goto_library_manga_btn")
+                                ) {
+                                    Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Manga (Biblioteca)", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onGoToVideos,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("downloads_goto_videos_btn")
+                            ) {
+                                Icon(Icons.Default.VideoLibrary, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Vídeos", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAutoNovel,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("downloads_novel_by_url_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.infoAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Novela (URL)", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                            }
                             OutlinedButton(
                                 onClick = onTranslateExternalBook,
                                 shape = CircleShape,
                                 modifier = Modifier
-                                    .heightIn(min = 44.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("downloads_translate_external_btn")
                             ) {
                                 Icon(Icons.Default.Translate, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
@@ -276,7 +278,7 @@ fun DownloadsScreen(
                                     onClick = onPauseAllTasks,
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("downloads_pause_all_btn")
                                 ) {
                                     Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(16.dp))
@@ -292,7 +294,7 @@ fun DownloadsScreen(
                                     onClick = onResumeAllTasks,
                                     shape = CircleShape,
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("downloads_resume_all_btn")
                                 ) {
                                     Icon(Icons.Default.PlayArrow, null, tint = kuro.success, modifier = Modifier.size(16.dp))

@@ -121,7 +121,7 @@ fun HeaderAndFilters(
     val subtitleText = when {
         currentTab == NavTab.HOME -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
         currentTab == NavTab.LIBRARY -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
-        currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "URL pipelines & background jobs" else "Enlaces automáticos y cola"
+        currentTab == NavTab.DOWNLOADS -> if (s.isEnglish) "Active queue & tasks" else "Cola y tareas activas"
         currentTab == NavTab.SETTINGS -> if (s.isEnglish) "Storage, vault & theme" else "Almacenamiento, baúl y tema"
         else -> "$totalCount ${if (totalCount == 1) s.titleSingular else s.titlePlural}"
     }
@@ -354,7 +354,7 @@ fun HeaderAndFilters(
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .testTag("header_import_button")
                             ) {
                                 Icon(
@@ -505,9 +505,10 @@ fun HeaderAndFilters(
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 modifier = Modifier
+                                                    .heightIn(min = 48.dp)
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .clickable(onClick = onClearFilters)
-                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .padding(horizontal = 10.dp, vertical = 12.dp)
                                                     .testTag("clear_filters_button")
                                             )
                                         }

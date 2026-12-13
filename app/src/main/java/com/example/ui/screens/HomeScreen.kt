@@ -306,18 +306,57 @@ fun HomeScreen(
         }
 
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionHeader(
-                    title = if (s.isEnglish) "Download & Add" else "Descargar y Añadir",
-                    icon = Icons.Default.Link
-                )
-                HomeStudioActionGrid(
-                    onOpenAutoManga = onOpenAutoManga,
-                    onOpenAutoNovel = onOpenAutoNovel,
-                    onOpenImport = onOpenImport,
-                    onTranslateExternalBook = onTranslateExternalBook,
-                    onOpenWeb = { onNavigateTab(NavTab.WEB) }
-                )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item {
+                    HomeCompactActionPill(
+                        label = "Importar",
+                        icon = Icons.Default.Add,
+                        accent = kuro.accent,
+                        onClick = onOpenImport,
+                        modifier = Modifier.testTag("empty_home_import_button")
+                    )
+                }
+                if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                    item {
+                        HomeCompactActionPill(
+                            label = "Manga URL",
+                            icon = Icons.Default.Collections,
+                            accent = kuro.accent,
+                            onClick = onOpenAutoManga,
+                            modifier = Modifier.testTag("home_action_manga_url")
+                        )
+                    }
+                }
+                item {
+                    HomeCompactActionPill(
+                        label = "Novela URL",
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                        accent = kuro.infoAccent,
+                        onClick = onOpenAutoNovel,
+                        modifier = Modifier.testTag("home_action_novel_url")
+                    )
+                }
+                item {
+                    HomeCompactActionPill(
+                        label = "Traducir",
+                        icon = Icons.Default.Translate,
+                        accent = kuro.success,
+                        onClick = onTranslateExternalBook,
+                        modifier = Modifier.testTag("home_action_translate")
+                    )
+                }
+                item {
+                    HomeCompactActionPill(
+                        label = "Zona Web",
+                        icon = Icons.Default.Public,
+                        accent = kuro.accentSecondary,
+                        onClick = { onNavigateTab(NavTab.WEB) },
+                        modifier = Modifier.testTag("home_action_web")
+                    )
+                }
             }
         }
 
@@ -596,6 +635,42 @@ private fun StudioActionCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeCompactActionPill(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = kuro.bgCard,
+        shape = CircleShape,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .border(1.dp, kuro.border.copy(alpha = 0.75f), CircleShape)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Icon(icon, null, tint = accent, modifier = Modifier.size(17.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

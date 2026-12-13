@@ -227,7 +227,7 @@ fun VideosScreen(
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1274,11 +1274,11 @@ fun LibrarySectionSwitcherStrip(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(99.dp))
                         .background(if (selected) kuro.accent else Color.Transparent)
                         .clickable { onSelectSection(key) }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                         .testTag("shelf_tab_$key")
                 ) {
                     Text(

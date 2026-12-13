@@ -1001,6 +1001,8 @@ fun KuroLibraryApp(
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
+                                                onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
+                                                onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
                                                 onBatchFavorite = viewModel::batchToggleFavorite,
                                                 onBatchAssignCollections = { ids, cols -> viewModel.batchAssignCollections(ids, cols.toList()) },
                                                 onBatchDelete = { ids -> viewModel.batchDeleteMangas(ids, internalOnly = false) },
@@ -1022,7 +1024,11 @@ fun KuroLibraryApp(
                                                 onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
                                                 onClearFinished = viewModel::clearFinishedBackgroundTasks,
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
-                                                onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
+                                                onGoToLibraryManga = {
+                                                    viewModel.setLibraryMediaShelf("manga")
+                                                    viewModel.navigateToTab(NavTab.LIBRARY)
+                                                },
+                                                onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) },
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
