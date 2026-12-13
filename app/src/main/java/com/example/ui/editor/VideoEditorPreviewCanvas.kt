@@ -97,10 +97,12 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.data.editor.EditorAspectRatio
+import com.example.data.editor.EditorBackgroundPattern
 import com.example.data.editor.EditorBlendMode
 import com.example.data.editor.EditorClip
 import com.example.data.editor.EditorClipKind
 import com.example.data.editor.EditorLutPreset
+import com.example.data.editor.EditorMaskType
 import com.example.data.editor.EditorShapeType
 import com.example.data.editor.EditorTextAlign
 import com.example.data.editor.EditorTextAnimation
@@ -119,6 +121,7 @@ import java.io.File
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
@@ -415,11 +418,12 @@ fun VideoEditorPreviewStage(
         }
     }
 
-    // Sync play/pause, speed, volume, and scrub position
+    // Sync play/pause, speed curves, volume, and scrub position
     LaunchedEffect(
         isPlaying,
         activeMainClip?.id,
         activeMainClip?.speed,
+        activeMainClip?.speedCurvePreset,
         activeMainClip?.audio?.muted,
         activeMainClip?.audio?.volume,
         mainTrack?.isMuted
@@ -428,8 +432,9 @@ fun VideoEditorPreviewStage(
         if (clip != null && clip.kind == EditorClipKind.VIDEO) {
             val trackMuted = mainTrack?.isMuted == true
             videoPlayer.volume = if (trackMuted || clip.audio.muted) 0f else clip.audio.volume.coerceIn(0f, 1f)
-            videoPlayer.playbackParameters = PlaybackParameters(clip.speed.coerceIn(0.25f, 4f))
-            if (isPlaying && playheadMs in clip.startTimeMs..clip.endTimeMs) {
+            val progress = ((playheadMs - clip.startTimeMs).toFloat() / clip.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            videoPlayer.playbackParameters = PlaybackParameters(clip.effectiveSpeedAt(progress))
+            if (isPlaying && playheadMs in clip.startTimeMs..clip.endTimeMs && !clip.isReversed) {
                 videoPlayer.playWhenReady = true
             } else {
                 videoPlayer.playWhenReady = false
@@ -450,12 +455,15 @@ fun VideoEditorPreviewStage(
         }
     }
 
-    // Seek ExoPlayer cleanly when scrubbed while paused (or on large jump)
-    LaunchedEffect(playheadMs, isPlaying, activeMainClip?.id) {
+    // Seek ExoPlayer cleanly when scrubbed while paused (or on large jump / reverse clip scrub)
+    LaunchedEffect(playheadMs, isPlaying, activeMainClip?.id, activeMainClip?.isReversed) {
         val clip = activeMainClip
         if (clip != null && clip.kind == EditorClipKind.VIDEO && playheadMs in clip.startTimeMs..clip.endTimeMs) {
-            val targetLocalMs = ((playheadMs - clip.startTimeMs) * clip.speed).toLong().coerceAtLeast(0L)
-            if (!isPlaying || abs(videoPlayer.currentPosition - targetLocalMs) > 260L) {
+            val spanLocal = ((playheadMs - clip.startTimeMs) * clip.speed).toLong().coerceAtLeast(0L)
+            val targetLocalMs = if (clip.isReversed) {
+                (clip.trimmedSourceSpanMs - spanLocal).coerceAtLeast(0L)
+            } else spanLocal
+            if (!isPlaying || clip.isReversed || abs(videoPlayer.currentPosition - targetLocalMs) > 260L) {
                 videoPlayer.seekTo(targetLocalMs)
             }
         }
@@ -497,7 +505,7 @@ fun VideoEditorPreviewStage(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xFF07070B))
+            .background(kuro.bgBase)
     ) {
         // Canvas container
         Box(
@@ -508,11 +516,13 @@ fun VideoEditorPreviewStage(
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             val bgColorInt = parseColorSafe(project.backgroundColorHex, android.graphics.Color.rgb(11, 11, 15))
+            val bgSecondaryInt = parseColorSafe(project.backgroundSecondaryHex, android.graphics.Color.rgb(30, 41, 59))
             BoxWithConstraints(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             ) {
                 val frameBg = Color(bgColorInt)
+                val frameBgSecondary = Color(bgSecondaryInt)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -522,6 +532,63 @@ fun VideoEditorPreviewStage(
                         .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
                         .clipToBounds()
                 ) {
+                    // Dynamic Canvas Background Pattern (SOLID, GRADIENT, RADIAL_MESH, GRID, DOTS, STRIPES)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        when (project.backgroundPattern) {
+                            EditorBackgroundPattern.SOLID -> drawRect(frameBg)
+                            EditorBackgroundPattern.LINEAR_GRADIENT -> drawRect(
+                                brush = Brush.linearGradient(colors = listOf(frameBg, frameBgSecondary))
+                            )
+                            EditorBackgroundPattern.RADIAL_MESH -> drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(frameBgSecondary, frameBg),
+                                    radius = max(size.width, size.height) * 0.75f
+                                )
+                            )
+                            EditorBackgroundPattern.GRID -> {
+                                drawRect(frameBg)
+                                val step = max(18f, min(size.width, size.height) / 14f)
+                                var x = 0f
+                                while (x <= size.width) {
+                                    drawLine(frameBgSecondary.copy(alpha = 0.45f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.2f)
+                                    x += step
+                                }
+                                var y = 0f
+                                while (y <= size.height) {
+                                    drawLine(frameBgSecondary.copy(alpha = 0.45f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1.2f)
+                                    y += step
+                                }
+                            }
+                            EditorBackgroundPattern.DOTS -> {
+                                drawRect(frameBg)
+                                val step = max(18f, min(size.width, size.height) / 12f)
+                                var y = step * 0.5f
+                                while (y < size.height) {
+                                    var x = step * 0.5f
+                                    while (x < size.width) {
+                                        drawCircle(frameBgSecondary.copy(alpha = 0.6f), radius = 2.5f, center = Offset(x, y))
+                                        x += step
+                                    }
+                                    y += step
+                                }
+                            }
+                            EditorBackgroundPattern.STRIPES -> {
+                                drawRect(frameBg)
+                                val step = max(22f, min(size.width, size.height) / 11f)
+                                var offset = -size.height
+                                while (offset < size.width + size.height) {
+                                    drawLine(
+                                        color = frameBgSecondary.copy(alpha = 0.35f),
+                                        start = Offset(offset, 0f),
+                                        end = Offset(offset + size.height, size.height),
+                                        strokeWidth = step * 0.35f
+                                    )
+                                    offset += step
+                                }
+                            }
+                        }
+                    }
+
                     if (project.totalDurationMs <= 0L) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -534,7 +601,7 @@ fun VideoEditorPreviewStage(
                             Text(
                                 text = "Toca + para añadir vídeo, fotos o texto",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = kuro.textPrimary,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -545,6 +612,11 @@ fun VideoEditorPreviewStage(
                             val tf = clip.evaluateTransformAt(elapsed)
                             val alpha = resolveMediaAlphaAt(clip, elapsed)
                             val colorFilter = remember(clip.color) { buildComposeColorFilter(clip) }
+                            val maskClipShape = when (tf.maskType) {
+                                EditorMaskType.CIRCLE -> CircleShape
+                                EditorMaskType.ROUNDED -> RoundedCornerShape(24.dp)
+                                else -> RoundedCornerShape(0.dp)
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -553,10 +625,16 @@ fun VideoEditorPreviewStage(
                                         this.alpha = alpha
                                         translationX = tf.posX * size.width * 0.5f
                                         translationY = tf.posY * size.height * 0.5f
-                                        scaleX = tf.scale * if (tf.flipHorizontal) -1f else 1f
-                                        scaleY = tf.scale * if (tf.flipVertical) -1f else 1f
+                                        scaleX = tf.scale * (if (tf.flipHorizontal) -1f else 1f) *
+                                            (if (tf.maskType != EditorMaskType.NONE && tf.maskType != EditorMaskType.RADIAL_SPOT) tf.maskScale else 1f)
+                                        scaleY = tf.scale * (if (tf.flipVertical) -1f else 1f) *
+                                            (if (tf.maskType != EditorMaskType.NONE && tf.maskType != EditorMaskType.RADIAL_SPOT) tf.maskScale else 1f)
                                         rotationZ = tf.rotationDeg
+                                        rotationX = tf.perspectiveX
+                                        rotationY = tf.perspectiveY
+                                        cameraDistance = 14f * density
                                     }
+                                    .clip(maskClipShape)
                                     .clickable { onSelectClip(clip.id) }
                             ) {
                                 if (clip.kind == EditorClipKind.VIDEO) {
@@ -585,6 +663,26 @@ fun VideoEditorPreviewStage(
                                         colorFilter = colorFilter,
                                         modifier = Modifier.fillMaxSize()
                                     )
+                                }
+
+                                // Mask Radial Spot / Linear Split live preview overlay
+                                if (tf.maskType == EditorMaskType.RADIAL_SPOT) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val r = (min(size.width, size.height) * 0.5f * tf.maskScale).coerceAtLeast(20f)
+                                        val colors = if (tf.maskInvert) listOf(frameBg, Color.Transparent) else listOf(Color.Transparent, frameBg)
+                                        drawRect(
+                                            brush = Brush.radialGradient(colors = colors, radius = r)
+                                        )
+                                    }
+                                } else if (tf.maskType == EditorMaskType.LINEAR_SPLIT) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val splitX = size.width * tf.maskScale.coerceIn(0.15f, 0.9f)
+                                        if (tf.maskInvert) {
+                                            drawRect(frameBg, Offset.Zero, Size(splitX, size.height))
+                                        } else {
+                                            drawRect(frameBg, Offset(splitX, 0f), Size(size.width - splitX, size.height))
+                                        }
+                                    }
                                 }
 
                                 // Live LUT/Color tint overlay hint on top of SurfaceView video
@@ -1003,16 +1101,17 @@ private fun lutPreviewTint(preset: EditorLutPreset, temperature: Float): Color {
 
 private fun buildComposeColorFilter(clip: EditorClip): ColorFilter? {
     if (clip.color.isIdentity()) return null
+    val col = clip.color
     val cm = ColorMatrix()
-    val sat = (1f + clip.color.saturation).coerceIn(0f, 2f)
+    val sat = (1f + col.saturation).coerceIn(0f, 2f)
     cm.setSaturation(sat)
-    val c = 1f + clip.color.contrast * 0.5f
-    val b = (clip.color.brightness * 80f) + (clip.color.exposure * 55f)
+    val c = 1f + col.contrast * 0.5f + (col.toneHighlights - col.toneShadows) * 0.15f
+    val b = (col.brightness * 75f) + (col.exposure * 55f) + (col.luminance * 50f) + (col.toneMids * 35f)
     val scale = ColorMatrix(
         floatArrayOf(
-            c, 0f, 0f, 0f, b,
-            0f, c, 0f, 0f, b,
-            0f, 0f, c, 0f, b,
+            c, 0f, 0f, 0f, b + col.colorWheel.liftR * 60f,
+            0f, c, 0f, 0f, b + col.colorWheel.liftG * 60f,
+            0f, 0f, c, 0f, b + col.colorWheel.liftB * 60f,
             0f, 0f, 0f, 1f, 0f
         )
     )

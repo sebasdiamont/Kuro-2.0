@@ -1,5 +1,7 @@
 package com.example.ui.editor
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -7,15 +9,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -24,7 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.example.data.editor.EditorClipKind
@@ -105,6 +102,29 @@ fun VideoEditorScreen(
         }
     }
 
+    // Runtime permission flow only when recording mic voiceover
+    val recordAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            controller.startVoiceoverRecording()
+        } else {
+            controller.showMessage("Permiso de micrófono denegado para grabar voz.")
+        }
+    }
+
+    val requestVoiceoverRecord = {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            controller.startVoiceoverRecording()
+        } else {
+            recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -170,6 +190,8 @@ fun VideoEditorScreen(
             onDuplicateClip = controller::duplicateSelectedClip,
             onDeleteClip = controller::deleteSelectedClip,
             onAddKeyframe = controller::addOrUpdateKeyframeAtPlayhead,
+            onAddMarker = { controller.addMarkerAtPlayhead() },
+            onDetectBeats = controller::detectBeatsForSelectedClip,
             onToggleSnap = controller::toggleSnap,
             onZoomChange = controller::setTimelineZoom,
             onToggleTrackMute = controller::toggleTrackMute,
@@ -185,11 +207,16 @@ fun VideoEditorScreen(
             selectedClip = selectedClip,
             activeTab = state.activeToolTab,
             playheadMs = state.playheadMs,
+            isSynthesizingTts = state.isSynthesizingTts,
+            isRecordingVoiceover = state.isRecordingVoiceover,
+            recordingVoiceoverElapsedMs = state.recordingVoiceoverElapsedMs,
             onSelectTab = controller::selectToolTab,
             controller = controller,
             onOpenImportSheet = { showImportSheet = true },
             onPickSrtFile = { srtPickerLauncher.launch(arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")) },
             onPickAudioFile = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+            onRequestRecordVoiceover = requestVoiceoverRecord,
+            onStopRecordVoiceover = controller::stopVoiceoverRecording,
             modifier = Modifier.weight(0.30f)
         )
     }
@@ -226,6 +253,7 @@ fun VideoEditorScreen(
             projects = state.projects,
             activeProjectId = state.project.id,
             onCreateNew = { controller.createNewProject() },
+            onCreateFromTemplate = controller::createProjectFromTemplate,
             onSelectProject = controller::switchProject,
             onDeleteProject = controller::deleteProject,
             onDismiss = { showProjectsDialog = false }

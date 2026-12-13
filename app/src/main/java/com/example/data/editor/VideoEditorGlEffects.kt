@@ -10,22 +10,24 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.media3.common.C
+import androidx.media3.common.OverlaySettings
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.common.OverlaySettings
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.StaticOverlaySettings
 import java.nio.ByteBuffer
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -39,19 +41,21 @@ class KuroColorGradingMatrix(
     override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
         val elapsedMs = (presentationTimeUs / 1000L).coerceAtLeast(0L)
         val c = clip.color
+        val wheel = c.colorWheel
 
-        // Base color grading parameters
-        var contrast = 1f + (c.contrast * 0.65f)
-        val brightness = (c.brightness * 0.38f) + (c.exposure * 0.28f)
-        var saturation = (1f + c.saturation).coerceIn(0f, 2.2f)
-        var rScale = (1f + c.temperature * 0.22f + c.tint * 0.08f).coerceIn(0.4f, 1.8f)
-        var gScale = (1f - c.tint * 0.16f).coerceIn(0.4f, 1.8f)
-        var bScale = (1f - c.temperature * 0.24f + c.tint * 0.08f).coerceIn(0.4f, 1.8f)
-        var rBias = brightness
-        var gBias = brightness
-        var bBias = brightness
+        // Base color grading + Tone Curve + HSL luminance + Color Wheel (Lift/Gamma/Gain)
+        var contrast = 1f + (c.contrast * 0.65f) + (c.toneHighlights - c.toneShadows) * 0.18f - (c.noiseReduction * 0.08f)
+        val brightness = (c.brightness * 0.35f) + (c.exposure * 0.28f) + (c.luminance * 0.28f) + (c.toneMids * 0.16f)
+        var saturation = (1f + c.saturation).coerceIn(0f, 2.3f)
 
-        // Apply LUT preset matrix modifiers
+        var rScale = (1f + c.temperature * 0.22f + c.tint * 0.08f + wheel.gainR * 0.45f).coerceIn(0.3f, 2.0f)
+        var gScale = (1f - c.tint * 0.16f + wheel.gainG * 0.45f).coerceIn(0.3f, 2.0f)
+        var bScale = (1f - c.temperature * 0.24f + c.tint * 0.08f + wheel.gainB * 0.45f).coerceIn(0.3f, 2.0f)
+
+        var rBias = brightness + wheel.liftR * 0.32f + wheel.gammaR * 0.22f + c.toneShadows * 0.10f
+        var gBias = brightness + wheel.liftG * 0.32f + wheel.gammaG * 0.22f + c.toneShadows * 0.10f
+        var bBias = brightness + wheel.liftB * 0.32f + wheel.gammaB * 0.22f + c.toneShadows * 0.10f
+
         when (c.lutPreset) {
             EditorLutPreset.NONE -> Unit
             EditorLutPreset.CINE_TEAL_ORANGE -> {
@@ -99,7 +103,6 @@ class KuroColorGradingMatrix(
             EditorLutPreset.SEPIA -> {
                 saturation = 0.20f
                 rScale *= 1.20f
-                gScale *= 1.00f
                 bScale *= 0.74f
                 rBias += 0.04f
             }
@@ -109,7 +112,7 @@ class KuroColorGradingMatrix(
             }
         }
 
-        // Transition envelope (Crossfade / Dip to Black / Dip to White)
+        // Transition envelope
         var fadeGain = 1f
         var whiteDip = 0f
         val transIn = clip.transitionIn
@@ -145,24 +148,54 @@ class KuroColorGradingMatrix(
         val lg = 0.7152f * invSat
         val lb = 0.0722f * invSat
 
-        val m00 = (lr + saturation) * contrast * rScale * fadeGain
-        val m01 = lr * contrast * rScale * fadeGain
-        val m02 = lr * contrast * rScale * fadeGain
+        // Base 3x3 saturation/contrast/channel matrix
+        var m00 = (lr + saturation) * contrast * rScale * fadeGain
+        var m01 = lr * contrast * rScale * fadeGain
+        var m02 = lr * contrast * rScale * fadeGain
 
-        val m10 = lg * contrast * gScale * fadeGain
-        val m11 = (lg + saturation) * contrast * gScale * fadeGain
-        val m12 = lg * contrast * gScale * fadeGain
+        var m10 = lg * contrast * gScale * fadeGain
+        var m11 = (lg + saturation) * contrast * gScale * fadeGain
+        var m12 = lg * contrast * gScale * fadeGain
 
-        val m20 = lb * contrast * bScale * fadeGain
-        val m21 = lb * contrast * bScale * fadeGain
-        val m22 = (lb + saturation) * contrast * bScale * fadeGain
+        var m20 = lb * contrast * bScale * fadeGain
+        var m21 = lb * contrast * bScale * fadeGain
+        var m22 = (lb + saturation) * contrast * bScale * fadeGain
+
+        // Apply Hue Shift rotation around luminance axis (0.213, 0.715, 0.072) if non-zero
+        if (abs(c.hueShiftDeg) > 0.5f) {
+            val rad = Math.toRadians(c.hueShiftDeg.toDouble())
+            val cosA = cos(rad).toFloat()
+            val sinA = sin(rad).toFloat()
+            val h00 = 0.213f + cosA * 0.787f - sinA * 0.213f
+            val h01 = 0.715f - cosA * 0.715f - sinA * 0.715f
+            val h02 = 0.072f - cosA * 0.072f + sinA * 0.928f
+            val h10 = 0.213f - cosA * 0.213f + sinA * 0.143f
+            val h11 = 0.715f + cosA * 0.285f + sinA * 0.140f
+            val h12 = 0.072f - cosA * 0.072f - sinA * 0.283f
+            val h20 = 0.213f - cosA * 0.213f - sinA * 0.787f
+            val h21 = 0.715f - cosA * 0.715f + sinA * 0.715f
+            val h22 = 0.072f + cosA * 0.928f + sinA * 0.072f
+
+            val n00 = h00 * m00 + h01 * m10 + h02 * m20
+            val n01 = h00 * m01 + h01 * m11 + h02 * m21
+            val n02 = h00 * m02 + h01 * m12 + h02 * m22
+            val n10 = h10 * m00 + h11 * m10 + h12 * m20
+            val n11 = h10 * m01 + h11 * m11 + h12 * m21
+            val n12 = h10 * m02 + h11 * m12 + h12 * m22
+            val n20 = h20 * m00 + h21 * m10 + h22 * m20
+            val n21 = h20 * m01 + h21 * m11 + h22 * m21
+            val n22 = h20 * m02 + h21 * m12 + h22 * m22
+
+            m00 = n00; m01 = n01; m02 = n02
+            m10 = n10; m11 = n11; m12 = n12
+            m20 = n20; m21 = n21; m22 = n22
+        }
 
         val centerShift = 0.5f * (1f - contrast)
         val tr = ((rBias + centerShift) * fadeGain + whiteDip).coerceIn(-1f, 1f)
         val tg = ((gBias + centerShift) * fadeGain + whiteDip).coerceIn(-1f, 1f)
         val tb = ((bBias + centerShift) * fadeGain + whiteDip).coerceIn(-1f, 1f)
 
-        // Column-major 4x4 RGBA matrix for OpenGL ES
         return floatArrayOf(
             m00, m10, m20, 0f,
             m01, m11, m21, 0f,
@@ -210,7 +243,16 @@ class KuroTransformMatrixEffect(
         val cropTx = (tf.cropLeft - tf.cropRight) * cropScaleX
         val cropTy = (tf.cropBottom - tf.cropTop) * cropScaleY
 
-        m.postScale(scaleX * cropScaleX, scaleY * cropScaleY)
+        // Apply 3D tilt perspective foreshortening + subtle skew
+        val tiltXScale = cos(Math.toRadians(tf.perspectiveX.toDouble())).toFloat().coerceIn(0.45f, 1f)
+        val tiltYScale = cos(Math.toRadians(tf.perspectiveY.toDouble())).toFloat().coerceIn(0.45f, 1f)
+        val skewX = sin(Math.toRadians(tf.perspectiveY.toDouble())).toFloat() * 0.25f
+        val skewY = sin(Math.toRadians(tf.perspectiveX.toDouble())).toFloat() * 0.25f
+
+        m.postScale(scaleX * cropScaleX * tiltYScale, scaleY * cropScaleY * tiltXScale)
+        if (abs(skewX) > 0.002f || abs(skewY) > 0.002f) {
+            m.postSkew(skewX, skewY)
+        }
         if (tf.rotationDeg != 0f) {
             m.postRotate(-tf.rotationDeg)
         }
@@ -266,6 +308,84 @@ class KuroTimelineOverlayBitmap(
     }
 
     companion object {
+        fun drawCanvasBackground(
+            canvas: Canvas,
+            project: VideoEditorProject,
+            width: Float,
+            height: Float
+        ) {
+            val primary = parseColorSafe(project.backgroundColorHex, Color.rgb(11, 11, 15))
+            val secondary = parseColorSafe(project.backgroundSecondaryHex, Color.rgb(30, 41, 59))
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            when (project.backgroundPattern) {
+                EditorBackgroundPattern.SOLID -> {
+                    canvas.drawColor(primary)
+                }
+                EditorBackgroundPattern.LINEAR_GRADIENT -> {
+                    paint.shader = LinearGradient(0f, 0f, width, height, primary, secondary, Shader.TileMode.CLAMP)
+                    canvas.drawRect(0f, 0f, width, height, paint)
+                }
+                EditorBackgroundPattern.RADIAL_MESH -> {
+                    paint.shader = RadialGradient(
+                        width * 0.5f, height * 0.45f, max(width, height) * 0.72f,
+                        secondary, primary, Shader.TileMode.CLAMP
+                    )
+                    canvas.drawRect(0f, 0f, width, height, paint)
+                }
+                EditorBackgroundPattern.GRID -> {
+                    canvas.drawColor(primary)
+                    val step = max(24f, min(width, height) / 14f)
+                    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary
+                        alpha = 110
+                        strokeWidth = max(1.5f, width / 500f)
+                    }
+                    var x = 0f
+                    while (x <= width) {
+                        canvas.drawLine(x, 0f, x, height, linePaint)
+                        x += step
+                    }
+                    var y = 0f
+                    while (y <= height) {
+                        canvas.drawLine(0f, y, width, y, linePaint)
+                        y += step
+                    }
+                }
+                EditorBackgroundPattern.DOTS -> {
+                    canvas.drawColor(primary)
+                    val step = max(24f, min(width, height) / 13f)
+                    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary
+                        alpha = 150
+                    }
+                    val radius = max(2.2f, width / 300f)
+                    var y = step * 0.5f
+                    while (y < height) {
+                        var x = step * 0.5f
+                        while (x < width) {
+                            canvas.drawCircle(x, y, radius, dotPaint)
+                            x += step
+                        }
+                        y += step
+                    }
+                }
+                EditorBackgroundPattern.STRIPES -> {
+                    canvas.drawColor(primary)
+                    val step = max(28f, min(width, height) / 11f)
+                    val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = secondary
+                        alpha = 90
+                        strokeWidth = step * 0.35f
+                    }
+                    var offset = -height
+                    while (offset < width + height) {
+                        canvas.drawLine(offset, 0f, offset + height, height, stripePaint)
+                        offset += step
+                    }
+                }
+            }
+        }
+
         fun drawActiveProjectOverlays(
             canvas: Canvas,
             project: VideoEditorProject,
@@ -273,10 +393,13 @@ class KuroTimelineOverlayBitmap(
             width: Float,
             height: Float
         ) {
-            // 1. Render active video clip vignette / glow post-processing
             val mainVideoTrack = project.tracks.firstOrNull { it.type == EditorTrackType.MAIN_VIDEO && !it.isHidden }
             val activeVideoClip = mainVideoTrack?.clips?.firstOrNull { timelineMs in it.startTimeMs..it.endTimeMs }
             if (activeVideoClip != null) {
+                // 1a. Clip Mask Overlay
+                drawClipMaskMatte(canvas, project, activeVideoClip, timelineMs - activeVideoClip.startTimeMs, width, height)
+
+                // 1b. Vignette & Glow post-processing
                 val vig = activeVideoClip.color.vignette.coerceIn(0f, 1f)
                 if (vig > 0.02f) {
                     val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -320,6 +443,68 @@ class KuroTimelineOverlayBitmap(
                     drawTextOrSubtitle(canvas, clip, timelineMs - clip.startTimeMs, width, height)
                 }
             }
+        }
+
+        private fun drawClipMaskMatte(
+            canvas: Canvas,
+            project: VideoEditorProject,
+            clip: EditorClip,
+            elapsedMs: Long,
+            width: Float,
+            height: Float
+        ) {
+            val tf = clip.evaluateTransformAt(elapsedMs)
+            if (tf.maskType == EditorMaskType.NONE) return
+            val bgColor = parseColorSafe(project.backgroundColorHex, Color.rgb(11, 11, 15))
+            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+            val scale = tf.maskScale.coerceIn(0.2f, 1f)
+
+            if (tf.maskType == EditorMaskType.RADIAL_SPOT) {
+                val r = (min(width, height) * 0.5f * scale).coerceAtLeast(24f)
+                val featherStop = (1f - tf.maskFeather.coerceIn(0.02f, 0.48f)).coerceIn(0.25f, 0.96f)
+                val colors = if (tf.maskInvert) {
+                    intArrayOf(bgColor, Color.TRANSPARENT)
+                } else {
+                    intArrayOf(Color.TRANSPARENT, bgColor)
+                }
+                maskPaint.shader = RadialGradient(
+                    width / 2f, height / 2f, r,
+                    colors, floatArrayOf(featherStop, 1f), Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, 0f, width, height, maskPaint)
+                return
+            }
+
+            val maskPath = Path()
+            val padW = width * (1f - scale) * 0.5f
+            val padH = height * (1f - scale) * 0.5f
+            when (tf.maskType) {
+                EditorMaskType.CIRCLE -> {
+                    val r = min(width, height) * 0.5f * scale
+                    maskPath.addCircle(width / 2f, height / 2f, r, Path.Direction.CW)
+                }
+                EditorMaskType.RECTANGLE -> {
+                    maskPath.addRect(padW, padH, width - padW, height - padH, Path.Direction.CW)
+                }
+                EditorMaskType.ROUNDED -> {
+                    val cr = min(width, height) * 0.12f
+                    maskPath.addRoundRect(RectF(padW, padH, width - padW, height - padH), cr, cr, Path.Direction.CW)
+                }
+                EditorMaskType.LINEAR_SPLIT -> {
+                    val splitX = width * scale.coerceIn(0.15f, 0.9f)
+                    maskPath.addRect(0f, 0f, splitX, height, Path.Direction.CW)
+                }
+                else -> return
+            }
+            canvas.save()
+            if (tf.maskInvert) {
+                canvas.clipPath(maskPath)
+            } else {
+                @Suppress("DEPRECATION")
+                canvas.clipPath(maskPath, Region.Op.DIFFERENCE)
+            }
+            canvas.drawRect(0f, 0f, width, height, maskPaint)
+            canvas.restore()
         }
 
         private fun drawShapeOrSticker(
@@ -689,24 +874,39 @@ fun parseColorSafe(hex: String, fallback: Int): Int {
 @UnstableApi
 class KuroAudioFxProcessor(
     private val settings: EditorAudioSettings,
-    private val clipDurationMs: Long
+    private val clipStartTimeMs: Long = 0L,
+    private val clipDurationMs: Long,
+    private val duckingWindowsMs: List<LongRange> = emptyList()
 ) : BaseAudioProcessor() {
 
     private var processedFrames: Long = 0L
+    private var delayBuffer = FloatArray(0)
+    private var delayWritePos = 0
+    private var envFollower = 0f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             return AudioFormat.NOT_SET
         }
+        val bufLen = (inputAudioFormat.sampleRate * inputAudioFormat.channelCount).coerceIn(8000, 96000)
+        delayBuffer = FloatArray(bufLen)
+        delayWritePos = 0
+        envFollower = 0f
         return inputAudioFormat
     }
 
     override fun onFlush() {
         processedFrames = 0L
+        delayBuffer.fill(0f)
+        delayWritePos = 0
+        envFollower = 0f
     }
 
     override fun onReset() {
         processedFrames = 0L
+        delayBuffer = FloatArray(0)
+        delayWritePos = 0
+        envFollower = 0f
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -723,10 +923,15 @@ class KuroAudioFxProcessor(
         val baseVol = if (settings.muted) 0f else (settings.volume * eqGain).coerceIn(0f, 2.5f)
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        val delaySamples = ((settings.delayMs.coerceIn(0, 600) * sampleRate) / 1000) * channels
+        val reverbTap1 = ((65 * sampleRate) / 1000) * channels
+        val reverbTap2 = ((135 * sampleRate) / 1000) * channels
+        val noiseGateThresh = (settings.noiseReduction.coerceIn(0f, 1f) * 1400f)
 
         val out = replaceOutputBuffer(remaining)
         while (inputBuffer.hasRemaining()) {
             val currentTimeMs = (processedFrames * 1000L) / sampleRate
+            val timelineMs = clipStartTimeMs + currentTimeMs
             var fade = 1f
             if (settings.fadeInMs > 0L && currentTimeMs < settings.fadeInMs) {
                 fade *= (currentTimeMs.toFloat() / settings.fadeInMs.toFloat()).coerceIn(0f, 1f)
@@ -737,11 +942,59 @@ class KuroAudioFxProcessor(
                     fade *= (rem.toFloat() / settings.fadeOutMs.toFloat()).coerceIn(0f, 1f)
                 }
             }
-            val gain = baseVol * fade
+
+            // Auto-ducking: gently duck background music by -9dB when voiceover clips are active
+            val duckFactor = if (settings.autoDucking && !settings.isVoiceover &&
+                duckingWindowsMs.any { timelineMs in it }
+            ) 0.35f else 1f
+
+            val gain = baseVol * fade * duckFactor
             for (ch in 0 until channels) {
                 if (inputBuffer.remaining() >= 2) {
-                    val sample = inputBuffer.short
-                    val scaled = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    var x = inputBuffer.short.toFloat()
+
+                    // Soft noise gate
+                    if (noiseGateThresh > 5f && abs(x) < noiseGateThresh) {
+                        x *= 0.18f
+                    }
+
+                    // Soft-knee compressor
+                    if (settings.compressorEnabled) {
+                        val absX = abs(x)
+                        envFollower = envFollower * 0.92f + absX * 0.08f
+                        val thresh = 12000f
+                        if (envFollower > thresh) {
+                            val ratio = thresh + (envFollower - thresh) * 0.35f
+                            x *= (ratio / envFollower.coerceAtLeast(1f))
+                        }
+                        x *= 1.12f
+                    }
+
+                    // Delay / Reverb / Chorus ring buffer DSP
+                    if (delayBuffer.isNotEmpty()) {
+                        var wet = 0f
+                        if (delaySamples in 1 until delayBuffer.size) {
+                            val readIdx = (delayWritePos - delaySamples + delayBuffer.size) % delayBuffer.size
+                            wet += delayBuffer[readIdx] * 0.36f
+                        }
+                        if (settings.reverbAmount > 0.02f) {
+                            val t1 = if (reverbTap1 < delayBuffer.size) delayBuffer[(delayWritePos - reverbTap1 + delayBuffer.size) % delayBuffer.size] else 0f
+                            val t2 = if (reverbTap2 < delayBuffer.size) delayBuffer[(delayWritePos - reverbTap2 + delayBuffer.size) % delayBuffer.size] else 0f
+                            wet += (t1 * 0.55f + t2 * 0.35f) * settings.reverbAmount.coerceIn(0f, 1f) * 0.48f
+                        }
+                        if (settings.chorusEnabled) {
+                            val modOffset = ((18f + 9f * sin(processedFrames * 0.002)) * sampleRate / 1000f).toInt() * channels
+                            if (modOffset in 1 until delayBuffer.size) {
+                                val readIdx = (delayWritePos - modOffset + delayBuffer.size) % delayBuffer.size
+                                wet += delayBuffer[readIdx] * 0.28f
+                            }
+                        }
+                        delayBuffer[delayWritePos] = (x + wet * 0.4f).coerceIn(-32767f, 32767f)
+                        delayWritePos = (delayWritePos + 1) % delayBuffer.size
+                        x += wet
+                    }
+
+                    val scaled = (x * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                     out.putShort(scaled)
                 }
             }

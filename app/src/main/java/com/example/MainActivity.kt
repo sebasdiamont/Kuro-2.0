@@ -231,6 +231,7 @@ fun KuroLibraryApp(
     val offlineStatuses by viewModel.offlineStatuses.collectAsStateWithLifecycle()
     val activeDownloadsCount by viewModel.activeDownloadsCount.collectAsStateWithLifecycle()
     val pausedDownloadsCount by viewModel.pausedDownloadsCount.collectAsStateWithLifecycle()
+    val mangaAutoPilotState by viewModel.mangaAutoPilotState.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val videoFolders by viewModel.videoFolders.collectAsStateWithLifecycle()
     val vaultConfigured by viewModel.vaultConfigured.collectAsStateWithLifecycle()
@@ -729,7 +730,15 @@ fun KuroLibraryApp(
                                             onVideosCaptured = { pageUrl, pageTitle, detectedVideos ->
                                                 viewModel.openWebVideoDownloader(pageUrl, pageTitle, detectedVideos)
                                             },
-                                            onImportDownloadedFile = viewModel::importExternalDownloadedFile
+                                            onImportDownloadedFile = viewModel::importExternalDownloadedFile,
+                                            autoPilotState = mangaAutoPilotState,
+                                            onAutoPilotStatus = viewModel::updateMangaAutoPilotStatus,
+                                            onAutoPilotChapterExtracted = viewModel::onAutoPilotChapterExtracted,
+                                            onAutoPilotChapterSkipped = viewModel::onAutoPilotChapterSkipped,
+                                            onTogglePauseAutoPilot = viewModel::togglePauseMangaAutoPilot,
+                                            onSkipAutoPilotChapter = viewModel::skipCurrentAutoPilotChapter,
+                                            onMinimizeAutoPilot = viewModel::minimizeMangaAutoPilot,
+                                            onCancelAutoPilot = viewModel::cancelMangaAutoPilot
                                         )
                                     }
                                 }
@@ -1317,7 +1326,7 @@ fun KuroLibraryApp(
                         openAfter = openAfter
                     )
                 },
-                onStartCrawl = { title, author, links, type, dir, sid, translateLang, openEditor, openReader ->
+                onStartCrawl = { title, author, links, type, dir, sid, translateLang, openEditor, openReader, useLivePilot ->
                     viewModel.startAutoChapterCrawl(
                         draft = crawlDraft,
                         title = title,
@@ -1328,7 +1337,8 @@ fun KuroLibraryApp(
                         seriesId = sid,
                         translateTargetLang = translateLang,
                         openEditorBeforeSave = openEditor,
-                        openReaderAfter = openReader
+                        openReaderAfter = openReader,
+                        useLiveBrowserPilot = useLivePilot
                     )
                 },
                 onCancelCrawl = viewModel::cancelAutoChapterCrawl,
@@ -1931,7 +1941,8 @@ private fun AutoMangaPipelineModalHost(
             onRangeToChange = viewModel::updateAutoMangaRangeTo,
             onApplyRange = viewModel::applyAutoMangaRange,
             onLoadNextPage = viewModel::loadMoreAutoMangaChapters,
-            onStartAutoMangaCrawl = { draft, title, author, selectedLinks, readingDirection, seriesId ->
+            onToggleLiveBrowserPilot = viewModel::toggleAutoMangaLivePilot,
+            onStartAutoMangaCrawl = { draft, title, author, selectedLinks, readingDirection, seriesId, useLivePilot ->
                 viewModel.dismissAutoMangaPipelineModal()
                 viewModel.startAutoChapterCrawl(
                     draft = draft,
@@ -1943,7 +1954,8 @@ private fun AutoMangaPipelineModalHost(
                     seriesId = seriesId,
                     translateTargetLang = null,
                     openEditorBeforeSave = false,
-                    openReaderAfter = false
+                    openReaderAfter = false,
+                    useLiveBrowserPilot = useLivePilot
                 )
             },
             onOpenInBrowser = { url ->

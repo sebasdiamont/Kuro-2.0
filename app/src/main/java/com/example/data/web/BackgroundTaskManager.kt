@@ -401,6 +401,8 @@ class BackgroundTaskManager(
     private val pausingTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val chapterControlOverrides = ConcurrentHashMap<String, ConcurrentHashMap<Int, ChapterDownloadStatus>>()
     private val activeChapterResumes = ConcurrentHashMap<String, Channel<Int>>()
+    private val livePilotFeeds = ConcurrentHashMap<String, ConcurrentHashMap<Int, CompletableDeferred<StagedWebChapter?>>>()
+    private val livePilotSkippedReasons = ConcurrentHashMap<String, ConcurrentHashMap<Int, String>>()
     private val finalizingTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingChapterRestarts = ConcurrentHashMap<String, Pair<Boolean, (String) -> MangaItem?>>()
     private val taskListeners = ConcurrentHashMap<String, (BackgroundBookTask) -> Unit>()
@@ -552,7 +554,8 @@ class BackgroundTaskManager(
         existingManga: MangaItem? = null,
         sourceLang: String = "auto",
         preferredSource: String = "auto",
-        coverUrl: String = ""
+        coverUrl: String = "",
+        useLiveBrowserPilot: Boolean = false
     ): BackgroundBookTask {
         val cleanLang = translateTargetLang?.takeIf { it.isNotBlank() }
         val normalizedSource = WebSeriesCrawler.normalizeChapterUrl(sourceUrl).ifBlank { sourceUrl.trim() }
@@ -647,15 +650,43 @@ class BackgroundTaskManager(
         pausingTaskIds.remove(taskId)
         chapterControlOverrides.remove(taskId)
         activateToken(taskId)
+        if (useLiveBrowserPilot && targetType == CrawlTargetType.MANGA && serializedLinks.isNotEmpty()) {
+            val map = ConcurrentHashMap<Int, CompletableDeferred<StagedWebChapter?>>()
+            for (idx in serializedLinks.indices) {
+                map[idx] = CompletableDeferred()
+            }
+            livePilotFeeds[taskId] = map
+            livePilotSkippedReasons.remove(taskId)
+        }
         _tasks.update { listOf(initialTask) + it }
         scope.launch { persistTasks(force = true) }
         KuroDiagnostics.record(
             operation = "background_tasks",
             stage = "ENCOLADA",
-            message = "Nueva tarea \"${initialTask.title}\" (${serializedLinks.size} cap., trad=${cleanLang ?: "no"}, src=${resolvedSource.id})"
+            message = "Nueva tarea \"${initialTask.title}\" (${serializedLinks.size} cap., trad=${cleanLang ?: "no"}, src=${resolvedSource.id}, live=$useLiveBrowserPilot)"
         )
         launchTaskExecution(taskId, adGuardEnabled, existingManga)
         return initialTask
+    }
+
+    fun submitLivePilotChapter(taskId: String, chapterIndex: Int, chapter: StagedWebChapter) {
+        val map = livePilotFeeds[taskId] ?: return
+        val deferred = map[chapterIndex] ?: return
+        deferred.complete(chapter)
+    }
+
+    fun skipLivePilotChapter(taskId: String, chapterIndex: Int, reason: String) {
+        livePilotSkippedReasons
+            .computeIfAbsent(taskId) { ConcurrentHashMap() }[chapterIndex] = reason.ifBlank { "Omitido" }
+        livePilotFeeds[taskId]?.get(chapterIndex)?.complete(null)
+    }
+
+    fun handoffLivePilotToBackground(taskId: String) {
+        val map = livePilotFeeds.remove(taskId)
+        map?.values?.forEach { def ->
+            if (!def.isCompleted) def.complete(null)
+        }
+        livePilotSkippedReasons.remove(taskId)
     }
 
     fun enqueueBookCrawlTask(
@@ -920,6 +951,8 @@ class BackgroundTaskManager(
             }
         }
         updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
+        livePilotFeeds.remove(taskId)?.values?.forEach { if (!it.isCompleted) it.complete(null) }
+        livePilotSkippedReasons.remove(taskId)
         activeJobs.remove(taskId)?.cancel()
         runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$taskId") }
         scope.launch { persistTasks(force = true) }
@@ -961,6 +994,8 @@ class BackgroundTaskManager(
             }
         }
         activeIds.forEach { id ->
+            livePilotFeeds.remove(id)?.values?.forEach { if (!it.isCompleted) it.complete(null) }
+            livePilotSkippedReasons.remove(id)
             activeJobs.remove(id)?.cancel()
             runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$id") }
         }
@@ -1034,6 +1069,8 @@ class BackgroundTaskManager(
         deactivateToken(taskId)
         pausingTaskIds.remove(taskId)
         chapterControlOverrides.remove(taskId)
+        livePilotFeeds.remove(taskId)?.values?.forEach { if (!it.isCompleted) it.complete(null) }
+        livePilotSkippedReasons.remove(taskId)
         val now = System.currentTimeMillis()
         var updatedSnapshot: BackgroundBookTask? = null
         _tasks.update { list ->
@@ -2547,43 +2584,65 @@ class BackgroundTaskManager(
                                             failReason = link.lockReason.ifBlank { "Capítulo bloqueado/VIP" }
                                         }
                                         else -> {
-                                            val domainLink = DiscoveredChapterLink(
-                                                id = link?.canonicalUrl ?: "${task.sourceUrl}#$idx",
-                                                index = link?.index ?: (idx + 1),
-                                                title = prevState.title,
-                                                url = prevState.chapterUrl,
-                                                canonicalUrl = link?.canonicalUrl ?: prevState.chapterUrl,
-                                                discoveryOrder = link?.discoveryOrder ?: idx,
-                                                isLocked = false
-                                            )
-                                            liveStepDetail.set("Entrando a Cap. ${idx + 1}/$totalChapters (${prevState.title})…")
-                                            flushTaskChapterProgress(forcePersist = false)
-                                            val res = WebSeriesCrawler.extractSingleMangaChapterFast(
-                                                context = context,
-                                                chapterLink = domainLink,
-                                                adGuardEnabled = adGuardEnabled,
-                                                onStatus = { detail ->
-                                                    liveStepDetail.set(detail)
-                                                    if (isTokenActive(taskId)) {
-                                                        scope.launch {
-                                                            updateTask(taskId, forcePersist = false) { cur ->
-                                                                if (cur.status == BackgroundTaskStatus.RUNNING) {
-                                                                    cur.copy(statusDetail = detail)
-                                                                } else cur
+                                            val pilotDeferred = livePilotFeeds[taskId]?.get(idx)
+                                            var pilotChapter: StagedWebChapter? = null
+                                            var pilotWasExplicitSkip = false
+                                            if (pilotDeferred != null) {
+                                                liveStepDetail.set("Piloto en vivo: abriendo Cap. ${idx + 1}/$totalChapters…")
+                                                flushTaskChapterProgress(forcePersist = false)
+                                                pilotChapter = pilotDeferred.await()
+                                                ensureTaskRunningOrThrow(taskId)
+                                                val skipReason = livePilotSkippedReasons[taskId]?.remove(idx)
+                                                if (pilotChapter == null && !skipReason.isNullOrBlank()) {
+                                                    pilotWasExplicitSkip = true
+                                                    failReason = skipReason
+                                                    failedChaptersMap[idx] = skipReason
+                                                    flushCheckpointNow()
+                                                }
+                                            }
+                                            if (pilotChapter != null) {
+                                                stagedChapter = pilotChapter.copy(chapterNumber = idx + 1)
+                                                scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
+                                                flushCheckpointNow()
+                                            } else if (!pilotWasExplicitSkip) {
+                                                val domainLink = DiscoveredChapterLink(
+                                                    id = link?.canonicalUrl ?: "${task.sourceUrl}#$idx",
+                                                    index = link?.index ?: (idx + 1),
+                                                    title = prevState.title,
+                                                    url = prevState.chapterUrl,
+                                                    canonicalUrl = link?.canonicalUrl ?: prevState.chapterUrl,
+                                                    discoveryOrder = link?.discoveryOrder ?: idx,
+                                                    isLocked = false
+                                                )
+                                                liveStepDetail.set("Entrando a Cap. ${idx + 1}/$totalChapters (${prevState.title})…")
+                                                flushTaskChapterProgress(forcePersist = false)
+                                                val res = WebSeriesCrawler.extractSingleMangaChapterFast(
+                                                    context = context,
+                                                    chapterLink = domainLink,
+                                                    adGuardEnabled = adGuardEnabled,
+                                                    onStatus = { detail ->
+                                                        liveStepDetail.set(detail)
+                                                        if (isTokenActive(taskId)) {
+                                                            scope.launch {
+                                                                updateTask(taskId, forcePersist = false) { cur ->
+                                                                    if (cur.status == BackgroundTaskStatus.RUNNING) {
+                                                                        cur.copy(statusDetail = detail)
+                                                                    } else cur
+                                                                }
                                                             }
                                                         }
                                                     }
+                                                )
+                                                ensureTaskRunningOrThrow(taskId)
+                                                stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
+                                                if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
+                                                    scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
+                                                    flushCheckpointNow()
+                                                } else {
+                                                    failReason = res.skippedReason ?: "Sin imágenes descargables"
+                                                    failedChaptersMap[idx] = failReason
+                                                    flushCheckpointNow()
                                                 }
-                                            )
-                                            ensureTaskRunningOrThrow(taskId)
-                                            stagedChapter = res.stagedChapter?.copy(chapterNumber = idx + 1)
-                                            if (stagedChapter != null && stagedChapter.images.isNotEmpty()) {
-                                                scannedMap[idx] = SerializedStagedMangaChapter.fromDomain(stagedChapter)
-                                                flushCheckpointNow()
-                                            } else {
-                                                failReason = res.skippedReason ?: "Sin imágenes descargables"
-                                                failedChaptersMap[idx] = failReason
-                                                flushCheckpointNow()
                                             }
                                         }
                                     }
@@ -3169,6 +3228,8 @@ class BackgroundTaskManager(
                 onNotifyMessage("Descarga con errores en \"${task.title}\": $failedCount cap. fallidos.")
             }
         } finally {
+            livePilotFeeds.remove(taskId)?.values?.forEach { if (!it.isCompleted) it.complete(null) }
+            livePilotSkippedReasons.remove(taskId)
             finalizingTaskIds.remove(taskId)
             activeChapterResumes.remove(taskId)
             resumeChannel.close()

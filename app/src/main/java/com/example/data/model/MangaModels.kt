@@ -905,6 +905,19 @@ data class StagedWebChapter(
     val images: List<ExtractedWebImage>
 )
 
+data class MangaAutoPilotState(
+    val isActive: Boolean = false,
+    val isVisualExpanded: Boolean = false,
+    val taskId: String = "",
+    val seriesTitle: String = "",
+    val queue: List<DiscoveredChapterLink> = emptyList(),
+    val currentIndex: Int = 0,
+    val completedChaptersCount: Int = 0,
+    val extractedPagesTotal: Int = 0,
+    val statusText: String = "",
+    val isPaused: Boolean = false
+)
+
 data class ExtractedNovelChapter(
     val id: String,
     val chapterNumber: Int,

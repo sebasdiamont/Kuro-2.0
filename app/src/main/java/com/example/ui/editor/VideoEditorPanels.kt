@@ -29,20 +29,23 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ColorLens
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +59,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,18 +75,21 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.data.editor.EditorAspectRatio
 import com.example.data.editor.EditorAudioEqPreset
-import com.example.data.editor.EditorAudioSettings
+import com.example.data.editor.EditorBackgroundPattern
 import com.example.data.editor.EditorBlendMode
 import com.example.data.editor.EditorClip
 import com.example.data.editor.EditorClipKind
 import com.example.data.editor.EditorColorAdjustments
+import com.example.data.editor.EditorColorWheel
 import com.example.data.editor.EditorLutPreset
+import com.example.data.editor.EditorMaskType
+import com.example.data.editor.EditorProjectTemplate
 import com.example.data.editor.EditorShapeStyle
 import com.example.data.editor.EditorShapeType
+import com.example.data.editor.EditorSpeedCurvePreset
 import com.example.data.editor.EditorTextAlign
 import com.example.data.editor.EditorTextAnimation
 import com.example.data.editor.EditorTextFontStyle
-import com.example.data.editor.EditorTextStyle
 import com.example.data.editor.EditorTransform
 import com.example.data.editor.EditorTransitionType
 import com.example.data.editor.VideoEditorProject
@@ -98,11 +105,16 @@ fun VideoEditorToolInspector(
     selectedClip: EditorClip?,
     activeTab: EditorToolTab,
     playheadMs: Long,
+    isSynthesizingTts: Boolean,
+    isRecordingVoiceover: Boolean,
+    recordingVoiceoverElapsedMs: Long,
     onSelectTab: (EditorToolTab) -> Unit,
     controller: VideoEditorController,
     onOpenImportSheet: () -> Unit,
     onPickSrtFile: () -> Unit,
     onPickAudioFile: () -> Unit,
+    onRequestRecordVoiceover: () -> Unit,
+    onStopRecordVoiceover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -166,7 +178,6 @@ fun VideoEditorToolInspector(
                 )
                 EditorToolTab.TRANSFORM -> TransformInspectorPanel(
                     clip = selectedClip,
-                    playheadMs = playheadMs,
                     controller = controller
                 )
                 EditorToolTab.COLOR -> ColorInspectorPanel(
@@ -188,8 +199,13 @@ fun VideoEditorToolInspector(
                 )
                 EditorToolTab.AUDIO -> AudioInspectorPanel(
                     clip = selectedClip,
+                    isSynthesizingTts = isSynthesizingTts,
+                    isRecordingVoiceover = isRecordingVoiceover,
+                    recordingElapsedMs = recordingVoiceoverElapsedMs,
                     controller = controller,
-                    onPickAudioFile = onPickAudioFile
+                    onPickAudioFile = onPickAudioFile,
+                    onRequestRecordVoiceover = onRequestRecordVoiceover,
+                    onStopRecordVoiceover = onStopRecordVoiceover
                 )
                 EditorToolTab.CANVAS -> CanvasInspectorPanel(
                     project = project,
@@ -227,7 +243,7 @@ private fun ClipInspectorPanel(
 
     // Speed control (0.25x .. 4.0x)
     LabeledSliderRow(
-        label = "Velocidad",
+        label = "Velocidad base",
         valueText = String.format("%.2fx", clip.speed),
         value = clip.speed,
         range = 0.25f..4.0f,
@@ -236,8 +252,16 @@ private fun ClipInspectorPanel(
         }
     )
 
-    // Trim Start / Trim End (for Video/Audio) or Duration (for Image/Text/Graphics)
     if (clip.kind == EditorClipKind.VIDEO || clip.kind == EditorClipKind.AUDIO) {
+        Text("Curva de velocidad (Speed Ramp)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EditorSpeedCurvePreset.entries.forEach { preset ->
+                InspectorChoiceChip(label = preset.label, active = clip.speedCurvePreset == preset) {
+                    controller.updateSelectedClip { it.copy(speedCurvePreset = preset) }
+                }
+            }
+        }
+
         val maxDur = clip.sourceDurationMs.coerceAtLeast(1000L).toFloat()
         LabeledSliderRow(
             label = "Recorte inicio",
@@ -293,6 +317,14 @@ private fun ClipInspectorPanel(
         ) {
             Text(if (clip.isFreezeFrame) "Descongelar" else "Congelar fotograma", color = if (clip.isFreezeFrame) kuro.accent else kuro.textPrimary)
         }
+        if (clip.kind == EditorClipKind.VIDEO) {
+            OutlinedButton(
+                onClick = { controller.updateSelectedClip { it.copy(isReversed = !it.isReversed) } },
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(if (clip.isReversed) "Reversa (On)" else "Reversa", color = if (clip.isReversed) kuro.accent else kuro.textPrimary)
+            }
+        }
     }
 }
 
@@ -300,12 +332,11 @@ private fun ClipInspectorPanel(
 @Composable
 private fun TransformInspectorPanel(
     clip: EditorClip?,
-    playheadMs: Long,
     controller: VideoEditorController
 ) {
     val kuro = LocalKuroColors.current
     if (clip == null) {
-        Text("Selecciona un clip para transformar, recortar o animar con keyframes.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+        Text("Selecciona un clip para transformar, aplicar máscara, inclinación 3D o animar con keyframes.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
         return
     }
     val tf = clip.transform
@@ -346,7 +377,7 @@ private fun TransformInspectorPanel(
                     modifier = Modifier.border(1.dp, kuro.border, RoundedCornerShape(8.dp))
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                        Text(formatEditorTimecode(kf.relativeTimeMs), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFFD600))
+                        Text(formatEditorTimecode(kf.relativeTimeMs), fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.warning)
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             Icons.Default.Close,
@@ -374,6 +405,39 @@ private fun TransformInspectorPanel(
     }
     LabeledSliderRow("Opacidad", "${(tf.opacity * 100).toInt()}%", tf.opacity, 0f..1f) { v ->
         controller.updateSelectedTransform { it.copy(opacity = v) }
+    }
+
+    Text("Perspectiva 3D", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+    LabeledSliderRow("Inclinación X (Tilt X)", "${tf.perspectiveX.toInt()}°", tf.perspectiveX, -35f..35f) { v ->
+        controller.updateSelectedTransform { it.copy(perspectiveX = v) }
+    }
+    LabeledSliderRow("Inclinación Y (Tilt Y)", "${tf.perspectiveY.toInt()}°", tf.perspectiveY, -35f..35f) { v ->
+        controller.updateSelectedTransform { it.copy(perspectiveY = v) }
+    }
+
+    Text("Máscara de recorte (Mask)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        EditorMaskType.entries.forEach { mask ->
+            InspectorChoiceChip(label = mask.label, active = tf.maskType == mask) {
+                controller.updateSelectedTransform { it.copy(maskType = mask) }
+            }
+        }
+    }
+    if (tf.maskType != EditorMaskType.NONE) {
+        LabeledSliderRow("Escala máscara", "${(tf.maskScale * 100).toInt()}%", tf.maskScale, 0.2f..1f) { v ->
+            controller.updateSelectedTransform { it.copy(maskScale = v) }
+        }
+        LabeledSliderRow("Difuminado (Feather)", "${(tf.maskFeather * 100).toInt()}%", tf.maskFeather, 0f..0.5f) { v ->
+            controller.updateSelectedTransform { it.copy(maskFeather = v) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+            Text("Invertir máscara", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
+            Switch(
+                checked = tf.maskInvert,
+                onCheckedChange = { inv -> controller.updateSelectedTransform { it.copy(maskInvert = inv) } },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+            )
+        }
     }
 
     Text("Recorte (Crop)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
@@ -413,10 +477,11 @@ private fun ColorInspectorPanel(
 ) {
     val kuro = LocalKuroColors.current
     if (clip == null) {
-        Text("Selecciona un vídeo o imagen para ajustar color, filtros LUT o Chroma Key.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+        Text("Selecciona un vídeo o imagen para ajustar color pro, ruedas cromáticas, LUTs o Chroma Key.", style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
         return
     }
     val col = clip.color
+    val wheel = col.colorWheel
 
     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("Filtros LUT cinematográficos", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
@@ -449,6 +514,63 @@ private fun ColorInspectorPanel(
     }
     LabeledSliderRow("Matiz (Tint)", "${(col.tint * 100).toInt()}", col.tint, -1f..1f) { v ->
         controller.updateSelectedColor { it.copy(tint = v) }
+    }
+
+    // HSL + Tone Curves + Noise Reduction
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("HSL y Curvas de Tono", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.accent)
+            LabeledSliderRow("Tono (Hue Shift)", "${col.hueShiftDeg.toInt()}°", col.hueShiftDeg, -180f..180f) { v ->
+                controller.updateSelectedColor { it.copy(hueShiftDeg = v) }
+            }
+            LabeledSliderRow("Luminancia", "${(col.luminance * 100).toInt()}", col.luminance, -1f..1f) { v ->
+                controller.updateSelectedColor { it.copy(luminance = v) }
+            }
+            LabeledSliderRow("Curva · Sombras", "${(col.toneShadows * 100).toInt()}", col.toneShadows, -1f..1f) { v ->
+                controller.updateSelectedColor { it.copy(toneShadows = v) }
+            }
+            LabeledSliderRow("Curva · Medios", "${(col.toneMids * 100).toInt()}", col.toneMids, -1f..1f) { v ->
+                controller.updateSelectedColor { it.copy(toneMids = v) }
+            }
+            LabeledSliderRow("Curva · Altas luces", "${(col.toneHighlights * 100).toInt()}", col.toneHighlights, -1f..1f) { v ->
+                controller.updateSelectedColor { it.copy(toneHighlights = v) }
+            }
+            LabeledSliderRow("Reducción de ruido", "${(col.noiseReduction * 100).toInt()}%", col.noiseReduction, 0f..1f) { v ->
+                controller.updateSelectedColor { it.copy(noiseReduction = v) }
+            }
+        }
+    }
+
+    // Color Wheels (Lift / Gamma / Gain)
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text("Ruedas de Color (Lift / Gamma / Gain)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.accent)
+                Text(
+                    "Reset",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted,
+                    modifier = Modifier.clickable { controller.updateSelectedColor { it.copy(colorWheel = EditorColorWheel()) } }
+                )
+            }
+            LabeledSliderRow("Lift (Sombras) · R / B", "${(wheel.liftR * 100).toInt()} / ${(wheel.liftB * 100).toInt()}", wheel.liftR, -0.5f..0.5f) { v ->
+                controller.updateSelectedColor { it.copy(colorWheel = it.colorWheel.copy(liftR = v, liftB = -v * 0.6f)) }
+            }
+            LabeledSliderRow("Gamma (Medios) · G", "${(wheel.gammaG * 100).toInt()}", wheel.gammaG, -0.5f..0.5f) { v ->
+                controller.updateSelectedColor { it.copy(colorWheel = it.colorWheel.copy(gammaG = v)) }
+            }
+            LabeledSliderRow("Gain (Luces) · R / G", "${(wheel.gainR * 100).toInt()} / ${(wheel.gainG * 100).toInt()}", wheel.gainR, -0.5f..0.5f) { v ->
+                controller.updateSelectedColor { it.copy(colorWheel = it.colorWheel.copy(gainR = v, gainB = -v * 0.5f)) }
+            }
+        }
     }
 
     // Chroma Key Green Screen section
@@ -574,7 +696,7 @@ private fun TextSubtitleInspectorPanel(
                     .size(28.dp)
                     .clip(CircleShape)
                     .background(Color(android.graphics.Color.parseColor(hex)))
-                    .border(if (style.colorHex == hex) 2.5.dp else 1.dp, Color.White, CircleShape)
+                    .border(if (style.colorHex == hex) 2.5.dp else 1.dp, kuro.accent, CircleShape)
                     .clickable { controller.updateSelectedTextStyle { it.copy(colorHex = hex) } }
             )
         }
@@ -657,7 +779,7 @@ private fun GraphicsShapesPanel(
                     .size(28.dp)
                     .clip(CircleShape)
                     .background(Color(android.graphics.Color.parseColor(hex)))
-                    .border(if (shapeStyle.fillColorHex == hex) 2.5.dp else 1.dp, Color.White, CircleShape)
+                    .border(if (shapeStyle.fillColorHex == hex) 2.5.dp else 1.dp, kuro.accent, CircleShape)
                     .clickable { controller.updateSelectedShapeStyle { it.copy(fillColorHex = hex) } }
             )
         }
@@ -668,18 +790,95 @@ private fun GraphicsShapesPanel(
 @Composable
 private fun AudioInspectorPanel(
     clip: EditorClip?,
+    isSynthesizingTts: Boolean,
+    isRecordingVoiceover: Boolean,
+    recordingElapsedMs: Long,
     controller: VideoEditorController,
-    onPickAudioFile: () -> Unit
+    onPickAudioFile: () -> Unit,
+    onRequestRecordVoiceover: () -> Unit,
+    onStopRecordVoiceover: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    Button(
-        onClick = onPickAudioFile,
-        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-        shape = RoundedCornerShape(10.dp)
+    var ttsScript by remember { mutableStateOf("") }
+    var ttsRate by remember { mutableFloatStateOf(1.0f) }
+
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            onClick = onPickAudioFile,
+            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Icon(Icons.Default.Audiotrack, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Añadir música")
+        }
+        Button(
+            onClick = { if (isRecordingVoiceover) onStopRecordVoiceover() else onRequestRecordVoiceover() },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (isRecordingVoiceover) kuro.danger else kuro.bgCard,
+                contentColor = if (isRecordingVoiceover) Color.White else kuro.textPrimary
+            ),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+                .border(1.dp, if (isRecordingVoiceover) kuro.danger else kuro.border, RoundedCornerShape(10.dp))
+                .testTag("editor_record_voiceover_btn")
+        ) {
+            Icon(if (isRecordingVoiceover) Icons.Default.Stop else Icons.Default.Mic, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (isRecordingVoiceover) "Detener (${formatEditorTimecode(recordingElapsedMs)})" else "Grabar voz (Mic)"
+            )
+        }
+        OutlinedButton(
+            onClick = { controller.detectBeatsForSelectedClip() },
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Icon(Icons.Default.GraphicEq, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Detectar Beats")
+        }
+    }
+
+    // TTS Voiceover Generator Card
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, kuro.border, RoundedCornerShape(12.dp))
     ) {
-        Icon(Icons.Default.Audiotrack, null, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Añadir música o voz (MP3/WAV/M4A)")
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.RecordVoiceOver, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                Text("Generador de voz (TTS)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+            }
+            OutlinedTextField(
+                value = ttsScript,
+                onValueChange = { ttsScript = it },
+                label = { Text("Guión para narrar en pista A1") },
+                maxLines = 2,
+                modifier = Modifier.fillMaxWidth()
+            )
+            LabeledSliderRow("Ritmo de voz", String.format("%.2fx", ttsRate), ttsRate, 0.6f..1.6f) {
+                ttsRate = it
+            }
+            Button(
+                enabled = !isSynthesizingTts && ttsScript.isNotBlank(),
+                onClick = {
+                    controller.synthesizeTtsVoiceover(ttsScript, speechRate = ttsRate)
+                    ttsScript = ""
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isSynthesizingTts) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sintetizando voz...")
+                } else {
+                    Text("Generar voz TTS en línea de tiempo")
+                }
+            }
+        }
     }
 
     if (clip == null) return
@@ -713,7 +912,7 @@ private fun AudioInspectorPanel(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text("Preservar tono (Pitch) al cambiar velocidad", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
+        Text("Preservar tono (Pitch) al acelerar", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
         Switch(
             checked = aud.preservePitch,
             onCheckedChange = { p -> controller.updateSelectedAudio { it.copy(preservePitch = p) } },
@@ -726,6 +925,40 @@ private fun AudioInspectorPanel(
         EditorAudioEqPreset.entries.forEach { eq ->
             InspectorChoiceChip(label = eq.label, active = aud.eqPreset == eq) {
                 controller.updateSelectedAudio { it.copy(eqPreset = eq) }
+            }
+        }
+    }
+
+    // Audio Engineering DSP (Compressor, Auto-Ducking, Reverb, Delay, Chorus, Noise Gate)
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Ingeniería de Audio (DSP)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.accent)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                InspectorChoiceChip("Compresor", active = aud.compressorEnabled) {
+                    controller.updateSelectedAudio { it.copy(compressorEnabled = !it.compressorEnabled) }
+                }
+                InspectorChoiceChip("Auto-Ducking (música)", active = aud.autoDucking) {
+                    controller.updateSelectedAudio { it.copy(autoDucking = !it.autoDucking) }
+                }
+                InspectorChoiceChip("Chorus", active = aud.chorusEnabled) {
+                    controller.updateSelectedAudio { it.copy(chorusEnabled = !it.chorusEnabled) }
+                }
+                InspectorChoiceChip("Es locución (Voz)", active = aud.isVoiceover) {
+                    controller.updateSelectedAudio { it.copy(isVoiceover = !it.isVoiceover) }
+                }
+            }
+            LabeledSliderRow("Reverb", "${(aud.reverbAmount * 100).toInt()}%", aud.reverbAmount, 0f..1f) { v ->
+                controller.updateSelectedAudio { it.copy(reverbAmount = v) }
+            }
+            LabeledSliderRow("Delay / Eco", "${aud.delayMs} ms", aud.delayMs.toFloat(), 0f..500f) { v ->
+                controller.updateSelectedAudio { it.copy(delayMs = v.toInt()) }
+            }
+            LabeledSliderRow("Reducción ruido audio", "${(aud.noiseReduction * 100).toInt()}%", aud.noiseReduction, 0f..1f) { v ->
+                controller.updateSelectedAudio { it.copy(noiseReduction = v) }
             }
         }
     }
@@ -762,17 +995,91 @@ private fun CanvasInspectorPanel(
         }
     }
 
-    Text("Color de fondo del lienzo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+    Text("Fondo dinámico del lienzo", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        EditorBackgroundPattern.entries.forEach { pat ->
+            InspectorChoiceChip(label = pat.label, active = project.backgroundPattern == pat) {
+                controller.updateCanvasBackground(pat, project.backgroundColorHex, project.backgroundSecondaryHex)
+            }
+        }
+    }
+
+    Text("Color principal del fondo", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf("#0B0B0F", "#000000", "#1E293B", "#311B92", "#FFFFFF").forEach { hex ->
+        listOf("#0B0B0F", "#000000", "#1E293B", "#311B92", "#100B1C", "#FFFFFF").forEach { hex ->
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
                     .background(Color(android.graphics.Color.parseColor(hex)))
                     .border(if (project.backgroundColorHex == hex) 2.5.dp else 1.dp, kuro.accent, CircleShape)
-                    .clickable { controller.setCanvasBackgroundColor(hex) }
+                    .clickable {
+                        controller.updateCanvasBackground(project.backgroundPattern, hex, project.backgroundSecondaryHex)
+                    }
             )
+        }
+    }
+
+    if (project.backgroundPattern != EditorBackgroundPattern.SOLID) {
+        Text("Color secundario / trama", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.textSecondary)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf("#1E293B", "#2B1055", "#6366F1", "#EC4899", "#14B8A6", "#F59E0B").forEach { hex ->
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(android.graphics.Color.parseColor(hex)))
+                        .border(if (project.backgroundSecondaryHex == hex) 2.5.dp else 1.dp, kuro.accent, CircleShape)
+                        .clickable {
+                            controller.updateCanvasBackground(project.backgroundPattern, project.backgroundColorHex, hex)
+                        }
+                )
+            }
+        }
+    }
+
+    if (project.markers.isNotEmpty() || project.beatMarkersMs.isNotEmpty()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                "Marcadores (${project.markers.size}) · Beats (${project.beatMarkersMs.size})",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary
+            )
+            if (project.beatMarkersMs.isNotEmpty()) {
+                Text(
+                    "Limpiar beats",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.danger,
+                    modifier = Modifier.clickable { controller.clearBeatMarkers() }
+                )
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            project.markers.forEach { marker ->
+                Surface(
+                    color = kuro.bgCard,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                        .clickable { controller.setPlayhead(marker.timeMs) }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        Text("${marker.label} ${formatEditorTimecode(marker.timeMs)}", fontFamily = KuroMonoFont, style = MaterialTheme.typography.labelSmall, color = kuro.warning)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Borrar marcador",
+                            tint = kuro.textMuted,
+                            modifier = Modifier.size(14.dp).clickable { controller.removeMarker(marker.id) }
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -904,6 +1211,7 @@ fun VideoEditorProjectsDialog(
     projects: List<VideoEditorProject>,
     activeProjectId: String,
     onCreateNew: () -> Unit,
+    onCreateFromTemplate: (EditorProjectTemplate) -> Unit,
     onSelectProject: (VideoEditorProject) -> Unit,
     onDeleteProject: (String) -> Unit,
     onDismiss: () -> Unit
@@ -915,7 +1223,7 @@ fun VideoEditorProjectsDialog(
             shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 460.dp)
+                .heightIn(max = 540.dp)
                 .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -924,7 +1232,7 @@ fun VideoEditorProjectsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Proyectos guardados (${projects.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    Text("Kuro Studio (${projects.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "Cerrar", tint = kuro.textMuted) }
                 }
 
@@ -942,6 +1250,33 @@ fun VideoEditorProjectsDialog(
                     Text("Nuevo proyecto vacío")
                 }
 
+                Text("Plantillas rápidas", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    EditorProjectTemplate.entries.forEach { tpl ->
+                        Surface(
+                            color = kuro.bgCard,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .width(148.dp)
+                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onCreateFromTemplate(tpl)
+                                    onDismiss()
+                                }
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(tpl.title, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = kuro.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tpl.subtitle, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = kuro.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
+                Text("Proyectos guardados", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(projects, key = { it.id }) { proj ->
                         val active = proj.id == activeProjectId

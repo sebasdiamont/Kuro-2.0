@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -64,6 +65,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -118,7 +122,8 @@ data class AutoMangaDownloaderUiState(
     val reverseOrder: Boolean = false,
     val rangeFrom: String = "",
     val rangeTo: String = "",
-    val isLoadingMorePages: Boolean = false
+    val isLoadingMorePages: Boolean = false,
+    val liveBrowserPilot: Boolean = true
 ) {
     val isAnalyzing: Boolean
         get() = phase == AutoMangaPhase.ANALYZING || isLoadingMorePages
@@ -153,13 +158,15 @@ fun AutoMangaPipelineModal(
     onRangeToChange: (String) -> Unit,
     onApplyRange: () -> Unit,
     onLoadNextPage: (String) -> Unit,
+    onToggleLiveBrowserPilot: (Boolean) -> Unit = {},
     onStartAutoMangaCrawl: (
         draft: WebSeriesCrawlDraft,
         title: String,
         author: String,
         selectedLinks: List<DiscoveredChapterLink>,
         readingDirection: ReadingDirection,
-        seriesId: String?
+        seriesId: String?,
+        useLiveBrowserPilot: Boolean
     ) -> Unit,
     onOpenInBrowser: (String) -> Unit,
     onDismiss: () -> Unit
@@ -1126,6 +1133,50 @@ fun AutoMangaPipelineModal(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(kuro.bgElevated)
+                                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                        .clickable { onToggleLiveBrowserPilot(!state.liveBrowserPilot) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Column {
+                                            Text(
+                                                text = "Piloto automático en vivo (navegador)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.textPrimary
+                                            )
+                                            Text(
+                                                text = if (state.liveBrowserPilot) {
+                                                    "Entra solo a cada capítulo y extrae imágenes al instante"
+                                                } else {
+                                                    "Extracción oculta en segundo plano"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = state.liveBrowserPilot,
+                                        onCheckedChange = onToggleLiveBrowserPilot,
+                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent),
+                                        modifier = Modifier.testTag("auto_manga_live_pilot_switch")
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
@@ -1149,7 +1200,8 @@ fun AutoMangaPipelineModal(
                                             state.author.trim().ifBlank { draft.author },
                                             selectedOrdered,
                                             state.direction,
-                                            state.selectedSeriesId
+                                            state.selectedSeriesId,
+                                            state.liveBrowserPilot
                                         )
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
@@ -1162,7 +1214,11 @@ fun AutoMangaPipelineModal(
                                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "Descargar ${selectedOrdered.size} capítulo(s) en 1 archivo",
+                                        text = if (state.liveBrowserPilot) {
+                                            "Iniciar piloto automático (${selectedOrdered.size} cap.)"
+                                        } else {
+                                            "Descargar ${selectedOrdered.size} capítulo(s) en 1 archivo"
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

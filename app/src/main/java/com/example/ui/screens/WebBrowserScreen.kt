@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Message
+import android.os.SystemClock
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -92,9 +93,12 @@ import androidx.compose.material.icons.filled.GppBad
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -102,6 +106,7 @@ import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.Translate
@@ -167,8 +172,10 @@ import com.example.data.model.AppSettings
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedWebImage
+import com.example.data.model.MangaAutoPilotState
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.SavedWebPage
+import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebBookmark
 import com.example.data.model.WebCaptureDraft
 import com.example.data.model.WebNovelDraft
@@ -193,7 +200,9 @@ import com.example.ui.theme.LocalKuroStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -208,6 +217,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 class PersistentKuroWebHolder(
@@ -462,7 +472,15 @@ fun WebBrowserScreen(
     onVideosCaptured: (pageUrl: String, pageTitle: String, videos: List<DetectedWebVideoItem>) -> Unit = { _, _, _ -> },
     onImportDownloadedFile: suspend (file: File, displayFilename: String, mimeType: String?) -> Result<String> = { _, _, _ ->
         Result.failure(UnsupportedOperationException("Importación no disponible"))
-    }
+    },
+    autoPilotState: MangaAutoPilotState = MangaAutoPilotState(),
+    onAutoPilotStatus: (String) -> Unit = {},
+    onAutoPilotChapterExtracted: (taskId: String, chapterIndex: Int, chapter: StagedWebChapter) -> Unit = { _, _, _ -> },
+    onAutoPilotChapterSkipped: (taskId: String, chapterIndex: Int, reason: String) -> Unit = { _, _, _ -> },
+    onTogglePauseAutoPilot: () -> Unit = {},
+    onSkipAutoPilotChapter: () -> Unit = {},
+    onMinimizeAutoPilot: () -> Unit = {},
+    onCancelAutoPilot: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -943,6 +961,130 @@ fun WebBrowserScreen(
         }
     }
 
+    val autoPilotStatusCb by rememberUpdatedState(onAutoPilotStatus)
+    val autoPilotExtractedCb by rememberUpdatedState(onAutoPilotChapterExtracted)
+    val autoPilotSkippedCb by rememberUpdatedState(onAutoPilotChapterSkipped)
+
+    LaunchedEffect(
+        autoPilotState.isActive,
+        autoPilotState.taskId,
+        autoPilotState.currentIndex,
+        autoPilotState.isPaused
+    ) {
+        if (!autoPilotState.isActive || autoPilotState.isPaused) return@LaunchedEffect
+        val chapterIdx = autoPilotState.currentIndex
+        val chapter = autoPilotState.queue.getOrNull(chapterIdx) ?: return@LaunchedEffect
+        val targetUrl = chapter.url.trim()
+        if (targetUrl.isBlank()) {
+            autoPilotSkippedCb(autoPilotState.taskId, chapterIdx, "URL vacía")
+            return@LaunchedEffect
+        }
+
+        autoPilotStatusCb("Entrando Cap. ${chapterIdx + 1}/${autoPilotState.queue.size}: ${chapter.title}")
+        withContext(Dispatchers.Main) {
+            omniboxText = targetUrl
+            activeLoadedUrl = targetUrl
+            blockedMainHost = null
+            allowOnceHost = null
+            webView.evaluateJavascript("window.__kuroPilotStale = 1;", null)
+            webView.loadUrl(targetUrl)
+        }
+
+        val startMono = SystemClock.elapsedRealtime()
+        var scrolledSweepDone = false
+        while (isActive && SystemClock.elapsedRealtime() - startMono < 9000L) {
+            delay(75L)
+            val probeRaw = webView.evalJsForPilot(
+                """
+                (function(){
+                  var stale = window.__kuroPilotStale === 1 ? 1 : 0;
+                  var imgs = document.querySelectorAll('img, canvas');
+                  var big = 0;
+                  for (var i = 0; i < imgs.length; i++) {
+                    var el = imgs[i];
+                    var w = el.naturalWidth || el.width || 0;
+                    var h = el.naturalHeight || el.height || 0;
+                    if (w >= 140 && h >= 140) big++;
+                  }
+                  return stale + '|' + (document.readyState || 'loading') + '|' + big + '|' + imgs.length;
+                })();
+                """.trimIndent()
+            )
+            val decoded = runCatching { JSONTokener(probeRaw).nextValue()?.toString().orEmpty() }
+                .getOrDefault(probeRaw.trim('"'))
+            val parts = decoded.split('|')
+            val isStale = parts.getOrNull(0) == "1"
+            val readyState = parts.getOrNull(1).orEmpty()
+            val bigCount = parts.getOrNull(2)?.toIntOrNull() ?: 0
+            val totalImgTags = parts.getOrNull(3)?.toIntOrNull() ?: 0
+            val elapsed = SystemClock.elapsedRealtime() - startMono
+            val navSettled = !isStale || elapsed >= 1050L
+
+            if (navSettled && bigCount >= 3 && (readyState == "complete" || readyState == "interactive")) {
+                break
+            }
+            if (navSettled && readyState == "complete" && !scrolledSweepDone && (totalImgTags > 0 || elapsed >= 600L)) {
+                scrolledSweepDone = true
+                withContext(Dispatchers.Main) {
+                    webView.evaluateJavascript(
+                        "(function(){ var h=Math.max(document.body?document.body.scrollHeight:0, window.innerHeight*2); window.scrollTo(0, h*0.35); })();",
+                        null
+                    )
+                }
+                delay(65L)
+                withContext(Dispatchers.Main) {
+                    webView.evaluateJavascript(
+                        "(function(){ var h=Math.max(document.body?document.body.scrollHeight:0, window.innerHeight*2); window.scrollTo(0, h*0.72); })();",
+                        null
+                    )
+                }
+                delay(65L)
+                withContext(Dispatchers.Main) {
+                    webView.evaluateJavascript("window.scrollTo(0, 0);", null)
+                }
+                delay(100L)
+                break
+            }
+        }
+
+        if (!isActive) return@LaunchedEffect
+        autoPilotStatusCb("Extrayendo imágenes Cap. ${chapterIdx + 1}/${autoPilotState.queue.size}…")
+        var rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+        val liveUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: targetUrl }
+        val cookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
+        val ua = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
+        var draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
+
+        if (draft == null || draft.images.isEmpty()) {
+            delay(380L)
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript("window.scrollBy(0, window.innerHeight || 720);", null)
+            }
+            delay(130L)
+            rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+            draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
+        }
+
+        val images = draft?.images.orEmpty()
+        if (images.isNotEmpty()) {
+            autoPilotExtractedCb(
+                autoPilotState.taskId,
+                chapterIdx,
+                StagedWebChapter(
+                    id = "pilot_${autoPilotState.taskId}_$chapterIdx",
+                    chapterNumber = chapterIdx + 1,
+                    title = chapter.title,
+                    pageUrl = liveUrl,
+                    userAgent = ua,
+                    cookies = cookies,
+                    images = images
+                )
+            )
+        } else {
+            autoPilotSkippedCb(autoPilotState.taskId, chapterIdx, "Sin imágenes detectadas en el capítulo")
+        }
+    }
+
     BackHandler(enabled = currentUrl != null) {
         if (webView.canGoBack()) {
             webView.goBack()
@@ -1391,6 +1533,136 @@ fun WebBrowserScreen(
                                     ) {
                                         Text(if (s.isEnglish) "Allow once" else "Permitir")
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact Live Manga Auto-Pilot Floating HUD
+                if (autoPilotState.isActive) {
+                    val activeCh = autoPilotState.queue.getOrNull(autoPilotState.currentIndex)
+                    val prog = ((autoPilotState.currentIndex + 1).toFloat() / autoPilotState.queue.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    Surface(
+                        color = kuro.bgCard.copy(alpha = 0.96f),
+                        shape = RoundedCornerShape(18.dp),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .border(1.2.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                            .testTag("web_manga_autopilot_hud")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Piloto automático · ${autoPilotState.seriesTitle}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = autoPilotState.statusText.ifBlank {
+                                            "Cap. ${autoPilotState.currentIndex + 1}/${autoPilotState.queue.size} · ${autoPilotState.extractedPagesTotal} págs."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "${autoPilotState.currentIndex + 1}/${autoPilotState.queue.size}",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { prog },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                            if (activeCh != null) {
+                                Text(
+                                    text = "${activeCh.title} · ${activeCh.url}",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = onTogglePauseAutoPilot,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 40.dp)
+                                        .testTag("autopilot_pause_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (autoPilotState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                        contentDescription = null,
+                                        tint = kuro.textPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (autoPilotState.isPaused) "Seguir" else "Pausar", maxLines = 1, color = kuro.textPrimary)
+                                }
+                                OutlinedButton(
+                                    onClick = onSkipAutoPilotChapter,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 40.dp)
+                                        .testTag("autopilot_skip_btn")
+                                ) {
+                                    Icon(Icons.Default.SkipNext, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Omitir", maxLines = 1, color = kuro.textPrimary)
+                                }
+                                Button(
+                                    onClick = onMinimizeAutoPilot,
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .heightIn(min = 40.dp)
+                                        .testTag("autopilot_minimize_btn")
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowDown, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("2º plano", maxLines = 1)
+                                }
+                                IconButton(
+                                    onClick = onCancelAutoPilot,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("autopilot_cancel_btn")
+                                ) {
+                                    Icon(Icons.Default.Close, "Detener piloto", tint = kuro.danger, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -3893,5 +4165,13 @@ private fun resolveUrlOrSearch(rawInput: String, searchEngine: String): String? 
         "https://www.google.com/search?q=$encoded"
     } else {
         "https://duckduckgo.com/?q=$encoded"
+    }
+}
+
+private suspend fun WebView.evalJsForPilot(script: String): String = withContext(Dispatchers.Main) {
+    suspendCancellableCoroutine { cont ->
+        evaluateJavascript(script) { value ->
+            if (cont.isActive) cont.resume(value ?: "")
+        }
     }
 }

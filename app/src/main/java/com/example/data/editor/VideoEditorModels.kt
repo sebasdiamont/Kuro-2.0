@@ -38,7 +38,7 @@ enum class EditorClipKind {
 enum class EditorTrackType(val defaultTitle: String) {
     MAIN_VIDEO("V1 · Vídeo principal"),
     OVERLAY_PIP("V2 · Superposición / PiP"),
-    AUDIO("A1 · Audio y Música"),
+    AUDIO("A1 · Audio y Voz"),
     TEXT_SUBTITLE("T1 · Texto y Subtítulos"),
     GRAPHICS("G1 · Formas y Stickers")
 }
@@ -64,6 +64,35 @@ enum class EditorBlendMode(val label: String) {
     OVERLAY("Superponer"),
     ADD("Añadir (Add)"),
     SUBTRACT("Restar")
+}
+
+@Serializable
+enum class EditorMaskType(val label: String) {
+    NONE("Sin máscara"),
+    RECTANGLE("Rectángulo"),
+    CIRCLE("Círculo"),
+    ROUNDED("Redondeada"),
+    LINEAR_SPLIT("División lineal"),
+    RADIAL_SPOT("Foco radial")
+}
+
+@Serializable
+enum class EditorSpeedCurvePreset(val label: String) {
+    CONSTANT("Constante"),
+    HERO("Heroica (Suave-Rápido-Suave)"),
+    BULLET("Bala (Rápido-Lento-Rápido)"),
+    JUMP_CUT("Salto rápido"),
+    MONTAGE("Montaje creciente")
+}
+
+@Serializable
+enum class EditorBackgroundPattern(val label: String) {
+    SOLID("Sólido"),
+    LINEAR_GRADIENT("Degradado lineal"),
+    RADIAL_MESH("Malla radial"),
+    GRID("Cuadrícula"),
+    DOTS("Puntos"),
+    STRIPES("Rayas")
 }
 
 @Serializable
@@ -157,7 +186,9 @@ enum class EditorExportResolution(val label: String, val shortEdge: Int) {
 enum class EditorExportFormat(val label: String, val extension: String) {
     MP4_H264("MP4 (H.264)", "mp4"),
     MP4_HEVC("MP4 (HEVC / H.265)", "mp4"),
-    WEBM_VP9("WebM (VP9)", "webm")
+    WEBM_VP9("WebM (VP9)", "webm"),
+    AUDIO_M4A("Solo Audio (.m4a)", "m4a"),
+    GIF_ANIMATED("GIF animado (.gif)", "gif")
 }
 
 @Serializable
@@ -166,6 +197,53 @@ enum class EditorExportQuality(val label: String, val bitrateFactor: Float) {
     STANDARD("Estándar", 1.0f),
     HIGH("Alta calidad", 1.6f),
     MAX("Máxima", 2.4f)
+}
+
+enum class EditorProjectTemplate(
+    val title: String,
+    val subtitle: String,
+    val aspectRatio: EditorAspectRatio,
+    val primaryBgHex: String,
+    val secondaryBgHex: String,
+    val pattern: EditorBackgroundPattern,
+    val introText: String
+) {
+    REEL_TIKTOK_9_16(
+        title = "Reel / TikTok 9:16",
+        subtitle = "Vertical dinámico con título Pop",
+        aspectRatio = EditorAspectRatio.RATIO_9_16,
+        primaryBgHex = "#100B1C",
+        secondaryBgHex = "#2B1055",
+        pattern = EditorBackgroundPattern.LINEAR_GRADIENT,
+        introText = "Título Reel"
+    ),
+    YOUTUBE_16_9(
+        title = "YouTube 16:9",
+        subtitle = "Apaisado Full HD con malla radial",
+        aspectRatio = EditorAspectRatio.RATIO_16_9,
+        primaryBgHex = "#0B0B0F",
+        secondaryBgHex = "#1A2238",
+        pattern = EditorBackgroundPattern.RADIAL_MESH,
+        introText = "Episodio Kuro Studio"
+    ),
+    AUDIOGRAM_1_1(
+        title = "Audiograma 1:1",
+        subtitle = "Cuadrado con subtítulos karaoke",
+        aspectRatio = EditorAspectRatio.RATIO_1_1,
+        primaryBgHex = "#0D1117",
+        secondaryBgHex = "#1F2937",
+        pattern = EditorBackgroundPattern.DOTS,
+        introText = "Podcast / Clip"
+    ),
+    VLOG_CINE_21_9(
+        title = "Vlog Cine 21:9",
+        subtitle = "Panorámico con cuadrícula sutil",
+        aspectRatio = EditorAspectRatio.RATIO_21_9,
+        primaryBgHex = "#08080C",
+        secondaryBgHex = "#161B22",
+        pattern = EditorBackgroundPattern.GRID,
+        introText = "Kuro Cinema"
+    )
 }
 
 @Serializable
@@ -193,21 +271,52 @@ data class EditorTransform(
     val cropTop: Float = 0f,
     val cropRight: Float = 0f,
     val cropBottom: Float = 0f,
+    val perspectiveX: Float = 0f, // -35f..35f deg 3D tilt
+    val perspectiveY: Float = 0f, // -35f..35f deg 3D tilt
+    val maskType: EditorMaskType = EditorMaskType.NONE,
+    val maskFeather: Float = 0.08f, // 0f..0.5f
+    val maskScale: Float = 0.85f,   // 0.2f..1f
+    val maskInvert: Boolean = false,
     val blendMode: EditorBlendMode = EditorBlendMode.NORMAL
 )
 
 @Serializable
+data class EditorColorWheel(
+    val liftR: Float = 0f,      // Shadows (-0.5..0.5)
+    val liftG: Float = 0f,
+    val liftB: Float = 0f,
+    val gammaR: Float = 0f,     // Midtones (-0.5..0.5)
+    val gammaG: Float = 0f,
+    val gammaB: Float = 0f,
+    val gainR: Float = 0f,      // Highlights (-0.5..0.5)
+    val gainG: Float = 0f,
+    val gainB: Float = 0f
+) {
+    fun isIdentity(): Boolean =
+        liftR == 0f && liftG == 0f && liftB == 0f &&
+            gammaR == 0f && gammaG == 0f && gammaB == 0f &&
+            gainR == 0f && gainG == 0f && gainB == 0f
+}
+
+@Serializable
 data class EditorColorAdjustments(
-    val brightness: Float = 0f,     // -1f..1f
-    val contrast: Float = 0f,       // -1f..1f
-    val saturation: Float = 0f,     // -1f..1f
-    val exposure: Float = 0f,       // -1f..1f
-    val temperature: Float = 0f,    // -1f..1f (cool -> warm)
-    val tint: Float = 0f,           // -1f..1f (green -> magenta)
-    val blur: Float = 0f,           // 0f..1f
-    val sharpen: Float = 0f,        // 0f..1f
-    val vignette: Float = 0f,       // 0f..1f
-    val glow: Float = 0f,           // 0f..1f
+    val brightness: Float = 0f,      // -1f..1f
+    val contrast: Float = 0f,        // -1f..1f
+    val saturation: Float = 0f,      // -1f..1f
+    val exposure: Float = 0f,        // -1f..1f
+    val temperature: Float = 0f,     // -1f..1f (cool -> warm)
+    val tint: Float = 0f,            // -1f..1f (green -> magenta)
+    val hueShiftDeg: Float = 0f,     // -180f..180f
+    val luminance: Float = 0f,       // -1f..1f
+    val toneShadows: Float = 0f,     // -1f..1f
+    val toneMids: Float = 0f,        // -1f..1f
+    val toneHighlights: Float = 0f,  // -1f..1f
+    val noiseReduction: Float = 0f,  // 0f..1f
+    val colorWheel: EditorColorWheel = EditorColorWheel(),
+    val blur: Float = 0f,            // 0f..1f
+    val sharpen: Float = 0f,         // 0f..1f
+    val vignette: Float = 0f,        // 0f..1f
+    val glow: Float = 0f,            // 0f..1f
     val lutPreset: EditorLutPreset = EditorLutPreset.NONE,
     val chromaKeyEnabled: Boolean = false,
     val chromaKeyColorHex: String = "#00C853",
@@ -217,13 +326,16 @@ data class EditorColorAdjustments(
     fun isIdentity(): Boolean =
         brightness == 0f && contrast == 0f && saturation == 0f &&
             exposure == 0f && temperature == 0f && tint == 0f &&
+            hueShiftDeg == 0f && luminance == 0f &&
+            toneShadows == 0f && toneMids == 0f && toneHighlights == 0f &&
+            noiseReduction == 0f && colorWheel.isIdentity() &&
             blur == 0f && sharpen == 0f && vignette == 0f && glow == 0f &&
             lutPreset == EditorLutPreset.NONE && !chromaKeyEnabled
 }
 
 @Serializable
 data class EditorTextStyle(
-    val text: String = "Título OpenReel",
+    val text: String = "Título Kuro Studio",
     val fontStyle: EditorTextFontStyle = EditorTextFontStyle.SANS,
     val fontSizeSp: Float = 28f,
     val bold: Boolean = true,
@@ -261,6 +373,13 @@ data class EditorAudioSettings(
     val fadeOutMs: Long = 0L,        // 0..5000
     val preservePitch: Boolean = true,
     val eqPreset: EditorAudioEqPreset = EditorAudioEqPreset.ORIGINAL,
+    val compressorEnabled: Boolean = false,
+    val reverbAmount: Float = 0f,    // 0f..1f
+    val delayMs: Int = 0,            // 0..600 ms
+    val chorusEnabled: Boolean = false,
+    val noiseReduction: Float = 0f,  // 0f..1f
+    val autoDucking: Boolean = false,
+    val isVoiceover: Boolean = false,
     val waveformSamples: List<Float> = emptyList()
 )
 
@@ -279,6 +398,14 @@ data class EditorSubtitleCue(
 )
 
 @Serializable
+data class EditorTimelineMarker(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val timeMs: Long,
+    val label: String = "Marcador",
+    val isBeat: Boolean = false
+)
+
+@Serializable
 data class EditorClip(
     val id: String = "clip_${UUID.randomUUID().toString().take(8)}",
     val kind: EditorClipKind,
@@ -291,6 +418,7 @@ data class EditorClip(
     val trimStartMs: Long = 0L,          // Trim offset in source media
     val trimEndMs: Long = 5000L,         // Trim end in source media
     val speed: Float = 1f,               // 0.25f..4.0f
+    val speedCurvePreset: EditorSpeedCurvePreset = EditorSpeedCurvePreset.CONSTANT,
     val isReversed: Boolean = false,
     val isFreezeFrame: Boolean = false,
     val sourceWidth: Int = 1920,
@@ -317,6 +445,28 @@ data class EditorClip(
 
     val endTimeMs: Long
         get() = startTimeMs + durationMs
+
+    fun effectiveSpeedAt(normalizedProgress: Float): Float {
+        val p = normalizedProgress.coerceIn(0f, 1f)
+        val mult = when (speedCurvePreset) {
+            EditorSpeedCurvePreset.CONSTANT -> 1f
+            EditorSpeedCurvePreset.HERO -> {
+                // Slow start -> 1.7x middle -> slow end
+                0.7f + 1.0f * sin(p * PI).toFloat()
+            }
+            EditorSpeedCurvePreset.BULLET -> {
+                // Fast edges -> dramatic slow-mo dip in middle
+                1.5f - 1.05f * sin(p * PI).toFloat()
+            }
+            EditorSpeedCurvePreset.JUMP_CUT -> {
+                if ((p * 4f).toInt() % 2 == 0) 1.55f else 0.72f
+            }
+            EditorSpeedCurvePreset.MONTAGE -> {
+                0.65f + p * 1.15f
+            }
+        }
+        return (speed * mult).coerceIn(0.25f, 4f)
+    }
 
     fun evaluateTransformAt(clipElapsedMs: Long): EditorTransform {
         if (keyframes.isEmpty()) return transform
@@ -386,13 +536,17 @@ data class EditorExportConfig(
 @Serializable
 data class VideoEditorProject(
     val id: String = "proj_${UUID.randomUUID().toString().take(8)}",
-    val name: String = "Proyecto OpenReel",
+    val name: String = "Kuro Studio",
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis(),
     val aspectRatio: EditorAspectRatio = EditorAspectRatio.RATIO_16_9,
     val backgroundColorHex: String = "#0B0B0F",
+    val backgroundSecondaryHex: String = "#1E293B",
+    val backgroundPattern: EditorBackgroundPattern = EditorBackgroundPattern.SOLID,
     val canvasBlurMatte: Boolean = false,
     val showSafeZones: Boolean = false,
+    val markers: List<EditorTimelineMarker> = emptyList(),
+    val beatMarkersMs: List<Long> = emptyList(),
     val tracks: List<EditorTrack> = defaultTracks()
 ) {
     val totalDurationMs: Long
@@ -416,7 +570,6 @@ data class VideoEditorProject(
         } else {
             shortEdge to (shortEdge / r).toInt()
         }
-        // Hardware encoders require even dimensions
         val evenW = (rawW / 2) * 2
         val evenH = (rawH / 2) * 2
         return max(320, evenW) to max(320, evenH)
@@ -430,6 +583,42 @@ data class VideoEditorProject(
             EditorTrack(id = "track_t1", name = EditorTrackType.TEXT_SUBTITLE.defaultTitle, type = EditorTrackType.TEXT_SUBTITLE),
             EditorTrack(id = "track_g1", name = EditorTrackType.GRAPHICS.defaultTitle, type = EditorTrackType.GRAPHICS)
         )
+
+        fun createFromTemplate(template: EditorProjectTemplate): VideoEditorProject {
+            val isAudiogram = template == EditorProjectTemplate.AUDIOGRAM_1_1
+            val clipKind = if (isAudiogram) EditorClipKind.SUBTITLE else EditorClipKind.TEXT
+            val introClip = EditorClip(
+                kind = clipKind,
+                displayName = template.introText,
+                startTimeMs = 0L,
+                sourceDurationMs = 3500L,
+                trimStartMs = 0L,
+                trimEndMs = 3500L,
+                textStyle = EditorTextStyle(
+                    text = template.introText,
+                    fontSizeSp = if (isAudiogram) 24f else 30f,
+                    bgPillEnabled = isAudiogram,
+                    karaokeEnabled = isAudiogram,
+                    animation = if (isAudiogram) EditorTextAnimation.KARAOKE_WAVE else EditorTextAnimation.POP
+                ),
+                subtitleCues = if (isAudiogram) {
+                    listOf(EditorSubtitleCue(startMs = 0L, endMs = 3500L, text = template.introText))
+                } else emptyList()
+            )
+            val tracks = defaultTracks().map { track ->
+                if (track.type == EditorTrackType.TEXT_SUBTITLE) {
+                    track.copy(clips = listOf(introClip))
+                } else track
+            }
+            return VideoEditorProject(
+                name = template.title,
+                aspectRatio = template.aspectRatio,
+                backgroundColorHex = template.primaryBgHex,
+                backgroundSecondaryHex = template.secondaryBgHex,
+                backgroundPattern = template.pattern,
+                tracks = tracks
+            )
+        }
     }
 }
 

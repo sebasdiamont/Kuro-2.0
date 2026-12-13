@@ -237,7 +237,7 @@ object VideoWaveformExtractor {
         }
     }
 
-    private fun extractDurationMs(context: Context, uri: Uri): Long {
+    fun extractDurationMs(context: Context, uri: Uri): Long {
         val retriever = MediaMetadataRetriever()
         return try {
             setDataSourceSafe(retriever, context, uri)
@@ -247,6 +247,43 @@ object VideoWaveformExtractor {
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    /**
+     * Spectral/energy onset peak detector that identifies musical beats along an audio/video clip
+     * using an adaptive sliding local energy mean + minimum refractory distance (240ms).
+     */
+    fun detectBeatMarkers(
+        samples: List<Float>,
+        durationMs: Long,
+        startOffsetMs: Long = 0L
+    ): List<Long> {
+        if (samples.size < 6 || durationMs <= 400L) return emptyList()
+        val window = 4
+        val beats = mutableListOf<Long>()
+        var lastBeatMs = -1000L
+        val stepMs = durationMs.toFloat() / samples.size.toFloat()
+        for (i in 1 until samples.lastIndex) {
+            val prev = samples[i - 1]
+            val cur = samples[i]
+            val next = samples[i + 1]
+            if (cur >= prev && cur > next) {
+                val from = (i - window).coerceAtLeast(0)
+                val to = (i + window).coerceAtMost(samples.lastIndex)
+                var sum = 0f
+                for (j in from..to) sum += samples[j]
+                val localMean = sum / (to - from + 1).toFloat()
+                val flux = cur - prev
+                if (cur > localMean * 1.18f || flux > 0.22f) {
+                    val timeMs = startOffsetMs + (i * stepMs).toLong()
+                    if (timeMs - lastBeatMs >= 240L) {
+                        beats.add(timeMs)
+                        lastBeatMs = timeMs
+                    }
+                }
+            }
+        }
+        return beats
     }
 
     private fun decodeImageDimensions(context: Context, uri: Uri): Pair<Int, Int> {

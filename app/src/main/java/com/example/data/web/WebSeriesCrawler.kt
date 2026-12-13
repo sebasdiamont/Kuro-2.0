@@ -2811,13 +2811,13 @@ object WebSeriesCrawler {
                                 (parsedPreview == null || parsedPreview.images.size < 2)
                             ) {
                                 extraScanRetried = true
-                                onStatus?.invoke("Esperando carga completa de imágenes…")
-                                webView.evaluateJavascript("$scrollStepJs(0, 4);", null)
+                                onStatus?.invoke("Activando carga rápida de imágenes…")
+                                webView.evaluateJavascript("$scrollStepJs(0, 3);", null)
                                 webView.postDelayed({
                                     if (!destroyed && !hasCompletedExtraction) {
                                         runFinalExtraction(challengeStuck = false)
                                     }
-                                }, 1500L)
+                                }, 450L)
                                 return@evaluateJavascript
                             }
                             val err = buildErrorReason(challengeStuck)
@@ -2853,20 +2853,16 @@ object WebSeriesCrawler {
                                     unchangedAtBottomCount + 1
                                 } else 0
 
-                                if ((reachedBottom && stableCount >= 3) || stepIdx >= 34) {
-                                    // Pass 1: sweep bottom -> top so upward IntersectionObservers & virtualized listeners hydrate
+                                if ((reachedBottom && stableCount >= 1) || stepIdx >= 6) {
+                                    // Turbo pass complete: quick bounce back to top + extract immediately
+                                    webView.evaluateJavascript(
+                                        "try{window.scrollTo(0,0);window.requestAnimationFrame&&window.requestAnimationFrame(function(){});}catch(e){}",
+                                        null
+                                    )
                                     webView.postDelayed({
-                                        performProgressiveLazyScroll(
-                                            activeGen = activeGen,
-                                            passIdx = 1,
-                                            stepIdx = 1,
-                                            lastImgCount = maxOf(lastImgCount, imgCount),
-                                            lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
-                                            unchangedAtBottomCount = 0
-                                        )
-                                    }, 320L)
+                                        if (activeGen == generation) runFinalExtraction(challengeStuck = false)
+                                    }, 160L)
                                 } else {
-                                    val delayMs = if (reachedBottom) 340L else 260L
                                     webView.postDelayed({
                                         performProgressiveLazyScroll(
                                             activeGen = activeGen,
@@ -2876,17 +2872,17 @@ object WebSeriesCrawler {
                                             lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
                                             unchangedAtBottomCount = stableCount
                                         )
-                                    }, delayMs)
+                                    }, 75L)
                                 }
                             } else {
-                                if (stepIdx >= 6 || curY <= 20) {
+                                if (stepIdx >= 2 || curY <= 20) {
                                     webView.evaluateJavascript(
                                         "try{window.scrollTo(0,0);window.requestAnimationFrame&&window.requestAnimationFrame(function(){});}catch(e){}",
                                         null
                                     )
                                     webView.postDelayed({
                                         if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                                    }, 850L)
+                                    }, 140L)
                                 } else {
                                     webView.postDelayed({
                                         performProgressiveLazyScroll(
@@ -2897,7 +2893,7 @@ object WebSeriesCrawler {
                                             lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
                                             unchangedAtBottomCount = 0
                                         )
-                                    }, 230L)
+                                    }, 75L)
                                 }
                             }
                         }
@@ -2919,15 +2915,21 @@ object WebSeriesCrawler {
                                 } else {
                                     webView.postDelayed({
                                         pollReadinessAndExtract(activeGen, attempt + 1, challengeNotified = true)
-                                    }, 500L)
+                                    }, 450L)
                                 }
                                 return@evaluateJavascript
                             }
-                            if (isReady || attempt >= 36) {
+                            if (isReady || attempt >= 32) {
                                 if (allowImagesAndLazyScroll) {
-                                    // Settle delay after complete so IntersectionObserver & rAF hydrate initial viewport
-                                    webView.postDelayed({
-                                        if (activeGen == generation) {
+                                    // Fast pre-scan: if all valid images are already in DOM, skip lazy-scroll delay completely
+                                    webView.evaluateJavascript(script) { fastRaw ->
+                                        if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                                        val fastPreview = runCatching {
+                                            WebPageImageScanner.parseScannedImagesJson(fastRaw, targetUrl, "", "")
+                                        }.getOrNull()
+                                        if (fastPreview != null && fastPreview.images.count { it.selected } >= 4 && !fastRaw.orEmpty().contains("loading=")) {
+                                            resolveBlobsAndFinish(fastRaw, buildErrorReason(false))
+                                        } else {
                                             performProgressiveLazyScroll(
                                                 activeGen = activeGen,
                                                 passIdx = 0,
@@ -2937,17 +2939,16 @@ object WebSeriesCrawler {
                                                 unchangedAtBottomCount = 0
                                             )
                                         }
-                                    }, 500L)
+                                    }
                                 } else {
                                     webView.postDelayed({
                                         if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                                    }, 250L)
+                                    }, 90L)
                                 }
                             } else {
-                                val nextPollMs = if (allowImagesAndLazyScroll) 300L else 200L
                                 webView.postDelayed({
                                     pollReadinessAndExtract(activeGen, attempt + 1, challengeNotified)
-                                }, nextPollMs)
+                                }, 90L)
                             }
                         }
                     }
@@ -2992,7 +2993,7 @@ object WebSeriesCrawler {
                             pendingPollRunnable?.let { view?.removeCallbacks(it) }
                             val runnable = Runnable { pollReadinessAndExtract(activeGen, 0, challengeEverDetected) }
                             pendingPollRunnable = runnable
-                            val startDelayMs = if (allowImagesAndLazyScroll) 500L else 250L
+                            val startDelayMs = if (allowImagesAndLazyScroll) 140L else 120L
                             view?.postDelayed(runnable, startDelayMs)
                         }
 

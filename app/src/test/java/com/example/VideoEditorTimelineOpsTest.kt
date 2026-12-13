@@ -1,14 +1,22 @@
 package com.example
 
+import com.example.data.editor.EditorAspectRatio
 import com.example.data.editor.EditorClip
 import com.example.data.editor.EditorClipKind
+import com.example.data.editor.EditorColorAdjustments
+import com.example.data.editor.EditorColorWheel
 import com.example.data.editor.EditorKeyframe
 import com.example.data.editor.EditorKeyframeEasing
+import com.example.data.editor.EditorProjectTemplate
+import com.example.data.editor.EditorSpeedCurvePreset
+import com.example.data.editor.EditorTimelineMarker
 import com.example.data.editor.EditorTrackType
 import com.example.data.editor.SrtSubtitleParser
 import com.example.data.editor.VideoEditorProject
+import com.example.data.editor.VideoWaveformExtractor
 import com.example.ui.editor.VideoEditorTimelineOps
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -118,5 +126,35 @@ class VideoEditorTimelineOpsTest {
         assertEquals(4_000L, cues[0].endMs)
         assertEquals("Hola mundo", cues[0].text)
         assertTrue(cues[1].startMs == 4_200L)
+    }
+
+    @Test
+    fun beatDetection_snapToBeatAndMarker_speedCurves_templates_andColorWheel() {
+        // Peak energy beat detection
+        val samples = listOf(0.1f, 0.15f, 0.85f, 0.2f, 0.15f, 0.12f, 0.90f, 0.25f, 0.1f, 0.12f, 0.88f, 0.2f)
+        val beats = VideoWaveformExtractor.detectBeatMarkers(samples, durationMs = 6_000L)
+        assertTrue(beats.size >= 2)
+
+        // Snap to beat / timeline marker
+        val base = VideoEditorProject(
+            beatMarkersMs = listOf(2_500L),
+            markers = listOf(EditorTimelineMarker(timeMs = 4_200L, label = "Drop"))
+        )
+        val textClip = EditorClip(id = "t_snap", kind = EditorClipKind.TEXT, displayName = "Snap", sourceDurationMs = 1_500L, trimEndMs = 1_500L)
+        val (withText, _) = VideoEditorTimelineOps.addClipToTrack(base, EditorTrackType.TEXT_SUBTITLE, textClip, 0L)
+        val snappedToBeat = VideoEditorTimelineOps.moveClip(withText, "t_snap", desiredStartMs = 2_430L, snapEnabled = true)
+        assertEquals(2_500L, snappedToBeat.findClip("t_snap")!!.second.startTimeMs)
+        val snappedToMarker = VideoEditorTimelineOps.moveClip(snappedToBeat, "t_snap", desiredStartMs = 4_290L, snapEnabled = true)
+        assertEquals(4_200L, snappedToMarker.findClip("t_snap")!!.second.startTimeMs)
+
+        // Templates
+        val reel = VideoEditorProject.createFromTemplate(EditorProjectTemplate.REEL_TIKTOK_9_16)
+        assertEquals(EditorAspectRatio.RATIO_9_16, reel.aspectRatio)
+        assertTrue(reel.tracks.first { it.type == EditorTrackType.TEXT_SUBTITLE }.clips.isNotEmpty())
+
+        // Speed curves & Color grading identity check
+        val speedClip = EditorClip(kind = EditorClipKind.VIDEO, displayName = "Ramp", speed = 1f, speedCurvePreset = EditorSpeedCurvePreset.HERO)
+        assertTrue(speedClip.effectiveSpeedAt(0.5f) > speedClip.effectiveSpeedAt(0f))
+        assertFalse(EditorColorAdjustments(colorWheel = EditorColorWheel(liftR = 0.2f)).isIdentity())
     }
 }

@@ -30,6 +30,7 @@ import com.example.data.model.ImportQueueItem
 import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.LocalBookChapterDraft
 import com.example.data.model.LocalMangaChapterDraft
+import com.example.data.model.MangaAutoPilotState
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ReaderSettings
@@ -280,6 +281,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val autoMangaDownloaderState: StateFlow<AutoMangaDownloaderUiState> = _autoMangaDownloaderState.asStateFlow()
     private var autoMangaResolveJob: Job? = null
 
+    private val _mangaAutoPilotState = MutableStateFlow(MangaAutoPilotState())
+    val mangaAutoPilotState: StateFlow<MangaAutoPilotState> = _mangaAutoPilotState.asStateFlow()
+
     private val _autoNovelDownloaderState = MutableStateFlow(AutoNovelDownloaderUiState())
     val autoNovelDownloaderState: StateFlow<AutoNovelDownloaderUiState> = _autoNovelDownloaderState.asStateFlow()
     private var autoNovelPipelineJob: Job? = null
@@ -502,6 +506,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 .collect { conc ->
                     WebSeriesCrawler.configureOffscreenConcurrency(conc)
                 }
+        }
+        viewModelScope.launch {
+            backgroundTasks.collect { list ->
+                val pilot = _mangaAutoPilotState.value
+                if (pilot.isActive) {
+                    val matched = list.firstOrNull { it.id == pilot.taskId }
+                    if (matched == null ||
+                        matched.status == BackgroundTaskStatus.COMPLETED ||
+                        matched.status == BackgroundTaskStatus.CANCELLED ||
+                        matched.status == BackgroundTaskStatus.FAILED
+                    ) {
+                        _mangaAutoPilotState.value = MangaAutoPilotState()
+                    }
+                }
+            }
         }
     }
 
@@ -3125,7 +3144,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         translateTargetLang: String?,
         openEditorBeforeSave: Boolean,
         openReaderAfter: Boolean,
-        appendToExistingMangaId: String? = null
+        appendToExistingMangaId: String? = null,
+        useLiveBrowserPilot: Boolean = false
     ) {
         val combinedQueue = (_uiState.value.crawlBatchQueue + selectedLinks)
             .distinctBy { it.canonicalUrl.ifBlank { it.url } }
@@ -3136,6 +3156,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         if (!openEditorBeforeSave && appendToExistingMangaId == null) {
             val workTitle = title.ifBlank { draft.seriesTitle }
             val workAuthor = author.ifBlank { draft.author }
+            val launchPilot = targetType == CrawlTargetType.MANGA && useLiveBrowserPilot
             val createdTask = backgroundTaskManager.enqueueBookCrawlTask(
                 title = workTitle,
                 author = workAuthor,
@@ -3149,17 +3170,45 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 translateTargetLang = translateTargetLang,
                 links = combinedQueue,
                 adGuardEnabled = settings.value.adGuardDnsEnabled,
-                coverUrl = draft.coverUrl
+                coverUrl = draft.coverUrl,
+                useLiveBrowserPilot = launchPilot
             )
-            _uiState.update {
-                it.copy(
-                    autoCrawlDraft = null,
-                    crawlBatchQueue = emptyList(),
-                    isAutoCrawling = false,
-                    autoCrawlProgressText = null,
-                    activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
-                    snackbarMessage = "Descarga automática iniciada (${combinedQueue.size} cap.) · Extrayendo imágenes en orden"
+            if (launchPilot) {
+                val firstUrl = combinedQueue.first().url
+                _mangaAutoPilotState.value = MangaAutoPilotState(
+                    isActive = true,
+                    isVisualExpanded = true,
+                    taskId = createdTask.id,
+                    seriesTitle = workTitle,
+                    queue = combinedQueue,
+                    currentIndex = 0,
+                    completedChaptersCount = 0,
+                    extractedPagesTotal = 0,
+                    statusText = "Entrando al Cap. 1/${combinedQueue.size}…",
+                    isPaused = false
                 )
+                openWebUrl(firstUrl)
+                _uiState.update {
+                    it.copy(
+                        currentTab = NavTab.WEB,
+                        autoCrawlDraft = null,
+                        crawlBatchQueue = emptyList(),
+                        isAutoCrawling = false,
+                        autoCrawlProgressText = null,
+                        snackbarMessage = "Piloto automático en vivo (${combinedQueue.size} cap.)"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        autoCrawlDraft = null,
+                        crawlBatchQueue = emptyList(),
+                        isAutoCrawling = false,
+                        autoCrawlProgressText = null,
+                        activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
+                        snackbarMessage = "Descarga automática iniciada (${combinedQueue.size} cap.) · Extrayendo imágenes en orden"
+                    )
+                }
             }
             return
         }
@@ -4102,6 +4151,96 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAutoMangaDirection(direction: ReadingDirection) {
         _autoMangaDownloaderState.update { it.copy(direction = direction) }
+    }
+
+    fun toggleAutoMangaLivePilot(enabled: Boolean) {
+        _autoMangaDownloaderState.update { it.copy(liveBrowserPilot = enabled) }
+    }
+
+    fun updateMangaAutoPilotStatus(status: String) {
+        _mangaAutoPilotState.update { st ->
+            if (!st.isActive) st else st.copy(statusText = status)
+        }
+    }
+
+    fun onAutoPilotChapterExtracted(taskId: String, chapterIndex: Int, chapter: StagedWebChapter) {
+        val cur = _mangaAutoPilotState.value
+        if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
+        backgroundTaskManager.submitLivePilotChapter(taskId, chapterIndex, chapter)
+        val nextIdx = chapterIndex + 1
+        val addedPages = chapter.images.count { it.selected }
+        if (nextIdx >= cur.queue.size) {
+            _mangaAutoPilotState.value = MangaAutoPilotState()
+            _uiState.update {
+                it.copy(
+                    activeChapterMonitorTaskId = taskId,
+                    snackbarMessage = "Imágenes extraídas (${cur.completedChaptersCount + 1} cap.) · unificando archivo único .CBZ"
+                )
+            }
+        } else {
+            _mangaAutoPilotState.update {
+                it.copy(
+                    currentIndex = nextIdx,
+                    completedChaptersCount = it.completedChaptersCount + 1,
+                    extractedPagesTotal = it.extractedPagesTotal + addedPages,
+                    statusText = "Avanzando a Cap. ${nextIdx + 1}/${it.queue.size}…"
+                )
+            }
+        }
+    }
+
+    fun onAutoPilotChapterSkipped(taskId: String, chapterIndex: Int, reason: String) {
+        val cur = _mangaAutoPilotState.value
+        if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
+        backgroundTaskManager.skipLivePilotChapter(taskId, chapterIndex, reason)
+        val nextIdx = chapterIndex + 1
+        if (nextIdx >= cur.queue.size) {
+            _mangaAutoPilotState.value = MangaAutoPilotState()
+            _uiState.update { it.copy(snackbarMessage = "Piloto automático finalizado · unificando capítulos guardados") }
+        } else {
+            _mangaAutoPilotState.update {
+                it.copy(
+                    currentIndex = nextIdx,
+                    statusText = "Omitido · pasando a Cap. ${nextIdx + 1}/${it.queue.size}…"
+                )
+            }
+        }
+    }
+
+    fun togglePauseMangaAutoPilot() {
+        _mangaAutoPilotState.update { st ->
+            if (!st.isActive) st else st.copy(
+                isPaused = !st.isPaused,
+                statusText = if (!st.isPaused) "Piloto pausado por el usuario" else "Reanudando Cap. ${st.currentIndex + 1}/${st.queue.size}…"
+            )
+        }
+    }
+
+    fun skipCurrentAutoPilotChapter() {
+        val st = _mangaAutoPilotState.value
+        if (!st.isActive) return
+        onAutoPilotChapterSkipped(st.taskId, st.currentIndex, "Omitido manualmente")
+    }
+
+    fun minimizeMangaAutoPilot() {
+        val st = _mangaAutoPilotState.value
+        if (!st.isActive) return
+        backgroundTaskManager.handoffLivePilotToBackground(st.taskId)
+        _mangaAutoPilotState.value = MangaAutoPilotState()
+        _uiState.update {
+            it.copy(
+                activeChapterMonitorTaskId = st.taskId,
+                snackbarMessage = "Descarga movida a segundo plano · puedes seguir usando la app"
+            )
+        }
+    }
+
+    fun cancelMangaAutoPilot() {
+        val st = _mangaAutoPilotState.value
+        if (!st.isActive) return
+        backgroundTaskManager.cancelTask(st.taskId)
+        _mangaAutoPilotState.value = MangaAutoPilotState()
+        showSnackbar("Piloto automático detenido")
     }
 
     fun updateAutoMangaTitle(title: String) {

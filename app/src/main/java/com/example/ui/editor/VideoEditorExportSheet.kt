@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Publish
 import androidx.compose.material3.Button
@@ -81,6 +80,7 @@ fun VideoEditorExportDialog(
     var saveToKuroVideos by remember { mutableStateOf(true) }
     var exportToDevice by remember { mutableStateOf(false) }
 
+    val isVideoContainer = format != EditorExportFormat.AUDIO_M4A && format != EditorExportFormat.GIF_ANIMATED
     val (outW, outH) = remember(project.aspectRatio, resolution) {
         project.outputDimensions(resolution)
     }
@@ -111,13 +111,13 @@ fun VideoEditorExportDialog(
                         Icon(Icons.Default.Movie, null, tint = kuro.accent)
                         Column {
                             Text(
-                                text = "Exportar vídeo (sin marca de agua)",
+                                text = "Exportar proyecto (sin marca de agua)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary
                             )
                             Text(
-                                text = "${outW}×${outH} · ${formatEditorTimecode(project.totalDurationMs)} · ${project.aspectRatio.label}",
+                                text = "${outW}×${outH} · ${formatEditorTimecode(project.totalDurationMs)} · ${format.label}",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.accent
@@ -135,42 +135,53 @@ fun VideoEditorExportDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Nombre del vídeo") },
+                    label = { Text("Nombre del archivo") },
                     singleLine = true,
                     enabled = !exportState.isExporting,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("Resolución", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                Text("Formato de salida", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EditorExportResolution.entries.forEach { resOpt ->
-                        val active = resolution == resOpt
-                        ExportOptionChip(
-                            label = resOpt.label,
-                            active = active,
-                            enabled = !exportState.isExporting,
-                            onClick = { resolution = resOpt }
-                        )
-                    }
-                }
-
-                Text("Fotogramas (FPS) y Códec", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(24, 30, 60).forEach { f ->
-                        ExportOptionChip(
-                            label = "$f fps",
-                            active = fps == f,
-                            enabled = !exportState.isExporting,
-                            onClick = { fps = f }
-                        )
-                    }
-                    listOf(EditorExportFormat.MP4_H264, EditorExportFormat.MP4_HEVC).forEach { fmt ->
+                    EditorExportFormat.entries.forEach { fmt ->
                         ExportOptionChip(
                             label = fmt.label,
                             active = format == fmt,
                             enabled = !exportState.isExporting,
-                            onClick = { format = fmt }
+                            onClick = {
+                                format = fmt
+                                if (fmt == EditorExportFormat.AUDIO_M4A || fmt == EditorExportFormat.GIF_ANIMATED) {
+                                    exportToDevice = true
+                                }
+                            }
                         )
+                    }
+                }
+
+                if (format != EditorExportFormat.AUDIO_M4A) {
+                    Text("Resolución", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EditorExportResolution.entries.forEach { resOpt ->
+                            ExportOptionChip(
+                                label = resOpt.label,
+                                active = resolution == resOpt,
+                                enabled = !exportState.isExporting,
+                                onClick = { resolution = resOpt }
+                            )
+                        }
+                    }
+
+                    Text("Fotogramas (FPS)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val fpsList = if (format == EditorExportFormat.GIF_ANIMATED) listOf(10, 12, 15) else listOf(24, 30, 60)
+                        fpsList.forEach { f ->
+                            ExportOptionChip(
+                                label = "$f fps",
+                                active = fps == f,
+                                enabled = !exportState.isExporting,
+                                onClick = { fps = f }
+                            )
+                        }
                     }
                 }
 
@@ -194,18 +205,20 @@ fun VideoEditorExportDialog(
                         .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Guardar en Kuro Vídeos", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
-                            Switch(
-                                checked = saveToKuroVideos,
-                                enabled = !exportState.isExporting,
-                                onCheckedChange = { saveToKuroVideos = it },
-                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
-                            )
+                        if (isVideoContainer) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Guardar en Kuro Vídeos", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
+                                Switch(
+                                    checked = saveToKuroVideos,
+                                    enabled = !exportState.isExporting,
+                                    onCheckedChange = { saveToKuroVideos = it },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                                )
+                            }
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -214,8 +227,8 @@ fun VideoEditorExportDialog(
                         ) {
                             Text("Exportar a Descargas/Kuro", style = MaterialTheme.typography.bodySmall, color = kuro.textPrimary)
                             Switch(
-                                checked = exportToDevice,
-                                enabled = !exportState.isExporting,
+                                checked = exportToDevice || !isVideoContainer,
+                                enabled = !exportState.isExporting && isVideoContainer,
                                 onCheckedChange = { exportToDevice = it },
                                 colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
                             )
@@ -266,7 +279,7 @@ fun VideoEditorExportDialog(
                     }
                 } else {
                     Button(
-                        enabled = (saveToKuroVideos || exportToDevice) && project.totalDurationMs > 0L,
+                        enabled = (saveToKuroVideos || exportToDevice || !isVideoContainer) && project.totalDurationMs > 0L,
                         onClick = {
                             onStartExport(
                                 EditorExportConfig(
@@ -275,8 +288,8 @@ fun VideoEditorExportDialog(
                                     fps = fps,
                                     format = format,
                                     quality = quality,
-                                    saveToKuroVideos = saveToKuroVideos,
-                                    exportToDevice = exportToDevice
+                                    saveToKuroVideos = saveToKuroVideos && isVideoContainer,
+                                    exportToDevice = exportToDevice || !isVideoContainer
                                 )
                             )
                         },

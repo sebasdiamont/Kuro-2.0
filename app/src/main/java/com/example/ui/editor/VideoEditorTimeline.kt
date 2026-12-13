@@ -28,11 +28,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Diamond
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -66,11 +68,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.example.data.editor.EditorClip
 import com.example.data.editor.EditorClipKind
 import com.example.data.editor.EditorTrack
 import com.example.data.editor.EditorTrackType
 import com.example.data.editor.VideoEditorProject
+import com.example.ui.theme.KuroColors
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.io.File
@@ -92,6 +94,8 @@ fun VideoEditorTimelineSection(
     onDuplicateClip: () -> Unit,
     onDeleteClip: (ripple: Boolean) -> Unit,
     onAddKeyframe: () -> Unit,
+    onAddMarker: () -> Unit,
+    onDetectBeats: () -> Unit,
     onToggleSnap: () -> Unit,
     onZoomChange: (Float) -> Unit,
     onToggleTrackMute: (String) -> Unit,
@@ -123,11 +127,11 @@ fun VideoEditorTimelineSection(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
             ) {
                 TimelineActionChip(
                     icon = Icons.Default.Add,
@@ -156,6 +160,21 @@ fun VideoEditorTimelineSection(
                     enabled = selectedClipId != null,
                     onClick = onAddKeyframe,
                     testTag = "timeline_keyframe_btn"
+                )
+                TimelineActionChip(
+                    icon = Icons.Default.BookmarkAdd,
+                    label = "+ Marcador",
+                    enabled = project.totalDurationMs > 0L,
+                    onClick = onAddMarker,
+                    testTag = "timeline_add_marker_btn"
+                )
+                TimelineActionChip(
+                    icon = Icons.Default.GraphicEq,
+                    label = "Beats",
+                    enabled = project.totalDurationMs > 0L,
+                    active = project.beatMarkersMs.isNotEmpty(),
+                    onClick = onDetectBeats,
+                    testTag = "timeline_detect_beats_btn"
                 )
                 TimelineActionChip(
                     icon = Icons.Default.DeleteSweep,
@@ -218,7 +237,7 @@ fun VideoEditorTimelineSection(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(22.dp)
+                        .height(24.dp)
                         .background(kuro.bgElevated)
                         .border(0.5.dp, kuro.border)
                 ) {
@@ -251,7 +270,7 @@ fun VideoEditorTimelineSection(
                             fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = trackAccentColor(track.type, kuro.accent)
+                            color = trackAccentColor(track.type, kuro)
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -286,7 +305,7 @@ fun VideoEditorTimelineSection(
                 }
             }
 
-            // Right Scrollable Multi-Track Canvas + Scrubbable Ruler + Playhead
+            // Right Scrollable Multi-Track Canvas + Scrubbable Ruler + Markers + Beats + Playhead
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -307,7 +326,7 @@ fun VideoEditorTimelineSection(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(22.dp)
+                                .height(24.dp)
                                 .background(kuro.bgElevated)
                                 .pointerInput(pxPerMs, totalTimelineMs) {
                                     detectTapGestures { pos ->
@@ -327,18 +346,41 @@ fun VideoEditorTimelineSection(
                                 for (s in 0..totalSec) {
                                     val x = s * secPx
                                     drawLine(
-                                        color = Color.White.copy(alpha = 0.4f),
-                                        start = Offset(x, size.height * 0.35f),
+                                        color = kuro.textSecondary.copy(alpha = 0.55f),
+                                        start = Offset(x, size.height * 0.38f),
                                         end = Offset(x, size.height),
                                         strokeWidth = 1.5f
                                     )
                                     val halfX = x + secPx * 0.5f
                                     if (halfX < size.width) {
                                         drawLine(
-                                            color = Color.White.copy(alpha = 0.18f),
+                                            color = kuro.textMuted.copy(alpha = 0.28f),
                                             start = Offset(halfX, size.height * 0.65f),
                                             end = Offset(halfX, size.height),
                                             strokeWidth = 1f
+                                        )
+                                    }
+                                }
+                                // Detected Musical Beat Ticks on Ruler
+                                project.beatMarkersMs.forEach { beatMs ->
+                                    val bx = beatMs * pxPerMs
+                                    if (bx in 0f..size.width) {
+                                        drawCircle(
+                                            color = kuro.infoAccent,
+                                            radius = 3.5f,
+                                            center = Offset(bx, size.height * 0.28f)
+                                        )
+                                    }
+                                }
+                                // User Markers on Ruler
+                                project.markers.forEach { m ->
+                                    val mx = m.timeMs * pxPerMs
+                                    if (mx in 0f..size.width) {
+                                        drawLine(
+                                            color = kuro.warning,
+                                            start = Offset(mx, 0f),
+                                            end = Offset(mx, size.height),
+                                            strokeWidth = 2.5f
                                         )
                                     }
                                 }
@@ -352,27 +394,28 @@ fun VideoEditorTimelineSection(
                                 pxPerMs = pxPerMs,
                                 selectedClipId = selectedClipId,
                                 filmstripsByClipId = filmstripsByClipId,
+                                beatMarkersMs = project.beatMarkersMs,
                                 onSelectClip = onSelectClip,
                                 onMoveClip = onMoveClip
                             )
                         }
                     }
 
-                    // Red/Accent Playhead Needle across all tracks
+                    // Theme-adapted Playhead Needle across all tracks
                     val playheadPx = (playheadMs * pxPerMs).roundToInt()
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(playheadPx, 0) }
                             .width(2.dp)
                             .fillMaxHeight()
-                            .background(Color(0xFFFF4D6D))
+                            .background(kuro.accent)
                     )
                     Box(
                         modifier = Modifier
                             .offset { IntOffset((playheadPx - with(density) { 6.dp.toPx() }).roundToInt(), 0) }
                             .size(14.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFFF4D6D))
+                            .background(kuro.accent)
                     )
                 }
             }
@@ -386,12 +429,13 @@ private fun TimelineTrackLane(
     pxPerMs: Float,
     selectedClipId: String?,
     filmstripsByClipId: Map<String, List<String>>,
+    beatMarkersMs: List<Long>,
     onSelectClip: (String?) -> Unit,
     onMoveClip: (String, Long) -> Unit
 ) {
     val kuro = LocalKuroColors.current
     val density = LocalDensity.current
-    val laneAccent = trackAccentColor(track.type, kuro.accent)
+    val laneAccent = trackAccentColor(track.type, kuro)
 
     Box(
         modifier = Modifier
@@ -400,6 +444,23 @@ private fun TimelineTrackLane(
             .background(if (track.isHidden) kuro.bgBase.copy(alpha = 0.45f) else kuro.bgBase)
             .border(0.5.dp, kuro.border.copy(alpha = 0.55f))
     ) {
+        // Subtle vertical beat guide lines inside lane
+        if (beatMarkersMs.isNotEmpty()) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                beatMarkersMs.forEach { beatMs ->
+                    val bx = beatMs * pxPerMs
+                    if (bx in 0f..size.width) {
+                        drawLine(
+                            color = kuro.infoAccent.copy(alpha = 0.16f),
+                            start = Offset(bx, 0f),
+                            end = Offset(bx, size.height),
+                            strokeWidth = 1f
+                        )
+                    }
+                }
+            }
+        }
+
         track.clips.forEach { clip ->
             val leftPx = (clip.startTimeMs * pxPerMs).roundToInt()
             val widthDp = with(density) { (clip.durationMs * pxPerMs).coerceAtLeast(28f).toDp() }
@@ -415,7 +476,7 @@ private fun TimelineTrackLane(
                     .background(laneAccent.copy(alpha = if (isSelected) 0.34f else 0.18f))
                     .border(
                         width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) Color.White else laneAccent.copy(alpha = 0.7f),
+                        color = if (isSelected) kuro.accent else laneAccent.copy(alpha = 0.72f),
                         shape = RoundedCornerShape(8.dp)
                     )
                     .clipToBounds()
@@ -439,7 +500,6 @@ private fun TimelineTrackLane(
                         } else Modifier
                     )
             ) {
-                // Filmstrip thumbnails background
                 val frames = filmstripsByClipId[clip.id].orEmpty()
                 if (frames.isNotEmpty()) {
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -461,7 +521,6 @@ private fun TimelineTrackLane(
                     )
                 }
 
-                // Waveform visualization for audio/video clips
                 val wave = clip.audio.waveformSamples
                 if (wave.isNotEmpty() && (clip.kind == EditorClipKind.AUDIO || clip.kind == EditorClipKind.VIDEO)) {
                     Canvas(modifier = Modifier.fillMaxSize().padding(vertical = 4.dp)) {
@@ -479,14 +538,13 @@ private fun TimelineTrackLane(
                     }
                 }
 
-                // Keyframe diamonds on clip
                 if (clip.keyframes.isNotEmpty()) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         clip.keyframes.forEach { kf ->
                             val kx = (kf.relativeTimeMs * pxPerMs).coerceIn(6f, size.width - 6f)
                             val ky = size.height - 8f
                             drawCircle(
-                                color = Color(0xFFFFD600),
+                                color = kuro.warning,
                                 radius = 4f,
                                 center = Offset(kx, ky)
                             )
@@ -494,7 +552,6 @@ private fun TimelineTrackLane(
                     }
                 }
 
-                // Clip title label
                 Text(
                     text = clip.displayName,
                     style = MaterialTheme.typography.labelSmall,
@@ -549,10 +606,10 @@ private fun TimelineActionChip(
     }
 }
 
-private fun trackAccentColor(type: EditorTrackType, primaryAccent: Color): Color = when (type) {
-    EditorTrackType.MAIN_VIDEO -> primaryAccent
-    EditorTrackType.OVERLAY_PIP -> Color(0xFF00BFA5)
-    EditorTrackType.AUDIO -> Color(0xFF42A5F5)
-    EditorTrackType.TEXT_SUBTITLE -> Color(0xFFFFCA28)
-    EditorTrackType.GRAPHICS -> Color(0xFFFF7043)
+private fun trackAccentColor(type: EditorTrackType, kuro: KuroColors): Color = when (type) {
+    EditorTrackType.MAIN_VIDEO -> kuro.accent
+    EditorTrackType.OVERLAY_PIP -> kuro.accentSecondary
+    EditorTrackType.AUDIO -> kuro.infoAccent
+    EditorTrackType.TEXT_SUBTITLE -> kuro.warning
+    EditorTrackType.GRAPHICS -> kuro.danger
 }

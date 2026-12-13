@@ -1,20 +1,28 @@
 package com.example.ui.editor
 
 import android.content.Context
+import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.media3.common.util.UnstableApi
 import com.example.data.editor.EditorAspectRatio
 import com.example.data.editor.EditorAudioSettings
+import com.example.data.editor.EditorBackgroundPattern
 import com.example.data.editor.EditorClip
 import com.example.data.editor.EditorClipKind
 import com.example.data.editor.EditorColorAdjustments
 import com.example.data.editor.EditorExportConfig
 import com.example.data.editor.EditorKeyframe
+import com.example.data.editor.EditorProjectTemplate
 import com.example.data.editor.EditorShapeStyle
 import com.example.data.editor.EditorShapeType
 import com.example.data.editor.EditorSubtitleCue
 import com.example.data.editor.EditorTextAnimation
 import com.example.data.editor.EditorTextStyle
+import com.example.data.editor.EditorTimelineMarker
 import com.example.data.editor.EditorTrack
 import com.example.data.editor.EditorTrackType
 import com.example.data.editor.EditorTransform
@@ -33,10 +41,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.Locale
 import java.util.UUID
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -44,11 +57,11 @@ import kotlin.math.min
 enum class EditorToolTab(val label: String) {
     CLIP("Clip"),
     TRANSFORM("Transformar"),
-    COLOR("Color y LUT"),
+    COLOR("Color Pro"),
     EFFECTS("FX y Transición"),
     TEXT("Texto y Sub"),
     GRAPHICS("Formas"),
-    AUDIO("Audio"),
+    AUDIO("Audio y Voz"),
     CANVAS("Lienzo")
 }
 
@@ -64,6 +77,9 @@ data class VideoEditorUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isProbingMedia: Boolean = false,
+    val isSynthesizingTts: Boolean = false,
+    val isRecordingVoiceover: Boolean = false,
+    val recordingVoiceoverElapsedMs: Long = 0L,
     val filmstripsByClipId: Map<String, List<String>> = emptyMap(),
     val exportState: VideoEditorExportState = VideoEditorExportState(),
     val statusBanner: String? = null
@@ -234,19 +250,20 @@ object VideoEditorTimelineOps {
         desiredStartMs: Long,
         snapEnabled: Boolean
     ): VideoEditorProject {
-        val (track, target) = project.findClip(clipId) ?: return project
+        val (track, _) = project.findClip(clipId) ?: return project
         if (track.type == EditorTrackType.MAIN_VIDEO) return project
 
         var resolvedStart = desiredStartMs.coerceAtLeast(0L)
         if (snapEnabled) {
-            val snapCandidates = project.tracks.flatMap { it.clips }
+            val clipEdges = project.tracks.flatMap { it.clips }
                 .filter { it.id != clipId }
-                .flatMap { listOf(it.startTimeMs, it.endTimeMs) } + listOf(0L)
+                .flatMap { listOf(it.startTimeMs, it.endTimeMs) }
+            val markerEdges = project.markers.map { it.timeMs }
+            val snapCandidates = clipEdges + markerEdges + project.beatMarkersMs + listOf(0L)
             val nearest = snapCandidates.minByOrNull { abs(it - resolvedStart) }
             if (nearest != null && abs(nearest - resolvedStart) <= 180L) {
                 resolvedStart = nearest
             } else {
-                // 100ms gentle grid snap
                 val grid = ((resolvedStart + 50L) / 100L) * 100L
                 if (abs(grid - resolvedStart) <= 40L) resolvedStart = grid
             }
@@ -326,6 +343,11 @@ class VideoEditorController(
     private val redoStack = ArrayDeque<VideoEditorProject>()
     private var saveJob: Job? = null
 
+    private var voiceRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var recordingStartPlayheadMs: Long = 0L
+    private var recordingTickerJob: Job? = null
+
     private val _state = MutableStateFlow(VideoEditorUiState())
     val state: StateFlow<VideoEditorUiState> = _state.asStateFlow()
 
@@ -390,6 +412,10 @@ class VideoEditorController(
         _state.update { it.copy(statusBanner = null) }
     }
 
+    fun showMessage(msg: String) {
+        _state.update { it.copy(statusBanner = msg) }
+    }
+
     fun undo() {
         if (undoStack.isEmpty()) return
         val current = _state.value.project
@@ -406,8 +432,8 @@ class VideoEditorController(
         applyProjectWithoutHistory(next)
     }
 
-    fun createNewProject(name: String = "Nuevo proyecto") {
-        val created = VideoEditorProject(name = name.ifBlank { "Nuevo proyecto" })
+    fun createNewProject(name: String = "Kuro Studio") {
+        val created = VideoEditorProject(name = name.ifBlank { "Kuro Studio" })
         undoStack.clear()
         redoStack.clear()
         _state.update {
@@ -418,6 +444,24 @@ class VideoEditorController(
                 isPlaying = false,
                 canUndo = false,
                 canRedo = false
+            )
+        }
+        scheduleAutoSave(created)
+    }
+
+    fun createProjectFromTemplate(template: EditorProjectTemplate) {
+        val created = VideoEditorProject.createFromTemplate(template)
+        undoStack.clear()
+        redoStack.clear()
+        _state.update {
+            it.copy(
+                project = created,
+                selectedClipId = created.tracks.flatMap { t -> t.clips }.firstOrNull()?.id,
+                playheadMs = 0L,
+                isPlaying = false,
+                canUndo = false,
+                canRedo = false,
+                statusBanner = "Plantilla aplicada: ${template.title}"
             )
         }
         scheduleAutoSave(created)
@@ -459,7 +503,7 @@ class VideoEditorController(
     }
 
     fun renameProject(name: String) {
-        commitProjectChange { it.copy(name = name.ifBlank { "Proyecto OpenReel" }) }
+        commitProjectChange { it.copy(name = name.ifBlank { "Kuro Studio" }) }
     }
 
     fun setAspectRatio(ratio: EditorAspectRatio) {
@@ -476,6 +520,286 @@ class VideoEditorController(
 
     fun setCanvasBackgroundColor(hex: String) {
         commitProjectChange { it.copy(backgroundColorHex = hex) }
+    }
+
+    fun updateCanvasBackground(
+        pattern: EditorBackgroundPattern,
+        primaryHex: String,
+        secondaryHex: String
+    ) {
+        commitProjectChange {
+            it.copy(
+                backgroundPattern = pattern,
+                backgroundColorHex = primaryHex,
+                backgroundSecondaryHex = secondaryHex
+            )
+        }
+    }
+
+    fun addMarkerAtPlayhead(label: String = "") {
+        val ms = _state.value.playheadMs
+        commitProjectChange { p ->
+            val existing = p.markers.any { abs(it.timeMs - ms) < 120L }
+            if (existing) p
+            else {
+                val nextNum = p.markers.size + 1
+                val m = EditorTimelineMarker(
+                    timeMs = ms,
+                    label = label.ifBlank { "M$nextNum" },
+                    isBeat = false
+                )
+                p.copy(markers = (p.markers + m).sortedBy { it.timeMs })
+            }
+        }
+    }
+
+    fun removeMarker(markerId: String) {
+        commitProjectChange { p ->
+            p.copy(markers = p.markers.filterNot { it.id == markerId })
+        }
+    }
+
+    fun detectBeatsForSelectedClip() {
+        val st = _state.value
+        val clip = st.project.findClip(st.selectedClipId)?.second
+            ?: st.project.tracks.firstOrNull { it.type == EditorTrackType.AUDIO }?.clips?.firstOrNull()
+            ?: st.project.tracks.firstOrNull { it.type == EditorTrackType.MAIN_VIDEO }?.clips?.firstOrNull()
+
+        if (clip == null || clip.sourceUri.isNullOrBlank()) {
+            _state.update { it.copy(statusBanner = "Añade un vídeo o audio primero para detectar el ritmo (beats).") }
+            return
+        }
+
+        scope.launch {
+            _state.update { it.copy(isProbingMedia = true) }
+            val beats = withContext(Dispatchers.IO) {
+                val samples = if (clip.audio.waveformSamples.size >= 48) {
+                    clip.audio.waveformSamples
+                } else {
+                    VideoWaveformExtractor.extractWaveformSamples(
+                        context = context,
+                        uri = VideoWaveformExtractor.parseUriOrFile(clip.sourceUri!!),
+                        sampleCount = 128
+                    )
+                }
+                VideoWaveformExtractor.detectBeatMarkers(
+                    samples = samples,
+                    durationMs = clip.durationMs,
+                    startOffsetMs = clip.startTimeMs
+                )
+            }
+            _state.update { it.copy(isProbingMedia = false) }
+            if (beats.isEmpty()) {
+                _state.update { it.copy(statusBanner = "No se detectaron picos musicales claros en este clip.") }
+                return@launch
+            }
+            commitProjectChange { p ->
+                val merged = (p.beatMarkersMs + beats).distinct().sorted()
+                p.copy(beatMarkersMs = merged)
+            }
+            _state.update { it.copy(statusBanner = "Detectados ${beats.size} beats para ajuste en línea de tiempo.") }
+        }
+    }
+
+    fun clearBeatMarkers() {
+        commitProjectChange { it.copy(beatMarkersMs = emptyList()) }
+    }
+
+    fun synthesizeTtsVoiceover(
+        text: String,
+        speechRate: Float = 1.0f,
+        pitch: Float = 1.0f
+    ) {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            _state.update { it.copy(statusBanner = "Escribe el texto que quieres convertir en voz.") }
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(isSynthesizingTts = true) }
+            val dir = File(context.filesDir, "kuro_editor/voiceovers").apply { mkdirs() }
+            val outFile = File(dir, "tts_${System.currentTimeMillis()}.wav")
+            val success = withTimeoutOrNull(18_000L) {
+                synthesizeTextToWav(clean, speechRate.coerceIn(0.5f, 2f), pitch.coerceIn(0.6f, 1.5f), outFile)
+            } == true
+
+            if (!success || !outFile.exists() || outFile.length() < 64L) {
+                _state.update {
+                    it.copy(
+                        isSynthesizingTts = false,
+                        statusBanner = "No se pudo sintetizar la voz TTS en este dispositivo."
+                    )
+                }
+                return@launch
+            }
+
+            val uri = Uri.fromFile(outFile)
+            val probed = VideoWaveformExtractor.probeMediaAsset(context, uri, EditorClipKind.AUDIO)
+            val clip = EditorClip(
+                kind = EditorClipKind.AUDIO,
+                displayName = "Voz TTS: ${clean.take(16)}",
+                sourceUri = uri.toString(),
+                sourceDurationMs = probed.durationMs,
+                trimStartMs = 0L,
+                trimEndMs = probed.durationMs,
+                audio = EditorAudioSettings(
+                    isVoiceover = true,
+                    waveformSamples = probed.waveformSamples
+                )
+            )
+            val (nextProj, placed) = VideoEditorTimelineOps.addClipToTrack(
+                _state.value.project,
+                EditorTrackType.AUDIO,
+                clip,
+                _state.value.playheadMs
+            )
+            _state.update { it.copy(isSynthesizingTts = false) }
+            commitProjectChange(selectedClipId = placed.id, toolTab = EditorToolTab.AUDIO) { nextProj }
+            _state.update { it.copy(statusBanner = "Locución TTS añadida a la pista de audio.") }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun startVoiceoverRecording() {
+        if (_state.value.isRecordingVoiceover) return
+        val dir = File(context.filesDir, "kuro_editor/voiceovers").apply { mkdirs() }
+        val outFile = File(dir, "mic_${System.currentTimeMillis()}.m4a")
+        recordingStartPlayheadMs = _state.value.playheadMs
+
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(context)
+        } else {
+            MediaRecorder()
+        }
+
+        val started = runCatching {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioEncodingBitRate(128_000)
+            recorder.setAudioSamplingRate(44_100)
+            recorder.setOutputFile(outFile.absolutePath)
+            recorder.prepare()
+            recorder.start()
+            true
+        }.getOrElse { err ->
+            runCatching { recorder.release() }
+            _state.update { it.copy(statusBanner = "No se pudo iniciar el micrófono: ${err.message}") }
+            false
+        }
+
+        if (!started) return
+        voiceRecorder = recorder
+        recordingFile = outFile
+        _state.update { it.copy(isRecordingVoiceover = true, recordingVoiceoverElapsedMs = 0L) }
+
+        recordingTickerJob?.cancel()
+        recordingTickerJob = scope.launch {
+            val t0 = System.currentTimeMillis()
+            while (isActive && _state.value.isRecordingVoiceover) {
+                delay(150L)
+                _state.update { it.copy(recordingVoiceoverElapsedMs = System.currentTimeMillis() - t0) }
+            }
+        }
+    }
+
+    fun stopVoiceoverRecording() {
+        recordingTickerJob?.cancel()
+        recordingTickerJob = null
+        val recorder = voiceRecorder
+        val file = recordingFile
+        voiceRecorder = null
+        recordingFile = null
+        _state.update { it.copy(isRecordingVoiceover = false, recordingVoiceoverElapsedMs = 0L) }
+
+        if (recorder == null || file == null) return
+        runCatching { recorder.stop() }
+        runCatching { recorder.release() }
+
+        if (!file.exists() || file.length() < 256L) {
+            _state.update { it.copy(statusBanner = "Grabación demasiado corta para guardar.") }
+            return
+        }
+
+        scope.launch {
+            _state.update { it.copy(isProbingMedia = true) }
+            val uri = Uri.fromFile(file)
+            val probed = VideoWaveformExtractor.probeMediaAsset(context, uri, EditorClipKind.AUDIO)
+            val clip = EditorClip(
+                kind = EditorClipKind.AUDIO,
+                displayName = "Voz Mic",
+                sourceUri = uri.toString(),
+                sourceDurationMs = probed.durationMs,
+                trimStartMs = 0L,
+                trimEndMs = probed.durationMs,
+                audio = EditorAudioSettings(
+                    isVoiceover = true,
+                    waveformSamples = probed.waveformSamples
+                )
+            )
+            val (nextProj, placed) = VideoEditorTimelineOps.addClipToTrack(
+                _state.value.project,
+                EditorTrackType.AUDIO,
+                clip,
+                recordingStartPlayheadMs
+            )
+            _state.update { it.copy(isProbingMedia = false) }
+            commitProjectChange(selectedClipId = placed.id, toolTab = EditorToolTab.AUDIO) { nextProj }
+            _state.update { it.copy(statusBanner = "Voz grabada añadida a A1.") }
+        }
+    }
+
+    private suspend fun synthesizeTextToWav(
+        text: String,
+        speechRate: Float,
+        pitch: Float,
+        outFile: File
+    ): Boolean = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont ->
+            var ttsRef: TextToSpeech? = null
+            val utteranceId = "kuro_tts_${System.currentTimeMillis()}"
+            ttsRef = TextToSpeech(context.applicationContext) { status ->
+                if (status != TextToSpeech.SUCCESS) {
+                    runCatching { ttsRef?.shutdown() }
+                    if (cont.isActive) cont.resume(false)
+                    return@TextToSpeech
+                }
+                val tts = ttsRef ?: run {
+                    if (cont.isActive) cont.resume(false)
+                    return@TextToSpeech
+                }
+                tts.language = Locale.getDefault()
+                tts.setSpeechRate(speechRate)
+                tts.setPitch(pitch)
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) = Unit
+                    override fun onDone(id: String?) {
+                        runCatching { tts.shutdown() }
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        runCatching { tts.shutdown() }
+                        if (cont.isActive) cont.resume(false)
+                    }
+
+                    override fun onError(id: String?, errorCode: Int) {
+                        runCatching { tts.shutdown() }
+                        if (cont.isActive) cont.resume(false)
+                    }
+                })
+                val res = tts.synthesizeToFile(text, Bundle(), outFile, utteranceId)
+                if (res != TextToSpeech.SUCCESS) {
+                    runCatching { tts.shutdown() }
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+            cont.invokeOnCancellation {
+                runCatching { ttsRef?.stop() }
+                runCatching { ttsRef?.shutdown() }
+            }
+        }
     }
 
     fun toggleTrackMute(trackId: String) {
@@ -572,7 +896,7 @@ class VideoEditorController(
     }
 
     fun addTextClip(
-        text: String = "Título OpenReel",
+        text: String = "Título Kuro Studio",
         animation: EditorTextAnimation = EditorTextAnimation.FADE,
         karaoke: Boolean = false
     ) {
@@ -799,21 +1123,21 @@ class VideoEditorController(
             onCompleted = { file ->
                 scope.launch {
                     val msgs = mutableListOf<String>()
-                    if (config.saveToKuroVideos) {
+                    if (config.saveToKuroVideos && ext == "mp4") {
                         onSaveToKuroVideos(file, "$safeTitle.$ext").onSuccess {
                             msgs.add("Guardado en Kuro Vídeos")
                         }.onFailure { err ->
                             msgs.add("Error guardando en Vídeos: ${err.message}")
                         }
                     }
-                    if (config.exportToDevice) {
+                    if (config.exportToDevice || ext != "mp4") {
                         onExportToDevice(file, "$safeTitle.$ext").onSuccess {
-                            msgs.add("Exportado al dispositivo")
+                            msgs.add("Exportado al dispositivo ($ext)")
                         }.onFailure { err ->
                             msgs.add("Error exportando al dispositivo: ${err.message}")
                         }
                     }
-                    onNotify(msgs.joinToString(" · ").ifBlank { "Vídeo exportado" })
+                    onNotify(msgs.joinToString(" · ").ifBlank { "Exportación completada" })
                 }
             },
             onError = { err ->
