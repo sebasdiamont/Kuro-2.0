@@ -7,12 +7,19 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 object AdGuardDnsBlocker {
 
     private const val ADGUARD_DOH_URL = "https://dns.adguard-dns.com/resolve"
+    private const val MAX_CACHE_ENTRIES = 3000
+    private val IPV4_REGEX = Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$")
     private val cache = ConcurrentHashMap<String, Boolean>()
+    private val dohSemaphore = Semaphore(4)
+    private val inFlightDoH = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
 
     // Instant local blocklist for well-known ad/popup/malvertising networks
     private val localBlockedSuffixes = setOf(
@@ -106,6 +113,7 @@ object AdGuardDnsBlocker {
 
     fun clearCache() {
         cache.clear()
+        inFlightDoH.clear()
     }
 
     fun isMaliciousRedirectScheme(url: String): Boolean {
@@ -118,11 +126,16 @@ object AdGuardDnsBlocker {
     }
 
     fun matchesLocalAdBlocklist(host: String): Boolean {
-        val clean = host.trim().lowercase()
+        val clean = host.trim().lowercase().removeSuffix(".")
         if (clean.isEmpty()) return false
-        return localBlockedSuffixes.any { suffix ->
-            clean == suffix || clean.endsWith(".$suffix")
+        if (localBlockedSuffixes.contains(clean)) return true
+        var dotIdx = clean.indexOf('.')
+        while (dotIdx >= 0 && dotIdx + 1 < clean.length) {
+            val suffix = clean.substring(dotIdx + 1)
+            if (localBlockedSuffixes.contains(suffix)) return true
+            dotIdx = clean.indexOf('.', dotIdx + 1)
         }
+        return false
     }
 
     /**
@@ -139,12 +152,12 @@ object AdGuardDnsBlocker {
         if (cleanHost.isEmpty() || safeBypassHosts.contains(cleanHost)) return false
 
         // Skip raw IP addresses
-        if (cleanHost.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))) return false
+        if (IPV4_REGEX.matches(cleanHost)) return false
 
         cache[cleanHost]?.let { return it }
 
         if (matchesLocalAdBlocklist(cleanHost)) {
-            cache[cleanHost] = true
+            cacheHostResult(cleanHost, true)
             return true
         }
 
@@ -152,12 +165,51 @@ object AdGuardDnsBlocker {
             return false
         }
 
-        val blockedByDoH = queryAdGuardDoH(cleanHost)
-        if (cache.size > 1500) {
-            cache.clear()
+        inFlightDoH[cleanHost]?.let { existingFuture ->
+            return runCatching {
+                existingFuture.get(500L, TimeUnit.MILLISECONDS)
+            }.getOrDefault(false)
         }
-        cache[cleanHost] = blockedByDoH
-        return blockedByDoH
+
+        if (!dohSemaphore.tryAcquire()) {
+            // Avoid stalling WebView IO threads when multiple third-party hosts resolve simultaneously
+            return false
+        }
+
+        val future = CompletableFuture<Boolean>()
+        val racer = inFlightDoH.putIfAbsent(cleanHost, future)
+        if (racer != null) {
+            dohSemaphore.release()
+            return runCatching {
+                racer.get(500L, TimeUnit.MILLISECONDS)
+            }.getOrDefault(false)
+        }
+
+        return try {
+            val blockedByDoH = queryAdGuardDoH(cleanHost)
+            cacheHostResult(cleanHost, blockedByDoH)
+            future.complete(blockedByDoH)
+            blockedByDoH
+        } catch (_: Exception) {
+            future.complete(false)
+            false
+        } finally {
+            inFlightDoH.remove(cleanHost, future)
+            dohSemaphore.release()
+        }
+    }
+
+    private fun cacheHostResult(host: String, blocked: Boolean) {
+        if (cache.size >= MAX_CACHE_ENTRIES) {
+            val iterator = cache.keys.iterator()
+            var removed = 0
+            while (iterator.hasNext() && removed < 750) {
+                iterator.next()
+                iterator.remove()
+                removed++
+            }
+        }
+        cache[host] = blocked
     }
 
     private fun queryAdGuardDoH(host: String): Boolean {
@@ -167,8 +219,8 @@ object AdGuardDnsBlocker {
             val url = URL("$ADGUARD_DOH_URL?name=$encoded&type=A")
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 900
-                readTimeout = 900
+                connectTimeout = 450
+                readTimeout = 450
                 setRequestProperty("Accept", "application/dns-json")
                 setRequestProperty("User-Agent", "KuroLibrary/2.5")
             }

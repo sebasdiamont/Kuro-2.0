@@ -20,6 +20,7 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.ReadingStatus
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -33,6 +34,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
@@ -85,13 +87,15 @@ class ReaderDocumentSession(
 
     private val lowRam = FileParserService.isLowRamDevice(context)
     private val pdfMutex = Mutex()
-    private val decodeSemaphore = Semaphore(if (lowRam) 1 else 2)
+    private val decodeSemaphore = Semaphore(if (lowRam) 1 else 4)
     private val cacheLock = Any()
+    private val inFlightLoads = ConcurrentHashMap<Int, CompletableDeferred<ReaderPageDecodeResult>>()
+    private val aspectRatios = ConcurrentHashMap<Int, Float>()
 
-    // Byte-bounded LRU cache (~10-16% of app heap) so high-res pages never OOM older devices
-    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) * (if (lowRam) 0.10 else 0.16))
+    // Byte-bounded LRU cache (~10% low-RAM, ~24% up to 192MB on high-RAM phones for smooth swipes & webtoon fling)
+    private val maxCacheKb: Int = ((Runtime.getRuntime().maxMemory() / 1024L) * (if (lowRam) 0.10 else 0.24))
         .toInt()
-        .coerceIn(8 * 1024, 96 * 1024)
+        .coerceIn(8 * 1024, 192 * 1024)
 
     private val pageCache = object : LruCache<Int, Bitmap>(maxCacheKb) {
         override fun sizeOf(key: Int, value: Bitmap): Int =
@@ -104,25 +108,36 @@ class ReaderDocumentSession(
 
     fun getCachedPage(pageNumber: Int): Bitmap? = synchronized(cacheLock) { pageCache.get(pageNumber) }
 
+    fun getCachedAspectRatio(pageNumber: Int): Float? = aspectRatios[pageNumber]
+
     fun invalidatePage(pageNumber: Int) {
         synchronized(cacheLock) {
             pageCache.remove(pageNumber)
         }
+        aspectRatios.remove(pageNumber)
     }
 
     suspend fun loadPage(pageNumber: Int): Bitmap? =
         (loadPageResult(pageNumber) as? ReaderPageDecodeResult.Loaded)?.bitmap
 
-    suspend fun loadPageResult(pageNumber: Int): ReaderPageDecodeResult = withContext(Dispatchers.IO) {
+    suspend fun loadPageResult(pageNumber: Int): ReaderPageDecodeResult {
         val clamped = pageNumber.coerceIn(1, totalPageCount)
         synchronized(cacheLock) {
-            pageCache.get(clamped)?.let { return@withContext ReaderPageDecodeResult.Loaded(it) }
+            pageCache.get(clamped)?.let { return ReaderPageDecodeResult.Loaded(it) }
         }
 
-        val result: ReaderPageDecodeResult = decodeSemaphore.withPermit {
-            synchronized(cacheLock) {
-                pageCache.get(clamped)?.let { return@withPermit ReaderPageDecodeResult.Loaded(it) }
-            }
+        val createdDeferred = CompletableDeferred<ReaderPageDecodeResult>()
+        val existingDeferred = inFlightLoads.putIfAbsent(clamped, createdDeferred)
+        if (existingDeferred != null) {
+            return existingDeferred.await()
+        }
+
+        return try {
+            val loaded = withContext(Dispatchers.IO) {
+                decodeSemaphore.withPermit {
+                    synchronized(cacheLock) {
+                        pageCache.get(clamped)?.let { return@withPermit ReaderPageDecodeResult.Loaded(it) }
+                    }
             when {
                 pdfRenderer != null -> {
                     pdfMutex.withLock {
@@ -191,14 +206,24 @@ class ReaderDocumentSession(
 
                 else -> ReaderPageDecodeResult.Failed("Origen de página no compatible.")
             }
-        }
-
-        if (result is ReaderPageDecodeResult.Loaded) {
-            synchronized(cacheLock) {
-                pageCache.put(clamped, result.bitmap)
+                }
             }
+            if (loaded is ReaderPageDecodeResult.Loaded) {
+                val bmp = loaded.bitmap
+                aspectRatios[clamped] = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1)).coerceIn(0.02f, 20f)
+                synchronized(cacheLock) {
+                    pageCache.put(clamped, bmp)
+                }
+            }
+            createdDeferred.complete(loaded)
+            loaded
+        } catch (t: Throwable) {
+            inFlightLoads.remove(clamped, createdDeferred)
+            createdDeferred.cancel()
+            throw t
+        } finally {
+            inFlightLoads.remove(clamped, createdDeferred)
         }
-        result
     }
 
     private fun decodeSampledFromStreamPair(openStream: () -> InputStream?): ReaderPageDecodeResult {
@@ -207,13 +232,13 @@ class ReaderDocumentSession(
         if (rawBytes.isEmpty()) {
             return ReaderPageDecodeResult.Failed("La imagen descargada está vacía (0 bytes).")
         }
-        val headText = rawBytes.take(120).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        val headText = String(rawBytes, 0, minOf(120, rawBytes.size), Charsets.UTF_8).trimStart().lowercase()
         if (headText.startsWith("<!doctype") || headText.startsWith("<html") || headText.startsWith("<svg") || headText.startsWith("{")) {
             return ReaderPageDecodeResult.Failed("El recurso guardado es HTML/SVG/JSON en lugar de una imagen real.")
         }
 
-        val maxDim = if (lowRam) 1600 else 2200
-        val maxPixels = if (lowRam) 8_000_000L else 16_000_000L
+        val maxDim = if (lowRam) 1600 else 2560
+        val maxPixels = if (lowRam) 8_000_000L else 18_000_000L
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
 
@@ -275,6 +300,9 @@ class ReaderDocumentSession(
     }
 
     fun close() {
+        inFlightLoads.values.forEach { it.cancel() }
+        inFlightLoads.clear()
+        aspectRatios.clear()
         synchronized(cacheLock) {
             pageCache.evictAll()
         }

@@ -89,6 +89,9 @@ import com.example.ui.theme.LocalKuroStrings
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import com.example.data.web.WebSeriesCrawler
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -142,6 +145,11 @@ fun AutoChapterCrawlerModal(
                 .toSet()
         )
     }
+    var mutableOrderedChapters by remember(draft.sourceUrl, draft.chapters) {
+        mutableStateOf(draft.chapters)
+    }
+    var editingUrlTarget by remember { mutableStateOf<DiscoveredChapterLink?>(null) }
+    var editingUrlText by remember { mutableStateOf("") }
     var reverseDisplayOrder by remember(draft.sourceUrl) { mutableStateOf(false) }
     var statusFilter by remember { mutableStateOf("all") }
 
@@ -158,9 +166,7 @@ fun AutoChapterCrawlerModal(
     var renameBatchText by remember { mutableStateOf("") }
 
     val batchKeySet = remember(batchQueue) { batchQueue.map { it.canonicalUrl }.toSet() }
-    val orderedBaseChapters = remember(draft.chapters, reverseDisplayOrder) {
-        if (reverseDisplayOrder) draft.chapters.asReversed() else draft.chapters
-    }
+    val orderedBaseChapters = mutableOrderedChapters
     val filteredChapters = remember(orderedBaseChapters, selectedKeys, batchKeySet, statusFilter) {
         orderedBaseChapters.filter { ch ->
             val inBatch = ch.canonicalUrl in batchKeySet
@@ -176,7 +182,7 @@ fun AutoChapterCrawlerModal(
     }
 
     val currentSelectedLinks = remember(orderedBaseChapters, selectedKeys) {
-        orderedBaseChapters.filter { !it.isLocked && it.canonicalUrl in selectedKeys }
+        WebSeriesCrawler.buildOrderedDownloadQueue(orderedBaseChapters, selectedKeys)
     }
     val pendingNewToBatchCount = remember(currentSelectedLinks, batchKeySet) {
         currentSelectedLinks.count { it.canonicalUrl !in batchKeySet }
@@ -724,7 +730,7 @@ fun AutoChapterCrawlerModal(
                                     OutlinedButton(
                                         enabled = !isRunning && !isLoadingNextPage,
                                         onClick = {
-                                            selectedKeys = draft.chapters
+                                            selectedKeys = orderedBaseChapters
                                                 .filter { !it.isLocked }
                                                 .map { it.canonicalUrl }
                                                 .toSet()
@@ -748,14 +754,17 @@ fun AutoChapterCrawlerModal(
                                     }
                                     OutlinedButton(
                                         enabled = !isRunning && !isLoadingNextPage,
-                                        onClick = { reverseDisplayOrder = !reverseDisplayOrder },
+                                        onClick = {
+                                            reverseDisplayOrder = !reverseDisplayOrder
+                                            mutableOrderedChapters = mutableOrderedChapters.reversed()
+                                        },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier.heightIn(min = 48.dp)
                                     ) {
                                         Icon(Icons.Default.SwapVert, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (reverseDisplayOrder) "Orden original" else "Invertir vista",
+                                            text = if (reverseDisplayOrder) "Orden invertido" else "Invertir orden",
                                             color = kuro.textPrimary,
                                             maxLines = 1,
                                             softWrap = false
@@ -871,6 +880,9 @@ fun AutoChapterCrawlerModal(
                     items(filteredChapters, key = { it.canonicalUrl }) { ch ->
                         val isSelected = !ch.isLocked && ch.canonicalUrl in selectedKeys
                         val isInBatch = ch.canonicalUrl in batchKeySet
+                        val orderPosition = remember(orderedBaseChapters, ch.canonicalUrl) {
+                            orderedBaseChapters.indexOfFirst { it.canonicalUrl == ch.canonicalUrl }
+                        }
                         val badgeLabel = when {
                             ch.isLocked -> "Bloqueado"
                             isInBatch -> "En lote"
@@ -916,14 +928,14 @@ fun AutoChapterCrawlerModal(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             ) {
                                 Text(
-                                    text = "#${ch.discoveryOrder}",
+                                    text = "#${if (orderPosition >= 0) orderPosition + 1 else ch.discoveryOrder}",
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = badgeColor,
-                                    modifier = Modifier.width(40.dp)
+                                    modifier = Modifier.width(36.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(
@@ -954,7 +966,7 @@ fun AutoChapterCrawlerModal(
                                         }
                                     }
                                     Text(
-                                        text = if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.canonicalUrl,
+                                        text = if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.url,
                                         fontFamily = KuroMonoFont,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (ch.isLocked) kuro.danger else kuro.textMuted,
@@ -965,6 +977,55 @@ fun AutoChapterCrawlerModal(
                                 if (ch.isLocked) {
                                     Icon(Icons.Default.Lock, "Bloqueado", tint = kuro.danger, modifier = Modifier.size(18.dp))
                                 } else {
+                                    IconButton(
+                                        enabled = !isRunning && orderPosition > 0,
+                                        onClick = {
+                                            mutableOrderedChapters = WebSeriesCrawler.moveChapterOrderUp(
+                                                mutableOrderedChapters,
+                                                ch.canonicalUrl
+                                            )
+                                        },
+                                        modifier = Modifier.size(34.dp).testTag("crawler_move_up_${orderPosition}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowUp,
+                                            "Subir orden",
+                                            tint = if (orderPosition > 0) kuro.textSecondary else kuro.border,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        enabled = !isRunning && orderPosition in 0 until orderedBaseChapters.lastIndex,
+                                        onClick = {
+                                            mutableOrderedChapters = WebSeriesCrawler.moveChapterOrderDown(
+                                                mutableOrderedChapters,
+                                                ch.canonicalUrl
+                                            )
+                                        },
+                                        modifier = Modifier.size(34.dp).testTag("crawler_move_down_${orderPosition}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowDown,
+                                            "Bajar orden",
+                                            tint = if (orderPosition in 0 until orderedBaseChapters.lastIndex) kuro.textSecondary else kuro.border,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        enabled = !isRunning,
+                                        onClick = {
+                                            editingUrlTarget = ch
+                                            editingUrlText = ch.url
+                                        },
+                                        modifier = Modifier.size(34.dp).testTag("crawler_edit_url_${orderPosition}")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            "Editar enlace del capítulo",
+                                            tint = kuro.accentSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                     if (isInBatch) {
                                         Icon(
                                             imageVector = Icons.Default.BookmarkAdded,
@@ -1218,6 +1279,62 @@ fun AutoChapterCrawlerModal(
             },
             dismissButton = {
                 TextButton(onClick = { deleteBatchTarget = null }) { Text("Cancelar", color = kuro.textMuted) }
+            }
+        )
+    }
+
+    editingUrlTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingUrlTarget = null },
+            containerColor = kuro.bgCard,
+            title = {
+                Text(
+                    "Enlace de ${target.title}",
+                    color = kuro.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Edita la URL que se abrirá automáticamente para extraer las imágenes de este capítulo:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    OutlinedTextField(
+                        value = editingUrlText,
+                        onValueChange = { editingUrlText = it },
+                        label = { Text("URL del capítulo") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("crawler_edit_url_field")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val (updatedChapters, updatedKeys) = WebSeriesCrawler.updateChapterUrlInOrder(
+                            chapters = mutableOrderedChapters,
+                            selectedKeys = selectedKeys,
+                            oldCanonicalUrl = target.canonicalUrl,
+                            newRawUrl = editingUrlText
+                        )
+                        mutableOrderedChapters = updatedChapters
+                        selectedKeys = updatedKeys
+                        editingUrlTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    modifier = Modifier.testTag("crawler_edit_url_save")
+                ) {
+                    Text("Guardar URL")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingUrlTarget = null }) {
+                    Text("Cancelar", color = kuro.textMuted)
+                }
             }
         )
     }

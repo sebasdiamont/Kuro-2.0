@@ -286,17 +286,23 @@ fun ReaderScreen(
         onDispose { session?.close() }
     }
 
-    // Prefetch adjacent pages around currentPage (scaled for low-RAM devices)
+    // Prefetch adjacent pages around currentPage (scaled for device RAM, forward-first)
     val isLowRamDevice = remember(context) { FileParserService.isLowRamDevice(context) }
     LaunchedEffect(session, currentPage, readerSettings.preloadPages, isLowRamDevice) {
         val activeSession = session ?: return@LaunchedEffect
         val total = activeSession.totalPageCount
-        val radius = if (isLowRamDevice) 1 else readerSettings.preloadPages.coerceIn(2, 4)
-        for (offset in 0..radius) {
+        val radius = if (isLowRamDevice) 1 else readerSettings.preloadPages.coerceIn(2, 5)
+        for (offset in 1..radius) {
             val forward = currentPage + offset
-            if (forward in 1..total) launch { activeSession.loadPage(forward) }
+            if (forward in 1..total && activeSession.getCachedPage(forward) == null) {
+                launch { activeSession.loadPage(forward) }
+            }
+        }
+        for (offset in 1..minOf(2, radius)) {
             val backward = currentPage - offset
-            if (offset > 0 && backward in 1..total) launch { activeSession.loadPage(backward) }
+            if (backward in 1..total && activeSession.getCachedPage(backward) == null) {
+                launch { activeSession.loadPage(backward) }
+            }
         }
     }
 
@@ -379,8 +385,10 @@ fun ReaderScreen(
                 if (readerSettings.readingDirection == ReadingDirection.WEBTOON) {
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentPage - 1).coerceAtLeast(0))
 
-                    LaunchedEffect(webtoonScale) {
-                        isZoomed = webtoonScale > 1.05f
+                    LaunchedEffect(Unit) {
+                        snapshotFlow { webtoonScale > 1.05f }
+                            .distinctUntilChanged()
+                            .collect { isZoomed = it }
                     }
 
                     LaunchedEffect(listState) {
@@ -501,7 +509,11 @@ fun ReaderScreen(
                                     )
                                 }
                         ) {
-                            items(totalPages, key = { it }) { idx ->
+                            items(
+                                count = totalPages,
+                                key = { it },
+                                contentType = { "reader_webtoon_page" }
+                            ) { idx ->
                                 val pageNum = idx + 1
                                 ReaderPageSlot(
                                     session = activeSession,
@@ -1337,8 +1349,12 @@ private fun ReaderPageSlot(
         }
     }
 
-    LaunchedEffect(scale) {
-        onZoomChanged(scale > 1.05f)
+    LaunchedEffect(pageNumber, isWebtoon) {
+        if (!isWebtoon) {
+            snapshotFlow { scale > 1.05f }
+                .distinctUntilChanged()
+                .collect { onZoomChanged(it) }
+        }
     }
 
     val contentScale = when (scaleMode) {
@@ -1352,11 +1368,18 @@ private fun ReaderPageSlot(
     val kuro = LocalKuroColors.current
     when (val state = pageState) {
         null -> {
+            val cachedAspect = remember(session, pageNumber) { session.getCachedAspectRatio(pageNumber) }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (isWebtoon) Modifier.height(480.dp) else Modifier.fillMaxSize())
+                    .then(
+                        when {
+                            isWebtoon && cachedAspect != null -> Modifier.aspectRatio(cachedAspect)
+                            isWebtoon -> Modifier.height(480.dp)
+                            else -> Modifier.fillMaxSize()
+                        }
+                    )
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(28.dp), color = kuro.accent)
             }

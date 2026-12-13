@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
@@ -81,6 +82,7 @@ private val PRIMARY_BOTTOM_TABS = setOf(
     NavTab.HOME,
     NavTab.LIBRARY,
     NavTab.VIDEOS,
+    NavTab.EDITOR,
     NavTab.WEB
 )
 
@@ -100,6 +102,7 @@ fun KuroBottomNavigationBar(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
         Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
         Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary),
+        Triple(NavTab.EDITOR, s.tabEditor, Icons.Default.MovieFilter),
         Triple(NavTab.WEB, if (s.isEnglish) "Web" else "Web", Icons.Default.Public)
     )
 
@@ -210,7 +213,7 @@ private fun FloatingDockTabItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
@@ -293,6 +296,13 @@ fun KuroNavigationRail(
                     label = s.tabVideos,
                     onClick = { onSelectTab(NavTab.VIDEOS) },
                     tag = "rail_tab_videos"
+                )
+                RailItem(
+                    selected = currentTab == NavTab.EDITOR,
+                    icon = Icons.Default.MovieFilter,
+                    label = s.tabEditor,
+                    onClick = { onSelectTab(NavTab.EDITOR) },
+                    tag = "rail_tab_editor"
                 )
                 RailItem(
                     selected = currentTab == NavTab.PRIVATE,
@@ -511,6 +521,15 @@ fun KuroNavigationHubSheet(
                     selected = currentTab == NavTab.VIDEOS,
                     onClick = { onDismiss(); onSelectTab(NavTab.VIDEOS) },
                     modifier = Modifier.weight(1f).testTag("nav_tab_videos_hub")
+                )
+                HubSectionTile(
+                    title = s.tabEditor,
+                    subtitle = "Línea de tiempo, FX",
+                    icon = Icons.Default.MovieFilter,
+                    accent = kuro.accent,
+                    selected = currentTab == NavTab.EDITOR,
+                    onClick = { onDismiss(); onSelectTab(NavTab.EDITOR) },
+                    modifier = Modifier.weight(1f).testTag("nav_tab_editor_hub")
                 )
                 HubSectionTile(
                     title = s.tabPrivate,

@@ -206,6 +206,8 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 class PersistentKuroWebHolder(
@@ -241,22 +243,22 @@ class PersistentKuroWebHolder(
         return synchronized(list) { list.toList() }
     }
 
-    var webView: WebView = createConfiguredWebView()
-        private set
+    private var activeWebView: WebView? = null
 
-    init {
-        tabPool["tab_main"] = webView
-    }
+    fun peekWebView(): WebView? = activeWebView
+
+    val webView: WebView
+        get() = activeWebView ?: getOrCreateWebViewForTab("tab_main")
 
     fun getOrCreateWebViewForTab(tabId: String): WebView {
         val existing = tabPool[tabId]
         if (existing != null) {
-            webView = existing
+            activeWebView = existing
             return existing
         }
         val created = createConfiguredWebView()
         tabPool[tabId] = created
-        webView = created
+        activeWebView = created
 
         // Enforce memory bound (max 3 live WebViews for older Android devices)
         if (tabPool.size > maxLiveTabs) {
@@ -289,9 +291,11 @@ class PersistentKuroWebHolder(
     }
 
     fun setPoolVisibility(visible: Boolean) {
+        if (tabPool.isEmpty()) return
         val targetVis = if (visible) android.view.View.VISIBLE else android.view.View.GONE
+        val current = activeWebView
         tabPool.values.forEach { wv ->
-            val desired = if (wv === webView) targetVis else android.view.View.GONE
+            val desired = if (wv === current) targetVis else android.view.View.GONE
             if (wv.visibility != desired) {
                 wv.visibility = desired
             }
@@ -308,6 +312,7 @@ class PersistentKuroWebHolder(
             }
         }
         tabPool.clear()
+        activeWebView = null
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -430,6 +435,7 @@ fun WebBrowserScreen(
     onMoveSavedPage: (id: String, delta: Int) -> Unit = { _, _ -> },
     onDeleteBookmarkById: (id: String) -> Unit = {},
     onIncrementBlocked: () -> Unit,
+    onIncrementBlockedBatch: (Int) -> Unit = { count -> repeat(count) { onIncrementBlocked() } },
     onResetBlocked: () -> Unit,
     onImagesCaptured: (WebCaptureDraft) -> Unit,
     onNovelCaptured: (WebNovelDraft) -> Unit,
@@ -668,6 +674,16 @@ fun WebBrowserScreen(
             )
         }
 
+        val pendingBlockedCount = AtomicInteger(0)
+        val blockedFlushScheduled = AtomicBoolean(false)
+        val flushBlockedRunnable = Runnable {
+            blockedFlushScheduled.set(false)
+            val delta = pendingBlockedCount.getAndSet(0)
+            if (delta > 0) {
+                onIncrementBlockedBatch(delta)
+            }
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val reqUrl = request?.url?.toString().orEmpty()
@@ -699,11 +715,14 @@ fun WebBrowserScreen(
                 val reqUrl = request?.url?.toString().orEmpty()
                 val host = request?.url?.host?.lowercase() ?: return null
                 if (adGuardEnabledState && host != allowOnceHostState && AdGuardDnsBlocker.isHostBlocked(host, true)) {
-                    view?.post {
-                        onIncrementBlocked()
-                        if (request.isForMainFrame) {
+                    pendingBlockedCount.incrementAndGet()
+                    if (request.isForMainFrame) {
+                        view?.post {
                             blockedMainHost = host
                         }
+                    }
+                    if (blockedFlushScheduled.compareAndSet(false, true)) {
+                        view?.postDelayed(flushBlockedRunnable, 250L)
                     }
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
@@ -879,6 +898,11 @@ fun WebBrowserScreen(
         }
 
         onDispose {
+            webView.removeCallbacks(flushBlockedRunnable)
+            val remainingBlocked = pendingBlockedCount.getAndSet(0)
+            if (remainingBlocked > 0) {
+                onIncrementBlockedBatch(remainingBlocked)
+            }
             saveWebScrollYState(webView.scrollY)
             webHolder.onBlobDownloadCaptured = null
             webHolder.onBlobDownloadError = null

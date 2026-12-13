@@ -13,9 +13,13 @@ import android.speech.tts.UtteranceProgressListener
 import com.example.data.model.TtsEngineInfo
 import com.example.data.model.TtsVoiceInfo
 import com.example.data.system.KuroDiagnostics
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -55,6 +59,7 @@ class AudiobookTtsController private constructor(private val context: Context) {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var tts: TextToSpeech? = null
     private var chaptersCatalog: List<AudiobookChapterText> = emptyList()
@@ -65,30 +70,30 @@ class AudiobookTtsController private constructor(private val context: Context) {
     private val _state = MutableStateFlow(AudiobookPlaybackState())
     val state: StateFlow<AudiobookPlaybackState> = _state.asStateFlow()
 
-    init {
-        initTts(preferredEnginePackage = "")
-    }
-
     fun initTts(preferredEnginePackage: String, preferredVoiceName: String = "", rate: Float = _state.value.speechRate, pitch: Float = _state.value.pitch) {
         runCatching { tts?.stop(); tts?.shutdown() }
         val onInit = TextToSpeech.OnInitListener { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@OnInitListener
-                val engines = engine.engines.map { TtsEngineInfo(it.name, it.label ?: it.name) }
-                val rawVoices = runCatching { engine.voices.orEmpty().toList() }.getOrDefault(emptyList())
-                val voiceInfos = rawVoices.map { v ->
-                    val missingFeature = v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
-                    val langAvail = runCatching { engine.isLanguageAvailable(v.locale) }.getOrDefault(TextToSpeech.LANG_AVAILABLE)
-                    val installed = !missingFeature && langAvail >= TextToSpeech.LANG_AVAILABLE
-                    TtsVoiceInfo(
-                        name = v.name,
-                        localeTag = v.locale.toLanguageTag(),
-                        displayLocale = v.locale.displayName,
-                        isNetworkRequired = v.isNetworkConnectionRequired,
-                        quality = v.quality,
-                        isInstalled = installed
-                    )
-                }.sortedWith(
+                ioScope.launch {
+                    if (tts !== engine) return@launch
+                    val engines = runCatching {
+                        engine.engines.map { TtsEngineInfo(it.name, it.label ?: it.name) }
+                    }.getOrDefault(emptyList())
+                    val rawVoices = runCatching { engine.voices.orEmpty().toList() }.getOrDefault(emptyList())
+                    val voiceInfos = rawVoices.map { v ->
+                        val missingFeature = v.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) == true
+                        val langAvail = runCatching { engine.isLanguageAvailable(v.locale) }.getOrDefault(TextToSpeech.LANG_AVAILABLE)
+                        val installed = !missingFeature && langAvail >= TextToSpeech.LANG_AVAILABLE
+                        TtsVoiceInfo(
+                            name = v.name,
+                            localeTag = v.locale.toLanguageTag(),
+                            displayLocale = v.locale.displayName,
+                            isNetworkRequired = v.isNetworkConnectionRequired,
+                            quality = v.quality,
+                            isInstalled = installed
+                        )
+                    }.sortedWith(
                     compareBy<TtsVoiceInfo> { if (it.isSpanish()) 0 else 1 }
                         .thenBy {
                             val tag = it.localeTag.lowercase().replace('_', '-')
@@ -178,16 +183,20 @@ class AudiobookTtsController private constructor(private val context: Context) {
                     else -> null
                 }
 
-                _state.value = _state.value.copy(
-                    isReady = true,
-                    speechRate = rate,
-                    pitch = pitch,
-                    selectedEnginePackage = preferredEnginePackage.ifBlank { engine.defaultEngine.orEmpty() },
-                    selectedVoiceName = runCatching { engine.voice?.name }.getOrNull() ?: chosenVoice,
-                    availableEngines = engines,
-                    availableVoices = voiceInfos,
-                    statusMessage = defaultMsg
-                )
+                    mainHandler.post {
+                        if (tts !== engine) return@post
+                        _state.value = _state.value.copy(
+                            isReady = true,
+                            speechRate = rate,
+                            pitch = pitch,
+                            selectedEnginePackage = preferredEnginePackage.ifBlank { engine.defaultEngine.orEmpty() },
+                            selectedVoiceName = runCatching { engine.voice?.name }.getOrNull() ?: chosenVoice,
+                            availableEngines = engines,
+                            availableVoices = voiceInfos,
+                            statusMessage = defaultMsg
+                        )
+                    }
+                }
             } else {
                 _state.value = _state.value.copy(
                     isReady = false,

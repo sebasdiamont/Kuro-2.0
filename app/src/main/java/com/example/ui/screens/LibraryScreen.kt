@@ -618,7 +618,7 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(displayList, key = { it.id }) { manga ->
+                    items(displayList, key = { it.id }, contentType = { "manga_list_card" }) { manga ->
                         MangaCard(
                             manga = manga,
                             viewMode = ViewMode.LIST,
@@ -637,8 +637,7 @@ fun LibraryScreen(
                             onLongSelect = { item ->
                                 selectionMode = true
                                 selectedIds = selectedIds + item.id
-                            },
-                            modifier = Modifier.animateItem()
+                            }
                         )
                     }
                 }
@@ -653,7 +652,7 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(displayList, key = { it.id }) { manga ->
+                        items(displayList, key = { it.id }, contentType = { "manga_grid_card" }) { manga ->
                             MangaCard(
                                 manga = manga,
                                 viewMode = mode,
@@ -672,8 +671,7 @@ fun LibraryScreen(
                                 onLongSelect = { item ->
                                     selectionMode = true
                                     selectedIds = selectedIds + item.id
-                                },
-                                modifier = Modifier.animateItem()
+                                }
                             )
                         }
                     }

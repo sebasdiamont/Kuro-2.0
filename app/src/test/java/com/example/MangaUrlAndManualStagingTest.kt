@@ -1,6 +1,7 @@
 package com.example
 
 import com.example.data.model.CrawlTargetType
+import com.example.data.model.DiscoveredChapterLink
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.ReadingDirection
 import com.example.data.model.StagedWebChapter
@@ -235,5 +236,61 @@ class MangaUrlAndManualStagingTest {
         assertEquals(CrawlTargetType.MANGA, singleDraft!!.suggestedType)
         assertEquals(1, singleDraft.chapters.size)
         assertEquals("https://scans.example.com/manga/obra-demo/chapter-42/", singleDraft.chapters.first().url)
+    }
+
+    @Test
+    fun chapterOrderingAndUrlOverrides_preserveExactUserOrderInDownloadQueue() {
+        val chapters = listOf(
+            DiscoveredChapterLink(
+                id = "c1",
+                index = 1,
+                discoveryOrder = 1,
+                title = "Capítulo 1",
+                url = "https://manga.example.com/cap-1",
+                canonicalUrl = "https://manga.example.com/cap-1",
+                selected = true
+            ),
+            DiscoveredChapterLink(
+                id = "c2",
+                index = 2,
+                discoveryOrder = 2,
+                title = "Capítulo 2",
+                url = "https://manga.example.com/cap-2",
+                canonicalUrl = "https://manga.example.com/cap-2",
+                selected = true
+            ),
+            DiscoveredChapterLink(
+                id = "c3",
+                index = 3,
+                discoveryOrder = 3,
+                title = "Capítulo 3",
+                url = "https://manga.example.com/cap-3",
+                canonicalUrl = "https://manga.example.com/cap-3",
+                selected = true,
+                isLocked = true
+            )
+        )
+
+        val moved = WebSeriesCrawler.moveChapterOrderUp(chapters, "https://manga.example.com/cap-2")
+        assertEquals(listOf("Capítulo 2", "Capítulo 1", "Capítulo 3"), moved.map { it.title })
+
+        val selected = setOf("https://manga.example.com/cap-1", "https://manga.example.com/cap-2", "https://manga.example.com/cap-3")
+        val (updated, updatedSel) = WebSeriesCrawler.updateChapterUrlInOrder(
+            chapters = moved,
+            selectedKeys = selected,
+            oldCanonicalUrl = "https://manga.example.com/cap-1",
+            newRawUrl = "mirror.example.com/cap-1-hd"
+        )
+        assertTrue(updated[1].url.startsWith("https://mirror.example.com/cap-1-hd"))
+        assertTrue(updated[1].canonicalUrl in updatedSel)
+        assertFalse("https://manga.example.com/cap-1" in updatedSel)
+
+        val queue = WebSeriesCrawler.buildOrderedDownloadQueue(updated, updatedSel)
+        assertEquals(2, queue.size) // VIP locked chapter 3 excluded
+        assertEquals("Capítulo 2", queue[0].title)
+        assertEquals(1, queue[0].index)
+        assertEquals("Capítulo 1", queue[1].title)
+        assertEquals(2, queue[1].index)
+        assertEquals("https://mirror.example.com/cap-1-hd", queue[1].url)
     }
 }

@@ -87,6 +87,7 @@ import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
 import com.example.data.web.BackgroundTaskManagerRegistry
+import com.example.data.web.BackgroundTaskStatus
 import com.example.data.web.CrawlBatchStore
 import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DeviceDownloadExporter
@@ -103,6 +104,10 @@ import com.example.data.web.WebSeriesCrawler
 import com.example.data.web.WebTextStorage
 import com.example.data.web.WebTranslatorService
 import com.example.data.web.WpDownloaderService
+import com.example.ui.editor.VideoEditorController
+import com.example.data.editor.EditorExportConfig
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import com.example.ui.modals.AutoMangaDownloaderUiState
 import com.example.ui.modals.AutoMangaPhase
 import com.example.ui.modals.AutoNovelDownloaderUiState
@@ -121,6 +126,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -142,6 +150,7 @@ enum class NavTab(val label: String) {
     WEB("Web"),
     DOWNLOADS("Descargas"),
     VIDEOS("Vídeos"),
+    EDITOR("Editor"),
     PRIVATE("Privado"),
     SERIES("Series"),
     COLLECTIONS("Colecciones"),
@@ -254,6 +263,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val manualMangaStagingStore = ManualMangaStagingStore(application)
     val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
 
+    @OptIn(UnstableApi::class)
+    val videoEditorController = VideoEditorController(application, viewModelScope)
+
     val videos: StateFlow<List<VideoItem>> = videoLibraryManager.videos
     val videoFolders: StateFlow<List<VideoFolder>> = videoLibraryManager.folders
 
@@ -292,6 +304,32 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val backgroundTasks: StateFlow<List<BackgroundBookTask>> = backgroundTaskManager.tasks
     val systemDiagnostics: StateFlow<List<DiagnosticEvent>> = KuroDiagnostics.eventsFlow
 
+    val activeDownloadsCount: StateFlow<Int> = combine(
+        backgroundTasks.map { list ->
+            list.count {
+                it.status == BackgroundTaskStatus.RUNNING ||
+                    it.status == BackgroundTaskStatus.QUEUED
+            }
+        }.distinctUntilChanged(),
+        _videoDownloaderState.map { it.isDownloading || it.isResolving }.distinctUntilChanged(),
+        _autoMangaDownloaderState.map { it.isAnalyzing }.distinctUntilChanged(),
+        _autoNovelDownloaderState.map { it.phase.isRunning }.distinctUntilChanged()
+    ) { bgActive, vidActive, mangaAnalyzing, novelRunning ->
+        bgActive +
+            (if (vidActive) 1 else 0) +
+            (if (mangaAnalyzing) 1 else 0) +
+            (if (novelRunning) 1 else 0)
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val pausedDownloadsCount: StateFlow<Int> = backgroundTasks.map { list ->
+        list.count {
+            it.status == BackgroundTaskStatus.PAUSED ||
+                it.status == BackgroundTaskStatus.FAILED
+        }
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     fun clearSystemDiagnostics() {
         KuroDiagnostics.clear()
         showSnackbar("Registro de diagnóstico limpiado")
@@ -314,38 +352,71 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val settings: StateFlow<AppSettings> = repository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
+    private data class LibraryFilterSpec(
+        val searchQuery: String,
+        val formatFilter: String,
+        val statusFilter: String,
+        val storageFilter: String
+    )
+
+    private data class LibrarySortSpec(
+        val sortBy: SortOption,
+        val sortOrder: String
+    )
+
     val filteredMangas: StateFlow<List<MangaItem>> = combine(
         mangas,
-        _uiState,
-        settings
-    ) { list, ui, appSettings ->
-        val q = ui.searchQuery.trim().lowercase()
-        val filtered = list.filter { m ->
-            val matchesSearch = q.isEmpty() ||
-                m.title.lowercase().contains(q) ||
-                m.author.lowercase().contains(q) ||
-                m.genre.lowercase().contains(q) ||
-                m.tags.any { it.lowercase().contains(q) }
-            val matchesFormat = ui.formatFilter == "all" || m.format.ext == ui.formatFilter
-            val matchesStatus = ui.statusFilter == "all" || when (ui.statusFilter) {
-                "reading" -> m.status == com.example.data.model.ReadingStatus.READING
-                "completed" -> m.status == com.example.data.model.ReadingStatus.COMPLETED
-                "plan_to_read" -> m.status == com.example.data.model.ReadingStatus.PLAN_TO_READ
-                "on_hold" -> m.status == com.example.data.model.ReadingStatus.ON_HOLD
-                "dropped" -> m.status == com.example.data.model.ReadingStatus.DROPPED
-                "favorites" -> m.isFavorite
-                else -> true
+        _uiState.map { ui ->
+            LibraryFilterSpec(
+                searchQuery = ui.searchQuery,
+                formatFilter = ui.formatFilter,
+                statusFilter = ui.statusFilter,
+                storageFilter = ui.storageFilter
+            )
+        }.distinctUntilChanged(),
+        settings.map { s ->
+            LibrarySortSpec(
+                sortBy = s.sortBy,
+                sortOrder = s.sortOrder
+            )
+        }.distinctUntilChanged()
+    ) { list, filterSpec, sortSpec ->
+        val q = filterSpec.searchQuery.trim().lowercase()
+        val hasFilter = q.isNotEmpty() ||
+            filterSpec.formatFilter != "all" ||
+            filterSpec.statusFilter != "all" ||
+            filterSpec.storageFilter != "all"
+
+        val filtered = if (!hasFilter) {
+            list
+        } else {
+            list.filter { m ->
+                val matchesSearch = q.isEmpty() ||
+                    m.title.lowercase().contains(q) ||
+                    m.author.lowercase().contains(q) ||
+                    m.genre.lowercase().contains(q) ||
+                    m.tags.any { it.lowercase().contains(q) }
+                val matchesFormat = filterSpec.formatFilter == "all" || m.format.ext == filterSpec.formatFilter
+                val matchesStatus = filterSpec.statusFilter == "all" || when (filterSpec.statusFilter) {
+                    "reading" -> m.status == com.example.data.model.ReadingStatus.READING
+                    "completed" -> m.status == com.example.data.model.ReadingStatus.COMPLETED
+                    "plan_to_read" -> m.status == com.example.data.model.ReadingStatus.PLAN_TO_READ
+                    "on_hold" -> m.status == com.example.data.model.ReadingStatus.ON_HOLD
+                    "dropped" -> m.status == com.example.data.model.ReadingStatus.DROPPED
+                    "favorites" -> m.isFavorite
+                    else -> true
+                }
+                val matchesStorage = filterSpec.storageFilter == "all" || when (filterSpec.storageFilter) {
+                    "internal" -> m.storageType == StorageType.INTERNAL
+                    "reference" -> m.storageType == StorageType.REFERENCE
+                    "unavailable" -> !m.isAvailable
+                    else -> true
+                }
+                matchesSearch && matchesFormat && matchesStatus && matchesStorage
             }
-            val matchesStorage = ui.storageFilter == "all" || when (ui.storageFilter) {
-                "internal" -> m.storageType == StorageType.INTERNAL
-                "reference" -> m.storageType == StorageType.REFERENCE
-                "unavailable" -> !m.isAvailable
-                else -> true
-            }
-            matchesSearch && matchesFormat && matchesStatus && matchesStorage
         }
 
-        val sorted = when (appSettings.sortBy) {
+        val sorted = when (sortSpec.sortBy) {
             SortOption.TITLE -> filtered.sortedBy { it.title.lowercase() }
             SortOption.AUTHOR -> filtered.sortedBy { it.author.lowercase() }
             SortOption.DATE_ADDED -> filtered.sortedBy { it.addedDate }
@@ -353,12 +424,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             SortOption.MANUAL -> filtered.sortedBy { it.orderIndex ?: Int.MAX_VALUE }
             SortOption.LAST_READ -> filtered.sortedBy { maxOf(it.lastReadDate, it.addedDate) }
         }
-        if (appSettings.sortOrder == "desc" && appSettings.sortBy != SortOption.TITLE && appSettings.sortBy != SortOption.AUTHOR) {
+        if (sortSpec.sortOrder == "desc" && sortSpec.sortBy != SortOption.TITLE && sortSpec.sortBy != SortOption.AUTHOR) {
             sorted.reversed()
         } else {
             sorted
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         KuroDiagnostics.init(application)
@@ -373,11 +446,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            repository.initializeIfFresh()
-            val onboardingDone = settingsStore.isOnboardingCompleted()
-            val initSettings = settingsStore.getSettings()
+            val (onboardingDone, initSettings, restoredManual) = withContext(Dispatchers.IO) {
+                repository.initializeIfFresh()
+                val done = settingsStore.isOnboardingCompleted()
+                val cfg = settingsStore.getSettings()
+                val manual = manualMangaStagingStore.load()
+                Triple(done, cfg, manual)
+            }
             WebSeriesCrawler.configureOffscreenConcurrency(initSettings.offscreenWebViewConcurrency)
-            refreshStorageStats()
             val restoredTabs = if (initSettings.savedWebTabs.isNotEmpty()) {
                 initSettings.savedWebTabs
             } else {
@@ -394,13 +470,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             val activeTab = restoredTabs.firstOrNull { it.id == initSettings.activeWebTabId } ?: restoredTabs.first()
-            val restoredManual = withContext(Dispatchers.IO) { manualMangaStagingStore.load() }
-            audiobookController.initTts(
-                preferredEnginePackage = initSettings.ttsEnginePackage,
-                preferredVoiceName = initSettings.ttsVoiceName,
-                rate = initSettings.ttsSpeechRate,
-                pitch = initSettings.ttsPitch
-            )
             _uiState.update { st ->
                 val canApplyManual = st.stagedWebChapters.isEmpty() && restoredManual != null
                 st.copy(
@@ -417,11 +486,22 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     stagedMangaSeriesId = if (canApplyManual) restoredManual!!.seriesId else st.stagedMangaSeriesId
                 )
             }
+            // Initialize storage metrics & TTS after first UI frame becomes interactive
+            refreshStorageStats()
+            audiobookController.initTts(
+                preferredEnginePackage = initSettings.ttsEnginePackage,
+                preferredVoiceName = initSettings.ttsVoiceName,
+                rate = initSettings.ttsSpeechRate,
+                pitch = initSettings.ttsPitch
+            )
         }
         viewModelScope.launch {
-            repository.settingsFlow.collect { latestSettings ->
-                WebSeriesCrawler.configureOffscreenConcurrency(latestSettings.offscreenWebViewConcurrency)
-            }
+            repository.settingsFlow
+                .map { it.offscreenWebViewConcurrency }
+                .distinctUntilChanged()
+                .collect { conc ->
+                    WebSeriesCrawler.configureOffscreenConcurrency(conc)
+                }
         }
     }
 
@@ -1387,6 +1467,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun incrementAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = it.adGuardBlockedCount + 1) }
+
+    fun incrementAdGuardBlockedBatch(count: Int) {
+        if (count <= 0) return
+        _uiState.update { it.copy(adGuardBlockedCount = it.adGuardBlockedCount + count) }
+    }
 
     fun resetAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = 0) }
 
@@ -3072,7 +3157,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     crawlBatchQueue = emptyList(),
                     isAutoCrawling = false,
                     autoCrawlProgressText = null,
-                    snackbarMessage = "Descarga iniciada en segundo plano (${combinedQueue.size} cap.) · Toca el banner para ver"
+                    activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
+                    snackbarMessage = "Descarga automática iniciada (${combinedQueue.size} cap.) · Extrayendo imágenes en orden"
                 )
             }
             return
@@ -4043,8 +4129,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectAllAutoMangaChapters() {
         _autoMangaDownloaderState.update { st ->
-            val draft = st.discoveredDraft ?: return@update st
-            st.copy(selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet())
+            val chapters = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            if (chapters.isEmpty()) return@update st
+            st.copy(selectedKeys = chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet())
         }
     }
 
@@ -4054,14 +4141,55 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun invertAutoMangaChapters() {
         _autoMangaDownloaderState.update { st ->
-            val draft = st.discoveredDraft ?: return@update st
-            val unlocked = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
+            val chapters = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            if (chapters.isEmpty()) return@update st
+            val unlocked = chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
             st.copy(selectedKeys = unlocked - st.selectedKeys)
         }
     }
 
     fun toggleAutoMangaReverseOrder() {
-        _autoMangaDownloaderState.update { it.copy(reverseOrder = !it.reverseOrder) }
+        _autoMangaDownloaderState.update { st ->
+            val base = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            st.copy(
+                orderedChapters = base.reversed(),
+                reverseOrder = !st.reverseOrder
+            )
+        }
+    }
+
+    fun moveAutoMangaChapterUp(canonicalUrl: String) {
+        _autoMangaDownloaderState.update { st ->
+            val base = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            if (base.isEmpty()) return@update st
+            st.copy(orderedChapters = WebSeriesCrawler.moveChapterOrderUp(base, canonicalUrl))
+        }
+    }
+
+    fun moveAutoMangaChapterDown(canonicalUrl: String) {
+        _autoMangaDownloaderState.update { st ->
+            val base = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            if (base.isEmpty()) return@update st
+            st.copy(orderedChapters = WebSeriesCrawler.moveChapterOrderDown(base, canonicalUrl))
+        }
+    }
+
+    fun updateAutoMangaChapterUrl(oldCanonicalUrl: String, newUrl: String) {
+        _autoMangaDownloaderState.update { st ->
+            val base = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            if (base.isEmpty()) return@update st
+            val (updatedChapters, updatedKeys) = WebSeriesCrawler.updateChapterUrlInOrder(
+                chapters = base,
+                selectedKeys = st.selectedKeys,
+                oldCanonicalUrl = oldCanonicalUrl,
+                newRawUrl = newUrl
+            )
+            st.copy(
+                orderedChapters = updatedChapters,
+                discoveredDraft = st.discoveredDraft?.copy(chapters = updatedChapters),
+                selectedKeys = updatedKeys
+            )
+        }
     }
 
     fun updateAutoMangaRangeFrom(value: String) {
@@ -4074,13 +4202,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyAutoMangaRange() {
         _autoMangaDownloaderState.update { st ->
-            val draft = st.discoveredDraft ?: return@update st
+            val chapters = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            if (chapters.isEmpty()) return@update st
             val a = st.rangeFrom.toIntOrNull() ?: 1
-            val b = st.rangeTo.toIntOrNull() ?: draft.chapters.size
+            val b = st.rangeTo.toIntOrNull() ?: chapters.size
             val lo = minOf(a, b)
             val hi = maxOf(a, b)
-            val next = draft.chapters
-                .filter { !it.isLocked && it.discoveryOrder in lo..hi }
+            val next = chapters
+                .filterIndexed { idx, ch -> !ch.isLocked && (idx + 1) in lo..hi }
                 .map { it.canonicalUrl }
                 .toSet()
             st.copy(selectedKeys = next)
@@ -4170,6 +4299,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 _autoMangaDownloaderState.update { st ->
                     st.copy(
                         discoveredDraft = draft,
+                        orderedChapters = draft.chapters,
                         title = draft.seriesTitle.ifBlank { "Manga Web" },
                         author = draft.author.ifBlank { draft.siteName },
                         selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet(),
@@ -4243,6 +4373,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 _autoMangaDownloaderState.update { st ->
                     st.copy(
                         discoveredDraft = draft,
+                        orderedChapters = draft.chapters,
                         title = draft.seriesTitle.ifBlank { "Manga Web" },
                         author = draft.author.ifBlank { draft.siteName },
                         selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet(),
@@ -4291,11 +4422,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         val merged = (latest.chapters + fresh).mapIndexed { idx, ch ->
                             ch.copy(index = idx + 1, discoveryOrder = idx + 1)
                         }
+                        val currentOrdered = st.orderedChapters.ifEmpty { latest.chapters }
+                        val existingOrderedUrls = currentOrdered.map { it.canonicalUrl }.toHashSet()
+                        val orderedMerged = currentOrdered + fresh
+                            .filter { it.canonicalUrl !in existingOrderedUrls }
+                            .mapIndexed { idx, ch -> ch.copy(index = currentOrdered.size + idx + 1, discoveryOrder = currentOrdered.size + idx + 1) }
                         st.copy(
                             discoveredDraft = latest.copy(
                                 chapters = merged,
                                 nextPageUrl = nextDraft.nextPageUrl?.takeIf { it != nextUrl }
                             ),
+                            orderedChapters = orderedMerged,
                             selectedKeys = st.selectedKeys + fresh.filter { !it.isLocked }.map { it.canonicalUrl },
                             rangeTo = merged.size.toString(),
                             isLoadingMorePages = false
@@ -4965,6 +5102,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val stageDir = File(app.filesDir, "kuro_videos/staging").apply { mkdirs() }
             val stageFile = File(stageDir, "dl_${System.currentTimeMillis()}.$ext")
             var lastServiceNotifMs = System.currentTimeMillis()
+            var lastUiEmitMs = 0L
 
             val result = try {
                 runCatching {
@@ -4978,15 +5116,19 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             extraHeaders = option.headers,
                             isCancelled = { videoDownloadCancelled },
                             onProgress = { snap ->
-                                _videoDownloaderState.update { st ->
-                                    st.copy(
-                                        downloadedBytes = snap.downloadedBytes,
-                                        totalBytes = snap.totalBytes,
-                                        speedBytesPerSec = snap.speedBytesPerSec,
-                                        activeConnections = snap.activeConnections
-                                    )
-                                }
                                 val now = System.currentTimeMillis()
+                                val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
+                                if (isTerminal || now - lastUiEmitMs >= 160L) {
+                                    lastUiEmitMs = now
+                                    _videoDownloaderState.update { st ->
+                                        st.copy(
+                                            downloadedBytes = snap.downloadedBytes,
+                                            totalBytes = snap.totalBytes,
+                                            speedBytesPerSec = snap.speedBytesPerSec,
+                                            activeConnections = snap.activeConnections
+                                        )
+                                    }
+                                }
                                 if (now - lastServiceNotifMs >= 450L) {
                                     lastServiceNotifMs = now
                                     VideoDownloadForegroundService.startOrUpdate(
@@ -5011,15 +5153,19 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             extraHeaders = option.headers,
                             isCancelled = { videoDownloadCancelled },
                             onProgress = { snap ->
-                                _videoDownloaderState.update { st ->
-                                    st.copy(
-                                        downloadedBytes = snap.downloadedBytes,
-                                        totalBytes = snap.totalBytes,
-                                        speedBytesPerSec = snap.speedBytesPerSec,
-                                        activeConnections = snap.activeConnections
-                                    )
-                                }
                                 val now = System.currentTimeMillis()
+                                val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
+                                if (isTerminal || now - lastUiEmitMs >= 160L) {
+                                    lastUiEmitMs = now
+                                    _videoDownloaderState.update { st ->
+                                        st.copy(
+                                            downloadedBytes = snap.downloadedBytes,
+                                            totalBytes = snap.totalBytes,
+                                            speedBytesPerSec = snap.speedBytesPerSec,
+                                            activeConnections = snap.activeConnections
+                                        )
+                                    }
+                                }
                                 if (now - lastServiceNotifMs >= 450L) {
                                     lastServiceNotifMs = now
                                     VideoDownloadForegroundService.startOrUpdate(
@@ -5604,6 +5750,31 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 "Guardado en Kuro (${imported.format.displayLabel}): \"${imported.title}\""
             }
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun openVideoInEditor(video: VideoItem) {
+        videoEditorController.addKuroLibraryVideo(video)
+        navigateToTab(NavTab.EDITOR)
+    }
+
+    suspend fun saveEditedVideoToKuro(file: File, filename: String): Result<VideoItem> {
+        return videoLibraryManager.importVideoFile(
+            sourceFile = file,
+            displayFilename = filename,
+            folderId = null,
+            moveIfPossible = false
+        ).onSuccess {
+            refreshStorageStats()
+        }
+    }
+
+    suspend fun exportEditedVideoToDevice(file: File, filename: String): Result<Unit> = runCatching {
+        DeviceDownloadExporter.saveFileToDeviceDownloads(
+            context = getApplication(),
+            sourceFile = file,
+            desiredFilename = filename
+        )
     }
 
     fun showSnackbar(msg: String) {

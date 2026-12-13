@@ -39,6 +39,7 @@ import com.example.data.system.DiagnosticSeverity
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -379,13 +380,24 @@ class BackgroundTaskManager(
     initialRefreshStats: suspend () -> Unit = {},
     initialNotifyMessage: (String) -> Unit = {}
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+            KuroDiagnostics.record(
+                operation = "background_tasks",
+                stage = "SCOPE_ERROR",
+                message = throwable.message ?: "Error inesperado en tarea de fondo",
+                severity = DiagnosticSeverity.WARN
+            )
+        }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeExceptionHandler)
     // Compact JSON keeps persistTasks() fast on large chapter lists and prevents UI lag
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = false; encodeDefaults = true }
     private val ioMutex = Mutex()
     private val checkpointMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val taskRunTokens = ConcurrentHashMap<String, AtomicBoolean>()
+    private val activePipelineClaims = ConcurrentHashMap<String, AtomicBoolean>()
     private val pausingTaskIds = ConcurrentHashMap.newKeySet<String>()
     private val chapterControlOverrides = ConcurrentHashMap<String, ConcurrentHashMap<Int, ChapterDownloadStatus>>()
     private val activeChapterResumes = ConcurrentHashMap<String, Channel<Int>>()
@@ -393,6 +405,11 @@ class BackgroundTaskManager(
     private val pendingChapterRestarts = ConcurrentHashMap<String, Pair<Boolean, (String) -> MangaItem?>>()
     private val taskListeners = ConcurrentHashMap<String, (BackgroundBookTask) -> Unit>()
     private val speedTrackers = ConcurrentHashMap<String, Pair<Long, Long>>() // lastMonoMs to lastBytes
+    private val lastStageEmitMonoMs = ConcurrentHashMap<String, Long>()
+    private val lastEmittedStageByTask = ConcurrentHashMap<String, BackgroundTaskStage>()
+    private val pendingAddBytesByTask = ConcurrentHashMap<String, AtomicLong>()
+    private val pendingAbsBytesByTask = ConcurrentHashMap<String, AtomicLong>()
+    private val lastStatusDetailEmitMonoMs = ConcurrentHashMap<String, Long>()
     private val lastPersistMonoMs = AtomicLong(0L)
     private val loadedInitialTasks = Mutex()
 
@@ -1290,6 +1307,10 @@ class BackgroundTaskManager(
         ) {
             return initial.status
         }
+        val claim = activePipelineClaims.computeIfAbsent(taskId) { AtomicBoolean(false) }
+        if (!claim.compareAndSet(false, true)) {
+            return initial.status
+        }
         activateToken(taskId)
         taskListeners[taskId] = onTaskUpdated
         speedTrackers.remove(taskId)
@@ -1329,33 +1350,19 @@ class BackgroundTaskManager(
             onNotifyMessage("Error (${categorized.category.labelEs}) en \"${curTask?.title.orEmpty()}\": ${categorized.userMessage}")
             BackgroundTaskStatus.FAILED
         } finally {
+            claim.set(false)
             taskListeners.remove(taskId)
             speedTrackers.remove(taskId)
         }
     }
 
-    private fun launchTaskExecution(
+    private fun startDirectPipelineInScope(
         taskId: String,
         adGuardEnabled: Boolean,
         existingManga: MangaItem?
     ) {
-        val workEnqueued = runCatching {
-            val request = OneTimeWorkRequestBuilder<KuroDownloadWorker>()
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                .setInputData(
-                    workDataOf(
-                        KuroDownloadWorker.KEY_TASK_ID to taskId,
-                        KuroDownloadWorker.KEY_AD_GUARD to adGuardEnabled
-                    )
-                )
-                .addTag("kuro_downloads")
-                .build()
-            WorkManager.getInstance(context)
-                .enqueueUniqueWork("kuro_dl_$taskId", ExistingWorkPolicy.REPLACE, request)
-            true
-        }.getOrDefault(false)
-
-        if (workEnqueued) return
+        val claim = activePipelineClaims.computeIfAbsent(taskId) { AtomicBoolean(false) }
+        if (!claim.compareAndSet(false, true)) return
 
         activeJobs[taskId]?.cancel()
         val job = scope.launch {
@@ -1391,9 +1398,53 @@ class BackgroundTaskManager(
                     )
                 }
                 onNotifyMessage("Error (${categorized.category.labelEs}) en \"${curTask?.title.orEmpty()}\": ${categorized.userMessage}")
+            } finally {
+                claim.set(false)
             }
         }
         activeJobs[taskId] = job
+    }
+
+    private fun launchTaskExecution(
+        taskId: String,
+        adGuardEnabled: Boolean,
+        existingManga: MangaItem?
+    ) {
+        val workEnqueued = runCatching {
+            val request = OneTimeWorkRequestBuilder<KuroDownloadWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .setInputData(
+                    workDataOf(
+                        KuroDownloadWorker.KEY_TASK_ID to taskId,
+                        KuroDownloadWorker.KEY_AD_GUARD to adGuardEnabled
+                    )
+                )
+                .addTag("kuro_downloads")
+                .build()
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork("kuro_dl_$taskId", ExistingWorkPolicy.REPLACE, request)
+            true
+        }.getOrDefault(false)
+
+        if (!workEnqueued) {
+            startDirectPipelineInScope(taskId, adGuardEnabled, existingManga)
+            return
+        }
+
+        // Watchdog: si WorkManager queda retenido por cuota o Doze, arranca directo en Scope sin bloquear al usuario.
+        scope.launch {
+            kotlinx.coroutines.delay(2_200L)
+            val claim = activePipelineClaims[taskId]
+            val cur = _tasks.value.firstOrNull { it.id == taskId }
+            if (isTokenActive(taskId) &&
+                cur != null &&
+                cur.status == BackgroundTaskStatus.QUEUED &&
+                (claim == null || !claim.get())
+            ) {
+                runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$taskId") }
+                startDirectPipelineInScope(taskId, adGuardEnabled, existingManga)
+            }
+        }
     }
 
     private fun ensureTaskRunningOrThrow(taskId: String) {
@@ -1618,11 +1669,16 @@ class BackgroundTaskManager(
                                             adGuardEnabled = adGuardEnabled,
                                             onStatus = { detail ->
                                                 if (isTokenActive(taskId)) {
-                                                    scope.launch {
-                                                        updateTask(taskId, forcePersist = false) { cur ->
-                                                            if (cur.status == BackgroundTaskStatus.RUNNING) {
-                                                                cur.copy(statusDetail = "${link.title}: $detail")
-                                                            } else cur
+                                                    val nowMono = SystemClock.elapsedRealtime()
+                                                    val prevMono = lastStatusDetailEmitMonoMs[taskId] ?: 0L
+                                                    if (nowMono - prevMono >= 260L) {
+                                                        lastStatusDetailEmitMonoMs[taskId] = nowMono
+                                                        scope.launch {
+                                                            updateTask(taskId, forcePersist = false) { cur ->
+                                                                if (cur.status == BackgroundTaskStatus.RUNNING) {
+                                                                    cur.copy(statusDetail = "${link.title}: $detail")
+                                                                } else cur
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2024,9 +2080,10 @@ class BackgroundTaskManager(
 
         checkpoint = checkpoint.copy(builtMangaId = targetMangaId)
 
-        val baseWebConc = WebSeriesCrawler.configuredMaxConcurrency.coerceIn(2, 6)
-        val scanConc = if (activeCount <= 1) baseWebConc else (baseWebConc / activeCount).coerceIn(2, 4)
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(8, 28)
+        // Navegación automática secuencial 1x1 siguiendo exactamente el orden elegido por el usuario,
+        // entrando a cada capítulo -> ejecutando "Extraer imágenes" -> guardando -> continuando al siguiente.
+        val scanConc = 1
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(6, 20)
         val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
@@ -2499,7 +2556,7 @@ class BackgroundTaskManager(
                                                 discoveryOrder = link?.discoveryOrder ?: idx,
                                                 isLocked = false
                                             )
-                                            liveStepDetail.set("Extrayendo imágenes del capítulo ${idx + 1}…")
+                                            liveStepDetail.set("Entrando a Cap. ${idx + 1}/$totalChapters (${prevState.title})…")
                                             flushTaskChapterProgress(forcePersist = false)
                                             val res = WebSeriesCrawler.extractSingleMangaChapterFast(
                                                 context = context,
@@ -2944,20 +3001,123 @@ class BackgroundTaskManager(
 
             val savedItem = if (anySavedImages) {
                 val valStart = SystemClock.elapsedRealtime()
-                updateStage(
-                    taskId = taskId,
-                    stage = BackgroundTaskStage.VALIDATING_FINAL,
-                    detail = "Validando capítulos en ${mangaRootDir.name}...",
-                    completed = finalStates.sumOf { it.downloadedCount },
-                    total = finalStates.sumOf { it.detectedCount }.coerceAtLeast(1),
-                    stageDurations = stageTimers,
-                    forcePersist = true
-                )
-                val synced = syncProgressiveMangaToLibrary()
-                val session = synced?.let { runCatching { FileParserService.openReaderSession(context, it) }.getOrNull() }
-                runCatching { session?.close() }
-                stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
-                synced
+                val syncedFolderItem = syncProgressiveMangaToLibrary()
+                if (pausedCount == 0 && completedCount > 0) {
+                    val buildStart = SystemClock.elapsedRealtime()
+                    val chapterSpecs = finalStates.mapNotNull { chState ->
+                        val chDir = chapterFolderFor(chState.chapterIndex, chState.folderPath)
+                        val diskFiles = FileParserService.collectOrderedFolderImages(chDir)
+                        if (diskFiles.isEmpty()) return@mapNotNull null
+                        val pageSpecs = diskFiles.mapIndexed { pageIdx, imgFile ->
+                            val recorded = chState.images.getOrNull(pageIdx)
+                            WebMangaCreator.DiskCbzPageSpec(
+                                id = "${targetMangaId}_c${chState.chapterNumber}_p$pageIdx",
+                                imageFile = imgFile,
+                                ext = imgFile.extension.ifBlank { "jpg" },
+                                urlUsed = recorded?.sourceUrl ?: chState.chapterUrl,
+                                width = recorded?.width ?: 0,
+                                height = recorded?.height ?: 0,
+                                byteSize = imgFile.length(),
+                                isThumbnailWarning = recorded?.isThumbnailWarning ?: false,
+                                candidatesTested = 1
+                            )
+                        }
+                        WebMangaCreator.DiskCbzChapterSpec(
+                            chapterNumber = chState.chapterNumber,
+                            title = chState.title,
+                            pages = pageSpecs
+                        )
+                    }
+
+                    if (chapterSpecs.isNotEmpty()) {
+                        updateStage(
+                            taskId = taskId,
+                            stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                            detail = "Unificando ${chapterSpecs.size} capítulo(s) en un solo archivo .CBZ...",
+                            completed = finalStates.sumOf { it.downloadedCount },
+                            total = finalStates.sumOf { it.detectedCount }.coerceAtLeast(1),
+                            stageDurations = stageTimers,
+                            forcePersist = true
+                        )
+                        val failedList = failedImagesByChapter.values.flatMap { it.values }
+                        val cbzResult = WebMangaCreator.packageDiskImagesToCbzAtomically(
+                            context = context,
+                            title = task.title,
+                            author = task.author,
+                            readingDirection = task.readingDirection,
+                            seriesId = task.seriesId,
+                            sourceUrl = task.sourceUrl,
+                            chapterSpecs = chapterSpecs,
+                            failedImages = failedList,
+                            requestedCount = finalStates.sumOf { it.detectedCount }.coerceAtLeast(chapterSpecs.sumOf { it.pages.size }),
+                            isCancelledOrPaused = { !isTokenActive(taskId) }
+                        )
+                        stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
+
+                        val builtCbz = cbzResult.manga
+                        if (builtCbz != null) {
+                            updateStage(
+                                taskId = taskId,
+                                stage = BackgroundTaskStage.VALIDATING_FINAL,
+                                detail = "Validando archivo completo (${builtCbz.chapters.size} cap., ${builtCbz.pageCount} págs.)...",
+                                completed = builtCbz.pageCount,
+                                total = builtCbz.pageCount,
+                                stageDurations = stageTimers,
+                                forcePersist = true
+                            )
+                            val unifiedItem = (syncedFolderItem ?: existingManga ?: builtCbz).copy(
+                                id = targetMangaId,
+                                title = task.title,
+                                originalFilename = builtCbz.originalFilename,
+                                author = builtCbz.author,
+                                description = builtCbz.description,
+                                format = SupportedFormat.CBZ,
+                                storageType = StorageType.INTERNAL,
+                                internalFilePath = builtCbz.internalFilePath,
+                                coverPath = builtCbz.coverPath.ifBlank { syncedFolderItem?.coverPath ?: existingManga?.coverPath.orEmpty() },
+                                pageCount = builtCbz.pageCount,
+                                fileSize = builtCbz.fileSize,
+                                readingDirection = task.readingDirection,
+                                seriesId = task.seriesId ?: existingManga?.seriesId,
+                                chapters = builtCbz.chapters.map { ch -> ch.copy(mangaId = targetMangaId) },
+                                lastReadDate = syncedFolderItem?.lastReadDate ?: System.currentTimeMillis()
+                            )
+                            val readerSession = runCatching { FileParserService.openReaderSession(context, unifiedItem) }.getOrNull()
+                            val validPages = readerSession?.totalPageCount ?: 0
+                            runCatching { readerSession?.close() }
+                            if (validPages > 0) {
+                                repository.saveManga(unifiedItem)
+                                task.seriesId?.let { sid -> repository.addTomeToSeries(sid, unifiedItem.id) }
+                                if (failedCount == 0) {
+                                    runCatching { mangaRootDir.deleteRecursively() }
+                                }
+                                onRefreshStats()
+                                stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
+                                unifiedItem
+                            } else {
+                                syncedFolderItem
+                            }
+                        } else {
+                            syncedFolderItem
+                        }
+                    } else {
+                        syncedFolderItem
+                    }
+                } else {
+                    updateStage(
+                        taskId = taskId,
+                        stage = BackgroundTaskStage.VALIDATING_FINAL,
+                        detail = "Validando capítulos en ${mangaRootDir.name}...",
+                        completed = finalStates.sumOf { it.downloadedCount },
+                        total = finalStates.sumOf { it.detectedCount }.coerceAtLeast(1),
+                        stageDurations = stageTimers,
+                        forcePersist = true
+                    )
+                    val session = syncedFolderItem?.let { runCatching { FileParserService.openReaderSession(context, it) }.getOrNull() }
+                    runCatching { session?.close() }
+                    stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
+                    syncedFolderItem
+                }
             } else null
 
             stageTimers["TOTAL"] = SystemClock.elapsedRealtime() - pipelineStartMono
@@ -2973,7 +3133,7 @@ class BackgroundTaskManager(
                 pausedCount > 0 -> "$completedCount/$totalChapters cap. completos · $pausedCount pausado(s)"
                 failedCount > 0 && completedCount == 0 -> "Fallaron $failedCount/$totalChapters capítulos"
                 failedCount > 0 -> "Parcial: $completedCount/$totalChapters cap. ($failedCount con error)"
-                else -> "Manga completo por capítulos (${savedItem?.pageCount ?: doneImgs} págs.)"
+                else -> "Archivo completo listo ($completedCount/$totalChapters cap., ${savedItem?.pageCount ?: doneImgs} págs.)"
             }
 
             updateTask(taskId, forcePersist = true) {
@@ -2999,10 +3159,10 @@ class BackgroundTaskManager(
                 KuroDiagnostics.record(
                     operation = "manga_pipeline_complete",
                     stage = "GUARDADO",
-                    message = "\"${task.title}\" listo por capítulos ($completedCount/$totalChapters cap., $doneImgs págs.)",
+                    message = "\"${task.title}\" listo en archivo único ($completedCount/$totalChapters cap., $doneImgs págs.)",
                     durationMs = stageTimers["TOTAL"]
                 )
-                onNotifyMessage("Manga guardado por capítulos: \"${task.title}\" ($doneImgs págs.)")
+                onNotifyMessage("Manga completo guardado ($completedCount cap., $doneImgs págs.): \"${task.title}\"")
             } else if (pausedCount > 0) {
                 onNotifyMessage("Manga en pausa parcial: \"$completedCount/$totalChapters\" cap. completados.")
             } else {
@@ -3514,6 +3674,29 @@ class BackgroundTaskManager(
         forcePersist: Boolean = false
     ) {
         if (!isTokenActive(taskId)) return
+        val nowMono = SystemClock.elapsedRealtime()
+        val prevStage = lastEmittedStageByTask[taskId]
+        val lastEmit = lastStageEmitMonoMs[taskId] ?: 0L
+        if (!forcePersist && prevStage == stage && (nowMono - lastEmit) < 180L) {
+            if (addBytes > 0L) {
+                pendingAddBytesByTask.computeIfAbsent(taskId) { AtomicLong(0L) }.addAndGet(addBytes)
+            }
+            if (absoluteBytes != null) {
+                pendingAbsBytesByTask.computeIfAbsent(taskId) { AtomicLong(0L) }
+                    .accumulateAndGet(absoluteBytes, ::maxOf)
+            }
+            return
+        }
+        lastStageEmitMonoMs[taskId] = nowMono
+        lastEmittedStageByTask[taskId] = stage
+        val flushedAddBytes = addBytes + (pendingAddBytesByTask[taskId]?.getAndSet(0L) ?: 0L)
+        val pendingAbs = pendingAbsBytesByTask[taskId]?.getAndSet(0L) ?: 0L
+        val resolvedAbsBytes = when {
+            absoluteBytes != null && pendingAbs > 0L -> maxOf(absoluteBytes, pendingAbs)
+            absoluteBytes != null -> absoluteBytes
+            pendingAbs > 0L -> pendingAbs
+            else -> null
+        }
         updateTask(taskId, forcePersist = forcePersist) { current ->
             if (!isTokenActive(taskId) ||
                 current.status == BackgroundTaskStatus.PAUSED ||
@@ -3523,11 +3706,10 @@ class BackgroundTaskManager(
                 return@updateTask current
             }
             val nextBytes = when {
-                absoluteBytes != null -> maxOf(current.bytesDownloaded, absoluteBytes)
-                addBytes > 0L -> current.bytesDownloaded + addBytes
+                resolvedAbsBytes != null -> maxOf(current.bytesDownloaded, resolvedAbsBytes) + flushedAddBytes
+                flushedAddBytes > 0L -> current.bytesDownloaded + flushedAddBytes
                 else -> current.bytesDownloaded
             }
-            val nowMono = SystemClock.elapsedRealtime()
             val tracker = speedTrackers[taskId]
             val speedBps = if (tracker == null) {
                 speedTrackers[taskId] = nowMono to nextBytes

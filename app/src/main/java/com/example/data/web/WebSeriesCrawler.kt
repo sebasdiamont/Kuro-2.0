@@ -140,6 +140,78 @@ object WebSeriesCrawler {
         }
     }
 
+    /**
+     * Utilidades puras para ordenar capítulos manualmente, editar o elegir URLs
+     * y conservar exactamente el orden decidido por el usuario antes de descargar.
+     */
+    fun moveChapterOrderUp(
+        chapters: List<DiscoveredChapterLink>,
+        canonicalUrl: String
+    ): List<DiscoveredChapterLink> {
+        val idx = chapters.indexOfFirst { it.canonicalUrl == canonicalUrl }
+        if (idx <= 0) return chapters
+        val mutable = chapters.toMutableList()
+        val item = mutable.removeAt(idx)
+        mutable.add(idx - 1, item)
+        return mutable
+    }
+
+    fun moveChapterOrderDown(
+        chapters: List<DiscoveredChapterLink>,
+        canonicalUrl: String
+    ): List<DiscoveredChapterLink> {
+        val idx = chapters.indexOfFirst { it.canonicalUrl == canonicalUrl }
+        if (idx < 0 || idx >= chapters.lastIndex) return chapters
+        val mutable = chapters.toMutableList()
+        val item = mutable.removeAt(idx)
+        mutable.add(idx + 1, item)
+        return mutable
+    }
+
+    fun updateChapterUrlInOrder(
+        chapters: List<DiscoveredChapterLink>,
+        selectedKeys: Set<String>,
+        oldCanonicalUrl: String,
+        newRawUrl: String
+    ): Pair<List<DiscoveredChapterLink>, Set<String>> {
+        val trimmed = newRawUrl.trim()
+        if (trimmed.isBlank()) return chapters to selectedKeys
+        val normalized = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val newCanonical = normalizeChapterUrl(normalized).ifBlank { normalized }
+        if (newCanonical != oldCanonicalUrl && chapters.any { it.canonicalUrl == newCanonical }) {
+            return chapters to selectedKeys
+        }
+        val updatedChapters = chapters.map { ch ->
+            if (ch.canonicalUrl == oldCanonicalUrl) {
+                ch.copy(
+                    id = newCanonical,
+                    url = normalized,
+                    canonicalUrl = newCanonical
+                )
+            } else {
+                ch
+            }
+        }
+        val updatedSelection = if (oldCanonicalUrl in selectedKeys) {
+            (selectedKeys - oldCanonicalUrl) + newCanonical
+        } else {
+            selectedKeys
+        }
+        return updatedChapters to updatedSelection
+    }
+
+    fun buildOrderedDownloadQueue(
+        orderedChapters: List<DiscoveredChapterLink>,
+        selectedKeys: Set<String>
+    ): List<DiscoveredChapterLink> =
+        orderedChapters
+            .filter { !it.isLocked && it.canonicalUrl in selectedKeys && it.url.isNotBlank() }
+            .mapIndexed { idx, ch -> ch.copy(index = idx + 1) }
+
     val CHAPTER_DISCOVERY_JS = """
         (function() {
           try {
@@ -2135,12 +2207,12 @@ object WebSeriesCrawler {
             }
         }
 
-        // 2. Vía rápida HTML estática para lectores SSR (Themesia ts_reader, Madara, lectores HTML sin Cloudflare)
+        // 2. Vía rápida estructurada exclusiva para lectores SSR con manifiesto JS exacto (Themesia ts_reader).
+        // Otros sitios web entran obligatoriamente al WebView real para hacer scroll y ejecutar PAGE_IMAGE_SCANNER_JS ("Extraer imágenes").
         val cookies = HiddenWebViewHost.getCookiesForUrl(url)
         val html = httpGetText(url, cookies, url)
         if (!html.isNullOrBlank() && !isCloudflareChallengeText(html)) {
             val fastImgs = parseThemesiaReaderScriptImages(html, url)
-                .ifEmpty { parseGenericHtmlMangaImages(html, url) }
                 .filter { it.url.startsWith("http", ignoreCase = true) }
             if (fastImgs.size >= 3) {
                 return CrawledChapterMangaResult(
@@ -2507,11 +2579,20 @@ object WebSeriesCrawler {
                             return 'CHALLENGE';
                           }
                           var ready = document.readyState === 'complete';
-                          var imgLen = document.images ? document.images.length : 0;
+                          var imgs = document.querySelectorAll('img');
+                          var largeMedia = 0;
+                          for (var i = 0; i < imgs.length; i++) {
+                            var el = imgs[i];
+                            var r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+                            var hasLazy = !!(el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('data-url'));
+                            var inReader = !!(el.closest && el.closest('.reading-content, #readerarea, .container-chapter-reader, #_imageList, .chapter-content, .page-break, .viewer_img, main'));
+                            if (hasLazy || inReader || (el.naturalWidth || 0) >= 200 || r.width >= 200 || r.height >= 200) {
+                              largeMedia++;
+                            }
+                          }
                           var canvasLen = document.querySelectorAll('canvas').length;
-                          var bigContainers = document.querySelectorAll('img, canvas, [data-src], [data-original], [data-lazy-src]').length;
                           var scriptsHaveMedia = /(ts_reader|chapterImages|chapter_data|pageList|imageList|"images"\s*:)/i.test(document.documentElement ? document.documentElement.innerHTML : '');
-                          return (ready && (imgLen >= 1 || canvasLen >= 1 || bigContainers >= 1 || scriptsHaveMedia || bodyText.length >= 250)) ? 'READY' : 'WAIT';
+                          return (ready && (largeMedia >= 2 || canvasLen >= 1 || scriptsHaveMedia)) ? 'READY' : 'WAIT';
                         })();
                         """.trimIndent()
                     } else {
@@ -2714,10 +2795,31 @@ object WebSeriesCrawler {
                         webView.evaluateJavascript(blobResolverJs, null)
                     }
 
+                    var extraScanRetried = false
                     fun runFinalExtraction(challengeStuck: Boolean) {
                         if (!cont.isActive || destroyed || hasCompletedExtraction) return
                         webView.evaluateJavascript(script) { value ->
                             if (hasCompletedExtraction) return@evaluateJavascript
+                            val parsedPreview = if (allowImagesAndLazyScroll) {
+                                runCatching {
+                                    WebPageImageScanner.parseScannedImagesJson(value, targetUrl, "", "")
+                                }.getOrNull()
+                            } else null
+                            if (allowImagesAndLazyScroll &&
+                                !extraScanRetried &&
+                                !challengeStuck &&
+                                (parsedPreview == null || parsedPreview.images.size < 2)
+                            ) {
+                                extraScanRetried = true
+                                onStatus?.invoke("Esperando carga completa de imágenes…")
+                                webView.evaluateJavascript("$scrollStepJs(0, 4);", null)
+                                webView.postDelayed({
+                                    if (!destroyed && !hasCompletedExtraction) {
+                                        runFinalExtraction(challengeStuck = false)
+                                    }
+                                }, 1500L)
+                                return@evaluateJavascript
+                            }
                             val err = buildErrorReason(challengeStuck)
                             resolveBlobsAndFinish(value, err)
                         }

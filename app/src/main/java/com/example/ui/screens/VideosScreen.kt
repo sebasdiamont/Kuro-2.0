@@ -148,6 +148,7 @@ fun VideosScreen(
     onBack: () -> Unit,
     onOpenUrlDownloader: (folderId: String?) -> Unit = {},
     onExportVideoToDevice: (VideoItem) -> Unit = {},
+    onEditInEditor: (VideoItem) -> Unit = {},
     vaultConfigured: Boolean = false,
     vaultUnlocked: Boolean = false,
     vaultFolders: List<PrivateVaultFolder> = emptyList(),
@@ -554,7 +555,7 @@ fun VideosScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(filtered, key = { it.id }) { video ->
+                        items(filtered, key = { it.id }, contentType = { "video_card" }) { video ->
                             val isSelected = video.id in selectedIds
                             var itemMenu by remember { mutableStateOf(false) }
 
@@ -563,7 +564,6 @@ fun VideosScreen(
                                 shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .animateItem()
                                     .border(
                                         width = if (isSelected) 2.dp else 1.dp,
                                         color = if (isSelected) kuro.accent else kuro.border,
@@ -592,11 +592,21 @@ fun VideosScreen(
                                             .aspectRatio(16f / 9f)
                                             .background(kuro.bgElevated)
                                     ) {
-                                        if (!video.thumbnailPath.isNullOrBlank() && File(video.thumbnailPath).exists()) {
+                                        val thumbPath = video.thumbnailPath
+                                        var thumbFailed by remember(thumbPath) { mutableStateOf(false) }
+                                        if (!thumbPath.isNullOrBlank() && !thumbFailed) {
+                                            val thumbRequest = remember(thumbPath) {
+                                                coil.request.ImageRequest.Builder(context)
+                                                    .data(File(thumbPath))
+                                                    .size(480, 270)
+                                                    .precision(coil.size.Precision.INEXACT)
+                                                    .build()
+                                            }
                                             AsyncImage(
-                                                model = File(video.thumbnailPath),
+                                                model = thumbRequest,
                                                 contentDescription = video.title,
                                                 contentScale = ContentScale.Crop,
+                                                onError = { thumbFailed = true },
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         } else {
@@ -739,6 +749,14 @@ fun VideosScreen(
                                                         onClick = {
                                                             itemMenu = false
                                                             onPlayVideo(video)
+                                                        }
+                                                    )
+                                                    DropdownMenuItem(
+                                                        text = { Text("Editar en Editor") },
+                                                        leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.accent) },
+                                                        onClick = {
+                                                            itemMenu = false
+                                                            onEditInEditor(video)
                                                         }
                                                     )
                                                     DropdownMenuItem(

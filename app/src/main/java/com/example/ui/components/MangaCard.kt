@@ -1,15 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,7 +52,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -67,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.ViewMode
@@ -82,19 +77,21 @@ fun MangaCoverImage(
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
-    val file = remember(coverPath) { coverPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() } }
-    if (file != null) {
-        val request = remember(file.absolutePath) {
+    var loadFailed by remember(coverPath) { mutableStateOf(false) }
+
+    if (coverPath.isNotBlank() && !loadFailed) {
+        val request = remember(coverPath) {
             ImageRequest.Builder(context)
-                .data(file)
+                .data(File(coverPath))
                 .size(360, 520)
-                .crossfade(true)
+                .precision(Precision.INEXACT)
                 .build()
         }
         AsyncImage(
             model = request,
             contentDescription = "Portada de $title",
             contentScale = ContentScale.Crop,
+            onError = { loadFailed = true },
             modifier = modifier
         )
     } else {
@@ -147,24 +144,12 @@ fun MangaCard(
     val kuro = LocalKuroColors.current
     var showMenu by remember { mutableStateOf(false) }
     val progress = manga.progressPercent
-    val animatedProgress by animateFloatAsState(
-        targetValue = progress / 100f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "card_progress"
-    )
+    val progressFraction = (progress / 100f).coerceIn(0f, 1f)
     val isFinished = manga.isFinished
     val isInternal = manga.storageType == StorageType.INTERNAL
     val isBook = manga.format.isTextOrPdfBook
     val typeAccent = if (isBook) kuro.infoAccent else kuro.accent
     val unitLabel = if (manga.format.isBookFormat) "Cap." else "Pág."
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "card_press_scale"
-    )
     val borderColor = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.7f)
     val borderWidth = if (isSelected) 2.dp else 0.8.dp
 
@@ -175,12 +160,9 @@ fun MangaCard(
             tonalElevation = 2.dp,
             modifier = modifier
                 .fillMaxWidth()
-                .graphicsLayer { scaleX = scale; scaleY = scale }
                 .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
                 .clip(RoundedCornerShape(20.dp))
                 .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = null,
                     onClick = { onOpen(manga) },
                     onLongClick = { onLongSelect?.invoke(manga) }
                 )
@@ -220,7 +202,7 @@ fun MangaCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .fillMaxWidth(animatedProgress)
+                                    .fillMaxWidth(progressFraction)
                                     .background(if (isFinished) kuro.success else typeAccent)
                             )
                         }
@@ -278,7 +260,7 @@ fun MangaCard(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .fillMaxWidth(animatedProgress.coerceAtLeast(if (progress > 0) 0.04f else 0f))
+                                    .fillMaxWidth(progressFraction.coerceAtLeast(if (progress > 0) 0.04f else 0f))
                                     .clip(RoundedCornerShape(99.dp))
                                     .background(if (isFinished) kuro.success else typeAccent)
                             )
@@ -385,12 +367,9 @@ fun MangaCard(
         tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer { scaleX = scale; scaleY = scale }
             .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
             .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
                 onClick = { onOpen(manga) },
                 onLongClick = { onLongSelect?.invoke(manga) }
             )
@@ -489,7 +468,7 @@ fun MangaCard(
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .fillMaxWidth(animatedProgress)
+                            .fillMaxWidth(progressFraction)
                             .background(if (isFinished) kuro.success else typeAccent)
                     )
                 }

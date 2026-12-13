@@ -64,6 +64,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -130,6 +131,7 @@ import com.example.ui.modals.WebCaptureRetryDialog
 import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.modals.WebTextEditorModal
+import com.example.ui.editor.VideoEditorScreen
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
 import com.example.ui.reader.VideoPlayerScreen
@@ -203,6 +205,7 @@ private fun NavTab.icon(): ImageVector = when (this) {
     NavTab.HOME -> Icons.Default.Home
     NavTab.LIBRARY -> Icons.AutoMirrored.Filled.LibraryBooks
     NavTab.VIDEOS -> Icons.Default.VideoLibrary
+    NavTab.EDITOR -> Icons.Default.MovieFilter
     NavTab.PRIVATE -> Icons.Default.Lock
     NavTab.WEB -> Icons.Default.Public
     NavTab.DOWNLOADS -> Icons.Default.CloudDownload
@@ -226,21 +229,13 @@ fun KuroLibraryApp(
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val offlineStatuses by viewModel.offlineStatuses.collectAsStateWithLifecycle()
-    val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
-    val systemDiagnostics by viewModel.systemDiagnostics.collectAsStateWithLifecycle()
+    val activeDownloadsCount by viewModel.activeDownloadsCount.collectAsStateWithLifecycle()
+    val pausedDownloadsCount by viewModel.pausedDownloadsCount.collectAsStateWithLifecycle()
     val videos by viewModel.videos.collectAsStateWithLifecycle()
     val videoFolders by viewModel.videoFolders.collectAsStateWithLifecycle()
-    val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
-    val autoMangaState by viewModel.autoMangaDownloaderState.collectAsStateWithLifecycle()
-    val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
     val vaultConfigured by viewModel.vaultConfigured.collectAsStateWithLifecycle()
     val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
     val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
-    val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
-    val bookNotes by viewModel.bookNotes.collectAsStateWithLifecycle()
-    val bookBookmarks by viewModel.bookBookmarks.collectAsStateWithLifecycle()
-    val readingTimeStats by viewModel.readingTimeStats.collectAsStateWithLifecycle()
-    val savedCrawlBatches by viewModel.savedCrawlBatches.collectAsStateWithLifecycle()
     val incompleteMangaIds = remember(offlineStatuses) {
         offlineStatuses.filterValues { !it.isComplete }.keys
     }
@@ -261,11 +256,13 @@ fun KuroLibraryApp(
     DisposableEffect(lifecycleOwner, webHolder) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                webScope.launch(Dispatchers.IO) {
-                    runCatching { CookieManager.getInstance().flush() }
-                }
-                if (uiState.webCurrentUrl != null) {
-                    viewModel.saveWebScrollY(webHolder.webView.scrollY)
+                webHolder.peekWebView()?.let { liveWebView ->
+                    webScope.launch(Dispatchers.IO) {
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+                    if (uiState.webCurrentUrl != null) {
+                        viewModel.saveWebScrollY(liveWebView.scrollY)
+                    }
                 }
             }
             if (event == Lifecycle.Event.ON_STOP) {
@@ -280,8 +277,10 @@ fun KuroLibraryApp(
 
     DisposableEffect(webHolder) {
         onDispose {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching { CookieManager.getInstance().flush() }
+            if (webHolder.peekWebView() != null) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { CookieManager.getInstance().flush() }
+                }
             }
             runCatching {
                 webHolder.destroyAll()
@@ -447,8 +446,6 @@ fun KuroLibraryApp(
     val shouldInterceptBack = uiState.activeVideo != null ||
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
-        (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && autoMangaState.isOpen) ||
-        autoNovelState.isOpen ||
         uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
         uiState.crawlExtractionReport != null ||
@@ -501,21 +498,6 @@ fun KuroLibraryApp(
         }
 
         val useNavRail = widthSizeClass != WindowWidthSizeClass.Compact
-        val activeDownloadsCount = remember(
-            backgroundTasks,
-            videoDownloaderState.isDownloading,
-            videoDownloaderState.isResolving,
-            autoMangaState.isAnalyzing,
-            autoNovelState.phase
-        ) {
-            backgroundTasks.count {
-                it.status == BackgroundTaskStatus.RUNNING ||
-                    it.status == BackgroundTaskStatus.QUEUED
-            } +
-                (if (videoDownloaderState.isDownloading || videoDownloaderState.isResolving) 1 else 0) +
-                (if (autoMangaState.isAnalyzing) 1 else 0) +
-                (if (autoNovelState.phase.isRunning) 1 else 0)
-        }
         var hasVisitedWebTab by remember { mutableStateOf(uiState.currentTab == NavTab.WEB) }
         LaunchedEffect(uiState.currentTab) {
             if (uiState.currentTab == NavTab.WEB) {
@@ -577,7 +559,7 @@ fun KuroLibraryApp(
                             .fillMaxSize()
                             .background(kuro.bgBase)
                     ) {
-                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.VIDEOS, NavTab.PRIVATE)) {
+                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.VIDEOS, NavTab.EDITOR, NavTab.PRIVATE)) {
                             HeaderAndFilters(
                                 currentTab = uiState.currentTab,
                                 totalCount = mangas.size,
@@ -663,170 +645,7 @@ fun KuroLibraryApp(
                             }
                         }
 
-                        BackgroundTaskMiniBanner(
-                            tasks = backgroundTasks,
-                            onOpenTasks = viewModel::openBackgroundTasksModal
-                        )
-
-                        if ((videoDownloaderState.isDownloading || videoDownloaderState.isResolving) && !videoDownloaderState.isOpen) {
-                            Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { viewModel.openVideoUrlDownloader() }
-                                    .testTag("minimized_video_downloader_banner")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = kuro.accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = videoDownloaderState.pageTitle.ifBlank {
-                                                if (videoDownloaderState.isDownloading) "Descargando vídeo" else "Analizando vídeo"
-                                            },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.totalBytes > 0L) {
-                                            val pct = ((videoDownloaderState.downloadedBytes * 100L) / videoDownloaderState.totalBytes).coerceIn(0L, 100L)
-                                            "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"
-                                        } else {
-                                            videoDownloaderState.downloadStatusText.ifBlank {
-                                                videoDownloaderState.resolveStatusText.ifBlank { "En segundo plano · Toca para abrir" }
-                                            }
-                                        }
-                                        Text(
-                                            text = pctText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            if (videoDownloaderState.isDownloading) viewModel.cancelVideoDownloaderJob()
-                                            else viewModel.cancelVideoResolveJob()
-                                        },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Default.Close, "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        if (autoMangaState.isAnalyzing && !autoMangaState.isOpen) {
-                            Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { viewModel.openAutoMangaPipelineModal() }
-                                    .testTag("minimized_auto_manga_banner")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = kuro.accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Analizando manga",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = autoMangaState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = viewModel::cancelAutoMangaAnalysis,
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Default.Close, "Cancelar análisis de manga", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-
-                        if (autoNovelState.phase.isRunning && !autoNovelState.isOpen) {
-                            Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { viewModel.openAutoNovelPipelineModal() }
-                                    .testTag("minimized_auto_novel_banner")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = kuro.accent,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Novela automática",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = autoNovelState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = viewModel::cancelAutoNovelPipeline,
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(Icons.Default.Close, "Cancelar novela", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
+                        MinimizedProcessBannersHost(viewModel = viewModel)
 
                         if (uiState.isLoading) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -875,6 +694,7 @@ fun KuroLibraryApp(
                                             onDeleteSavedPage = viewModel::deleteSavedWebPage,
                                             onMoveSavedPage = viewModel::moveSavedWebPage,
                                             onIncrementBlocked = viewModel::incrementAdGuardBlocked,
+                                            onIncrementBlockedBatch = viewModel::incrementAdGuardBlockedBatch,
                                             onResetBlocked = viewModel::resetAdGuardBlocked,
                                             onImagesCaptured = viewModel::openWebCaptureDraft,
                                             onNovelCaptured = viewModel::openWebNovelDraft,
@@ -902,10 +722,7 @@ fun KuroLibraryApp(
                                             onSwitchTab = viewModel::switchWebTab,
                                             onCloseTab = viewModel::closeWebTab,
                                             onUpdateTabMeta = viewModel::updateActiveWebTabMeta,
-                                            activeBackgroundTasksCount = backgroundTasks.count {
-                                                it.status == BackgroundTaskStatus.RUNNING ||
-                                                    it.status == BackgroundTaskStatus.QUEUED
-                                            },
+                                            activeBackgroundTasksCount = activeDownloadsCount,
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
                                             onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
                                             onOpenAutoMangaPipeline = { url -> viewModel.openAutoMangaPipelineModal(url) },
@@ -921,7 +738,7 @@ fun KuroLibraryApp(
                                     AnimatedContent(
                                         targetState = uiState.currentTab,
                                         transitionSpec = {
-                                            fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                            fadeIn(tween(110)) togetherWith fadeOut(tween(80))
                                         },
                                         label = "main_tab_transition",
                                         modifier = Modifier
@@ -931,14 +748,6 @@ fun KuroLibraryApp(
                                     ) { activeTab ->
                                         when (activeTab) {
                                             NavTab.HOME -> {
-                                                val activeDl = backgroundTasks.count {
-                                                    it.status == BackgroundTaskStatus.RUNNING ||
-                                                        it.status == BackgroundTaskStatus.QUEUED
-                                                }
-                                                val pausedDl = backgroundTasks.count {
-                                                    it.status == BackgroundTaskStatus.PAUSED ||
-                                                        it.status == BackgroundTaskStatus.FAILED
-                                                }
                                                 HomeScreen(
                                                     mangas = mangas,
                                                     collections = collections,
@@ -953,8 +762,8 @@ fun KuroLibraryApp(
                                                     onNavigateTab = viewModel::navigateToTab,
                                                     onOpenCollection = viewModel::selectCollection,
                                                     incompleteMangaIds = incompleteMangaIds,
-                                                    activeDownloadsCount = activeDl,
-                                                    pausedDownloadsCount = pausedDl,
+                                                    activeDownloadsCount = activeDownloadsCount,
+                                                    pausedDownloadsCount = pausedDownloadsCount,
                                                     onTranslate = { viewModel.openLibraryTranslate(it.id) },
                                                     onTranslateExternalBook = {
                                                         externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
@@ -1014,32 +823,35 @@ fun KuroLibraryApp(
                                                 onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
                                             )
 
-                                            NavTab.DOWNLOADS -> DownloadsScreen(
-                                                tasks = backgroundTasks,
-                                                onPauseTask = viewModel::pauseBackgroundTask,
-                                                onResumeTask = viewModel::resumeBackgroundTask,
-                                                onCancelTask = viewModel::cancelBackgroundTask,
-                                                onRemoveTask = viewModel::removeBackgroundTask,
-                                                onSwitchSource = viewModel::switchBackgroundTaskSource,
-                                                onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
-                                                onClearFinished = viewModel::clearFinishedBackgroundTasks,
-                                                onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
-                                                onGoToLibraryManga = {
-                                                    viewModel.setLibraryMediaShelf("manga")
-                                                    viewModel.navigateToTab(NavTab.LIBRARY)
-                                                },
-                                                onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) },
-                                                onTranslateExternalBook = {
-                                                    externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
-                                                },
-                                                onPauseAllTasks = viewModel::pauseAllBackgroundTasks,
-                                                onResumeAllTasks = viewModel::resumeAllBackgroundTasks,
-                                                onOpenChapterMonitor = viewModel::openChapterMonitor,
-                                                onPauseChapter = viewModel::pauseChapterDownload,
-                                                onResumeChapter = viewModel::resumeChapterDownload,
-                                                onRetryChapter = viewModel::retryChapterDownload,
-                                                onRetryDocumentDelivery = viewModel::retryDocumentTranslationDelivery
-                                            )
+                                            NavTab.DOWNLOADS -> {
+                                                val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+                                                DownloadsScreen(
+                                                    tasks = backgroundTasks,
+                                                    onPauseTask = viewModel::pauseBackgroundTask,
+                                                    onResumeTask = viewModel::resumeBackgroundTask,
+                                                    onCancelTask = viewModel::cancelBackgroundTask,
+                                                    onRemoveTask = viewModel::removeBackgroundTask,
+                                                    onSwitchSource = viewModel::switchBackgroundTaskSource,
+                                                    onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
+                                                    onClearFinished = viewModel::clearFinishedBackgroundTasks,
+                                                    onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
+                                                    onGoToLibraryManga = {
+                                                        viewModel.setLibraryMediaShelf("manga")
+                                                        viewModel.navigateToTab(NavTab.LIBRARY)
+                                                    },
+                                                    onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) },
+                                                    onTranslateExternalBook = {
+                                                        externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
+                                                    },
+                                                    onPauseAllTasks = viewModel::pauseAllBackgroundTasks,
+                                                    onResumeAllTasks = viewModel::resumeAllBackgroundTasks,
+                                                    onOpenChapterMonitor = viewModel::openChapterMonitor,
+                                                    onPauseChapter = viewModel::pauseChapterDownload,
+                                                    onResumeChapter = viewModel::resumeChapterDownload,
+                                                    onRetryChapter = viewModel::retryChapterDownload,
+                                                    onRetryDocumentDelivery = viewModel::retryDocumentTranslationDelivery
+                                                )
+                                            }
 
                                             NavTab.VIDEOS -> VideosScreen(
                                                  videos = videos,
@@ -1070,6 +882,7 @@ fun KuroLibraryApp(
                                                      viewModel.openVideoUrlDownloader(folderId = folderId)
                                                  },
                                                  onExportVideoToDevice = viewModel::exportVideoToDevice,
+                                                 onEditInEditor = viewModel::openVideoInEditor,
                                                  vaultConfigured = vaultConfigured,
                                                  vaultUnlocked = vaultUnlocked,
                                                  vaultFolders = vaultFolders,
@@ -1078,7 +891,18 @@ fun KuroLibraryApp(
                                                  onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
                                              )
 
-                                            NavTab.PRIVATE -> PrivateVaultScreen(
+                                            NavTab.EDITOR -> VideoEditorScreen(
+                                                controller = viewModel.videoEditorController,
+                                                kuroVideos = videos,
+                                                onSaveToKuroVideos = viewModel::saveEditedVideoToKuro,
+                                                onExportToDevice = viewModel::exportEditedVideoToDevice,
+                                                onNotify = viewModel::showSnackbar,
+                                                onBack = { viewModel.handleBackPressed() }
+                                            )
+
+                                            NavTab.PRIVATE -> {
+                                                val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
+                                                PrivateVaultScreen(
                                                 isConfigured = vaultConfigured,
                                                 isUnlocked = vaultUnlocked,
                                                 folders = vaultFolders,
@@ -1116,6 +940,7 @@ fun KuroLibraryApp(
                                                 onMoveMangasToVault = viewModel::moveMangasToPrivateVault,
                                                 onMoveVideosToVault = viewModel::moveVideosToPrivateVault
                                             )
+                                            }
 
                                             NavTab.WEB -> Unit
 
@@ -1159,78 +984,79 @@ fun KuroLibraryApp(
                                                 onResetProgress = viewModel::saveManga
                                             )
 
-                                            NavTab.SETTINGS -> SettingsScreen(
-                                                settings = settings,
-                                                mangas = mangas,
-                                                storageStats = uiState.storageStats,
-                                                isDiagnosing = uiState.isDiagnosing,
-                                                systemDiagnostics = systemDiagnostics,
-                                                onRefreshStorage = viewModel::refreshStorageStats,
-                                                onRunDiagnostics = viewModel::runDiagnostics,
-                                                onFreeInternalCopies = viewModel::freeInternalCopies,
-                                                onExportBackup = { scope, custom ->
-                                                    pendingJsonBackupSpec = scope to custom
-                                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                                    exportJsonLauncher.launch("kuro_backup_${scope.name.lowercase()}_$stamp.json")
-                                                },
-                                                onExportFullZip = {
-                                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                                    exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
-                                                },
-                                                onExportSelective = { selectedIds, format ->
-                                                    pendingSelectiveExport = selectedIds to format
-                                                    val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                                                    val singleTitle = if (selectedIds.size == 1) {
-                                                        mangas.firstOrNull { it.id == selectedIds.first() }?.title
-                                                            ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                                                            ?.take(40)
-                                                            ?.ifBlank { "KuroExport" } ?: "KuroExport"
-                                                    } else {
-                                                        "KuroLibrary_$stamp"
-                                                    }
-                                                    when (format) {
-                                                        BackupExportFormat.KUROBACKUP -> exportKuroBackupLauncher.launch("${singleTitle}.kurobackup")
-                                                        BackupExportFormat.ZIP -> exportSelectiveZipLauncher.launch("${singleTitle}.zip")
-                                                        BackupExportFormat.PDF -> {
-                                                            if (selectedIds.size == 1) {
-                                                                exportSinglePdfLauncher.launch("${singleTitle}.pdf")
-                                                            } else {
-                                                                exportMultiTreeLauncher.launch(null)
+                                            NavTab.SETTINGS -> {
+                                                val systemDiagnostics by viewModel.systemDiagnostics.collectAsStateWithLifecycle()
+                                                val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
+                                                SettingsScreen(
+                                                    settings = settings,
+                                                    mangas = mangas,
+                                                    storageStats = uiState.storageStats,
+                                                    isDiagnosing = uiState.isDiagnosing,
+                                                    systemDiagnostics = systemDiagnostics,
+                                                    onRefreshStorage = viewModel::refreshStorageStats,
+                                                    onRunDiagnostics = viewModel::runDiagnostics,
+                                                    onFreeInternalCopies = viewModel::freeInternalCopies,
+                                                    onExportBackup = { scope, custom ->
+                                                        pendingJsonBackupSpec = scope to custom
+                                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                        exportJsonLauncher.launch("kuro_backup_${scope.name.lowercase()}_$stamp.json")
+                                                    },
+                                                    onExportFullZip = {
+                                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                        exportZipLauncher.launch("kuro_backup_completo_$stamp.zip")
+                                                    },
+                                                    onExportSelective = { selectedIds, format ->
+                                                        pendingSelectiveExport = selectedIds to format
+                                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                        val singleTitle = if (selectedIds.size == 1) {
+                                                            mangas.firstOrNull { it.id == selectedIds.first() }?.title
+                                                                ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                                                ?.take(40)
+                                                                ?.ifBlank { "KuroExport" } ?: "KuroExport"
+                                                        } else {
+                                                            "KuroLibrary_$stamp"
+                                                        }
+                                                        when (format) {
+                                                            BackupExportFormat.KUROBACKUP -> exportKuroBackupLauncher.launch("${singleTitle}.kurobackup")
+                                                            BackupExportFormat.ZIP -> exportSelectiveZipLauncher.launch("${singleTitle}.zip")
+                                                            BackupExportFormat.PDF -> {
+                                                                if (selectedIds.size == 1) {
+                                                                    exportSinglePdfLauncher.launch("${singleTitle}.pdf")
+                                                                } else {
+                                                                    exportMultiTreeLauncher.launch(null)
+                                                                }
+                                                            }
+                                                            BackupExportFormat.EPUB -> {
+                                                                if (selectedIds.size == 1) {
+                                                                    exportSingleEpubLauncher.launch("${singleTitle}.epub")
+                                                                } else {
+                                                                    exportMultiTreeLauncher.launch(null)
+                                                                }
                                                             }
                                                         }
-                                                        BackupExportFormat.EPUB -> {
-                                                            if (selectedIds.size == 1) {
-                                                                exportSingleEpubLauncher.launch("${singleTitle}.epub")
-                                                            } else {
-                                                                exportMultiTreeLauncher.launch(null)
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                                onInspectRestore = {
-                                                    inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
-                                                },
-                                                onUpdateSettings = viewModel::updateSettings,
-                                                onReplayOnboarding = viewModel::replayOnboarding,
-                                                onClearAllData = { includeVault -> viewModel.clearAllData(includeVault) },
-                                                onClearSystemDiagnostics = viewModel::clearSystemDiagnostics,
-                                                onShowMessage = viewModel::showSnackbar,
-                                                activeBackgroundTasksCount = backgroundTasks.count {
-                                                    it.status == BackgroundTaskStatus.RUNNING ||
-                                                        it.status == BackgroundTaskStatus.QUEUED
-                                                },
-                                                getIncompleteExportWarnings = viewModel::getIncompleteExportWarnings,
-                                                vaultConfigured = vaultConfigured,
-                                                vaultUnlocked = vaultUnlocked,
-                                                vaultItems = vaultItems,
-                                                onUnlockVault = viewModel::unlockVault,
-                                                onVerifyVaultPassword = viewModel::verifyVaultPassword,
-                                                onLockVault = viewModel::lockVault,
-                                                onChangeVaultPassword = viewModel::changeVaultPassword,
-                                                onExportDecryptedVault = viewModel::exportDecryptedVaultItems,
-                                                audiobookController = viewModel.audiobookController,
-                                                onPersistTtsPrefs = viewModel::persistAudiobookPrefs
-                                            )
+                                                    },
+                                                    onInspectRestore = {
+                                                        inspectRestoreLauncher.launch(arrayOf("application/json", "application/zip", "application/octet-stream", "*/*"))
+                                                    },
+                                                    onUpdateSettings = viewModel::updateSettings,
+                                                    onReplayOnboarding = viewModel::replayOnboarding,
+                                                    onClearAllData = { includeVault -> viewModel.clearAllData(includeVault) },
+                                                    onClearSystemDiagnostics = viewModel::clearSystemDiagnostics,
+                                                    onShowMessage = viewModel::showSnackbar,
+                                                    activeBackgroundTasksCount = activeDownloadsCount,
+                                                    getIncompleteExportWarnings = viewModel::getIncompleteExportWarnings,
+                                                    vaultConfigured = vaultConfigured,
+                                                    vaultUnlocked = vaultUnlocked,
+                                                    vaultItems = vaultItems,
+                                                    onUnlockVault = viewModel::unlockVault,
+                                                    onVerifyVaultPassword = viewModel::verifyVaultPassword,
+                                                    onLockVault = viewModel::lockVault,
+                                                    onChangeVaultPassword = viewModel::changeVaultPassword,
+                                                    onExportDecryptedVault = viewModel::exportDecryptedVaultItems,
+                                                    audiobookController = viewModel.audiobookController,
+                                                    onPersistTtsPrefs = viewModel::persistAudiobookPrefs
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1248,6 +1074,9 @@ fun KuroLibraryApp(
                         .zIndex(5f)
                 ) {
                     if (activeReader.format.isBookFormat) {
+                        val bookNotes by viewModel.bookNotes.collectAsStateWithLifecycle()
+                        val bookBookmarks by viewModel.bookBookmarks.collectAsStateWithLifecycle()
+                        val readingTimeStats by viewModel.readingTimeStats.collectAsStateWithLifecycle()
                         val currentBookBookmarks = remember(bookBookmarks, activeReader.id) {
                             bookBookmarks.filter { it.mangaId == activeReader.id }
                         }
@@ -1452,6 +1281,7 @@ fun KuroLibraryApp(
 
         val crawlDraft = uiState.autoCrawlDraft
         if (crawlDraft != null) {
+            val savedCrawlBatches by viewModel.savedCrawlBatches.collectAsStateWithLifecycle()
             AutoChapterCrawlerModal(
                 draft = crawlDraft,
                 seriesList = seriesList,
@@ -1532,6 +1362,7 @@ fun KuroLibraryApp(
         }
 
         if (uiState.showBackgroundTasksModal) {
+            val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
             BackgroundTasksModal(
                 tasks = backgroundTasks,
                 onPauseTask = viewModel::pauseBackgroundTask,
@@ -1552,24 +1383,28 @@ fun KuroLibraryApp(
             )
         }
 
-        val monitorTask = backgroundTasks.firstOrNull { it.id == uiState.activeChapterMonitorTaskId }
-        if (monitorTask != null) {
-            val monitorManga = monitorTask.createdMangaId?.let { mid -> mangas.firstOrNull { it.id == mid } }
-            ChapterDownloadMonitorSheet(
-                task = monitorTask,
-                manga = monitorManga,
-                onPauseTask = viewModel::pauseBackgroundTask,
-                onResumeTask = viewModel::resumeBackgroundTask,
-                onCancelTask = viewModel::cancelBackgroundTask,
-                onPauseChapter = viewModel::pauseChapterDownload,
-                onResumeChapter = viewModel::resumeChapterDownload,
-                onRetryChapter = viewModel::retryChapterDownload,
-                onCancelChapter = viewModel::cancelChapterDownload,
-                onOpenMangaChapter = { mangaId, startPage ->
-                    viewModel.openBookFromBackgroundTask(mangaId, startPage)
-                },
-                onDismiss = viewModel::dismissChapterMonitor
-            )
+        val activeMonitorId = uiState.activeChapterMonitorTaskId
+        if (activeMonitorId != null) {
+            val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+            val monitorTask = backgroundTasks.firstOrNull { it.id == activeMonitorId }
+            if (monitorTask != null) {
+                val monitorManga = monitorTask.createdMangaId?.let { mid -> mangas.firstOrNull { it.id == mid } }
+                ChapterDownloadMonitorSheet(
+                    task = monitorTask,
+                    manga = monitorManga,
+                    onPauseTask = viewModel::pauseBackgroundTask,
+                    onResumeTask = viewModel::resumeBackgroundTask,
+                    onCancelTask = viewModel::cancelBackgroundTask,
+                    onPauseChapter = viewModel::pauseChapterDownload,
+                    onResumeChapter = viewModel::resumeChapterDownload,
+                    onRetryChapter = viewModel::retryChapterDownload,
+                    onCancelChapter = viewModel::cancelChapterDownload,
+                    onOpenMangaChapter = { mangaId, startPage ->
+                        viewModel.openBookFromBackgroundTask(mangaId, startPage)
+                    },
+                    onDismiss = viewModel::dismissChapterMonitor
+                )
+            }
         }
 
         val detailsManga = mangas.firstOrNull { it.id == uiState.selectedDetailsMangaId }
@@ -1726,111 +1561,23 @@ fun KuroLibraryApp(
             )
         }
 
-        if (videoDownloaderState.isOpen) {
-            VideoDownloaderModal(
-                state = videoDownloaderState,
-                folders = videoFolders,
-                onUrlChange = viewModel::updateVideoDownloaderUrl,
-                onManualDownloaderPageUrlChange = viewModel::updateManualDownloaderPageUrl,
-                onResolveUrl = viewModel::resolveVideoDownloaderUrl,
-                onResolveWithManualPage = viewModel::resolveVideoDownloaderWithManualPage,
-                onDownloadOnWeb = viewModel::openWebSearchForVideoUrl,
-                onSelectVideo = viewModel::selectVideoDownloaderItem,
-                onSelectQuality = viewModel::selectVideoDownloaderQuality,
-                onSelectFolder = viewModel::selectVideoDownloaderFolder,
-                onSelectDestination = viewModel::selectVideoDownloaderDestination,
-                onStartDownload = viewModel::startVideoOptionDownload,
-                onCancelResolve = viewModel::cancelVideoResolveJob,
-                onCancelDownload = viewModel::cancelVideoDownloaderJob,
-                onPlayCompletedVideo = { vid ->
-                    viewModel.dismissVideoDownloader()
-                    viewModel.playVideo(vid)
-                },
-                onOpenInWebBrowser = { url ->
-                    viewModel.dismissVideoDownloader()
-                    viewModel.openWebUrl(url)
-                    viewModel.navigateToTab(NavTab.WEB)
-                },
-                onDismiss = viewModel::dismissVideoDownloader
-            )
-        }
+        VideoDownloaderModalHost(
+            viewModel = viewModel,
+            videoFolders = videoFolders
+        )
 
-        if (autoNovelState.isOpen) {
-            AutoNovelPipelineModal(
-                state = autoNovelState,
-                onUrlChange = viewModel::updateAutoNovelUrl,
-                onSourceChange = viewModel::updateAutoNovelSource,
-                onTranslateEnabledChange = viewModel::updateAutoNovelTranslateEnabled,
-                onProviderChange = viewModel::updateAutoNovelProvider,
-                onTargetLangChange = viewModel::updateAutoNovelTargetLang,
-                onStartPipeline = viewModel::startAutoNovelPipeline,
-                onRetryTranslation = viewModel::retryAutoNovelTranslation,
-                onCancelPipeline = viewModel::cancelAutoNovelPipeline,
-                onResetToInput = viewModel::resetAutoNovelToInput,
-                onReadCreated = { created ->
-                    viewModel.dismissAutoNovelPipelineModal()
-                    viewModel.openMangaReader(created)
-                },
-                onOpenInBrowser = { url ->
-                    viewModel.dismissAutoNovelPipelineModal()
-                    viewModel.openWebUrl(url)
-                    viewModel.navigateToTab(NavTab.WEB)
-                },
-                onDismiss = viewModel::dismissAutoNovelPipelineModal
-            )
-        }
+        AutoNovelPipelineModalHost(viewModel = viewModel)
 
-        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL && autoMangaState.isOpen) {
-            AutoMangaPipelineModal(
-                state = autoMangaState,
-                seriesList = seriesList,
-                onUrlChange = viewModel::updateAutoMangaUrl,
-                onManualPageUrlChange = viewModel::updateManualMangaPageUrl,
-                onDirectionChange = viewModel::updateAutoMangaDirection,
-                onAnalyzeUrl = viewModel::analyzeAutoMangaUrl,
-                onResolveWithManualPage = viewModel::resolveAutoMangaWithManualPage,
-                onSearchGoogle = viewModel::openWebSearchForMangaUrl,
-                onCancelAnalysis = viewModel::cancelAutoMangaAnalysis,
-                onResetToInput = viewModel::resetAutoMangaToInput,
-                onTitleChange = viewModel::updateAutoMangaTitle,
-                onAuthorChange = viewModel::updateAutoMangaAuthor,
-                onSelectSeries = viewModel::selectAutoMangaSeries,
-                onChapterFilterChange = viewModel::updateAutoMangaFilterQuery,
-                onToggleChapter = viewModel::toggleAutoMangaChapter,
-                onSelectAll = viewModel::selectAllAutoMangaChapters,
-                onSelectNone = viewModel::selectNoAutoMangaChapters,
-                onInvertSelection = viewModel::invertAutoMangaChapters,
-                onToggleReverseOrder = viewModel::toggleAutoMangaReverseOrder,
-                onRangeFromChange = viewModel::updateAutoMangaRangeFrom,
-                onRangeToChange = viewModel::updateAutoMangaRangeTo,
-                onApplyRange = viewModel::applyAutoMangaRange,
-                onLoadNextPage = viewModel::loadMoreAutoMangaChapters,
-                onStartAutoMangaCrawl = { draft, title, author, selectedLinks, readingDirection, seriesId ->
-                    viewModel.dismissAutoMangaPipelineModal()
-                    viewModel.startAutoChapterCrawl(
-                        draft = draft,
-                        title = title,
-                        author = author,
-                        selectedLinks = selectedLinks,
-                        targetType = CrawlTargetType.MANGA,
-                        readingDirection = readingDirection,
-                        seriesId = seriesId,
-                        translateTargetLang = null,
-                        openEditorBeforeSave = false,
-                        openReaderAfter = false
-                    )
-                },
-                onOpenInBrowser = { url ->
-                    viewModel.dismissAutoMangaPipelineModal()
-                    viewModel.openWebUrl(url)
-                    viewModel.navigateToTab(NavTab.WEB)
-                },
-                onDismiss = viewModel::dismissAutoMangaPipelineModal
+        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+            AutoMangaPipelineModalHost(
+                viewModel = viewModel,
+                seriesList = seriesList
             )
         }
 
         val translateManga = mangas.firstOrNull { it.id == uiState.translateTargetMangaId }
         if (translateManga != null) {
+            val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
             LibraryTranslateModal(
                 manga = translateManga,
                 settings = settings,
@@ -1906,5 +1653,305 @@ fun KuroLibraryApp(
                 onDismiss = { showNavigationHub = false }
             )
         }
+    }
+}
+
+@Composable
+private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
+    val kuro = LocalKuroColors.current
+    val backgroundTasks by viewModel.backgroundTasks.collectAsStateWithLifecycle()
+    val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
+    val autoMangaState by viewModel.autoMangaDownloaderState.collectAsStateWithLifecycle()
+    val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
+
+    BackgroundTaskMiniBanner(
+        tasks = backgroundTasks,
+        onOpenTasks = viewModel::openBackgroundTasksModal
+    )
+
+    if ((videoDownloaderState.isDownloading || videoDownloaderState.isResolving) && !videoDownloaderState.isOpen) {
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { viewModel.openVideoUrlDownloader() }
+                .testTag("minimized_video_downloader_banner")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = kuro.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = videoDownloaderState.pageTitle.ifBlank {
+                            if (videoDownloaderState.isDownloading) "Descargando vídeo" else "Analizando vídeo"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.totalBytes > 0L) {
+                        val pct = ((videoDownloaderState.downloadedBytes * 100L) / videoDownloaderState.totalBytes).coerceIn(0L, 100L)
+                        "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"
+                    } else {
+                        videoDownloaderState.downloadStatusText.ifBlank {
+                            videoDownloaderState.resolveStatusText.ifBlank { "En segundo plano · Toca para abrir" }
+                        }
+                    }
+                    Text(
+                        text = pctText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (videoDownloaderState.isDownloading) viewModel.cancelVideoDownloaderJob()
+                        else viewModel.cancelVideoResolveJob()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+
+    if (autoMangaState.isAnalyzing && !autoMangaState.isOpen) {
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { viewModel.openAutoMangaPipelineModal() }
+                .testTag("minimized_auto_manga_banner")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = kuro.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Analizando manga",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = autoMangaState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::cancelAutoMangaAnalysis,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, "Cancelar análisis de manga", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+
+    if (autoNovelState.phase.isRunning && !autoNovelState.isOpen) {
+        Surface(
+            color = kuro.bgCard,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { viewModel.openAutoNovelPipelineModal() }
+                .testTag("minimized_auto_novel_banner")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = kuro.accent,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Novela automática",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = autoNovelState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = viewModel::cancelAutoNovelPipeline,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.Default.Close, "Cancelar novela", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoDownloaderModalHost(
+    viewModel: KuroViewModel,
+    videoFolders: List<com.example.data.model.VideoFolder>
+) {
+    val videoDownloaderState by viewModel.videoDownloaderState.collectAsStateWithLifecycle()
+    if (videoDownloaderState.isOpen) {
+        VideoDownloaderModal(
+            state = videoDownloaderState,
+            folders = videoFolders,
+            onUrlChange = viewModel::updateVideoDownloaderUrl,
+            onManualDownloaderPageUrlChange = viewModel::updateManualDownloaderPageUrl,
+            onResolveUrl = viewModel::resolveVideoDownloaderUrl,
+            onResolveWithManualPage = viewModel::resolveVideoDownloaderWithManualPage,
+            onDownloadOnWeb = viewModel::openWebSearchForVideoUrl,
+            onSelectVideo = viewModel::selectVideoDownloaderItem,
+            onSelectQuality = viewModel::selectVideoDownloaderQuality,
+            onSelectFolder = viewModel::selectVideoDownloaderFolder,
+            onSelectDestination = viewModel::selectVideoDownloaderDestination,
+            onStartDownload = viewModel::startVideoOptionDownload,
+            onCancelResolve = viewModel::cancelVideoResolveJob,
+            onCancelDownload = viewModel::cancelVideoDownloaderJob,
+            onPlayCompletedVideo = { vid ->
+                viewModel.dismissVideoDownloader()
+                viewModel.playVideo(vid)
+            },
+            onOpenInWebBrowser = { url ->
+                viewModel.dismissVideoDownloader()
+                viewModel.openWebUrl(url)
+                viewModel.navigateToTab(NavTab.WEB)
+            },
+            onDismiss = viewModel::dismissVideoDownloader
+        )
+    }
+}
+
+@Composable
+private fun AutoNovelPipelineModalHost(viewModel: KuroViewModel) {
+    val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
+    if (autoNovelState.isOpen) {
+        BackHandler { viewModel.dismissAutoNovelPipelineModal() }
+        AutoNovelPipelineModal(
+            state = autoNovelState,
+            onUrlChange = viewModel::updateAutoNovelUrl,
+            onSourceChange = viewModel::updateAutoNovelSource,
+            onTranslateEnabledChange = viewModel::updateAutoNovelTranslateEnabled,
+            onProviderChange = viewModel::updateAutoNovelProvider,
+            onTargetLangChange = viewModel::updateAutoNovelTargetLang,
+            onStartPipeline = viewModel::startAutoNovelPipeline,
+            onRetryTranslation = viewModel::retryAutoNovelTranslation,
+            onCancelPipeline = viewModel::cancelAutoNovelPipeline,
+            onResetToInput = viewModel::resetAutoNovelToInput,
+            onReadCreated = { created ->
+                viewModel.dismissAutoNovelPipelineModal()
+                viewModel.openMangaReader(created)
+            },
+            onOpenInBrowser = { url ->
+                viewModel.dismissAutoNovelPipelineModal()
+                viewModel.openWebUrl(url)
+                viewModel.navigateToTab(NavTab.WEB)
+            },
+            onDismiss = viewModel::dismissAutoNovelPipelineModal
+        )
+    }
+}
+
+@Composable
+private fun AutoMangaPipelineModalHost(
+    viewModel: KuroViewModel,
+    seriesList: List<com.example.data.model.Series>
+) {
+    val autoMangaState by viewModel.autoMangaDownloaderState.collectAsStateWithLifecycle()
+    if (autoMangaState.isOpen) {
+        BackHandler { viewModel.dismissAutoMangaPipelineModal() }
+        AutoMangaPipelineModal(
+            state = autoMangaState,
+            seriesList = seriesList,
+            onUrlChange = viewModel::updateAutoMangaUrl,
+            onManualPageUrlChange = viewModel::updateManualMangaPageUrl,
+            onDirectionChange = viewModel::updateAutoMangaDirection,
+            onAnalyzeUrl = viewModel::analyzeAutoMangaUrl,
+            onResolveWithManualPage = viewModel::resolveAutoMangaWithManualPage,
+            onSearchGoogle = viewModel::openWebSearchForMangaUrl,
+            onCancelAnalysis = viewModel::cancelAutoMangaAnalysis,
+            onResetToInput = viewModel::resetAutoMangaToInput,
+            onTitleChange = viewModel::updateAutoMangaTitle,
+            onAuthorChange = viewModel::updateAutoMangaAuthor,
+            onSelectSeries = viewModel::selectAutoMangaSeries,
+            onChapterFilterChange = viewModel::updateAutoMangaFilterQuery,
+            onToggleChapter = viewModel::toggleAutoMangaChapter,
+            onMoveChapterUp = viewModel::moveAutoMangaChapterUp,
+            onMoveChapterDown = viewModel::moveAutoMangaChapterDown,
+            onEditChapterUrl = viewModel::updateAutoMangaChapterUrl,
+            onSelectAll = viewModel::selectAllAutoMangaChapters,
+            onSelectNone = viewModel::selectNoAutoMangaChapters,
+            onInvertSelection = viewModel::invertAutoMangaChapters,
+            onToggleReverseOrder = viewModel::toggleAutoMangaReverseOrder,
+            onRangeFromChange = viewModel::updateAutoMangaRangeFrom,
+            onRangeToChange = viewModel::updateAutoMangaRangeTo,
+            onApplyRange = viewModel::applyAutoMangaRange,
+            onLoadNextPage = viewModel::loadMoreAutoMangaChapters,
+            onStartAutoMangaCrawl = { draft, title, author, selectedLinks, readingDirection, seriesId ->
+                viewModel.dismissAutoMangaPipelineModal()
+                viewModel.startAutoChapterCrawl(
+                    draft = draft,
+                    title = title,
+                    author = author,
+                    selectedLinks = selectedLinks,
+                    targetType = CrawlTargetType.MANGA,
+                    readingDirection = readingDirection,
+                    seriesId = seriesId,
+                    translateTargetLang = null,
+                    openEditorBeforeSave = false,
+                    openReaderAfter = false
+                )
+            },
+            onOpenInBrowser = { url ->
+                viewModel.dismissAutoMangaPipelineModal()
+                viewModel.openWebUrl(url)
+                viewModel.navigateToTab(NavTab.WEB)
+            },
+            onDismiss = viewModel::dismissAutoMangaPipelineModal
+        )
     }
 }

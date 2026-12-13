@@ -36,8 +36,11 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NavigateNext
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -104,6 +108,7 @@ data class AutoMangaDownloaderUiState(
     val statusText: String = "",
     val errorText: String? = null,
     val discoveredDraft: WebSeriesCrawlDraft? = null,
+    val orderedChapters: List<DiscoveredChapterLink> = emptyList(),
     val title: String = "",
     val author: String = "",
     val direction: ReadingDirection = ReadingDirection.RTL,
@@ -137,6 +142,9 @@ fun AutoMangaPipelineModal(
     onSelectSeries: (String?) -> Unit,
     onChapterFilterChange: (String) -> Unit,
     onToggleChapter: (String) -> Unit,
+    onMoveChapterUp: (String) -> Unit = {},
+    onMoveChapterDown: (String) -> Unit = {},
+    onEditChapterUrl: (oldCanonicalUrl: String, newUrl: String) -> Unit = { _, _ -> },
     onSelectAll: () -> Unit,
     onSelectNone: () -> Unit,
     onInvertSelection: () -> Unit,
@@ -158,6 +166,8 @@ fun AutoMangaPipelineModal(
 ) {
     val kuro = LocalKuroColors.current
     val clipboard = LocalClipboardManager.current
+    var editingChapterTarget by remember { mutableStateOf<DiscoveredChapterLink?>(null) }
+    var editingChapterUrlText by remember { mutableStateOf("") }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -694,20 +704,26 @@ fun AutoMangaPipelineModal(
 
                     AutoMangaPhase.SELECTING -> {
                         val draft = state.discoveredDraft ?: return@Surface
-                        val orderedChapters = remember(draft.chapters, state.reverseOrder) {
-                            if (state.reverseOrder) draft.chapters.asReversed() else draft.chapters
+                        val orderedChapters = remember(state.orderedChapters, draft.chapters) {
+                            state.orderedChapters.ifEmpty { draft.chapters }
                         }
                         val filteredChapters = remember(orderedChapters, state.chapterFilterQuery) {
                             val q = state.chapterFilterQuery.trim().lowercase()
                             if (q.isEmpty()) orderedChapters
                             else orderedChapters.filter {
-                                it.title.lowercase().contains(q) || it.discoveryOrder.toString() == q
+                                it.title.lowercase().contains(q) ||
+                                    it.url.lowercase().contains(q) ||
+                                    it.canonicalUrl.lowercase().contains(q) ||
+                                    it.discoveryOrder.toString() == q
                             }
                         }
                         val selectedOrdered = remember(orderedChapters, state.selectedKeys) {
-                            orderedChapters.filter { !it.isLocked && it.canonicalUrl in state.selectedKeys }
+                            WebSeriesCrawler.buildOrderedDownloadQueue(orderedChapters, state.selectedKeys)
                         }
-                        val lockedCount = remember(draft.chapters) { draft.chapters.count { it.isLocked } }
+                        val queueOrderMap = remember(selectedOrdered) {
+                            selectedOrdered.withIndex().associate { (pos, item) -> item.canonicalUrl to (pos + 1) }
+                        }
+                        val lockedCount = remember(orderedChapters) { orderedChapters.count { it.isLocked } }
 
                         LazyColumn(
                             contentPadding = PaddingValues(14.dp),
@@ -919,6 +935,24 @@ fun AutoMangaPipelineModal(
                                             }
                                         }
 
+                                         Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(kuro.accentSubtle.copy(alpha = 0.45f))
+                                                .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                        ) {
+                                            Icon(Icons.Default.SwapVert, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = "Define el orden (↑ / ↓) y qué URLs descargar. La app entrará capítulo por capítulo en ese orden, extraerá imágenes y creará 1 archivo completo.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textSecondary
+                                            )
+                                        }
+
                                         if (lockedCount > 0) {
                                             Text(
                                                 text = "$lockedCount capítulo(s) bloqueado(s)/VIP omitidos.",
@@ -932,6 +966,10 @@ fun AutoMangaPipelineModal(
 
                             items(filteredChapters, key = { it.canonicalUrl }) { ch ->
                                 val isSelected = !ch.isLocked && ch.canonicalUrl in state.selectedKeys
+                                val queuePos = queueOrderMap[ch.canonicalUrl]
+                                val fullIndex = orderedChapters.indexOfFirst { it.canonicalUrl == ch.canonicalUrl }
+                                val canMoveUp = fullIndex > 0
+                                val canMoveDown = fullIndex >= 0 && fullIndex < orderedChapters.lastIndex
                                 Surface(
                                     color = when {
                                         ch.isLocked -> kuro.bgBase.copy(alpha = 0.6f)
@@ -955,37 +993,95 @@ fun AutoMangaPipelineModal(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = 52.dp)
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .heightIn(min = 60.dp)
+                                            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
                                     ) {
-                                        Text(
-                                            text = "#${ch.discoveryOrder}",
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isSelected) kuro.accent else kuro.textMuted,
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
                                             modifier = Modifier.width(42.dp)
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        ) {
+                                            Text(
+                                                text = if (queuePos != null) "#$queuePos" else "--",
+                                                fontFamily = KuroMonoFont,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isSelected) kuro.accent else kuro.textMuted
+                                            )
+                                            if (queuePos != null && queuePos != ch.discoveryOrder) {
+                                                Text(
+                                                    text = "orig ${ch.discoveryOrder}",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textMuted
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
                                             Text(
                                                 text = ch.title,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = FontWeight.SemiBold,
                                                 color = if (ch.isLocked) kuro.textMuted else kuro.textPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.canonicalUrl,
+                                                text = if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.url,
                                                 fontFamily = KuroMonoFont,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (ch.isLocked) kuro.danger else kuro.textMuted,
-                                                maxLines = 1,
+                                                color = if (ch.isLocked) kuro.danger else kuro.infoAccent,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         if (ch.isLocked) {
-                                            Icon(Icons.Default.Lock, "Bloqueado", tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Default.Lock, "Bloqueado", tint = kuro.danger, modifier = Modifier.size(18.dp).padding(end = 8.dp))
                                         } else {
+                                            IconButton(
+                                                onClick = { onMoveChapterUp(ch.canonicalUrl) },
+                                                enabled = canMoveUp,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .testTag("auto_manga_ch_up_${ch.discoveryOrder}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.KeyboardArrowUp,
+                                                    contentDescription = "Subir orden",
+                                                    tint = if (canMoveUp) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.35f)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onMoveChapterDown(ch.canonicalUrl) },
+                                                enabled = canMoveDown,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .testTag("auto_manga_ch_down_${ch.discoveryOrder}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = "Bajar orden",
+                                                    tint = if (canMoveDown) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.35f)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    editingChapterTarget = ch
+                                                    editingChapterUrlText = ch.url
+                                                },
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .testTag("auto_manga_ch_edit_url_${ch.discoveryOrder}")
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Edit,
+                                                    contentDescription = "Editar URL",
+                                                    tint = kuro.accentSecondary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                             Checkbox(
                                                 checked = isSelected,
                                                 onCheckedChange = { onToggleChapter(ch.canonicalUrl) },
@@ -1033,13 +1129,13 @@ fun AutoMangaPipelineModal(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "${selectedOrdered.size} de ${draft.chapters.size} seleccionados",
+                                        text = "${selectedOrdered.size} de ${orderedChapters.size} en orden",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = if (selectedOrdered.isNotEmpty()) kuro.accent else kuro.textMuted
                                     )
                                     Text(
-                                        text = "En segundo plano",
+                                        text = "1 archivo completo (.CBZ)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary
                                     )
@@ -1066,7 +1162,7 @@ fun AutoMangaPipelineModal(
                                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "Descargar ${selectedOrdered.size} capítulo(s)",
+                                        text = "Descargar ${selectedOrdered.size} capítulo(s) en 1 archivo",
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1077,5 +1173,48 @@ fun AutoMangaPipelineModal(
                 }
             }
         }
+    }
+
+    editingChapterTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingChapterTarget = null },
+            containerColor = kuro.bgCard,
+            title = {
+                Text(
+                    text = "URL de ${target.title}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+            },
+            text = {
+                OutlinedTextField(
+                    value = editingChapterUrlText,
+                    onValueChange = { editingChapterUrlText = it },
+                    label = { Text("Enlace del capítulo") },
+                    placeholder = { Text("https://...") },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editingChapterUrlText.isNotBlank(),
+                    onClick = {
+                        onEditChapterUrl(target.canonicalUrl, editingChapterUrlText)
+                        editingChapterTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) {
+                    Text("Guardar URL")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingChapterTarget = null }) {
+                    Text("Cancelar", color = kuro.textMuted)
+                }
+            }
+        )
     }
 }
