@@ -751,14 +751,16 @@ fun VideosScreen(
                                                             onPlayVideo(video)
                                                         }
                                                     )
-                                                    DropdownMenuItem(
-                                                        text = { Text("Editar en Editor") },
-                                                        leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.accent) },
-                                                        onClick = {
-                                                            itemMenu = false
-                                                            onEditInEditor(video)
-                                                        }
-                                                    )
+                                                    if (com.example.data.model.KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Editar en Editor") },
+                                                            leadingIcon = { Icon(Icons.Default.Edit, null, tint = kuro.accent) },
+                                                            onClick = {
+                                                                itemMenu = false
+                                                                onEditInEditor(video)
+                                                            }
+                                                        )
+                                                    }
                                                     DropdownMenuItem(
                                                         text = { Text("Guardar en dispositivo") },
                                                         leadingIcon = { Icon(Icons.Default.SaveAlt, null, tint = kuro.accent) },

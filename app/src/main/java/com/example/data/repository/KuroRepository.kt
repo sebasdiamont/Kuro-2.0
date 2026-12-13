@@ -37,8 +37,11 @@ import com.example.data.parser.FileParserService
 import com.example.data.web.EpubBuilder
 import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebNovelExtractor
+import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -121,13 +124,25 @@ class KuroRepository(
         prettyPrint = true
     }
 
-    val mangasFlow: Flow<List<MangaItem>> = db.mangaDao().observeAll().map { list -> list.map { it.toDomain() } }
-    val seriesFlow: Flow<List<Series>> = db.seriesDao().observeAll().map { list -> list.map { it.toDomain() } }
-    val collectionsFlow: Flow<List<Collection>> = db.collectionDao().observeAll().map { list -> list.map { it.toDomain() } }
+    val mangasFlow: Flow<List<MangaItem>> = db.mangaDao().observeAll()
+        .map { list -> list.map { it.toDomain() } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+    val seriesFlow: Flow<List<Series>> = db.seriesDao().observeAll()
+        .map { list -> list.map { it.toDomain() } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+    val collectionsFlow: Flow<List<Collection>> = db.collectionDao().observeAll()
+        .map { list -> list.map { it.toDomain() } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
 
     fun observeBookmarks(mangaId: String): Flow<List<Bookmark>> =
-        db.bookmarkDao().observeForManga(mangaId).map { list -> list.map { it.toDomain() } }
+        db.bookmarkDao().observeForManga(mangaId)
+            .map { list -> list.map { it.toDomain() } }
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
 
     suspend fun initializeIfFresh() = withContext(Dispatchers.IO) {
         val existingCols = db.collectionDao().getAll()
@@ -153,25 +168,25 @@ class KuroRepository(
     }
 
     suspend fun updateMangaProgress(mangaId: String, currentPage: Int, scrollPosition: Int = 0) = withContext(Dispatchers.IO) {
-        val existing = db.mangaDao().getById(mangaId)?.toDomain() ?: return@withContext
-        val clamped = currentPage.coerceIn(1, existing.pageCount.coerceAtLeast(1))
+        val meta = db.mangaDao().getProgressMeta(mangaId) ?: return@withContext
+        val clamped = currentPage.coerceIn(1, meta.pageCount.coerceAtLeast(1))
+        val currentStatus = ReadingStatus.entries.firstOrNull { it.name == meta.statusName } ?: ReadingStatus.READING
         val nextStatus = when {
-            existing.pageCount > 0 && clamped >= existing.pageCount -> ReadingStatus.COMPLETED
-            existing.status == ReadingStatus.PLAN_TO_READ -> ReadingStatus.READING
-            else -> existing.status
+            meta.pageCount > 0 && clamped >= meta.pageCount -> ReadingStatus.COMPLETED
+            currentStatus == ReadingStatus.PLAN_TO_READ -> ReadingStatus.READING
+            else -> currentStatus
         }
-        db.mangaDao().upsert(
-            existing.copy(
-                currentPage = clamped,
-                scrollPosition = scrollPosition,
-                lastReadDate = System.currentTimeMillis(),
-                status = nextStatus
-            ).toEntity()
+        db.mangaDao().updateProgressFields(
+            id = mangaId,
+            currentPage = clamped,
+            scrollPosition = scrollPosition,
+            lastReadDate = System.currentTimeMillis(),
+            statusName = nextStatus.name
         )
     }
 
-    suspend fun toggleFavorite(manga: MangaItem) {
-        saveManga(manga.copy(isFavorite = !manga.isFavorite))
+    suspend fun toggleFavorite(manga: MangaItem) = withContext(Dispatchers.IO) {
+        db.mangaDao().updateFavorite(manga.id, !manga.isFavorite)
     }
 
     suspend fun toggleReadStatus(manga: MangaItem) {
@@ -840,11 +855,13 @@ class KuroRepository(
     }
 
     suspend fun deleteSeries(seriesId: String) = withContext(Dispatchers.IO) {
-        val mangas = db.mangaDao().getAll().map { it.toDomain() }.filter { it.seriesId == seriesId }
-        for (m in mangas) {
-            db.mangaDao().upsert(m.copy(seriesId = null, volumeNumber = null, volumeLabel = null, orderIndex = null).toEntity())
+        db.withTransaction {
+            val mangas = db.mangaDao().getAll().map { it.toDomain() }.filter { it.seriesId == seriesId }
+            for (m in mangas) {
+                db.mangaDao().upsert(m.copy(seriesId = null, volumeNumber = null, volumeLabel = null, orderIndex = null).toEntity())
+            }
+            db.seriesDao().deleteById(seriesId)
         }
-        db.seriesDao().deleteById(seriesId)
     }
 
     suspend fun addTomeToSeries(
@@ -853,47 +870,53 @@ class KuroRepository(
         volumeNumber: Int? = null,
         volumeLabel: String? = null
     ) = withContext(Dispatchers.IO) {
-        val series = db.seriesDao().getById(seriesId)?.toDomain() ?: return@withContext
-        val manga = db.mangaDao().getById(mangaId)?.toDomain() ?: return@withContext
+        db.withTransaction {
+            val series = db.seriesDao().getById(seriesId)?.toDomain() ?: return@withTransaction
+            val manga = db.mangaDao().getById(mangaId)?.toDomain() ?: return@withTransaction
 
-        if (manga.seriesId != null && manga.seriesId != seriesId) {
-            removeTomeFromSeries(mangaId)
+            if (manga.seriesId != null && manga.seriesId != seriesId) {
+                removeTomeFromSeries(mangaId)
+            }
+
+            val currentTomes = series.tomeIds.toMutableList()
+            if (!currentTomes.contains(mangaId)) currentTomes.add(mangaId)
+
+            val nextNum = volumeNumber ?: manga.volumeNumber ?: currentTomes.size
+            val updatedManga = manga.copy(
+                seriesId = seriesId,
+                volumeNumber = nextNum,
+                volumeLabel = volumeLabel ?: "Tomo $nextNum",
+                orderIndex = currentTomes.indexOf(mangaId)
+            )
+            val updatedSeries = series.copy(
+                tomeIds = currentTomes,
+                coverPath = series.coverPath ?: manga.coverPath.takeIf { it.isNotBlank() },
+                updatedAt = System.currentTimeMillis()
+            )
+            db.seriesDao().upsert(updatedSeries.toEntity())
+            db.mangaDao().upsert(updatedManga.toEntity())
         }
-
-        val currentTomes = series.tomeIds.toMutableList()
-        if (!currentTomes.contains(mangaId)) currentTomes.add(mangaId)
-
-        val nextNum = volumeNumber ?: manga.volumeNumber ?: currentTomes.size
-        val updatedManga = manga.copy(
-            seriesId = seriesId,
-            volumeNumber = nextNum,
-            volumeLabel = volumeLabel ?: "Tomo $nextNum",
-            orderIndex = currentTomes.indexOf(mangaId)
-        )
-        val updatedSeries = series.copy(
-            tomeIds = currentTomes,
-            coverPath = series.coverPath ?: manga.coverPath.takeIf { it.isNotBlank() },
-            updatedAt = System.currentTimeMillis()
-        )
-        db.seriesDao().upsert(updatedSeries.toEntity())
-        db.mangaDao().upsert(updatedManga.toEntity())
     }
 
     suspend fun removeTomeFromSeries(mangaId: String) = withContext(Dispatchers.IO) {
-        val manga = db.mangaDao().getById(mangaId)?.toDomain() ?: return@withContext
-        val sid = manga.seriesId ?: return@withContext
-        db.seriesDao().getById(sid)?.toDomain()?.let { s ->
-            db.seriesDao().upsert(s.copy(tomeIds = s.tomeIds.filter { it != mangaId }, updatedAt = System.currentTimeMillis()).toEntity())
+        db.withTransaction {
+            val manga = db.mangaDao().getById(mangaId)?.toDomain() ?: return@withTransaction
+            val sid = manga.seriesId ?: return@withTransaction
+            db.seriesDao().getById(sid)?.toDomain()?.let { s ->
+                db.seriesDao().upsert(s.copy(tomeIds = s.tomeIds.filter { it != mangaId }, updatedAt = System.currentTimeMillis()).toEntity())
+            }
+            db.mangaDao().upsert(manga.copy(seriesId = null, volumeNumber = null, volumeLabel = null, orderIndex = null).toEntity())
         }
-        db.mangaDao().upsert(manga.copy(seriesId = null, volumeNumber = null, volumeLabel = null, orderIndex = null).toEntity())
     }
 
     suspend fun reorderSeriesTomes(seriesId: String, orderedIds: List<String>) = withContext(Dispatchers.IO) {
-        val series = db.seriesDao().getById(seriesId)?.toDomain() ?: return@withContext
-        db.seriesDao().upsert(series.copy(tomeIds = orderedIds, sortBy = "manual", updatedAt = System.currentTimeMillis()).toEntity())
-        orderedIds.forEachIndexed { idx, id ->
-            db.mangaDao().getById(id)?.toDomain()?.let { m ->
-                db.mangaDao().upsert(m.copy(orderIndex = idx).toEntity())
+        db.withTransaction {
+            val series = db.seriesDao().getById(seriesId)?.toDomain() ?: return@withTransaction
+            db.seriesDao().upsert(series.copy(tomeIds = orderedIds, sortBy = "manual", updatedAt = System.currentTimeMillis()).toEntity())
+            orderedIds.forEachIndexed { idx, id ->
+                db.mangaDao().getById(id)?.toDomain()?.let { m ->
+                    db.mangaDao().upsert(m.copy(orderIndex = idx).toEntity())
+                }
             }
         }
     }
@@ -925,11 +948,13 @@ class KuroRepository(
         File(context.filesDir, "kuro_files").deleteRecursively()
         File(context.filesDir, "kuro_folders").deleteRecursively()
         File(context.filesDir, "kuro_covers").deleteRecursively()
-        db.mangaDao().clearAll()
-        db.seriesDao().clearAll()
-        db.bookmarkDao().clearAll()
-        db.collectionDao().clearAll()
-        db.collectionDao().upsertAll(DEFAULT_COLLECTIONS_LIST.map { it.toEntity() })
+        db.withTransaction {
+            db.mangaDao().clearAll()
+            db.seriesDao().clearAll()
+            db.bookmarkDao().clearAll()
+            db.collectionDao().clearAll()
+            db.collectionDao().upsertAll(DEFAULT_COLLECTIONS_LIST.map { it.toEntity() })
+        }
     }
 
     // --- Backup & Restore ---

@@ -216,7 +216,7 @@ fun AutoMangaPipelineModal(
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = "Detección directa y descarga en segundo plano",
+                            text = "Detección directa y descarga automática en Web",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.accent,
                             maxLines = 1,
@@ -231,7 +231,7 @@ fun AutoMangaPipelineModal(
                     ) {
                         Icon(
                             Icons.Default.Close,
-                            contentDescription = if (state.isAnalyzing) "Minimizar en segundo plano" else "Cerrar",
+                            contentDescription = "Cerrar",
                             tint = kuro.textMuted
                         )
                     }
@@ -584,21 +584,10 @@ fun AutoMangaPipelineModal(
                                 onClick = onCancelAnalysis,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                             ) {
                                 Text("Cancelar", color = kuro.danger, maxLines = 1, softWrap = false)
-                            }
-                            Button(
-                                onClick = onDismiss,
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1.4f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("auto_manga_background_btn")
-                            ) {
-                                Text("Seguir en segundo plano", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1133,50 +1122,6 @@ fun AutoMangaPipelineModal(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(kuro.bgElevated)
-                                        .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
-                                        .clickable { onToggleLiveBrowserPilot(!state.liveBrowserPilot) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                                        Column {
-                                            Text(
-                                                text = "Piloto automático en vivo (navegador)",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = kuro.textPrimary
-                                            )
-                                            Text(
-                                                text = if (state.liveBrowserPilot) {
-                                                    "Entra solo a cada capítulo y extrae imágenes al instante"
-                                                } else {
-                                                    "Extracción oculta en segundo plano"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                    Switch(
-                                        checked = state.liveBrowserPilot,
-                                        onCheckedChange = onToggleLiveBrowserPilot,
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent),
-                                        modifier = Modifier.testTag("auto_manga_live_pilot_switch")
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
@@ -1201,7 +1146,7 @@ fun AutoMangaPipelineModal(
                                             selectedOrdered,
                                             state.direction,
                                             state.selectedSeriesId,
-                                            state.liveBrowserPilot
+                                            true
                                         )
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
@@ -1214,11 +1159,7 @@ fun AutoMangaPipelineModal(
                                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = if (state.liveBrowserPilot) {
-                                            "Iniciar piloto automático (${selectedOrdered.size} cap.)"
-                                        } else {
-                                            "Descargar ${selectedOrdered.size} capítulo(s) en 1 archivo"
-                                        },
+                                        text = "Iniciar descarga automática (${selectedOrdered.size} cap.)",
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

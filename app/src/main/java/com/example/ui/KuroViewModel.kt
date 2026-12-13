@@ -121,6 +121,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -265,7 +266,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
 
     @OptIn(UnstableApi::class)
-    val videoEditorController = VideoEditorController(application, viewModelScope)
+    val videoEditorController by lazy { VideoEditorController(application, viewModelScope) }
 
     val videos: StateFlow<List<VideoItem>> = videoLibraryManager.videos
     val videoFolders: StateFlow<List<VideoFolder>> = videoLibraryManager.folders
@@ -316,12 +317,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
         }.distinctUntilChanged(),
         _videoDownloaderState.map { it.isDownloading || it.isResolving }.distinctUntilChanged(),
-        _autoMangaDownloaderState.map { it.isAnalyzing }.distinctUntilChanged(),
+        _mangaAutoPilotState.map { it.isActive }.distinctUntilChanged(),
         _autoNovelDownloaderState.map { it.phase.isRunning }.distinctUntilChanged()
-    ) { bgActive, vidActive, mangaAnalyzing, novelRunning ->
+    ) { bgActive, vidActive, mangaPilotActive, novelRunning ->
         bgActive +
             (if (vidActive) 1 else 0) +
-            (if (mangaAnalyzing) 1 else 0) +
+            (if (mangaPilotActive) 1 else 0) +
             (if (novelRunning) 1 else 0)
     }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -342,6 +343,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val tabHistory = ArrayDeque<NavTab>()
     private var translationJob: Job? = null
     private var autoCrawlJob: Job? = null
+    private var webTabPersistJob: Job? = null
     private var pendingUndoAction: (() -> Unit)? = null
 
     val mangas: StateFlow<List<MangaItem>> = repository.mangasFlow
@@ -451,11 +453,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val (onboardingDone, initSettings, restoredManual) = withContext(Dispatchers.IO) {
-                repository.initializeIfFresh()
-                val done = settingsStore.isOnboardingCompleted()
-                val cfg = settingsStore.getSettings()
-                val manual = manualMangaStagingStore.load()
-                Triple(done, cfg, manual)
+                coroutineScope {
+                    val freshJob = async { repository.initializeIfFresh() }
+                    val offlineJob = async { offlineStatusStore.awaitWarmUp() }
+                    val videoJob = async { videoLibraryManager.awaitWarmUp() }
+                    val notesJob = async { bookNotesStore.awaitWarmUp() }
+                    val batchJob = async { crawlBatchStore.awaitWarmUp() }
+                    val doneAsync = async { settingsStore.isOnboardingCompleted() }
+                    val cfgAsync = async { settingsStore.getSettings() }
+                    val manualAsync = async { manualMangaStagingStore.load() }
+                    awaitAll(freshJob, offlineJob, videoJob, notesJob, batchJob)
+                    Triple(doneAsync.await(), cfgAsync.await(), manualAsync.await())
+                }
             }
             WebSeriesCrawler.configureOffscreenConcurrency(initSettings.offscreenWebViewConcurrency)
             val restoredTabs = if (initSettings.savedWebTabs.isNotEmpty()) {
@@ -507,21 +516,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     WebSeriesCrawler.configureOffscreenConcurrency(conc)
                 }
         }
-        viewModelScope.launch {
-            backgroundTasks.collect { list ->
-                val pilot = _mangaAutoPilotState.value
-                if (pilot.isActive) {
-                    val matched = list.firstOrNull { it.id == pilot.taskId }
-                    if (matched == null ||
-                        matched.status == BackgroundTaskStatus.COMPLETED ||
-                        matched.status == BackgroundTaskStatus.CANCELLED ||
-                        matched.status == BackgroundTaskStatus.FAILED
-                    ) {
-                        _mangaAutoPilotState.value = MangaAutoPilotState()
-                    }
-                }
-            }
-        }
     }
 
     override fun onCleared() {
@@ -541,6 +535,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigateToTab(tab: NavTab) {
+        if (tab == NavTab.EDITOR && !com.example.data.model.KuroFeatureFlags.ENABLE_VIDEO_EDITOR) return
         val current = _uiState.value.currentTab
         if (current != tab) {
             tabHistory.addLast(current)
@@ -1117,9 +1112,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     // Settings & Maintenance
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch {
-            val updated = transform(settings.value)
+            val updated = repository.updateSettings(transform)
             WebSeriesCrawler.configureOffscreenConcurrency(updated.offscreenWebViewConcurrency)
-            repository.updateSettings(transform)
         }
     }
 
@@ -1305,11 +1299,20 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissRestoreSummary() = _uiState.update { it.copy(restoreSummary = null) }
 
     // Web Browser & Multi-Tab + Multi-Chapter Image Capture (persisted across restarts)
-    private fun persistCurrentWebTabsToSettings(lastUrl: String?, lastScrollY: Int?, isTranslated: Boolean? = null) {
-        val st = _uiState.value
-        val tabsSnapshot = st.webTabs
-        val activeTabIdSnapshot = st.activeWebTabId
-        viewModelScope.launch {
+    private fun persistCurrentWebTabsToSettings(
+        lastUrl: String?,
+        lastScrollY: Int?,
+        isTranslated: Boolean? = null,
+        debounceMs: Long = 0L
+    ) {
+        webTabPersistJob?.cancel()
+        webTabPersistJob = viewModelScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            val st = _uiState.value
+            val tabsSnapshot = st.webTabs
+            val activeTabIdSnapshot = st.activeWebTabId
             repository.updateSettings { cur ->
                 cur.copy(
                     lastWebUrl = lastUrl,
@@ -1383,6 +1386,19 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         scrollY: Int? = null,
         isTranslated: Boolean? = null
     ) {
+        val currentState = _uiState.value
+        val activeBefore = currentState.webTabs.firstOrNull { it.id == currentState.activeWebTabId } ?: return
+        val nextTitle = title?.takeIf { it.isNotBlank() } ?: activeBefore.title
+        val nextUrl = url ?: activeBefore.url
+        val nextScroll = scrollY ?: activeBefore.scrollY
+        val nextTranslated = isTranslated ?: activeBefore.isTranslated
+        if (nextTitle == activeBefore.title &&
+            nextUrl == activeBefore.url &&
+            nextScroll == activeBefore.scrollY &&
+            nextTranslated == activeBefore.isTranslated
+        ) {
+            return
+        }
         _uiState.update { st ->
             val updatedTabs = st.webTabs.map { tab ->
                 if (tab.id == st.activeWebTabId) {
@@ -1396,9 +1412,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
             st.copy(webTabs = updatedTabs)
         }
-        val cur = _uiState.value
-        val active = cur.webTabs.firstOrNull { it.id == cur.activeWebTabId }
-        persistCurrentWebTabsToSettings(active?.url, active?.scrollY, isTranslated)
+        if (!_mangaAutoPilotState.value.isActive) {
+            persistCurrentWebTabsToSettings(nextUrl, nextScroll, isTranslated, debounceMs = 650L)
+        }
     }
 
     fun openWebUrl(url: String?) {
@@ -1419,6 +1435,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncActiveWebUrl(url: String?) {
+        val currentState = _uiState.value
+        val activeBefore = currentState.webTabs.firstOrNull { it.id == currentState.activeWebTabId }
+        if (currentState.webCurrentUrl == url && (url.isNullOrBlank() || activeBefore?.url == url)) {
+            return
+        }
         _uiState.update { st ->
             val updatedTabs = st.webTabs.map { tab ->
                 if (tab.id == st.activeWebTabId && !url.isNullOrBlank()) {
@@ -1427,11 +1448,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
             st.copy(webTabs = updatedTabs, webCurrentUrl = url)
         }
-        persistCurrentWebTabsToSettings(url, null)
+        if (!_mangaAutoPilotState.value.isActive) {
+            persistCurrentWebTabsToSettings(url, null, debounceMs = 650L)
+        }
     }
 
     fun saveWebScrollY(scrollY: Int) {
         val safe = scrollY.coerceAtLeast(0)
+        val currentState = _uiState.value
+        val activeBefore = currentState.webTabs.firstOrNull { it.id == currentState.activeWebTabId }
+        if (activeBefore != null && activeBefore.scrollY == safe) return
         _uiState.update { st ->
             st.copy(
                 webTabs = st.webTabs.map { tab ->
@@ -1439,7 +1465,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
-        persistCurrentWebTabsToSettings(_uiState.value.webCurrentUrl, safe)
+        if (!_mangaAutoPilotState.value.isActive) {
+            persistCurrentWebTabsToSettings(_uiState.value.webCurrentUrl, safe, debounceMs = 650L)
+        }
     }
 
     fun consumeWebRestoreScrollY() {
@@ -3152,12 +3180,56 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             .mapIndexed { idx, link -> link.copy(index = idx + 1) }
         if (combinedQueue.isEmpty()) return
 
-        // Route automated full downloads directly to non-blocking 9-stage BackgroundTaskManager unless opening text editor
-        if (!openEditorBeforeSave && appendToExistingMangaId == null) {
+        if (targetType == CrawlTargetType.MANGA && appendToExistingMangaId == null) {
+            autoCrawlJob?.cancel()
+            val workTitle = title.ifBlank { draft.seriesTitle }.ifBlank { "Manga Web" }
+            val workAuthor = author.ifBlank { draft.author }.ifBlank { draft.siteName }
+            val firstUrl = combinedQueue.first().url
+            val pilotTaskId = "pilot_${System.currentTimeMillis()}"
+            _mangaAutoPilotState.value = MangaAutoPilotState(
+                isActive = true,
+                isVisualExpanded = true,
+                taskId = pilotTaskId,
+                seriesTitle = workTitle,
+                queue = combinedQueue,
+                currentIndex = 0,
+                completedChaptersCount = 0,
+                extractedPagesTotal = 0,
+                statusText = "Entrando al Cap. 1/${combinedQueue.size}…",
+                isPaused = false
+            )
+            _uiState.update { st ->
+                val label = firstUrl.removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { "Web" }
+                val updatedTabs = st.webTabs.map { tab ->
+                    if (tab.id == st.activeWebTabId) tab.copy(url = firstUrl, scrollY = 0, title = label) else tab
+                }
+                st.copy(
+                    currentTab = NavTab.WEB,
+                    webTabs = updatedTabs,
+                    webCurrentUrl = firstUrl,
+                    pendingWebRestoreScrollY = 0,
+                    autoCrawlDraft = null,
+                    crawlBatchQueue = emptyList(),
+                    isAutoCrawling = false,
+                    autoCrawlProgressText = null,
+                    stagedWebChapters = emptyList(),
+                    stagedMangaTitle = workTitle,
+                    stagedMangaAuthor = workAuthor,
+                    stagedMangaDirection = readingDirection,
+                    stagedMangaSeriesId = seriesId,
+                    showStagedMangaReviewDialog = false,
+                    snackbarMessage = "Descarga automática en Web (${combinedQueue.size} cap.)"
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
+            return
+        }
+
+        // Route automated novel downloads to non-blocking BackgroundTaskManager unless opening text editor
+        if (targetType == CrawlTargetType.NOVEL && !openEditorBeforeSave && appendToExistingMangaId == null) {
             val workTitle = title.ifBlank { draft.seriesTitle }
             val workAuthor = author.ifBlank { draft.author }
-            val launchPilot = targetType == CrawlTargetType.MANGA && useLiveBrowserPilot
-            val createdTask = backgroundTaskManager.enqueueBookCrawlTask(
+            backgroundTaskManager.enqueueBookCrawlTask(
                 title = workTitle,
                 author = workAuthor,
                 summary = draft.summary,
@@ -3171,44 +3243,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 links = combinedQueue,
                 adGuardEnabled = settings.value.adGuardDnsEnabled,
                 coverUrl = draft.coverUrl,
-                useLiveBrowserPilot = launchPilot
+                useLiveBrowserPilot = false
             )
-            if (launchPilot) {
-                val firstUrl = combinedQueue.first().url
-                _mangaAutoPilotState.value = MangaAutoPilotState(
-                    isActive = true,
-                    isVisualExpanded = true,
-                    taskId = createdTask.id,
-                    seriesTitle = workTitle,
-                    queue = combinedQueue,
-                    currentIndex = 0,
-                    completedChaptersCount = 0,
-                    extractedPagesTotal = 0,
-                    statusText = "Entrando al Cap. 1/${combinedQueue.size}…",
-                    isPaused = false
+            _uiState.update {
+                it.copy(
+                    autoCrawlDraft = null,
+                    crawlBatchQueue = emptyList(),
+                    isAutoCrawling = false,
+                    autoCrawlProgressText = null,
+                    snackbarMessage = "Descarga automática iniciada (${combinedQueue.size} cap.)"
                 )
-                openWebUrl(firstUrl)
-                _uiState.update {
-                    it.copy(
-                        currentTab = NavTab.WEB,
-                        autoCrawlDraft = null,
-                        crawlBatchQueue = emptyList(),
-                        isAutoCrawling = false,
-                        autoCrawlProgressText = null,
-                        snackbarMessage = "Piloto automático en vivo (${combinedQueue.size} cap.)"
-                    )
-                }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        autoCrawlDraft = null,
-                        crawlBatchQueue = emptyList(),
-                        isAutoCrawling = false,
-                        autoCrawlProgressText = null,
-                        activeChapterMonitorTaskId = if (targetType == CrawlTargetType.MANGA) createdTask.id else it.activeChapterMonitorTaskId,
-                        snackbarMessage = "Descarga automática iniciada (${combinedQueue.size} cap.) · Extrayendo imágenes en orden"
-                    )
-                }
             }
             return
         }
@@ -4138,7 +4182,22 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissAutoMangaPipelineModal() {
-        _autoMangaDownloaderState.update { it.copy(isOpen = false) }
+        val wasAnalyzing = _autoMangaDownloaderState.value.phase == AutoMangaPhase.ANALYZING
+        if (wasAnalyzing) {
+            autoMangaResolveJob?.cancel()
+        }
+        _autoMangaDownloaderState.update { st ->
+            if (wasAnalyzing) {
+                st.copy(
+                    isOpen = false,
+                    phase = AutoMangaPhase.INPUT,
+                    statusText = "",
+                    isLoadingMorePages = false
+                )
+            } else {
+                st.copy(isOpen = false)
+            }
+        }
     }
 
     fun updateAutoMangaUrl(url: String) {
@@ -4154,7 +4213,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleAutoMangaLivePilot(enabled: Boolean) {
-        _autoMangaDownloaderState.update { it.copy(liveBrowserPilot = enabled) }
+        _autoMangaDownloaderState.update { it.copy(liveBrowserPilot = true) }
     }
 
     fun updateMangaAutoPilotStatus(status: String) {
@@ -4166,24 +4225,57 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun onAutoPilotChapterExtracted(taskId: String, chapterIndex: Int, chapter: StagedWebChapter) {
         val cur = _mangaAutoPilotState.value
         if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
-        backgroundTaskManager.submitLivePilotChapter(taskId, chapterIndex, chapter)
+        val selected = chapter.images.filter { it.selected }
+        if (selected.isEmpty()) {
+            onAutoPilotChapterSkipped(taskId, chapterIndex, "Sin imágenes seleccionadas")
+            return
+        }
         val nextIdx = chapterIndex + 1
-        val addedPages = chapter.images.count { it.selected }
+        val addedPages = selected.size
+
         if (nextIdx >= cur.queue.size) {
-            _mangaAutoPilotState.value = MangaAutoPilotState()
-            _uiState.update {
-                it.copy(
-                    activeChapterMonitorTaskId = taskId,
-                    snackbarMessage = "Imágenes extraídas (${cur.completedChaptersCount + 1} cap.) · unificando archivo único .CBZ"
+            _uiState.update { st ->
+                val nextNum = st.stagedWebChapters.size + 1
+                val stagedCh = chapter.copy(
+                    id = "staged_pilot_${taskId}_$nextNum",
+                    chapterNumber = nextNum,
+                    title = chapter.title.ifBlank { "Capítulo $nextNum" },
+                    images = selected
+                )
+                st.copy(
+                    stagedWebChapters = st.stagedWebChapters + stagedCh,
+                    showStagedMangaReviewDialog = true,
+                    snackbarMessage = "Capítulos capturados (${cur.completedChaptersCount + 1}) · construyendo manga…"
                 )
             }
+            _mangaAutoPilotState.value = MangaAutoPilotState()
+            finalizeStagedWebManga(openAfter = false)
         } else {
+            val nextUrl = cur.queue[nextIdx].url
+            _uiState.update { st ->
+                val nextNum = st.stagedWebChapters.size + 1
+                val stagedCh = chapter.copy(
+                    id = "staged_pilot_${taskId}_$nextNum",
+                    chapterNumber = nextNum,
+                    title = chapter.title.ifBlank { "Capítulo $nextNum" },
+                    images = selected
+                )
+                val updatedTabs = st.webTabs.map { tab ->
+                    if (tab.id == st.activeWebTabId) tab.copy(url = nextUrl, scrollY = 0) else tab
+                }
+                st.copy(
+                    stagedWebChapters = st.stagedWebChapters + stagedCh,
+                    webTabs = updatedTabs,
+                    webCurrentUrl = nextUrl,
+                    pendingWebRestoreScrollY = 0
+                )
+            }
             _mangaAutoPilotState.update {
                 it.copy(
                     currentIndex = nextIdx,
                     completedChaptersCount = it.completedChaptersCount + 1,
                     extractedPagesTotal = it.extractedPagesTotal + addedPages,
-                    statusText = "Avanzando a Cap. ${nextIdx + 1}/${it.queue.size}…"
+                    statusText = "Cap. ${chapterIndex + 1} (+1) listo · yendo a Cap. ${nextIdx + 1}/${it.queue.size}…"
                 )
             }
         }
@@ -4192,12 +4284,34 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun onAutoPilotChapterSkipped(taskId: String, chapterIndex: Int, reason: String) {
         val cur = _mangaAutoPilotState.value
         if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
-        backgroundTaskManager.skipLivePilotChapter(taskId, chapterIndex, reason)
         val nextIdx = chapterIndex + 1
         if (nextIdx >= cur.queue.size) {
             _mangaAutoPilotState.value = MangaAutoPilotState()
-            _uiState.update { it.copy(snackbarMessage = "Piloto automático finalizado · unificando capítulos guardados") }
+            if (_uiState.value.stagedWebChapters.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        showStagedMangaReviewDialog = true,
+                        snackbarMessage = "Captura automática finalizada · construyendo capítulos guardados…"
+                    )
+                }
+                finalizeStagedWebManga(openAfter = false)
+            } else {
+                _uiState.update {
+                    it.copy(snackbarMessage = "No se detectaron imágenes para descargar ($reason).")
+                }
+            }
         } else {
+            val nextUrl = cur.queue[nextIdx].url
+            _uiState.update { st ->
+                val updatedTabs = st.webTabs.map { tab ->
+                    if (tab.id == st.activeWebTabId) tab.copy(url = nextUrl, scrollY = 0) else tab
+                }
+                st.copy(
+                    webTabs = updatedTabs,
+                    webCurrentUrl = nextUrl,
+                    pendingWebRestoreScrollY = 0
+                )
+            }
             _mangaAutoPilotState.update {
                 it.copy(
                     currentIndex = nextIdx,
@@ -4223,23 +4337,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun minimizeMangaAutoPilot() {
-        val st = _mangaAutoPilotState.value
-        if (!st.isActive) return
-        backgroundTaskManager.handoffLivePilotToBackground(st.taskId)
-        _mangaAutoPilotState.value = MangaAutoPilotState()
-        _uiState.update {
-            it.copy(
-                activeChapterMonitorTaskId = st.taskId,
-                snackbarMessage = "Descarga movida a segundo plano · puedes seguir usando la app"
-            )
-        }
+        showSnackbar("La descarga automática de manga solo se ejecuta en esta pantalla.")
     }
 
     fun cancelMangaAutoPilot() {
         val st = _mangaAutoPilotState.value
         if (!st.isActive) return
-        backgroundTaskManager.cancelTask(st.taskId)
         _mangaAutoPilotState.value = MangaAutoPilotState()
+        persistManualMangaStaging()
         showSnackbar("Piloto automático detenido")
     }
 
@@ -5893,6 +5998,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     @OptIn(UnstableApi::class)
     fun openVideoInEditor(video: VideoItem) {
+        if (!com.example.data.model.KuroFeatureFlags.ENABLE_VIDEO_EDITOR) return
         videoEditorController.addKuroLibraryVideo(video)
         navigateToTab(NavTab.EDITOR)
     }

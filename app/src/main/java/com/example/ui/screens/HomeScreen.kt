@@ -84,6 +84,17 @@ import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.parseHexColor
 
+private data class HomeLibrarySummary(
+    val continueReading: List<MangaItem>,
+    val recentlyAdded: List<MangaItem>,
+    val favorites: List<MangaItem>,
+    val readingCount: Int,
+    val completedCount: Int,
+    val booksCount: Int,
+    val comicsCount: Int,
+    val collectionCounts: Map<String, Int>
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
@@ -112,24 +123,59 @@ fun HomeScreen(
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
 
-    val continueReading = remember(mangas) {
-        mangas.filter { it.lastReadDate > 0L || (it.currentPage > 1 && it.status != ReadingStatus.COMPLETED) }
-            .sortedByDescending { it.lastReadDate }
-            .take(8)
-    }
-    val heroManga = continueReading.firstOrNull() ?: mangas.firstOrNull()
-    val recentlyAdded = remember(mangas) { mangas.sortedByDescending { it.addedDate }.take(10) }
-    val favorites = remember(mangas) { mangas.filter { it.isFavorite }.take(10) }
+    val summary = remember(mangas, collections) {
+        val continueList = ArrayList<MangaItem>(16)
+        val favList = ArrayList<MangaItem>(10)
+        var readingCount = 0
+        var completedCount = 0
+        var booksCount = 0
+        var comicsCount = 0
+        val colCounts = HashMap<String, Int>(collections.size)
+        collections.forEach { colCounts[it.id] = 0 }
 
-    val readingCount = remember(mangas) { mangas.count { it.status == ReadingStatus.READING && !it.isFinished } }
-    val completedCount = remember(mangas) { mangas.count { it.isFinished } }
-    val booksCount = remember(mangas) { mangas.count { it.format.isTextOrPdfBook } }
-    val comicsCount = remember(mangas) { mangas.count { !it.format.isTextOrPdfBook } }
-    val collectionCounts = remember(mangas, collections) {
-        collections.associate { col ->
-            col.id to mangas.count { it.collections.contains(col.id) || (col.id == "favorites" && it.isFavorite) }
+        for (m in mangas) {
+            if (m.lastReadDate > 0L || (m.currentPage > 1 && m.status != ReadingStatus.COMPLETED)) {
+                continueList.add(m)
+            }
+            if (m.isFavorite) {
+                if (favList.size < 10) favList.add(m)
+                if (colCounts.containsKey("favorites")) {
+                    colCounts["favorites"] = (colCounts["favorites"] ?: 0) + 1
+                }
+            }
+            val finished = m.isFinished
+            if (m.status == ReadingStatus.READING && !finished) readingCount++
+            if (finished) completedCount++
+            if (m.format.isTextOrPdfBook) booksCount++ else comicsCount++
+            for (cid in m.collections) {
+                if (colCounts.containsKey(cid) && !(cid == "favorites" && m.isFavorite)) {
+                    colCounts[cid] = (colCounts[cid] ?: 0) + 1
+                }
+            }
         }
+        continueList.sortByDescending { it.lastReadDate }
+        val continueReading = if (continueList.size > 8) continueList.subList(0, 8).toList() else continueList
+        val recentlyAdded = mangas.sortedByDescending { it.addedDate }.take(10)
+        HomeLibrarySummary(
+            continueReading = continueReading,
+            recentlyAdded = recentlyAdded,
+            favorites = favList,
+            readingCount = readingCount,
+            completedCount = completedCount,
+            booksCount = booksCount,
+            comicsCount = comicsCount,
+            collectionCounts = colCounts
+        )
     }
+    val continueReading = summary.continueReading
+    val heroManga = continueReading.firstOrNull() ?: mangas.firstOrNull()
+    val recentlyAdded = summary.recentlyAdded
+    val favorites = summary.favorites
+    val readingCount = summary.readingCount
+    val completedCount = summary.completedCount
+    val booksCount = summary.booksCount
+    val comicsCount = summary.comicsCount
+    val collectionCounts = summary.collectionCounts
 
     if (mangas.isEmpty()) {
         LazyColumn(

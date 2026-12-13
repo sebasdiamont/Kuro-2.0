@@ -6,6 +6,11 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+data class MangaProgressMeta(
+    val pageCount: Int,
+    val statusName: String
+)
+
 @Dao
 interface MangaDao {
     @Query("SELECT * FROM mangas ORDER BY addedDate DESC")
@@ -16,6 +21,21 @@ interface MangaDao {
 
     @Query("SELECT * FROM mangas WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): MangaEntity?
+
+    @Query("SELECT pageCount, statusName FROM mangas WHERE id = :id LIMIT 1")
+    suspend fun getProgressMeta(id: String): MangaProgressMeta?
+
+    @Query("UPDATE mangas SET currentPage = :currentPage, scrollPosition = :scrollPosition, lastReadDate = :lastReadDate, statusName = :statusName WHERE id = :id")
+    suspend fun updateProgressFields(
+        id: String,
+        currentPage: Int,
+        scrollPosition: Int,
+        lastReadDate: Long,
+        statusName: String
+    )
+
+    @Query("UPDATE mangas SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun updateFavorite(id: String, isFavorite: Boolean)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: MangaEntity)

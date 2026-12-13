@@ -5,14 +5,20 @@ import com.example.data.model.BookBookmark
 import com.example.data.model.BookNote
 import com.example.data.model.ReadingTimeStats
 import com.example.data.system.AdaptiveResourceManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
 private data class ReaderNotesPayload(
@@ -22,22 +28,70 @@ private data class ReaderNotesPayload(
 )
 
 class BookNotesStore(context: Context) {
+    private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val storageFile: File = File(
-        File(context.applicationContext.filesDir, "kuro_meta").apply { mkdirs() },
-        "reader_notes_v1.json"
-    )
+    private val storageFile: File by lazy {
+        File(
+            File(appContext.filesDir, "kuro_meta").apply { mkdirs() },
+            "reader_notes_v1.json"
+        )
+    }
     private val lock = Any()
 
-    private val initial = loadFromDisk()
-    private val _bookmarks = MutableStateFlow(initial.bookmarks)
+    private val ioDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "kuro-notes-store-io").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    @Volatile
+    private var warmUpCompleted = false
+    @Volatile
+    private var hasPendingLocalMutation = false
+    private val savePending = AtomicBoolean(false)
+    private val saveRunning = AtomicBoolean(false)
+
+    private val _bookmarks = MutableStateFlow<List<BookBookmark>>(emptyList())
     val bookmarks: StateFlow<List<BookBookmark>> = _bookmarks.asStateFlow()
 
-    private val _notes = MutableStateFlow(initial.notes)
+    private val _notes = MutableStateFlow<List<BookNote>>(emptyList())
     val notes: StateFlow<List<BookNote>> = _notes.asStateFlow()
 
-    private val _stats = MutableStateFlow(initial.readingStats.associateBy { it.mangaId })
+    private val _stats = MutableStateFlow<Map<String, ReadingTimeStats>>(emptyMap())
     val stats: StateFlow<Map<String, ReadingTimeStats>> = _stats.asStateFlow()
+
+    private val initialLoadJob = ioScope.launch { warmUpInternal() }
+
+    suspend fun awaitWarmUp() {
+        initialLoadJob.join()
+    }
+
+    private fun warmUpInternal() {
+        if (warmUpCompleted) return
+        val disk = loadFromDisk()
+        synchronized(lock) {
+            if (!warmUpCompleted) {
+                if (!hasPendingLocalMutation) {
+                    _bookmarks.value = disk.bookmarks
+                    _notes.value = disk.notes
+                    _stats.value = disk.readingStats.associateBy { it.mangaId }
+                } else {
+                    val bIds = _bookmarks.value.mapTo(HashSet()) { it.id }
+                    val nIds = _notes.value.mapTo(HashSet()) { it.id }
+                    _bookmarks.value = _bookmarks.value + disk.bookmarks.filter { it.id !in bIds }
+                    _notes.value = _notes.value + disk.notes.filter { it.id !in nIds }
+                    val mergedStats = disk.readingStats.associateBy { it.mangaId }.toMutableMap()
+                    _stats.value.forEach { (k, v) ->
+                        val prev = mergedStats[k]
+                        mergedStats[k] = if (prev != null) {
+                            v.copy(totalReadingSeconds = prev.totalReadingSeconds + v.totalReadingSeconds)
+                        } else v
+                    }
+                    _stats.value = mergedStats
+                }
+                warmUpCompleted = true
+            }
+        }
+    }
 
     fun addBookmark(
         mangaId: String,
@@ -135,13 +189,36 @@ class BookNotesStore(context: Context) {
     }
 
     private fun saveLocked() {
-        runCatching {
-            val payload = ReaderNotesPayload(
-                bookmarks = _bookmarks.value,
-                notes = _notes.value,
-                readingStats = _stats.value.values.toList()
-            )
-            AdaptiveResourceManager.writeAtomicText(storageFile, json.encodeToString(payload))
+        hasPendingLocalMutation = true
+        savePending.set(true)
+        scheduleSaveDrain()
+    }
+
+    private fun scheduleSaveDrain() {
+        if (saveRunning.compareAndSet(false, true)) {
+            ioScope.launch { drainSaves() }
+        }
+    }
+
+    private suspend fun drainSaves() {
+        try {
+            while (savePending.getAndSet(false)) {
+                val payload = synchronized(lock) {
+                    ReaderNotesPayload(
+                        bookmarks = _bookmarks.value,
+                        notes = _notes.value,
+                        readingStats = _stats.value.values.toList()
+                    )
+                }
+                runCatching {
+                    AdaptiveResourceManager.writeAtomicText(storageFile, json.encodeToString(payload))
+                }
+            }
+        } finally {
+            saveRunning.set(false)
+            if (savePending.get()) {
+                scheduleSaveDrain()
+            }
         }
     }
 }

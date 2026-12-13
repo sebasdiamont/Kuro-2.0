@@ -305,6 +305,7 @@ fun EpubReaderScreen(
     }
 
     LaunchedEffect(currentChapterIndex) {
+        delay(350)
         onSaveChapterProgress(currentChapterIndex + 1)
     }
 

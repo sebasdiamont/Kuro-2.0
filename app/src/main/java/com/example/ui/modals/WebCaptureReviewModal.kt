@@ -1146,26 +1146,6 @@ fun WebCaptureFinalizeDialog(
                             )
                         }
 
-                        OutlinedButton(
-                            enabled = canBuild,
-                            onClick = { onEnqueueBackground(title, author, direction, selectedSeriesId) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("finalize_enqueue_background_btn")
-                        ) {
-                            Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "Enviar a Descargas y Tareas (2º plano)",
-                                color = kuro.accent,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()

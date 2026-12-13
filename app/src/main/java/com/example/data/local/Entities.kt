@@ -15,6 +15,26 @@ import kotlinx.serialization.json.Json
 
 private val entityJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+private fun decodeStringList(raw: String): List<String> {
+    if (raw.isBlank() || raw == "[]") return emptyList()
+    return runCatching { entityJson.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+}
+
+private fun encodeStringList(list: List<String>): String {
+    if (list.isEmpty()) return "[]"
+    return entityJson.encodeToString(list)
+}
+
+private fun decodeChapters(raw: String): List<MangaChapter> {
+    if (raw.isBlank() || raw == "[]") return emptyList()
+    return runCatching { entityJson.decodeFromString<List<MangaChapter>>(raw) }.getOrDefault(emptyList())
+}
+
+private fun encodeChapters(list: List<MangaChapter>): String {
+    if (list.isEmpty()) return "[]"
+    return entityJson.encodeToString(list)
+}
+
 @Entity(tableName = "mangas")
 data class MangaEntity(
     @PrimaryKey val id: String,
@@ -84,9 +104,9 @@ data class BookmarkEntity(
 )
 
 fun MangaEntity.toDomain(): MangaItem {
-    val collections = runCatching { entityJson.decodeFromString<List<String>>(collectionsJson) }.getOrDefault(emptyList())
-    val tags = runCatching { entityJson.decodeFromString<List<String>>(tagsJson) }.getOrDefault(emptyList())
-    val chapters = runCatching { entityJson.decodeFromString<List<MangaChapter>>(chaptersJson) }.getOrDefault(emptyList())
+    val collections = decodeStringList(collectionsJson)
+    val tags = decodeStringList(tagsJson)
+    val chapters = decodeChapters(chaptersJson)
     return MangaItem(
         id = id,
         title = title,
@@ -134,13 +154,13 @@ fun MangaItem.toEntity(): MangaEntity = MangaEntity(
     lastReadDate = lastReadDate,
     addedDate = addedDate,
     statusName = status.name,
-    collectionsJson = entityJson.encodeToString(collections),
-    tagsJson = entityJson.encodeToString(tags),
+    collectionsJson = encodeStringList(collections),
+    tagsJson = encodeStringList(tags),
     genre = genre,
     readingDirectionName = readingDirection.name,
     fileSize = fileSize,
     isFavorite = isFavorite,
-    chaptersJson = entityJson.encodeToString(chapters),
+    chaptersJson = encodeChapters(chapters),
     rating = rating,
     seriesId = seriesId,
     volumeNumber = volumeNumber,
@@ -153,7 +173,7 @@ fun MangaItem.toEntity(): MangaEntity = MangaEntity(
 )
 
 fun SeriesEntity.toDomain(): Series {
-    val tomeIds = runCatching { entityJson.decodeFromString<List<String>>(tomeIdsJson) }.getOrDefault(emptyList())
+    val tomeIds = decodeStringList(tomeIdsJson)
     return Series(
         id = id,
         title = title,
@@ -175,7 +195,7 @@ fun Series.toEntity(): SeriesEntity = SeriesEntity(
     author = author,
     genre = genre,
     coverPath = coverPath,
-    tomeIdsJson = entityJson.encodeToString(tomeIds),
+    tomeIdsJson = encodeStringList(tomeIds),
     sortBy = sortBy,
     createdAt = createdAt,
     updatedAt = updatedAt

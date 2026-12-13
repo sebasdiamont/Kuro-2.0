@@ -2,13 +2,19 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.data.system.AdaptiveResourceManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
 data class FailedOfflineItem(
@@ -37,18 +43,56 @@ data class OfflineCompletenessRecord(
 )
 
 class OfflineStatusStore(context: Context) {
+    private val appContext = context.applicationContext
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
-    private val metaFile: File = File(
-        File(context.applicationContext.filesDir, "kuro_meta").apply { mkdirs() },
-        "offline_status.json"
-    )
+    private val metaFile: File by lazy {
+        File(
+            File(appContext.filesDir, "kuro_meta").apply { mkdirs() },
+            "offline_status.json"
+        )
+    }
     private val lock = Any()
 
-    private val _records = MutableStateFlow<Map<String, OfflineCompletenessRecord>>(loadFromDisk())
+    private val ioDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "kuro-offline-store-io").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    @Volatile
+    private var warmUpCompleted = false
+    @Volatile
+    private var hasPendingLocalMutation = false
+    private val savePending = AtomicBoolean(false)
+    private val saveRunning = AtomicBoolean(false)
+
+    private val _records = MutableStateFlow<Map<String, OfflineCompletenessRecord>>(emptyMap())
     val records: StateFlow<Map<String, OfflineCompletenessRecord>> = _records.asStateFlow()
+
+    private val initialLoadJob = ioScope.launch { warmUpInternal() }
+
+    suspend fun awaitWarmUp() {
+        initialLoadJob.join()
+    }
+
+    private fun warmUpInternal() {
+        if (warmUpCompleted) return
+        val disk = loadFromDisk()
+        synchronized(lock) {
+            if (!warmUpCompleted) {
+                if (!hasPendingLocalMutation) {
+                    _records.value = disk
+                } else {
+                    val merged = disk.toMutableMap()
+                    merged.putAll(_records.value)
+                    _records.value = merged
+                }
+                warmUpCompleted = true
+            }
+        }
+    }
 
     fun getRecord(mangaId: String): OfflineCompletenessRecord? = _records.value[mangaId]
 
@@ -136,9 +180,31 @@ class OfflineStatusStore(context: Context) {
         }.getOrDefault(emptyMap())
     }
 
-    private fun saveToDiskLocked(map: Map<String, OfflineCompletenessRecord>) {
-        runCatching {
-            AdaptiveResourceManager.writeAtomicText(metaFile, json.encodeToString(map.values.toList()))
+    private fun saveToDiskLocked(@Suppress("UNUSED_PARAMETER") map: Map<String, OfflineCompletenessRecord>) {
+        hasPendingLocalMutation = true
+        savePending.set(true)
+        scheduleSaveDrain()
+    }
+
+    private fun scheduleSaveDrain() {
+        if (saveRunning.compareAndSet(false, true)) {
+            ioScope.launch { drainSaves() }
+        }
+    }
+
+    private suspend fun drainSaves() {
+        try {
+            while (savePending.getAndSet(false)) {
+                val snapshot = synchronized(lock) { _records.value.values.toList() }
+                runCatching {
+                    AdaptiveResourceManager.writeAtomicText(metaFile, json.encodeToString(snapshot))
+                }
+            }
+        } finally {
+            saveRunning.set(false)
+            if (savePending.get()) {
+                scheduleSaveDrain()
+            }
         }
     }
 }

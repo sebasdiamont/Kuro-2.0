@@ -158,7 +158,6 @@ fun AutoChapterCrawlerModal(
     var translateTargetLang by remember { mutableStateOf(if (s.isEnglish) "en" else "es") }
     var showLangMenu by remember { mutableStateOf(false) }
     var openEditorBeforeSave by remember { mutableStateOf(false) }
-    var liveBrowserPilot by remember(draft.sourceUrl) { mutableStateOf(true) }
     var showTranslationConsent by remember { mutableStateOf(false) }
     var showSaveBatchDialog by remember { mutableStateOf(false) }
     var saveBatchName by remember { mutableStateOf("") }
@@ -205,7 +204,7 @@ fun AutoChapterCrawlerModal(
             if (translateEnabled) translateTargetLang else null,
             openEditorBeforeSave,
             !openEditorBeforeSave,
-            targetType == CrawlTargetType.MANGA && liveBrowserPilot
+            targetType == CrawlTargetType.MANGA
         )
     }
 
@@ -582,33 +581,18 @@ fun AutoChapterCrawlerModal(
                                     }
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(kuro.bgElevated)
                                             .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
-                                            .clickable(enabled = !isRunning) { liveBrowserPilot = !liveBrowserPilot }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Piloto automático en vivo (navegador rápido)",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = kuro.textPrimary
-                                            )
-                                            Text(
-                                                text = "Abre cada capítulo en orden y ejecuta Extraer Imágenes en automático",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textMuted
-                                            )
-                                        }
-                                        Switch(
-                                            checked = liveBrowserPilot,
-                                            enabled = !isRunning,
-                                            onCheckedChange = { liveBrowserPilot = it },
-                                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                                        Text(
+                                            text = "Modo automático en Web: entra en orden a cada capítulo, captura imágenes y avanza al siguiente.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
                                         )
                                     }
                                 }

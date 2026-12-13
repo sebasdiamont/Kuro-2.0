@@ -7,10 +7,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
-import java.util.concurrent.TimeUnit
 
 object AdGuardDnsBlocker {
 
@@ -19,7 +18,10 @@ object AdGuardDnsBlocker {
     private val IPV4_REGEX = Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$")
     private val cache = ConcurrentHashMap<String, Boolean>()
     private val dohSemaphore = Semaphore(4)
-    private val inFlightDoH = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
+    private val inFlightHosts = ConcurrentHashMap.newKeySet<String>()
+    private val dohExecutor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "kuro-doh-warmup").apply { isDaemon = true }
+    }
 
     // Instant local blocklist for well-known ad/popup/malvertising networks
     private val localBlockedSuffixes = setOf(
@@ -113,7 +115,7 @@ object AdGuardDnsBlocker {
 
     fun clearCache() {
         cache.clear()
-        inFlightDoH.clear()
+        inFlightHosts.clear()
     }
 
     fun isMaliciousRedirectScheme(url: String): Boolean {
@@ -140,7 +142,8 @@ object AdGuardDnsBlocker {
 
     /**
      * Checks if [host] is blocked by AdGuard DNS (`dns.adguard-dns.com`) or the fast local filter.
-     * Safe to call on background threads (e.g., WebViewClient.shouldInterceptRequest).
+     * Never blocks the caller thread on network DoH I/O: on a cache miss, warms the DoH cache
+     * asynchronously in the background so WebView page loads remain instant.
      */
     fun isHostBlocked(
         host: String?,
@@ -161,40 +164,32 @@ object AdGuardDnsBlocker {
             return true
         }
 
-        if (!allowRemoteDoH) {
-            return false
+        if (allowRemoteDoH) {
+            scheduleDoHWarmup(cleanHost)
         }
+        return false
+    }
 
-        inFlightDoH[cleanHost]?.let { existingFuture ->
-            return runCatching {
-                existingFuture.get(500L, TimeUnit.MILLISECONDS)
-            }.getOrDefault(false)
-        }
-
+    private fun scheduleDoHWarmup(cleanHost: String) {
+        if (!inFlightHosts.add(cleanHost)) return
         if (!dohSemaphore.tryAcquire()) {
-            // Avoid stalling WebView IO threads when multiple third-party hosts resolve simultaneously
-            return false
+            inFlightHosts.remove(cleanHost)
+            return
         }
-
-        val future = CompletableFuture<Boolean>()
-        val racer = inFlightDoH.putIfAbsent(cleanHost, future)
-        if (racer != null) {
-            dohSemaphore.release()
-            return runCatching {
-                racer.get(500L, TimeUnit.MILLISECONDS)
-            }.getOrDefault(false)
-        }
-
-        return try {
-            val blockedByDoH = queryAdGuardDoH(cleanHost)
-            cacheHostResult(cleanHost, blockedByDoH)
-            future.complete(blockedByDoH)
-            blockedByDoH
-        } catch (_: Exception) {
-            future.complete(false)
-            false
-        } finally {
-            inFlightDoH.remove(cleanHost, future)
+        runCatching {
+            dohExecutor.execute {
+                try {
+                    val blockedByDoH = queryAdGuardDoH(cleanHost)
+                    cacheHostResult(cleanHost, blockedByDoH)
+                } catch (_: Exception) {
+                    cacheHostResult(cleanHost, false)
+                } finally {
+                    inFlightHosts.remove(cleanHost)
+                    dohSemaphore.release()
+                }
+            }
+        }.onFailure {
+            inFlightHosts.remove(cleanHost)
             dohSemaphore.release()
         }
     }

@@ -308,7 +308,7 @@ fun ReaderScreen(
 
     // Persist page progress with light debounce
     LaunchedEffect(currentPage) {
-        delay(250)
+        delay(450)
         onSavePageProgress(currentPage)
     }
 

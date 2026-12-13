@@ -304,10 +304,18 @@ class PersistentKuroWebHolder(
         if (tabPool.isEmpty()) return
         val targetVis = if (visible) android.view.View.VISIBLE else android.view.View.GONE
         val current = activeWebView
+        val translating = activeTranslationCount.intValue > 0
         tabPool.values.forEach { wv ->
             val desired = if (wv === current) targetVis else android.view.View.GONE
             if (wv.visibility != desired) {
                 wv.visibility = desired
+            }
+            runCatching {
+                if (desired == android.view.View.GONE && !translating) {
+                    wv.onPause()
+                } else if (desired == android.view.View.VISIBLE) {
+                    wv.onResume()
+                }
             }
         }
     }
@@ -510,6 +518,11 @@ fun WebBrowserScreen(
     var canGoBack by remember(activeWebTabId) { mutableStateOf(webView.canGoBack()) }
     var canGoForward by remember(activeWebTabId) { mutableStateOf(webView.canGoForward()) }
     var isScanning by remember { mutableStateOf(false) }
+    var showCaptureMenu by remember { mutableStateOf(false) }
+    var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
+    var pilotPageFinishedSeq by remember { mutableIntStateOf(0) }
+    var pilotLastFinishedUrl by remember { mutableStateOf("") }
+    val autoPilotActiveState by rememberUpdatedState(autoPilotState.isActive && !autoPilotState.isPaused)
 
     // Clean Chrome menus & sheets
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -771,13 +784,16 @@ fun WebBrowserScreen(
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                pilotPageStartedSeq++
                 isPageLoading = true
                 blockedMainHost = null
                 webHolder.clearSniffedVideos(activeWebTabId)
                 if (!url.isNullOrBlank()) {
                     activeLoadedUrl = url
                     omniboxText = url
-                    updateTabMetaState(null, url, null, null)
+                    if (!autoPilotActiveState) {
+                        updateTabMetaState(null, url, null, null)
+                    }
                 }
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
@@ -790,8 +806,11 @@ fun WebBrowserScreen(
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                pilotPageFinishedSeq++
+                pilotLastFinishedUrl = url.orEmpty()
                 isPageLoading = false
                 loadProgress = 100
+                view?.evaluateJavascript("window.__kuroPilotPageLoaded = true;", null)
                 view?.evaluateJavascript(blobHookJs, null)
                 ioScope.launch(Dispatchers.IO) {
                     HiddenWebViewHost.flushCookies()
@@ -799,7 +818,7 @@ fun WebBrowserScreen(
                 if (!url.isNullOrBlank()) {
                     activeLoadedUrl = url
                     omniboxText = url
-                    if (url != "about:blank") {
+                    if (url != "about:blank" && !autoPilotActiveState) {
                         syncActiveUrlState(url)
                     }
                 }
@@ -807,9 +826,11 @@ fun WebBrowserScreen(
                 pageTitle = resolvedTitle
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
-                updateTabMetaState(resolvedTitle, url, null, null)
+                if (!autoPilotActiveState) {
+                    updateTabMetaState(resolvedTitle, url, null, null)
+                }
 
-                if (!url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
+                if (!autoPilotActiveState && !url.isNullOrBlank() && url != "about:blank" && blockedMainHost == null) {
                     recordHistoryState(resolvedTitle, url)
                 }
 
@@ -942,6 +963,7 @@ fun WebBrowserScreen(
     }
 
     LaunchedEffect(activeWebTabId, currentUrl) {
+        if (autoPilotState.isActive && !autoPilotState.isPaused) return@LaunchedEffect
         if (!currentUrl.isNullOrBlank()) {
             val liveUrl = webView.url
             if (liveUrl.isNullOrBlank() || (liveUrl != currentUrl && activeLoadedUrl != currentUrl)) {
@@ -973,6 +995,7 @@ fun WebBrowserScreen(
     ) {
         if (!autoPilotState.isActive || autoPilotState.isPaused) return@LaunchedEffect
         val chapterIdx = autoPilotState.currentIndex
+        val totalChapters = autoPilotState.queue.size
         val chapter = autoPilotState.queue.getOrNull(chapterIdx) ?: return@LaunchedEffect
         val targetUrl = chapter.url.trim()
         if (targetUrl.isBlank()) {
@@ -980,93 +1003,120 @@ fun WebBrowserScreen(
             return@LaunchedEffect
         }
 
-        autoPilotStatusCb("Entrando Cap. ${chapterIdx + 1}/${autoPilotState.queue.size}: ${chapter.title}")
+        val baselineStarted = pilotPageStartedSeq
+        val baselineFinished = pilotPageFinishedSeq
+        autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Cargando ${chapter.title}…")
         withContext(Dispatchers.Main) {
             omniboxText = targetUrl
             activeLoadedUrl = targetUrl
             blockedMainHost = null
             allowOnceHost = null
-            webView.evaluateJavascript("window.__kuroPilotStale = 1;", null)
+            showCaptureMenu = false
+            isScanning = false
+            webView.evaluateJavascript("window.__kuroPilotPageLoaded = false;", null)
             webView.loadUrl(targetUrl)
         }
 
         val startMono = SystemClock.elapsedRealtime()
-        var scrolledSweepDone = false
-        while (isActive && SystemClock.elapsedRealtime() - startMono < 9000L) {
-            delay(75L)
-            val probeRaw = webView.evalJsForPilot(
-                """
-                (function(){
-                  var stale = window.__kuroPilotStale === 1 ? 1 : 0;
-                  var imgs = document.querySelectorAll('img, canvas');
-                  var big = 0;
-                  for (var i = 0; i < imgs.length; i++) {
-                    var el = imgs[i];
-                    var w = el.naturalWidth || el.width || 0;
-                    var h = el.naturalHeight || el.height || 0;
-                    if (w >= 140 && h >= 140) big++;
-                  }
-                  return stale + '|' + (document.readyState || 'loading') + '|' + big + '|' + imgs.length;
-                })();
-                """.trimIndent()
-            )
-            val decoded = runCatching { JSONTokener(probeRaw).nextValue()?.toString().orEmpty() }
-                .getOrDefault(probeRaw.trim('"'))
-            val parts = decoded.split('|')
-            val isStale = parts.getOrNull(0) == "1"
-            val readyState = parts.getOrNull(1).orEmpty()
-            val bigCount = parts.getOrNull(2)?.toIntOrNull() ?: 0
-            val totalImgTags = parts.getOrNull(3)?.toIntOrNull() ?: 0
+        var lastProbeAt = 0L
+        while (isActive) {
             val elapsed = SystemClock.elapsedRealtime() - startMono
-            val navSettled = !isStale || elapsed >= 1050L
+            if (elapsed >= 13500L) break
+            val hasFinished = pilotPageFinishedSeq > baselineFinished &&
+                pilotLastFinishedUrl.isNotBlank() &&
+                pilotLastFinishedUrl != "about:blank"
+            if (hasFinished && elapsed >= 450L) break
 
-            if (navSettled && bigCount >= 3 && (readyState == "complete" || readyState == "interactive")) {
-                break
+            val hasStarted = pilotPageStartedSeq > baselineStarted
+            if ((hasStarted || elapsed >= 1200L) && elapsed - lastProbeAt >= 320L && elapsed >= 650L) {
+                lastProbeAt = elapsed
+                val probeRaw = webView.evalJsForPilot(
+                    "(function(){ return (window.__kuroPilotPageLoaded === true ? '1' : '0') + '|' + (document.readyState || 'loading') + '|' + document.querySelectorAll('img,canvas').length; })();"
+                )
+                val decoded = runCatching { JSONTokener(probeRaw).nextValue()?.toString().orEmpty() }
+                    .getOrDefault(probeRaw.trim('"'))
+                val parts = decoded.split('|')
+                val loadedFlag = parts.getOrNull(0) == "1"
+                val readyState = parts.getOrNull(1).orEmpty()
+                val imgCount = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                if (loadedFlag || (readyState == "complete" && !isPageLoading && (imgCount > 0 || elapsed >= 2200L))) {
+                    break
+                }
             }
-            if (navSettled && readyState == "complete" && !scrolledSweepDone && (totalImgTags > 0 || elapsed >= 600L)) {
-                scrolledSweepDone = true
+            delay(160L)
+        }
+
+        if (!isActive) return@LaunchedEffect
+        delay(280L)
+
+        // Smooth scroll sweep to trigger lazy-loaded manga pages
+        autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Cargando páginas…")
+        val scrollFractions = listOf(0.25f, 0.55f, 0.85f, 1.0f, 0.0f)
+        for (frac in scrollFractions) {
+            if (!isActive) return@LaunchedEffect
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript(
+                    "(function(){ var h=Math.max(document.body?document.body.scrollHeight:0, window.innerHeight*2); window.scrollTo(0, h*$frac); })();",
+                    null
+                )
+            }
+            delay(140L)
+        }
+        delay(240L)
+        if (!isActive) return@LaunchedEffect
+
+        // Step 1: Visibly expand floating capture button & choose "Capturar Imágenes (Manga)"
+        autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Abriendo Capturar Imágenes (Manga)…")
+        withContext(Dispatchers.Main) {
+            showCaptureMenu = true
+        }
+        delay(280L)
+        if (!isActive) {
+            withContext(Dispatchers.Main) { showCaptureMenu = false }
+            return@LaunchedEffect
+        }
+
+        val liveUrl: String
+        val cookies: String
+        val ua: String
+        var draft: WebCaptureDraft? = null
+        try {
+            withContext(Dispatchers.Main) {
+                showCaptureMenu = false
+                isScanning = true
+            }
+            delay(70L)
+
+            liveUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: targetUrl }
+            cookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
+            ua = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
+
+            var rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+            draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
+
+            if (draft == null || draft.images.isEmpty()) {
                 withContext(Dispatchers.Main) {
-                    webView.evaluateJavascript(
-                        "(function(){ var h=Math.max(document.body?document.body.scrollHeight:0, window.innerHeight*2); window.scrollTo(0, h*0.35); })();",
-                        null
-                    )
+                    webView.evaluateJavascript("window.scrollBy(0, window.innerHeight || 720);", null)
                 }
-                delay(65L)
-                withContext(Dispatchers.Main) {
-                    webView.evaluateJavascript(
-                        "(function(){ var h=Math.max(document.body?document.body.scrollHeight:0, window.innerHeight*2); window.scrollTo(0, h*0.72); })();",
-                        null
-                    )
-                }
-                delay(65L)
-                withContext(Dispatchers.Main) {
-                    webView.evaluateJavascript("window.scrollTo(0, 0);", null)
-                }
-                delay(100L)
-                break
+                delay(420L)
+                rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+                draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
+            }
+        } finally {
+            withContext(Dispatchers.Main) {
+                showCaptureMenu = false
+                isScanning = false
             }
         }
 
         if (!isActive) return@LaunchedEffect
-        autoPilotStatusCb("Extrayendo imágenes Cap. ${chapterIdx + 1}/${autoPilotState.queue.size}…")
-        var rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
-        val liveUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: targetUrl }
-        val cookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
-        val ua = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
-        var draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
-
-        if (draft == null || draft.images.isEmpty()) {
-            delay(380L)
-            withContext(Dispatchers.Main) {
-                webView.evaluateJavascript("window.scrollBy(0, window.innerHeight || 720);", null)
-            }
-            delay(130L)
-            rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
-            draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
-        }
-
         val images = draft?.images.orEmpty()
         if (images.isNotEmpty()) {
+            val selCount = images.count { it.selected }
+            // Step 2: Visibly apply "Capítulo + 1" and advance to next chapter
+            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Capítulo + 1 ($selCount págs.)")
+            delay(240L)
+            if (!isActive) return@LaunchedEffect
             autoPilotExtractedCb(
                 autoPilotState.taskId,
                 chapterIdx,
@@ -1081,6 +1131,9 @@ fun WebBrowserScreen(
                 )
             )
         } else {
+            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Sin imágenes, omitiendo…")
+            delay(200L)
+            if (!isActive) return@LaunchedEffect
             autoPilotSkippedCb(autoPilotState.taskId, chapterIdx, "Sin imágenes detectadas en el capítulo")
         }
     }
@@ -1643,19 +1696,6 @@ fun WebBrowserScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Omitir", maxLines = 1, color = kuro.textPrimary)
                                 }
-                                Button(
-                                    onClick = onMinimizeAutoPilot,
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .weight(1.2f)
-                                        .heightIn(min = 40.dp)
-                                        .testTag("autopilot_minimize_btn")
-                                ) {
-                                    Icon(Icons.Default.KeyboardArrowDown, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("2º plano", maxLines = 1)
-                                }
                                 IconButton(
                                     onClick = onCancelAutoPilot,
                                     modifier = Modifier
@@ -1670,7 +1710,6 @@ fun WebBrowserScreen(
                 }
 
                 // Compact Draggable Floating Capture Action Pill
-                var showCaptureMenu by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -1756,8 +1795,15 @@ fun WebBrowserScreen(
                             },
                             modifier = Modifier.testTag("capture_mode_video")
                         )
+                        val highlightMangaCapture = autoPilotState.isActive && !autoPilotState.isPaused
                         DropdownMenuItem(
-                            text = { Text("Capturar Imágenes (Manga)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },
+                            text = {
+                                Text(
+                                    "Capturar Imágenes (Manga)",
+                                    color = if (highlightMangaCapture) kuro.accent else kuro.textPrimary,
+                                    fontWeight = if (highlightMangaCapture) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
                             leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
                             onClick = {
                                 showCaptureMenu = false
@@ -1775,7 +1821,9 @@ fun WebBrowserScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.testTag("capture_mode_images")
+                            modifier = Modifier
+                                .let { if (highlightMangaCapture) it.background(kuro.accentSubtle.copy(alpha = 0.65f)) else it }
+                                .testTag("capture_mode_images")
                         )
                         DropdownMenuItem(
                             text = { Text("Capturar Novela / Libro (EPUB)", color = kuro.textPrimary, fontWeight = FontWeight.Medium) },

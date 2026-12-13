@@ -12,10 +12,14 @@ import com.example.data.model.VideoItem
 import com.example.data.model.VideoStorageMode
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -23,6 +27,8 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Serializable
 private data class VideoCatalogPayload(
@@ -32,18 +38,54 @@ private data class VideoCatalogPayload(
 
 class VideoLibraryManager(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val baseDir = File(context.applicationContext.filesDir, "kuro_videos").apply { mkdirs() }
-    private val filesDir = File(baseDir, "files").apply { mkdirs() }
-    private val thumbsDir = File(baseDir, "thumbs").apply { mkdirs() }
-    private val catalogFile = File(baseDir, "catalog_v1.json")
+    private val baseDir by lazy { File(context.applicationContext.filesDir, "kuro_videos").apply { mkdirs() } }
+    private val filesDir by lazy { File(baseDir, "files").apply { mkdirs() } }
+    private val thumbsDir by lazy { File(baseDir, "thumbs").apply { mkdirs() } }
+    private val catalogFile by lazy { File(baseDir, "catalog_v1.json") }
     private val lock = Any()
 
-    private val initial = loadFromDisk()
-    private val _folders = MutableStateFlow(initial.folders)
+    private val ioDispatcher = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "kuro-video-store-io").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    @Volatile
+    private var warmUpCompleted = false
+    @Volatile
+    private var hasPendingLocalMutation = false
+    private val savePending = AtomicBoolean(false)
+    private val saveRunning = AtomicBoolean(false)
+
+    private val _folders = MutableStateFlow<List<VideoFolder>>(emptyList())
     val folders: StateFlow<List<VideoFolder>> = _folders.asStateFlow()
 
-    private val _videos = MutableStateFlow(initial.videos)
+    private val _videos = MutableStateFlow<List<VideoItem>>(emptyList())
     val videos: StateFlow<List<VideoItem>> = _videos.asStateFlow()
+
+    private val initialLoadJob = ioScope.launch { warmUpInternal() }
+
+    suspend fun awaitWarmUp() {
+        initialLoadJob.join()
+    }
+
+    private fun warmUpInternal() {
+        if (warmUpCompleted) return
+        val disk = loadFromDisk()
+        synchronized(lock) {
+            if (!warmUpCompleted) {
+                if (!hasPendingLocalMutation) {
+                    _folders.value = disk.folders
+                    _videos.value = disk.videos
+                } else {
+                    val existingFolderIds = _folders.value.mapTo(HashSet()) { it.id }
+                    val existingVideoIds = _videos.value.mapTo(HashSet()) { it.id }
+                    _folders.value = _folders.value + disk.folders.filter { it.id !in existingFolderIds }
+                    _videos.value = _videos.value + disk.videos.filter { it.id !in existingVideoIds }
+                }
+                warmUpCompleted = true
+            }
+        }
+    }
 
     suspend fun importVideos(
         uris: List<Uri>,
@@ -400,9 +442,32 @@ class VideoLibraryManager(private val context: Context) {
     }
 
     private fun saveLocked() {
-        runCatching {
-            val payload = VideoCatalogPayload(folders = _folders.value, videos = _videos.value)
-            AdaptiveResourceManager.writeAtomicText(catalogFile, json.encodeToString(payload))
+        hasPendingLocalMutation = true
+        savePending.set(true)
+        scheduleSaveDrain()
+    }
+
+    private fun scheduleSaveDrain() {
+        if (saveRunning.compareAndSet(false, true)) {
+            ioScope.launch { drainSaves() }
+        }
+    }
+
+    private suspend fun drainSaves() {
+        try {
+            while (savePending.getAndSet(false)) {
+                val payload = synchronized(lock) {
+                    VideoCatalogPayload(folders = _folders.value, videos = _videos.value)
+                }
+                runCatching {
+                    AdaptiveResourceManager.writeAtomicText(catalogFile, json.encodeToString(payload))
+                }
+            }
+        } finally {
+            saveRunning.set(false)
+            if (savePending.get()) {
+                scheduleSaveDrain()
+            }
         }
     }
 }

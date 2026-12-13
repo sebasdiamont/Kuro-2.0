@@ -73,18 +73,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.KuroFeatureFlags
 import com.example.ui.NavTab
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 
-private val PRIMARY_BOTTOM_TABS = setOf(
-    NavTab.HOME,
-    NavTab.LIBRARY,
-    NavTab.VIDEOS,
-    NavTab.EDITOR,
-    NavTab.WEB
-)
+private val PRIMARY_BOTTOM_TABS = buildSet {
+    add(NavTab.HOME)
+    add(NavTab.LIBRARY)
+    add(NavTab.VIDEOS)
+    if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
+        add(NavTab.EDITOR)
+    }
+    add(NavTab.WEB)
+}
 
 @Composable
 fun KuroBottomNavigationBar(
@@ -98,13 +101,15 @@ fun KuroBottomNavigationBar(
     val s = LocalKuroStrings.current
     val isHubSectionActive = currentTab !in PRIMARY_BOTTOM_TABS
 
-    val primaryItems = listOf(
-        Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
-        Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
-        Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary),
-        Triple(NavTab.EDITOR, s.tabEditor, Icons.Default.MovieFilter),
-        Triple(NavTab.WEB, if (s.isEnglish) "Web" else "Web", Icons.Default.Public)
-    )
+    val primaryItems = buildList {
+        add(Triple(NavTab.HOME, s.tabHome, Icons.Default.Home))
+        add(Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks))
+        add(Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary))
+        if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
+            add(Triple(NavTab.EDITOR, s.tabEditor, Icons.Default.MovieFilter))
+        }
+        add(Triple(NavTab.WEB, if (s.isEnglish) "Web" else "Web", Icons.Default.Public))
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -297,13 +302,15 @@ fun KuroNavigationRail(
                     onClick = { onSelectTab(NavTab.VIDEOS) },
                     tag = "rail_tab_videos"
                 )
-                RailItem(
-                    selected = currentTab == NavTab.EDITOR,
-                    icon = Icons.Default.MovieFilter,
-                    label = s.tabEditor,
-                    onClick = { onSelectTab(NavTab.EDITOR) },
-                    tag = "rail_tab_editor"
-                )
+                if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
+                    RailItem(
+                        selected = currentTab == NavTab.EDITOR,
+                        icon = Icons.Default.MovieFilter,
+                        label = s.tabEditor,
+                        onClick = { onSelectTab(NavTab.EDITOR) },
+                        tag = "rail_tab_editor"
+                    )
+                }
                 RailItem(
                     selected = currentTab == NavTab.PRIVATE,
                     icon = Icons.Default.Lock,
@@ -522,15 +529,17 @@ fun KuroNavigationHubSheet(
                     onClick = { onDismiss(); onSelectTab(NavTab.VIDEOS) },
                     modifier = Modifier.weight(1f).testTag("nav_tab_videos_hub")
                 )
-                HubSectionTile(
-                    title = s.tabEditor,
-                    subtitle = "Línea de tiempo, FX",
-                    icon = Icons.Default.MovieFilter,
-                    accent = kuro.accent,
-                    selected = currentTab == NavTab.EDITOR,
-                    onClick = { onDismiss(); onSelectTab(NavTab.EDITOR) },
-                    modifier = Modifier.weight(1f).testTag("nav_tab_editor_hub")
-                )
+                if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
+                    HubSectionTile(
+                        title = s.tabEditor,
+                        subtitle = "Línea de tiempo, FX",
+                        icon = Icons.Default.MovieFilter,
+                        accent = kuro.accent,
+                        selected = currentTab == NavTab.EDITOR,
+                        onClick = { onDismiss(); onSelectTab(NavTab.EDITOR) },
+                        modifier = Modifier.weight(1f).testTag("nav_tab_editor_hub")
+                    )
+                }
                 HubSectionTile(
                     title = s.tabPrivate,
                     subtitle = if (vaultUnlocked) "Desbloqueado" else "Cifrado",

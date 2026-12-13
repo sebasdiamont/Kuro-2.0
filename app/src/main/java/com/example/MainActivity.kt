@@ -900,14 +900,18 @@ fun KuroLibraryApp(
                                                  onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
                                              )
 
-                                            NavTab.EDITOR -> VideoEditorScreen(
-                                                controller = viewModel.videoEditorController,
-                                                kuroVideos = videos,
-                                                onSaveToKuroVideos = viewModel::saveEditedVideoToKuro,
-                                                onExportToDevice = viewModel::exportEditedVideoToDevice,
-                                                onNotify = viewModel::showSnackbar,
-                                                onBack = { viewModel.handleBackPressed() }
-                                            )
+                                            NavTab.EDITOR -> {
+                                                if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {
+                                                    VideoEditorScreen(
+                                                        controller = viewModel.videoEditorController,
+                                                        kuroVideos = videos,
+                                                        onSaveToKuroVideos = viewModel::saveEditedVideoToKuro,
+                                                        onExportToDevice = viewModel::exportEditedVideoToDevice,
+                                                        onNotify = viewModel::showSnackbar,
+                                                        onBack = { viewModel.handleBackPressed() }
+                                                    )
+                                                }
+                                            }
 
                                             NavTab.PRIVATE -> {
                                                 val vaultItems by viewModel.vaultItems.collectAsStateWithLifecycle()
@@ -1736,55 +1740,6 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                     modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Default.Close, "Cancelar vídeo", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-    }
-
-    if (autoMangaState.isAnalyzing && !autoMangaState.isOpen) {
-        Surface(
-            color = kuro.bgCard,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                .clip(RoundedCornerShape(14.dp))
-                .clickable { viewModel.openAutoMangaPipelineModal() }
-                .testTag("minimized_auto_manga_banner")
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
-            ) {
-                CircularProgressIndicator(
-                    color = kuro.accent,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(16.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Analizando manga",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = autoMangaState.statusText.ifBlank { "En segundo plano · Toca para abrir" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = viewModel::cancelAutoMangaAnalysis,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(Icons.Default.Close, "Cancelar análisis de manga", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
