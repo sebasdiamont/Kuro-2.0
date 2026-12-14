@@ -125,6 +125,7 @@ import com.example.ui.modals.DeleteMangaModal
 import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
 import com.example.ui.modals.InAppTranslationPortalDialog
+import com.example.ui.modals.LibraryEnhancerModal
 import com.example.ui.modals.LibraryTranslateModal
 import com.example.ui.modals.MangaDetailsModal
 import com.example.ui.modals.WebCaptureFinalizeDialog
@@ -238,6 +239,7 @@ fun KuroLibraryApp(
     val vaultConfigured by viewModel.vaultConfigured.collectAsStateWithLifecycle()
     val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
     val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
+    val enhancerState by viewModel.enhancerState.collectAsStateWithLifecycle()
     val incompleteMangaIds = remember(offlineStatuses) {
         offlineStatuses.filterValues { !it.isComplete }.keys
     }
@@ -462,6 +464,7 @@ fun KuroLibraryApp(
         uiState.collectionTargetMangaId != null ||
         uiState.deleteTargetMangaId != null ||
         uiState.chapterManagerMangaId != null ||
+        enhancerState.isOpen ||
         uiState.translateTargetMangaId != null ||
         uiState.diagnosticsReport != null ||
         uiState.pendingRestoreInspection != null ||
@@ -824,6 +827,8 @@ fun KuroLibraryApp(
                                                 onOpenWordBridgeCloud = viewModel::openWordBridgeCloudPortal,
                                                 onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
+                                                onOpenEnhancer = { viewModel.openLibraryEnhancer(null) },
+                                                onEnhanceItem = { viewModel.openLibraryEnhancer(it.id) },
                                                 onBatchFavorite = viewModel::batchToggleFavorite,
                                                 onBatchAssignCollections = { ids, cols -> viewModel.batchAssignCollections(ids, cols.toList()) },
                                                 onBatchDelete = { ids -> viewModel.batchDeleteMangas(ids, internalOnly = false) },
@@ -1457,6 +1462,7 @@ fun KuroLibraryApp(
                 offlineRecord = offlineStatuses[detailsManga.id],
                 onRetryMissingItems = { viewModel.retryMissingOfflineItems(detailsManga.id) },
                 onTranslate = { viewModel.openLibraryTranslate(detailsManga.id) },
+                onEnhanceQuality = { viewModel.openLibraryEnhancer(detailsManga.id) },
                 vaultConfigured = vaultConfigured,
                 vaultUnlocked = vaultUnlocked,
                 vaultFolders = vaultFolders,
@@ -1643,6 +1649,25 @@ fun KuroLibraryApp(
                     viewModel.openBookFromBackgroundTask(bookId)
                 },
                 onDismiss = viewModel::dismissLibraryTranslate
+            )
+        }
+
+        if (enhancerState.isOpen) {
+            val visualLibraryItems = remember(mangas) {
+                mangas.filter { it.format.isMangaFormat }
+            }
+            LibraryEnhancerModal(
+                state = enhancerState,
+                visualLibraryItems = visualLibraryItems,
+                onSelectManga = viewModel::selectEnhancerManga,
+                onRequestPreview = viewModel::requestEnhancerPreview,
+                onStartEnhance = viewModel::startMangaEnhancement,
+                onCancelEnhance = viewModel::cancelMangaEnhancement,
+                onOpenEnhancedManga = { enhancedManga ->
+                    viewModel.dismissLibraryEnhancer()
+                    viewModel.openMangaReader(enhancedManga)
+                },
+                onDismiss = viewModel::dismissLibraryEnhancer
             )
         }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -108,6 +109,7 @@ fun MangaDetailsModal(
     offlineRecord: OfflineCompletenessRecord? = null,
     onRetryMissingItems: (() -> Unit)? = null,
     onTranslate: (() -> Unit)? = null,
+    onEnhanceQuality: (() -> Unit)? = null,
     vaultConfigured: Boolean = false,
     vaultUnlocked: Boolean = false,
     vaultFolders: List<PrivateVaultFolder> = emptyList(),
@@ -327,6 +329,19 @@ fun MangaDetailsModal(
                                 Text("Reintentar faltantes (${offlineRecord.failedItems.size})", maxLines = 1, softWrap = false)
                             }
                         }
+                        if (offlineRecord.smallOnlyCount > 0 && manga.format.isMangaFormat && onEnhanceQuality != null) {
+                            OutlinedButton(
+                                onClick = onEnhanceQuality,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("details_enhance_lowres_button")
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Mejorar calidad HD (${offlineRecord.smallOnlyCount})", color = kuro.accent, maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
@@ -402,6 +417,15 @@ fun MangaDetailsModal(
                         label = "Editar texto",
                         active = true,
                         onClick = onEditBookText
+                    )
+                }
+                if (manga.format.isMangaFormat && onEnhanceQuality != null) {
+                    QuickActionChip(
+                        icon = Icons.Default.AutoAwesome,
+                        label = "Mejorar calidad",
+                        active = (offlineRecord?.smallOnlyCount ?: 0) > 0,
+                        onClick = onEnhanceQuality,
+                        modifier = Modifier.testTag("details_enhance_button")
                     )
                 }
                 if (manga.format.isTextOrPdfBook && onTranslate != null) {

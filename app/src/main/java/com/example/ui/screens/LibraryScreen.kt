@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -115,6 +116,8 @@ fun LibraryScreen(
     onOpenWordBridgeCloud: () -> Unit = {},
     onOpenAutoManga: () -> Unit = {},
     onOpenAutoNovel: () -> Unit = {},
+    onOpenEnhancer: () -> Unit = {},
+    onEnhanceItem: ((MangaItem) -> Unit)? = null,
     onBatchFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
     onBatchAssignCollections: (Set<String>, Set<String>) -> Unit = { _, _ -> },
     onBatchDelete: (Set<String>) -> Unit = {},
@@ -166,45 +169,75 @@ fun LibraryScreen(
         if (!selectionMode) {
             when (normalizedShelf) {
                 "manga" -> {
-                    if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                            Surface(
+                                color = kuro.accentSubtle.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(onClick = onOpenAutoManga)
+                                    .testTag("library_manga_url_download_btn")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
+                                            )
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Manga por URL",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                         Surface(
-                            color = kuro.accentSubtle.copy(alpha = 0.55f),
+                            color = kuro.bgCard,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .border(1.dp, kuro.accent.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onOpenAutoManga)
-                                .testTag("library_manga_url_download_btn")
+                                .clickable(onClick = onOpenEnhancer)
+                                .testTag("library_enhancer_btn")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
-                                        )
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
                             ) {
-                                Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = "Descargar manga por enlace (URL)",
+                                    text = "Mejorar HD",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "MangaDex · TMO",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textMuted,
-                                    maxLines = 1
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -360,6 +393,30 @@ fun LibraryScreen(
                     Text(
                         text = "Nube WordBridge",
                         style = MaterialTheme.typography.labelMedium,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (normalizedShelf == "all") {
+                OutlinedButton(
+                    onClick = onOpenEnhancer,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("library_enhancer_btn")
+                ) {
+                    Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Mejorar calidad de archivo (HD)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = kuro.textPrimary,
                         maxLines = 1,
                         softWrap = false,
@@ -663,6 +720,7 @@ fun LibraryScreen(
                             onAddToCollection = onAddToCollection,
                             isOfflineIncomplete = manga.id in incompleteMangaIds,
                             onTranslate = onTranslate,
+                            onEnhance = onEnhanceItem,
                             onMoveToVault = { item -> moveVaultIds = setOf(item.id) },
                             selectionMode = selectionMode,
                             isSelected = manga.id in selectedIds,
@@ -697,6 +755,7 @@ fun LibraryScreen(
                                 onAddToCollection = onAddToCollection,
                                 isOfflineIncomplete = manga.id in incompleteMangaIds,
                                 onTranslate = onTranslate,
+                                onEnhance = onEnhanceItem,
                                 onMoveToVault = { item -> moveVaultIds = setOf(item.id) },
                                 selectionMode = selectionMode,
                                 isSelected = manga.id in selectedIds,

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -136,6 +137,7 @@ fun MangaCard(
     onAddToCollection: (MangaItem) -> Unit,
     isOfflineIncomplete: Boolean = false,
     onTranslate: ((MangaItem) -> Unit)? = null,
+    onEnhance: ((MangaItem) -> Unit)? = null,
     onMoveToVault: ((MangaItem) -> Unit)? = null,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
@@ -358,6 +360,7 @@ fun MangaCard(
                             onAddToCollection = onAddToCollection,
                             onEdit = onEdit,
                             onTranslate = onTranslate,
+                            onEnhance = onEnhance,
                             onMoveToVault = onMoveToVault,
                             onDelete = onDelete
                         )
@@ -563,6 +566,7 @@ fun MangaCard(
                                 onAddToCollection = onAddToCollection,
                                 onEdit = onEdit,
                                 onTranslate = onTranslate,
+                                onEnhance = onEnhance,
                                 onMoveToVault = onMoveToVault,
                                 onDelete = onDelete
                             )
@@ -610,16 +614,26 @@ private fun MangaCardDropdown(
     onAddToCollection: (MangaItem) -> Unit,
     onEdit: (MangaItem) -> Unit,
     onTranslate: ((MangaItem) -> Unit)? = null,
+    onEnhance: ((MangaItem) -> Unit)? = null,
     onMoveToVault: ((MangaItem) -> Unit)? = null,
     onDelete: (MangaItem) -> Unit
 ) {
     val kuro = LocalKuroColors.current
     val supportsTranslate = manga.format.isTextOrPdfBook && onTranslate != null
+    val supportsEnhance = manga.format.isMangaFormat && onEnhance != null
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard
     ) {
+        if (supportsEnhance) {
+            DropdownMenuItem(
+                text = { Text("Mejorar calidad (HD)", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
+                leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent) },
+                onClick = { onEnhance?.invoke(manga); onDismiss() },
+                modifier = Modifier.testTag("menu_enhance_${manga.id}")
+            )
+        }
         if (supportsTranslate) {
             DropdownMenuItem(
                 text = { Text("Traducir ${manga.format.ext.uppercase()}", color = kuro.accent, fontWeight = FontWeight.SemiBold) },

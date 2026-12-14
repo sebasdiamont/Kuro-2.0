@@ -109,10 +109,13 @@ import com.example.ui.editor.VideoEditorController
 import com.example.data.editor.EditorExportConfig
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import com.example.data.web.BiggerPicsConfig
+import com.example.data.web.MangaQualityEnhancerEngine
 import com.example.ui.modals.AutoMangaDownloaderUiState
 import com.example.ui.modals.AutoMangaPhase
 import com.example.ui.modals.AutoNovelDownloaderUiState
 import com.example.ui.modals.AutoNovelPhase
+import com.example.ui.modals.LibraryEnhancerUiState
 import com.example.ui.modals.VideoDownloaderEntryMode
 import com.example.ui.modals.VideoDownloaderUiState
 import kotlinx.coroutines.CancellationException
@@ -292,6 +295,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val _autoNovelDownloaderState = MutableStateFlow(AutoNovelDownloaderUiState())
     val autoNovelDownloaderState: StateFlow<AutoNovelDownloaderUiState> = _autoNovelDownloaderState.asStateFlow()
     private var autoNovelPipelineJob: Job? = null
+
+    private val _enhancerState = MutableStateFlow(LibraryEnhancerUiState())
+    val enhancerState: StateFlow<LibraryEnhancerUiState> = _enhancerState.asStateFlow()
+    private var enhancerScanJob: Job? = null
+    private var enhancerPreviewJob: Job? = null
+    private var enhancerRunJob: Job? = null
 
     val vaultConfigured: StateFlow<Boolean> = privateVaultManager.isConfigured
     val vaultUnlocked: StateFlow<Boolean> = privateVaultManager.isUnlocked
@@ -587,6 +596,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_autoMangaDownloaderState.value.isOpen) {
             dismissAutoMangaPipelineModal()
+            return true
+        }
+        if (_enhancerState.value.isOpen) {
+            if (!_enhancerState.value.isProcessing) {
+                dismissLibraryEnhancer()
+            }
             return true
         }
         if (st.translateTargetMangaId != null) {
@@ -6242,6 +6257,205 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             sourceFile = file,
             desiredFilename = filename
         )
+    }
+
+    fun openLibraryEnhancer(mangaId: String? = null) {
+        val visualItems = mangas.value.filter { it.format.isMangaFormat }
+        val resolvedId = mangaId?.takeIf { id -> visualItems.any { it.id == id } }
+            ?: filteredMangas.value.firstOrNull { it.format.isMangaFormat }?.id
+            ?: visualItems.firstOrNull()?.id
+        _uiState.update { it.copy(selectedDetailsMangaId = null) }
+        _enhancerState.value = LibraryEnhancerUiState(
+            isOpen = true,
+            selectedMangaId = resolvedId
+        )
+        if (resolvedId != null) {
+            scanMangaForEnhancer(resolvedId)
+        }
+    }
+
+    fun selectEnhancerManga(mangaId: String) {
+        if (_enhancerState.value.isProcessing) return
+        _enhancerState.update {
+            LibraryEnhancerUiState(
+                isOpen = true,
+                selectedMangaId = mangaId
+            )
+        }
+        scanMangaForEnhancer(mangaId)
+    }
+
+    private fun scanMangaForEnhancer(mangaId: String) {
+        enhancerScanJob?.cancel()
+        enhancerPreviewJob?.cancel()
+        val manga = mangas.value.firstOrNull { it.id == mangaId } ?: return
+        _enhancerState.update {
+            it.copy(
+                isScanning = true,
+                scanReport = null,
+                scanError = null,
+                previewResult = null,
+                previewError = null,
+                processError = null,
+                completedResult = null
+            )
+        }
+        enhancerScanJob = viewModelScope.launch {
+            runCatching {
+                MangaQualityEnhancerEngine.scanMangaQuality(getApplication(), manga)
+            }.onSuccess { report ->
+                _enhancerState.update { cur ->
+                    if (cur.selectedMangaId != mangaId) cur
+                    else cur.copy(isScanning = false, scanReport = report, scanError = null)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _enhancerState.update { cur ->
+                    if (cur.selectedMangaId != mangaId) cur
+                    else cur.copy(
+                        isScanning = false,
+                        scanError = err.message ?: "No se pudo analizar la resolución del archivo."
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestEnhancerPreview(manga: MangaItem, pageNumber: Int, config: BiggerPicsConfig) {
+        enhancerPreviewJob?.cancel()
+        _enhancerState.update {
+            it.copy(isPreviewLoading = true, previewError = null)
+        }
+        enhancerPreviewJob = viewModelScope.launch {
+            runCatching {
+                MangaQualityEnhancerEngine.renderPreviewComparison(
+                    context = getApplication(),
+                    manga = manga,
+                    pageNumber = pageNumber,
+                    config = config
+                )
+            }.onSuccess { preview ->
+                _enhancerState.update { cur ->
+                    if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
+                    else cur.copy(isPreviewLoading = false, previewResult = preview, previewError = null)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _enhancerState.update { cur ->
+                    if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
+                    else cur.copy(
+                        isPreviewLoading = false,
+                        previewError = err.message ?: "No se pudo generar la vista previa."
+                    )
+                }
+            }
+        }
+    }
+
+    fun startMangaEnhancement(
+        manga: MangaItem,
+        config: BiggerPicsConfig,
+        onlyLowQualityPages: Boolean,
+        replaceExisting: Boolean
+    ) {
+        if (_enhancerState.value.isProcessing) return
+        enhancerRunJob?.cancel()
+        _enhancerState.update {
+            it.copy(
+                isProcessing = true,
+                progressDone = 0,
+                progressTotal = manga.pageCount.coerceAtLeast(1),
+                progressText = "Preparando mejora HD…",
+                processError = null,
+                completedResult = null
+            )
+        }
+        enhancerRunJob = viewModelScope.launch {
+            runCatching {
+                MangaQualityEnhancerEngine.enhanceMangaArchive(
+                    context = getApplication(),
+                    manga = manga,
+                    config = config,
+                    onlyLowQualityPages = onlyLowQualityPages,
+                    replaceExisting = replaceExisting,
+                    onProgress = { done, total, text ->
+                        _enhancerState.update { cur ->
+                            cur.copy(
+                                progressDone = done,
+                                progressTotal = total,
+                                progressText = text
+                            )
+                        }
+                    }
+                )
+            }.onSuccess { result ->
+                val savedManga = result.updatedOrCreatedManga
+                repository.saveManga(savedManga)
+                val existingOffline = offlineStatusStore.getRecord(savedManga.id)
+                if (result.replacedOriginal && existingOffline != null) {
+                    offlineStatusStore.recordComplete(
+                        mangaId = savedManga.id,
+                        expectedUnits = savedManga.pageCount,
+                        sourceUrl = existingOffline.sourceUrl,
+                        originalResCount = savedManga.pageCount,
+                        smallOnlyCount = 0
+                    )
+                } else if (!result.replacedOriginal) {
+                    offlineStatusStore.recordComplete(
+                        mangaId = savedManga.id,
+                        expectedUnits = savedManga.pageCount,
+                        sourceUrl = existingOffline?.sourceUrl ?: "",
+                        originalResCount = savedManga.pageCount,
+                        smallOnlyCount = 0
+                    )
+                }
+                refreshStorageStats()
+                _enhancerState.update {
+                    it.copy(
+                        isProcessing = false,
+                        progressDone = result.totalPages,
+                        progressTotal = result.totalPages,
+                        progressText = "Completado",
+                        completedResult = result
+                    )
+                }
+                showSnackbar(
+                    if (result.replacedOriginal) {
+                        "\"${savedManga.title}\" actualizado en HD (${result.enhancedPagesCount} pág. mejoradas)."
+                    } else {
+                        "Copia HD creada: \"${savedManga.title}\" (${result.enhancedPagesCount} pág. mejoradas)."
+                    }
+                )
+            }.onFailure { err ->
+                if (err is CancellationException) {
+                    _enhancerState.update {
+                        it.copy(isProcessing = false, progressText = "Cancelado")
+                    }
+                    return@onFailure
+                }
+                _enhancerState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processError = err.message ?: "Error al mejorar la calidad del archivo."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelMangaEnhancement() {
+        enhancerRunJob?.cancel()
+        enhancerRunJob = null
+        _enhancerState.update {
+            it.copy(isProcessing = false, progressText = "")
+        }
+    }
+
+    fun dismissLibraryEnhancer() {
+        enhancerScanJob?.cancel()
+        enhancerPreviewJob?.cancel()
+        enhancerRunJob?.cancel()
+        _enhancerState.value = LibraryEnhancerUiState()
     }
 
     fun showSnackbar(msg: String) {
