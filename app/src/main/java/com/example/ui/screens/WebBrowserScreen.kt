@@ -230,9 +230,22 @@ class PersistentKuroWebHolder(
     private val tabPool = LinkedHashMap<String, WebView>(4, 0.75f, true)
     val activeTranslationCount = mutableIntStateOf(0)
     private val chunkAssembler = WebBlobChunkAssembler(context.cacheDir)
+    private val manualBlobBuffers = ConcurrentHashMap<String, StringBuilder>()
+    private val directExtractDir = File(context.cacheDir, "kuro_direct_extract").apply {
+        mkdirs()
+        val cutoff = System.currentTimeMillis() - 12L * 3600L * 1000L
+        listFiles()?.forEach { f ->
+            if (f.isFile && f.lastModified() < cutoff) {
+                runCatching { f.delete() }
+            }
+        }
+    }
+    private val directExtractBuffers = ConcurrentHashMap<String, Pair<String, StringBuilder>>()
     private val sniffedVideosByTab = ConcurrentHashMap<String, MutableList<SniffedVideoStream>>()
     var onBlobDownloadCaptured: ((file: File, filename: String, mimeType: String?) -> Unit)? = null
     var onBlobDownloadError: ((String) -> Unit)? = null
+    var onManualBlobImagesResolved: ((String) -> Unit)? = null
+    var onManualExtractionProgress: ((done: Int, total: Int) -> Unit)? = null
 
     fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
         val list = sniffedVideosByTab.getOrPut(tabId) {
@@ -413,6 +426,81 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(dlBridge, "__kuroBrowserDl")
+        val manualBlobBridge = object {
+            @JavascriptInterface
+            fun resolveDone(updatedJson: String) {
+                wv.post {
+                    onManualBlobImagesResolved?.invoke(updatedJson)
+                }
+            }
+
+            @JavascriptInterface
+            fun resolveStart(transferId: String) {
+                manualBlobBuffers[transferId] = StringBuilder()
+            }
+
+            @JavascriptInterface
+            fun resolveChunk(transferId: String, chunk: String) {
+                manualBlobBuffers[transferId]?.append(chunk)
+            }
+
+            @JavascriptInterface
+            fun resolveEnd(transferId: String) {
+                val assembled = manualBlobBuffers.remove(transferId)?.toString().orEmpty()
+                wv.post {
+                    onManualBlobImagesResolved?.invoke(assembled)
+                }
+            }
+
+            @JavascriptInterface
+            fun extractStart(transferId: String, mimeType: String) {
+                directExtractBuffers[transferId] = mimeType to StringBuilder()
+            }
+
+            @JavascriptInterface
+            fun extractChunk(transferId: String, chunkBase64: String) {
+                directExtractBuffers[transferId]?.second?.append(chunkBase64)
+            }
+
+            @JavascriptInterface
+            fun extractEnd(transferId: String): String {
+                val entry = directExtractBuffers.remove(transferId) ?: return ""
+                val mime = entry.first.lowercase()
+                val b64 = entry.second.toString()
+                if (b64.length < 24) return ""
+                return runCatching {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    if (bytes.size < 32) return@runCatching ""
+                    val ext = when {
+                        bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() -> "png"
+                        bytes.size >= 12 && bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() &&
+                            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() -> "webp"
+                        bytes.size >= 3 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() -> "gif"
+                        mime.contains("png") -> "png"
+                        mime.contains("webp") -> "webp"
+                        mime.contains("avif") -> "avif"
+                        mime.contains("gif") -> "gif"
+                        else -> "jpg"
+                    }
+                    if (!directExtractDir.exists()) directExtractDir.mkdirs()
+                    val outFile = File(directExtractDir, "ext_${System.nanoTime()}.$ext")
+                    FileOutputStream(outFile).use { fos ->
+                        fos.write(bytes)
+                        fos.fd.sync()
+                    }
+                    val path = outFile.absolutePath.let { if (it.startsWith("/")) it else "/$it" }
+                    "file://$path"
+                }.getOrDefault("")
+            }
+
+            @JavascriptInterface
+            fun reportProgress(done: Int, total: Int) {
+                wv.post {
+                    onManualExtractionProgress?.invoke(done, total)
+                }
+            }
+        }
+        wv.addJavascriptInterface(manualBlobBridge, "__kuroManualBlobBridge")
         return wv
     }
 }
@@ -521,6 +609,7 @@ fun WebBrowserScreen(
     var canGoBack by remember(activeWebTabId) { mutableStateOf(webView.canGoBack()) }
     var canGoForward by remember(activeWebTabId) { mutableStateOf(webView.canGoForward()) }
     var isScanning by remember { mutableStateOf(false) }
+    var extractionProgressText by remember { mutableStateOf<String?>(null) }
     var showCaptureMenu by remember { mutableStateOf(false) }
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
     var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
@@ -949,6 +1038,8 @@ fun WebBrowserScreen(
             saveWebScrollYState(webView.scrollY)
             webHolder.onBlobDownloadCaptured = null
             webHolder.onBlobDownloadError = null
+            webHolder.onManualBlobImagesResolved = null
+            webHolder.onManualExtractionProgress = null
             (webView.parent as? ViewGroup)?.removeView(webView)
         }
     }
@@ -1219,6 +1310,7 @@ fun WebBrowserScreen(
             ua = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
 
             var rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+            rawJson = resolveBlobImagesIfNeeded(webView, webHolder, rawJson)
             draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
 
             if (draft == null || draft.images.isEmpty() || draft.images.none { it.selected }) {
@@ -1230,6 +1322,7 @@ fun WebBrowserScreen(
                 }
                 delay(650L)
                 rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+                rawJson = resolveBlobImagesIfNeeded(webView, webHolder, rawJson)
                 draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
             }
         } finally {
@@ -1889,7 +1982,7 @@ fun WebBrowserScreen(
                             Text(
                                 text = when {
                                     pilotChapterPlusOneText != null -> pilotChapterPlusOneText!!
-                                    isScanning -> s.captureScanning
+                                    isScanning -> extractionProgressText ?: s.captureScanning
                                     else -> s.capturePageBtn
                                 },
                                 style = MaterialTheme.typography.labelLarge,
@@ -1960,22 +2053,83 @@ fun WebBrowserScreen(
                             onClick = {
                                 showCaptureMenu = false
                                 isScanning = true
-                                val cookies = runCatching {
-                                    CookieManager.getInstance().getCookie(webView.url ?: activeLoadedUrl).orEmpty()
-                                }.getOrDefault("")
-                                webView.evaluateJavascript(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS) { raw ->
-                                    isScanning = false
-                                    val draft = WebPageImageScanner.parseScannedImagesJson(raw, activeLoadedUrl, pageTitle, cookies)
-                                    if (draft == null || draft.images.isEmpty()) {
-                                        onShowMessage(s.captureNoImages)
-                                    } else {
-                                        onImagesCaptured(draft)
+                                extractionProgressText = "Analizando imágenes…"
+                                val capturedPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+                                val capturedPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
+                                val useAutoScroll = settings.webCaptureAutoScrollEnabled
+                                ioScope.launch {
+                                    val draft = scanWebViewImagesWithHydration(
+                                        webView = webView,
+                                        webHolder = webHolder,
+                                        fallbackUrl = capturedPageUrl,
+                                        fallbackTitle = capturedPageTitle,
+                                        autoScrollEnabled = useAutoScroll,
+                                        onProgress = { done, total ->
+                                            extractionProgressText = if (total > 0) {
+                                                "Extrayendo $done/$total…"
+                                            } else {
+                                                "Extrayendo…"
+                                            }
+                                        }
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        isScanning = false
+                                        extractionProgressText = null
+                                        if (draft == null || draft.images.isEmpty()) {
+                                            onShowMessage(s.captureNoImages)
+                                        } else {
+                                            onImagesCaptured(draft)
+                                        }
                                     }
                                 }
                             },
                             modifier = Modifier
                                 .let { if (highlightMangaCapture) it.background(kuro.accentSubtle.copy(alpha = 0.65f)) else it }
                                 .testTag("capture_mode_images")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Auto-desplazar página",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = kuro.textPrimary
+                                        )
+                                        Text(
+                                            text = if (settings.webCaptureAutoScrollEnabled) "Activado al capturar" else "Desactivado (no mueve)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
+                                        )
+                                    }
+                                    Switch(
+                                        checked = settings.webCaptureAutoScrollEnabled,
+                                        onCheckedChange = null,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = kuro.accent
+                                        )
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.ArrowDownward,
+                                    contentDescription = "Auto-desplazar página al capturar",
+                                    tint = if (settings.webCaptureAutoScrollEnabled) kuro.accent else kuro.textMuted
+                                )
+                            },
+                            onClick = {
+                                onUpdateSettings { cur ->
+                                    cur.copy(webCaptureAutoScrollEnabled = !cur.webCaptureAutoScrollEnabled)
+                                }
+                            },
+                            modifier = Modifier.testTag("capture_toggle_autoscroll")
                         )
                         DropdownMenuItem(
                             text = {
@@ -4384,4 +4538,136 @@ private suspend fun WebView.evalJsForPilot(script: String): String = withContext
             }
         }
     } ?: ""
+}
+
+private fun unwrapScannedJsonPayload(raw: String): String {
+    if (raw.isBlank() || raw == "null") return raw
+    return runCatching {
+        when (val tok = org.json.JSONTokener(raw).nextValue()) {
+            is String -> tok
+            is JSONObject -> tok.toString()
+            else -> raw
+        }
+    }.getOrDefault(raw)
+}
+
+private suspend fun resolveBlobImagesIfNeeded(
+    webView: WebView,
+    webHolder: PersistentKuroWebHolder,
+    rawEvalJson: String
+): String {
+    val unwrapped = unwrapScannedJsonPayload(rawEvalJson)
+    if (!unwrapped.contains("blob:", ignoreCase = true)) return unwrapped
+    val resolved = withTimeoutOrNull(12_000L) {
+        suspendCancellableCoroutine<String> { cont ->
+            webHolder.onManualBlobImagesResolved = { updatedJson ->
+                webHolder.onManualBlobImagesResolved = null
+                if (cont.isActive) cont.resume(updatedJson)
+            }
+            cont.invokeOnCancellation {
+                webHolder.onManualBlobImagesResolved = null
+            }
+            val script = WebPageImageScanner.buildBlobResolverJs(unwrapped, "__kuroManualBlobBridge")
+            webView.post {
+                webView.evaluateJavascript(script, null)
+            }
+        }
+    }
+    webHolder.onManualBlobImagesResolved = null
+    return resolved?.takeIf { it.isNotBlank() } ?: unwrapped
+}
+
+private suspend fun scanWebViewImagesWithHydration(
+    webView: WebView,
+    webHolder: PersistentKuroWebHolder,
+    fallbackUrl: String,
+    fallbackTitle: String,
+    autoScrollEnabled: Boolean = false,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+): WebCaptureDraft? {
+    withContext(Dispatchers.IO) {
+        HiddenWebViewHost.flushCookies()
+    }
+    val hydrationRaw = webView.evalJsForPilot(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS)
+    val hydrationJson = runCatching { JSONObject(unwrapScannedJsonPayload(hydrationRaw)) }.getOrNull()
+    val origX = hydrationJson?.optInt("origX", 0) ?: 0
+    val origY = hydrationJson?.optInt("origY", 0) ?: 0
+    val maxH = hydrationJson?.optInt("maxH", 0) ?: 0
+    val vh = hydrationJson?.optInt("vh", 800)?.coerceAtLeast(300) ?: 800
+    val pending = hydrationJson?.optInt("pending", 0) ?: 0
+
+    if (autoScrollEnabled && pending > 0 && maxH > (vh * 1.2f)) {
+        val scrollTargets = listOf(
+            (maxH * 0.33f).roundToInt(),
+            (maxH * 0.66f).roundToInt(),
+            (maxH - vh).coerceAtLeast(0)
+        )
+        for (targetY in scrollTargets) {
+            withContext(Dispatchers.Main) {
+                webView.evaluateJavascript(
+                    "(function(){ window.scrollTo($origX, $targetY); window.dispatchEvent(new Event('scroll')); })();",
+                    null
+                )
+            }
+            delay(150L)
+        }
+        val decodeStart = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - decodeStart < 450L) {
+            val remainingRaw = webView.evalJsForPilot(
+                "(function(){ var imgs=document.querySelectorAll('img'); var pending=0; for(var i=0;i<imgs.length;i++){ var im=imgs[i]; var r=im.getBoundingClientRect(); if((r.width>=80||r.height>=80) && (!im.complete || im.naturalWidth===0)) pending++; } return String(pending); })();"
+            )
+            val remaining = remainingRaw.trim('"', ' ').toIntOrNull() ?: 0
+            if (remaining == 0) break
+            delay(120L)
+        }
+        withContext(Dispatchers.Main) {
+            webView.evaluateJavascript("window.scrollTo($origX, $origY);", null)
+        }
+        delay(100L)
+    } else if (pending > 0) {
+        delay(140L)
+    }
+
+    val liveUrl = withContext(Dispatchers.Main) {
+        webView.url?.takeIf { it.isNotBlank() } ?: fallbackUrl
+    }
+    val liveTitle = withContext(Dispatchers.Main) {
+        webView.title?.takeIf { it.isNotBlank() } ?: fallbackTitle
+    }
+    val cookies = runCatching {
+        CookieManager.getInstance().getCookie(liveUrl).orEmpty()
+    }.getOrDefault("")
+
+    val rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
+    val unwrapped = unwrapScannedJsonPayload(rawJson)
+    if (unwrapped.isBlank() || unwrapped == "null") return null
+
+    val enrichedPayload = WebPageImageScanner.buildEnrichedExtractorInputJson(unwrapped, liveUrl)
+    val extractedJson = try {
+        withTimeoutOrNull(45_000L) {
+            suspendCancellableCoroutine<String> { cont ->
+                webHolder.onManualExtractionProgress = { done, total ->
+                    onProgress(done, total)
+                }
+                webHolder.onManualBlobImagesResolved = { updatedJson ->
+                    webHolder.onManualBlobImagesResolved = null
+                    webHolder.onManualExtractionProgress = null
+                    if (cont.isActive) cont.resume(updatedJson)
+                }
+                cont.invokeOnCancellation {
+                    webHolder.onManualBlobImagesResolved = null
+                    webHolder.onManualExtractionProgress = null
+                }
+                val script = WebPageImageScanner.buildDirectImageExtractorJs(enrichedPayload, "__kuroManualBlobBridge")
+                webView.post {
+                    webView.evaluateJavascript(script, null)
+                }
+            }
+        }
+    } finally {
+        webHolder.onManualBlobImagesResolved = null
+        webHolder.onManualExtractionProgress = null
+    }
+    val finalJson = extractedJson?.takeIf { it.isNotBlank() } ?: unwrapped
+    return WebPageImageScanner.parseScannedImagesJson(finalJson, liveUrl, liveTitle, cookies)
 }

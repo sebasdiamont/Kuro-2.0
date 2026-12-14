@@ -1058,6 +1058,13 @@ object WebMangaCreator {
         )
     }
 
+    private data class CandidateSpec(
+        val url: String,
+        val referer: String,
+        val isUpgrade: Boolean,
+        val isSpeculativeDerived: Boolean = false
+    )
+
     private fun fetchBestImageBytes(
         image: ExtractedWebImage,
         referer: String,
@@ -1070,50 +1077,87 @@ object WebMangaCreator {
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-        val skipDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
-        val derivedBaseCandidates = if (!skipDerived) deriveFullResolutionCandidates(baseImageUrl) else emptyList()
-        val preferDirectBaseFirst = !image.isLowQuality &&
-            derivedBaseCandidates.isEmpty() &&
-            (image.width >= 520 || image.height >= 680 || (image.width == 0 && image.height == 0))
+        val skipSpeculativeDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 8
+        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = !skipSpeculativeDerived)
 
-        val candidates = linkedSetOf<String>()
+        val orderedSpecs = mutableListOf<CandidateSpec>()
+        val seenUrls = hashSetOf<String>()
+        fun addSpec(url: String?, reqReferer: String, isUpgrade: Boolean, isSpeculative: Boolean = false) {
+            val clean = url?.trim().orEmpty()
+            if (clean.isBlank() || !seenUrls.add(clean)) return
+            orderedSpecs.add(
+                CandidateSpec(
+                    url = clean,
+                    referer = reqReferer,
+                    isUpgrade = isUpgrade,
+                    isSpeculativeDerived = isSpeculative
+                )
+            )
+        }
+
+        // 0. If the image was already directly extracted from the live WebView to a local file://, read it first!
+        if (baseImageUrl.startsWith("file:", ignoreCase = true) || baseImageUrl.startsWith("data:image/", ignoreCase = true)) {
+            addSpec(baseImageUrl, referer, isUpgrade = true)
+        }
+
+        // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
+        if (!baseHighResUrl.isNullOrBlank()) {
+            deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = false).forEach {
+                addSpec(it, referer, isUpgrade = true)
+            }
+            addSpec(baseHighResUrl, referer, isUpgrade = true)
+            if (!skipSpeculativeDerived) {
+                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = true).forEach {
+                    addSpec(it, referer, isUpgrade = true, isSpeculative = true)
+                }
+            }
+        }
+
+        // 2. Full-res URLs derived directly from the base image URL (Next.js, Cloudflare, =s0, name=orig, WP unscaled, etc.)
+        derivedBaseCandidates.forEach { derived ->
+            val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
+            addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
+        }
+
+        // 3. Viewer page target (when thumbnail wraps an <a> link to a gallery/post page)
         if (!baseViewerUrl.isNullOrBlank()) {
             val resolvedFromViewer = runCatching {
                 resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies)
             }.getOrNull()
             if (!resolvedFromViewer.isNullOrBlank()) {
                 val normViewerImg = normalizeFetchUrl(resolvedFromViewer, baseViewerUrl)
-                candidates.add(normViewerImg)
-                if (!skipDerived) deriveFullResolutionCandidates(normViewerImg).forEach { candidates.add(it) }
+                deriveFullResolutionCandidates(normViewerImg, includeSpeculative = false).forEach {
+                    addSpec(it, baseViewerUrl, isUpgrade = true)
+                }
+                addSpec(normViewerImg, baseViewerUrl, isUpgrade = true)
             }
         }
-        if (!baseHighResUrl.isNullOrBlank()) {
-            candidates.add(baseHighResUrl)
-            if (!skipDerived) deriveFullResolutionCandidates(baseHighResUrl).forEach { candidates.add(it) }
-        }
-        if (preferDirectBaseFirst) {
-            candidates.add(baseImageUrl)
-            derivedBaseCandidates.forEach { candidates.add(it) }
+
+        // 4. Always keep the base DOM image URL as final fallback (or primary if no upgrades exist)
+        val baseIndex = orderedSpecs.size
+        val candidatesToTest = if (orderedSpecs.size > 5) {
+            orderedSpecs.take(5) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)
         } else {
-            derivedBaseCandidates.forEach { candidates.add(it) }
-            candidates.add(baseImageUrl)
-        }
+            addSpec(baseImageUrl, referer, isUpgrade = false)
+            orderedSpecs
+        }.distinctBy { it.url }
 
         var bestPayload: VerifiedImagePayload? = null
         var bestArea = -1L
         var lastErr: String? = null
         var testedCount = 0
-        var derivedFailed = false
+        var speculativeFailed = false
 
-        for (candidate in candidates.take(4)) {
+        for (i in candidatesToTest.indices) {
             if (isCancelledOrPaused()) {
                 return FetchAttemptResult(error = "Pausado")
             }
+            val spec = candidatesToTest[i]
             testedCount++
             val attempt = runCatching {
                 fetchImageBytesWithRetry(
-                    rawUrl = candidate,
-                    referer = image.viewerPageUrl?.takeIf { candidate != image.url } ?: referer,
+                    rawUrl = spec.url,
+                    referer = spec.referer,
                     userAgent = userAgent,
                     cookies = cookies,
                     isCancelledOrPaused = isCancelledOrPaused
@@ -1121,25 +1165,26 @@ object WebMangaCreator {
             }
             val rawOutcome = attempt.getOrNull()
             if (rawOutcome == null) {
-                if (candidate != image.url && candidate != image.highResUrl) derivedFailed = true
+                if (spec.isSpeculativeDerived) speculativeFailed = true
                 lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
                 continue
             }
             val (bytes, contentType, finalUrl) = rawOutcome
             val normalized = validateAndNormalizeImage(bytes, contentType, finalUrl)
             if (normalized == null) {
+                if (spec.isSpeculativeDerived) speculativeFailed = true
                 lastErr = detectRejectionReason(bytes, contentType)
                 continue
             }
-            if (candidate == image.url && derivedFailed && hostKey.isNotBlank()) {
+            if (spec.url == baseImageUrl && speculativeFailed && hostKey.isNotBlank()) {
                 hostTransformMissCounts.getOrPut(hostKey) { AtomicInteger(0) }.incrementAndGet()
-            } else if (candidate != image.url && hostKey.isNotBlank()) {
+            } else if (spec.isUpgrade && hostKey.isNotBlank()) {
                 hostTransformMissCounts[hostKey]?.set(0)
             }
             val (finalBytes, finalExt, dims) = normalized
             val (w, h) = dims
             // Skip obvious tracking pixels or tiny 1x1 beacons if other candidates exist
-            if ((w <= 4 || h <= 4) && candidates.size > 1) {
+            if ((w <= 4 || h <= 4) && candidatesToTest.size > 1) {
                 lastErr = "Pixel de seguimiento (${w}x${h})"
                 continue
             }
@@ -1160,8 +1205,12 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            // Stop testing lower-priority candidates once we verified a standard readable page resolution
-            if (!isThumb && (maxDim >= 750 || (w >= 540 && h >= 400))) {
+            val remainingUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade }
+            // Stop early only when we have a confirmed high-res image (>=1100px) OR no more upgrade candidates remain and this isn't a thumbnail
+            if (!isThumb && ((maxDim >= 1100 && minDim >= 500) || (!remainingUpgrades && (maxDim >= 750 || (w >= 540 && h >= 400))))) {
+                break
+            }
+            if (i >= baseIndex && !isThumb && maxDim >= 750) {
                 break
             }
         }
@@ -1171,6 +1220,22 @@ object WebMangaCreator {
         } else {
             FetchAttemptResult(error = lastErr ?: "No se pudo descargar ni decodificar la imagen")
         }
+    }
+
+    private fun isExplicitResizeProxyOrParam(rawUrl: String): Boolean {
+        val low = rawUrl.lowercase()
+        return low.contains("/_next/image") ||
+            low.contains("/cdn-cgi/image/") ||
+            low.contains("wsrv.nl/") ||
+            low.contains("images.weserv.nl/") ||
+            low.contains("pbs.twimg.com/media/") ||
+            low.contains("preview.redd.it/") ||
+            low.contains("googleusercontent.com/") ||
+            low.contains("bp.blogspot.com/") ||
+            low.contains("ggpht.com/") ||
+            low.contains("/images/thumb/") ||
+            low.contains("/scale-to-width-down/") ||
+            Regex("""[?&](?:w|width|h|height|resize|fit|thumb|size)=\d+""").containsMatchIn(low)
     }
 
     /**
@@ -1198,7 +1263,10 @@ object WebMangaCreator {
         return resolved
     }
 
-    internal fun deriveFullResolutionCandidates(rawUrl: String): List<String> {
+    internal fun deriveFullResolutionCandidates(
+        rawUrl: String,
+        includeSpeculative: Boolean = true
+    ): List<String> {
         if (rawUrl.isBlank() ||
             rawUrl.startsWith("data:", ignoreCase = true) ||
             rawUrl.startsWith("blob:", ignoreCase = true) ||
@@ -1206,45 +1274,175 @@ object WebMangaCreator {
         ) return emptyList()
         val out = linkedSetOf<String>()
         runCatching {
-            val u = URL(normalizeFetchUrl(rawUrl))
+            val normalized = normalizeFetchUrl(rawUrl)
+            val u = URL(normalized)
+            val host = u.host.orEmpty().lowercase()
+            val path = u.path.orEmpty()
             val q = u.query.orEmpty()
-            // 1. Strip or upgrade small width/resize/thumb query parameters (?w=300&resize=...)
+            val origin = "${u.protocol}://${u.authority}"
+
+            // 1. Next.js image optimizer: /_next/image?url=<encoded>&w=384&q=75
+            if (path.endsWith("/_next/image") && q.isNotBlank()) {
+                val targetParam = q.split('&')
+                    .firstOrNull { it.substringBefore('=').equals("url", ignoreCase = true) }
+                    ?.substringAfter('=', "")
+                    ?.takeIf { it.isNotBlank() }
+                if (targetParam != null) {
+                    val decoded = runCatching { java.net.URLDecoder.decode(targetParam, "UTF-8") }.getOrDefault(targetParam)
+                    val resolvedNext = normalizeFetchUrl(decoded, origin)
+                    if (resolvedNext.startsWith("http", ignoreCase = true)) {
+                        out.add(resolvedNext)
+                        // Recursively unwrap if Next.js wraps another resized CDN URL
+                        deriveFullResolutionCandidates(resolvedNext, includeSpeculative = false)
+                            .forEach { out.add(it) }
+                    }
+                }
+            }
+
+            // 2. Cloudflare Image Resizing: /cdn-cgi/image/<opts>/<target>
+            val cfIdx = path.indexOf("/cdn-cgi/image/")
+            if (cfIdx >= 0) {
+                val afterCf = path.substring(cfIdx + "/cdn-cgi/image/".length)
+                val slashIdx = afterCf.indexOf('/')
+                if (slashIdx > 0 && slashIdx + 1 < afterCf.length) {
+                    val rawTarget = afterCf.substring(slashIdx + 1)
+                    val decodedTarget = if (rawTarget.startsWith("http%3A", true) || rawTarget.startsWith("https%3A", true)) {
+                        runCatching { java.net.URLDecoder.decode(rawTarget, "UTF-8") }.getOrDefault(rawTarget)
+                    } else rawTarget
+                    val rebuilt = when {
+                        decodedTarget.startsWith("http://", true) || decodedTarget.startsWith("https://", true) ->
+                            if (q.isNotBlank() && !decodedTarget.contains('?')) "$decodedTarget?$q" else decodedTarget
+                        else -> {
+                            val cleanPath = if (decodedTarget.startsWith("/")) decodedTarget else "/$decodedTarget"
+                            if (q.isNotBlank()) "$origin$cleanPath?$q" else "$origin$cleanPath"
+                        }
+                    }
+                    out.add(rebuilt)
+                }
+            }
+
+            // 3. Image proxy services: wsrv.nl / images.weserv.nl
+            if ((host == "wsrv.nl" || host.endsWith(".wsrv.nl") || host.contains("weserv.nl")) && q.isNotBlank()) {
+                val targetParam = q.split('&')
+                    .firstOrNull { it.substringBefore('=').lowercase() in setOf("url", "src") }
+                    ?.substringAfter('=', "")
+                    ?.takeIf { it.isNotBlank() }
+                if (targetParam != null) {
+                    val decoded = runCatching { java.net.URLDecoder.decode(targetParam, "UTF-8") }.getOrDefault(targetParam)
+                    val withScheme = if (decoded.startsWith("http", true)) decoded else "https://${decoded.trimStart('/')}"
+                    out.add(withScheme)
+                }
+            }
+
+            // 4. Twitter / X media: ?format=jpg&name=small -> name=orig
+            if (host.contains("twimg.com") && path.contains("/media/")) {
+                if (q.isNotBlank() && Regex("""(?:^|&)name=(?!orig(?:&|$))[^&]+""", RegexOption.IGNORE_CASE).containsMatchIn(q)) {
+                    val upgradedQ = Regex("""(^|&)name=[^&]+""", RegexOption.IGNORE_CASE).replace(q, "$1name=orig")
+                    out.add("$origin$path?$upgradedQ")
+                } else if (Regex(""":(?:small|medium|large|thumb)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+                    val upgradedPath = Regex(""":(?:small|medium|large|thumb)$""", RegexOption.IGNORE_CASE).replace(path, ":orig")
+                    out.add(if (q.isNotBlank()) "$origin$upgradedPath?$q" else "$origin$upgradedPath")
+                } else if (q.isBlank() && !path.endsWith(":orig", ignoreCase = true)) {
+                    out.add("$origin$path?name=orig")
+                }
+            }
+
+            // 5. Reddit preview.redd.it -> direct i.redd.it
+            if (host == "preview.redd.it" && path.length > 1) {
+                out.add("https://i.redd.it$path")
+            }
+
+            // 6. WordPress Jetpack Photon: i0.wp.com/example.com/wp-content/... -> direct origin + param-free
+            if (Regex("""^i[0-3]\.wp\.com$""").matches(host) && path.count { it == '/' } >= 2) {
+                val strippedOrigin = "https:/${path}"
+                out.add(strippedOrigin)
+            }
+
+            // 7. Wikimedia Commons / MediaWiki thumbnails: /images/thumb/a/ab/File.jpg/400px-File.jpg -> /images/a/ab/File.jpg
+            val wikiThumb = Regex("""^(.*?/images)/thumb/([^/]+/[^/]+/[^/]+)/[^/]+$""", RegexOption.IGNORE_CASE).find(path)
+            if (wikiThumb != null) {
+                out.add("$origin${wikiThumb.groupValues[1]}/${wikiThumb.groupValues[2]}")
+            }
+
+            // 8. Fandom / Wikia: /revision/latest/scale-to-width-down/400 -> /revision/latest
+            val fandomThumb = Regex("""^(.*?/revision/latest)/scale-to-width-down/\d+(?:/.*)?$""", RegexOption.IGNORE_CASE).find(path)
+            if (fandomThumb != null) {
+                val base = "$origin${fandomThumb.groupValues[1]}"
+                out.add(if (q.isNotBlank()) "$base?$q" else base)
+            }
+
+            // 9. Cloudinary transforms: /image/upload/w_400,c_limit,q_auto/v123/img.jpg -> /image/upload/v123/img.jpg
+            val cloudMatch = Regex("""^(.*?/(?:image|video)/upload)/([^/]+)/(.+)$""", RegexOption.IGNORE_CASE).find(path)
+            if (cloudMatch != null) {
+                val transformSeg = cloudMatch.groupValues[2]
+                if (Regex("""(?:^|,)(?:w|h|c|q|f|dpr|e|ar)_[^,]+""").containsMatchIn(transformSeg)) {
+                    val rebuilt = "$origin${cloudMatch.groupValues[1]}/${cloudMatch.groupValues[3]}"
+                    out.add(if (q.isNotBlank()) "$rebuilt?$q" else rebuilt)
+                }
+            }
+
+            // 10. Google / Blogger / Googleusercontent size segments (/s400/, /w600-h800/, =s400, =w600-h800-rw)
+            val googleSizeSeg = Regex("""/(?:s|w|h)\d{2,4}(?:-[a-z0-9_-]+)?/""", RegexOption.IGNORE_CASE)
+            if (googleSizeSeg.containsMatchIn(normalized) && !normalized.contains("/s0/")) {
+                out.add(googleSizeSeg.replace(normalized, "/s0/"))
+            }
+            val googleEqualsSuffix = Regex("""=(?:s|w|h)\d{2,4}(?:-[^/?&#]+)?(?=$|[?&#])""", RegexOption.IGNORE_CASE)
+            if (googleEqualsSuffix.containsMatchIn(normalized) && !normalized.contains("=s0")) {
+                out.add(googleEqualsSuffix.replace(normalized, "=s0"))
+            }
+
+            // 11. Strip small width/resize/thumb/quality query parameters (?w=300&resize=300%2C450...)
             if (q.isNotBlank()) {
-                val hasSmallSizing = Regex("(?:^|&)(?:w|width|h|height|resize|fit|thumb|size)=(\\d{2,3})(?:&|$)", RegexOption.IGNORE_CASE)
-                    .findAll(q)
-                    .any { (it.groupValues.getOrNull(1)?.toIntOrNull() ?: 9999) < 850 }
-                if (hasSmallSizing) {
+                val sizingRe = Regex(
+                    """(?:^|&)(?:w|width|h|height|resize|fit|thumb|size|maxwidth|maxheight)=(\d{2,4})(?:&|%2c|,|$)""",
+                    RegexOption.IGNORE_CASE
+                )
+                val hasSmallSizing = sizingRe.findAll(q).any {
+                    (it.groupValues.getOrNull(1)?.toIntOrNull() ?: 9999) < 1200
+                }
+                val hasLowQualityParam = Regex("""(?:^|&)(?:q|quality)=([1-8]\d)(?:&|$)""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(q)
+                if (hasSmallSizing || hasLowQualityParam) {
                     val filteredParams = q.split('&')
                         .filterNot { p ->
                             val k = p.substringBefore('=').lowercase()
-                            k in setOf("w", "width", "h", "height", "resize", "fit", "quality", "q", "thumb", "crop")
+                            k in setOf(
+                                "w", "width", "h", "height", "resize", "fit",
+                                "quality", "q", "thumb", "crop", "dpr", "maxwidth", "maxheight"
+                            )
                         }
-                    val base = "${u.protocol}://${u.authority}${u.path}"
+                    val base = "$origin$path"
                     out.add(if (filteredParams.isEmpty()) base else "$base?${filteredParams.joinToString("&")}")
                 }
             }
-            // 2. Common CMS/CDN thumbnail path segments
-            val fullPath = rawUrl
-            val wpThumb = Regex("""(-\d{2,4}x\d{2,4})(\.(?:jpe?g|png|webp|avif))""", RegexOption.IGNORE_CASE)
-            if (wpThumb.containsMatchIn(fullPath)) {
-                out.add(wpThumb.replace(fullPath) { m -> m.groupValues[2] })
+
+            // 12. WordPress -WxH.ext, -scaled.ext, Shopify _medium/_400x, and generic thumb filename/directory patterns
+            val wpThumb = Regex("""(-\d{2,4}x\d{2,4}|-scaled)(\.(?:jpe?g|png|webp|avif))""", RegexOption.IGNORE_CASE)
+            if (wpThumb.containsMatchIn(normalized)) {
+                out.add(wpThumb.replace(normalized) { m -> m.groupValues[2] })
             }
-            val thumbSuffix = Regex("""([_-](?:thumb|small|medium|mini|preview|low))(\.(?:jpe?g|png|webp|avif))""", RegexOption.IGNORE_CASE)
-            if (thumbSuffix.containsMatchIn(fullPath)) {
-                out.add(thumbSuffix.replace(fullPath) { m -> m.groupValues[2] })
+            val shopifyThumb = Regex(
+                """(_(?:pico|icon|thumb|small|compact|medium|large|grande)|_\d{2,4}x(?:\d{2,4})?)(\.(?:jpe?g|png|webp|avif))""",
+                RegexOption.IGNORE_CASE
+            )
+            if (shopifyThumb.containsMatchIn(normalized)) {
+                out.add(shopifyThumb.replace(normalized) { m -> m.groupValues[2] })
             }
-            val googleSizeSeg = Regex("""/(?:s|w|h)\d{2,3}(?:-[a-z0-9]+)?/""", RegexOption.IGNORE_CASE)
-            if (googleSizeSeg.containsMatchIn(fullPath)) {
-                out.add(googleSizeSeg.replace(fullPath, "/s0/"))
+            val thumbSuffix = Regex("""([_-](?:thumb|thumbnail|small|medium|mini|preview|low))(\.(?:jpe?g|png|webp|avif))""", RegexOption.IGNORE_CASE)
+            if (thumbSuffix.containsMatchIn(normalized)) {
+                out.add(thumbSuffix.replace(normalized) { m -> m.groupValues[2] })
             }
-            val thumbDirSeg = Regex("""/(?:thumbs?|thumbnails?|small|preview)/""", RegexOption.IGNORE_CASE)
-            if (thumbDirSeg.containsMatchIn(fullPath)) {
-                out.add(thumbDirSeg.replace(fullPath, "/original/"))
-                out.add(thumbDirSeg.replace(fullPath, "/"))
+            if (includeSpeculative) {
+                val thumbDirSeg = Regex("""/(?:thumbs?|thumbnails?|small|preview|sample)/""", RegexOption.IGNORE_CASE)
+                if (thumbDirSeg.containsMatchIn(normalized)) {
+                    out.add(thumbDirSeg.replace(normalized, "/original/"))
+                    out.add(thumbDirSeg.replace(normalized, "/images/"))
+                    out.add(thumbDirSeg.replace(normalized, "/"))
+                }
             }
         }
         out.remove(rawUrl)
-        return out.toList().take(3)
+        return out.toList().take(4)
     }
 
     private fun resolveViewerPageImageUrl(
@@ -1269,13 +1467,74 @@ object WebMangaCreator {
             val finalUrlStr = resp.request.url.toString()
             if (ct.startsWith("image/")) return finalUrlStr
             resp.body?.charStream()?.buffered()?.use { r ->
-                val buf = CharArray(200_000)
+                val buf = CharArray(250_000)
                 val read = r.read(buf)
                 if (read > 0) String(buf, 0, read) else ""
             }.orEmpty()
         }
         if (html.isBlank()) return null
 
+        // 1. Explicit download / original / full-resolution links on the viewer page
+        val explicitDlMatch = Regex(
+            """<a[^>]+(?:download|id=["'][^"']*(?:download|original|full|highres|high-res)[^"']*["']|class=["'][^"']*(?:download|original|full|highres|high-res)[^"']*["'])[^>]+href=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)
+            ?: Regex(
+                """<a[^>]+href=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["'][^>]*>(?:[^<]*(?:original|full|download|descargar|raw|hd)[^<]*)</a>""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+        if (!explicitDlMatch.isNullOrBlank()) {
+            return runCatching { URL(url, explicitDlMatch).toString() }.getOrNull()
+        }
+
+        // 2. Direct image hrefs (non-thumbnail)
+        val dlMatch = Regex(
+            """<a[^>]+href=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["']""",
+            RegexOption.IGNORE_CASE
+        ).findAll(html)
+            .map { it.groupValues[1] }
+            .firstOrNull { !Regex("""(thumb|avatar|icon|logo|small|mini|preview)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        if (!dlMatch.isNullOrBlank()) {
+            return runCatching { URL(url, dlMatch).toString() }.getOrNull()
+        }
+
+        // 3. High-res attributes on main viewer <img>
+        val attrMatch = Regex(
+            """<img[^>]+(?:data-full-url|data-full|data-orig-file|data-original-src|data-original|data-hires|data-raw|data-zoom-image|data-large|data-src)=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).findAll(html)
+            .map { it.groupValues[1] }
+            .firstOrNull { cand ->
+                !cand.startsWith("data:image/svg", true) &&
+                    !Regex("""(avatar|icon|logo|favicon|sprite|blank|spinner|loader)""", RegexOption.IGNORE_CASE).containsMatchIn(cand)
+            }
+        if (!attrMatch.isNullOrBlank()) {
+            return runCatching { URL(url, attrMatch).toString() }.getOrNull()
+        }
+
+        // 4. Main viewer <img id="image|main-image|img|...">
+        val mainImgMatch = Regex(
+            """<img[^>]+id=["'][^"']*(?:image|main-img|main_image|full-image|wallpaper|photo)[^"']*["'][^>]+src=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)
+            ?: Regex(
+                """<img[^>]+src=["']([^"']+)["'][^>]+id=["'][^"']*(?:image|main-img|main_image|full-image|wallpaper|photo)[^"']*["']""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+        if (!mainImgMatch.isNullOrBlank() && !mainImgMatch.startsWith("data:image/svg", true)) {
+            return runCatching { URL(url, mainImgMatch).toString() }.getOrNull()
+        }
+
+        // 5. <link rel="image_src">
+        val linkImg = Regex(
+            """<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)
+        if (!linkImg.isNullOrBlank()) {
+            return runCatching { URL(url, linkImg).toString() }.getOrNull()
+        }
+
+        // 6. Last resort: og:image / twitter:image (often social preview, so only use if nothing better existed)
         val ogMatch = Regex(
             """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
             RegexOption.IGNORE_CASE
@@ -1286,30 +1545,6 @@ object WebMangaCreator {
             ).find(html)?.groupValues?.getOrNull(1)
         if (!ogMatch.isNullOrBlank()) {
             return runCatching { URL(url, ogMatch).toString() }.getOrNull()
-        }
-
-        val linkImg = Regex(
-            """<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-        if (!linkImg.isNullOrBlank()) {
-            return runCatching { URL(url, linkImg).toString() }.getOrNull()
-        }
-
-        val dlMatch = Regex(
-            """<a[^>]+href=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["']""",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-        if (!dlMatch.isNullOrBlank()) {
-            return runCatching { URL(url, dlMatch).toString() }.getOrNull()
-        }
-
-        val attrMatch = Regex(
-            """<img[^>]+(?:data-full|data-original|data-hires|data-src|src)=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["']""",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-        if (!attrMatch.isNullOrBlank()) {
-            return runCatching { URL(url, attrMatch).toString() }.getOrNull()
         }
 
         return null
@@ -1475,10 +1710,18 @@ object WebMangaCreator {
                 .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                 .header("Sec-Fetch-Dest", "image")
                 .header("Sec-Fetch-Mode", "no-cors")
+            val hostCookies = runCatching {
+                android.webkit.CookieManager.getInstance()?.getCookie(currentUrl)
+            }.getOrNull().orEmpty()
+            val mergedReqCookies = when {
+                effectiveCookies.isBlank() -> hostCookies
+                hostCookies.isBlank() -> effectiveCookies
+                else -> "$effectiveCookies; $hostCookies"
+            }
             if (userAgent.isNotBlank()) reqBuilder.header("User-Agent", userAgent)
             if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
             if (originHeader.isNotBlank()) reqBuilder.header("Origin", originHeader)
-            if (effectiveCookies.isNotBlank()) reqBuilder.header("Cookie", effectiveCookies)
+            if (mergedReqCookies.isNotBlank()) reqBuilder.header("Cookie", mergedReqCookies)
 
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val code = resp.code

@@ -396,5 +396,217 @@ class MangaUrlAndManualStagingTest {
         assertTrue(imgs[1].isLowQuality)
         assertEquals("Baja resolución (240×320 px)", imgs[1].qualityReason)
     }
+
+    @Test
+    fun deriveFullResolutionCandidates_unwrapsCdnProxiesAndSmallThumbnails() {
+        val nextCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://reader.example.com/_next/image?url=https%3A%2F%2Fcdn.example.com%2Fch1%2F01.webp&w=384&q=75",
+            includeSpeculative = false
+        )
+        assertTrue(nextCandidates.contains("https://cdn.example.com/ch1/01.webp"))
+
+        val cfCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://manga.example.com/cdn-cgi/image/width=400,quality=75,format=auto/uploads/ch1/02.jpg",
+            includeSpeculative = false
+        )
+        assertTrue(cfCandidates.contains("https://manga.example.com/uploads/ch1/02.jpg"))
+
+        val twitterCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://pbs.twimg.com/media/ABC123DEF?format=jpg&name=small",
+            includeSpeculative = false
+        )
+        assertTrue(twitterCandidates.any { it.contains("name=orig") })
+
+        val redditCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://preview.redd.it/manga-page-v0-xyz.png?width=320&auto=webp",
+            includeSpeculative = false
+        )
+        assertTrue(redditCandidates.contains("https://i.redd.it/manga-page-v0-xyz.png"))
+
+        val bloggerCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://1.bp.blogspot.com/-abc/def/ghi/w320-h480/page01.jpg",
+            includeSpeculative = false
+        )
+        assertTrue(bloggerCandidates.any { it.contains("/s0/") })
+
+        val wpCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://scans.example.com/wp-content/uploads/2025/01/03-300x450.jpg?resize=300%2C450",
+            includeSpeculative = true
+        )
+        assertTrue(wpCandidates.any { it.startsWith("https://scans.example.com/wp-content/uploads/2025/01/03.jpg") })
+
+        val fandomCandidates = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://static.wikia.nocookie.net/demo/images/a/ab/Page.png/revision/latest/scale-to-width-down/400?cb=123",
+            includeSpeculative = false
+        )
+        assertTrue(fandomCandidates.any { !it.contains("scale-to-width-down") })
+    }
+
+    @Test
+    fun parseScannedImagesJson_derivesHighResAndPreservesSelectableThumbnailsWithUpgrades() {
+        val json = """
+            {
+              "title": "Cap 12",
+              "url": "https://scans.example.com/cap-12",
+              "ua": "KuroUA",
+              "images": [
+                {
+                  "url": "https://scans.example.com/cdn-cgi/image/width=320,quality=70/ch12/01.jpg",
+                  "highResUrl": "",
+                  "viewerPageUrl": "",
+                  "w": 320,
+                  "h": 460,
+                  "alt": "Page 1",
+                  "canvas": false,
+                  "inNoise": false
+                },
+                {
+                  "url": "https://scans.example.com/thumbs/02.jpg",
+                  "highResUrl": "",
+                  "viewerPageUrl": "https://scans.example.com/view/02",
+                  "w": 300,
+                  "h": 420,
+                  "alt": "Page 2",
+                  "canvas": false,
+                  "inNoise": false
+                },
+                {
+                  "url": "https://scans.example.com/ads/promo-300x400.jpg",
+                  "highResUrl": "",
+                  "viewerPageUrl": "",
+                  "w": 300,
+                  "h": 400,
+                  "alt": "Ad",
+                  "canvas": false,
+                  "inNoise": true
+                },
+                {
+                  "url": "https://scans.example.com/icons/home.png",
+                  "highResUrl": "",
+                  "viewerPageUrl": "https://scans.example.com/",
+                  "w": 48,
+                  "h": 48,
+                  "alt": "Home",
+                  "canvas": false,
+                  "inNoise": false
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val draft = WebPageImageScanner.parseScannedImagesJson(
+            raw = json,
+            fallbackUrl = "https://scans.example.com/cap-12",
+            fallbackTitle = "Cap 12",
+            cookies = ""
+        )
+        assertNotNull(draft)
+        val imgs = draft!!.images
+        assertEquals(4, imgs.size)
+
+        // 1. Proxy thumbnail automatically gets highResUrl and stays selected
+        assertEquals("https://scans.example.com/ch12/01.jpg", imgs[0].highResUrl)
+        assertFalse(imgs[0].isLowQuality)
+        assertTrue(imgs[0].selected)
+
+        // 2. Thumbnail linking to a viewer page stays selected as an Original target
+        assertEquals("https://scans.example.com/view/02", imgs[1].viewerPageUrl)
+        assertFalse(imgs[1].isLowQuality)
+        assertTrue(imgs[1].selected)
+
+        // 3. Noise container promo remains flagged and deselected
+        assertTrue(imgs[2].isLowQuality)
+        assertFalse(imgs[2].selected)
+
+        // 4. Tiny 48x48 icon inside an anchor stays flagged and deselected
+        assertTrue(imgs[3].isLowQuality)
+        assertFalse(imgs[3].selected)
+    }
+
+    @Test
+    fun directExtraction_defaultsAutoScrollOff_enrichesCandidates_andNeverFlagsQualityError() {
+        assertFalse(com.example.data.model.AppSettings().webCaptureAutoScrollEnabled)
+
+        val scanned = """
+            {
+              "title": "Gallery",
+              "url": "https://gallery.example.com/p/1",
+              "ua": "KuroUA",
+              "images": [
+                {
+                  "url": "https://gallery.example.com/cdn-cgi/image/width=320,quality=70/full/01.jpg",
+                  "highResUrl": "",
+                  "viewerPageUrl": "",
+                  "w": 320,
+                  "h": 480,
+                  "alt": "Art 1",
+                  "canvas": false,
+                  "inNoise": false
+                }
+              ]
+            }
+        """.trimIndent()
+        val enriched = WebPageImageScanner.buildEnrichedExtractorInputJson(scanned, "https://gallery.example.com/p/1")
+        assertTrue(enriched.contains("\"candidates\""))
+        assertTrue(enriched.contains("https://gallery.example.com/full/01.jpg"))
+
+        val directExtractedFile = File(tempFolder.newFolder("direct_ext"), "ext_1.jpg").apply {
+            writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4))
+        }
+        val directFileUri = "file://${directExtractedFile.absolutePath}"
+        val extractedJson = """
+            {
+              "title": "Gallery",
+              "url": "https://gallery.example.com/p/1",
+              "ua": "KuroUA",
+              "images": [
+                {
+                  "url": "$directFileUri",
+                  "highResUrl": "$directFileUri",
+                  "viewerPageUrl": "",
+                  "w": 320,
+                  "h": 480,
+                  "alt": "Art 1",
+                  "canvas": false,
+                  "inNoise": false,
+                  "directExtracted": true
+                }
+              ]
+            }
+        """.trimIndent()
+        val draft = WebPageImageScanner.parseScannedImagesJson(extractedJson, "https://gallery.example.com/p/1", "Gallery", "")
+        assertNotNull(draft)
+        val img = draft!!.images.single()
+        assertFalse(img.isLowQuality)
+        assertEquals("", img.qualityReason)
+        assertTrue(img.selected)
+        assertEquals(directFileUri, img.url)
+
+        val stagingRoot = tempFolder.newFolder("kuro_staging_direct_file")
+        val store = ManualMangaStagingStore(stagingRoot)
+        store.save(
+            title = "Direct Extract Test",
+            author = "Autor",
+            direction = ReadingDirection.WEBTOON,
+            seriesId = null,
+            chapters = listOf(
+                StagedWebChapter(
+                    id = "ch_dir",
+                    chapterNumber = 1,
+                    title = "Cap 1",
+                    pageUrl = "https://gallery.example.com/p/1",
+                    userAgent = "KuroUA",
+                    cookies = "",
+                    images = listOf(img)
+                )
+            )
+        )
+        directExtractedFile.delete()
+        val restored = ManualMangaStagingStore(stagingRoot).load()
+        assertNotNull(restored)
+        val copiedUri = restored!!.chapters.single().images.single().url
+        assertTrue(copiedUri.startsWith("file://"))
+        assertTrue(File(URI(copiedUri)).exists())
+    }
 }
 

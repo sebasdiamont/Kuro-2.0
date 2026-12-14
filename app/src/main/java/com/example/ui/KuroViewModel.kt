@@ -1737,7 +1737,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshStorageStats()
                 val hasFailures = result.failedImages.isNotEmpty()
-                val showDiagnosticModal = hasFailures || result.smallOnlyCount > 0
+                val showDiagnosticModal = hasFailures
                 if (hasFailures) {
                     offlineStatusStore.recordPartial(
                         mangaId = created.id,
@@ -1789,7 +1789,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         webCaptureRetryCookies = firstCh.cookies,
                         snackbarMessage = when {
                             hasFailures -> "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
-                            result.smallOnlyCount > 0 -> "\"${created.title}\" guardado, pero ${result.smallOnlyCount} pág(s) solo devolvieron miniatura pequeña."
                             else -> "\"${created.title}\" guardado (${created.chapters.size} caps. · ${created.pageCount} págs.)"
                         },
                         activeReaderManga = if (openAfter && !showDiagnosticModal) created else it.activeReaderManga,
@@ -1882,7 +1881,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshStorageStats()
                 val hasFailures = result.failedImages.isNotEmpty()
-                val showDiagnosticModal = hasFailures || result.smallOnlyCount > 0
+                val showDiagnosticModal = hasFailures
                 if (hasFailures) {
                     offlineStatusStore.recordPartial(
                         mangaId = created.id,
@@ -1933,7 +1932,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         webCaptureRetryCookies = firstCh.cookies,
                         snackbarMessage = when {
                             hasFailures -> "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
-                            result.smallOnlyCount > 0 -> "\"${created.title}\" guardado (${result.smallOnlyCount} pág(s) en baja resolución)."
                             else -> "\"${created.title}\" guardado (${created.chapters.size} cap. · ${created.pageCount} págs.)"
                         },
                         activeReaderManga = if (openAfter && !showDiagnosticModal) created else it.activeReaderManga,

@@ -233,7 +233,28 @@ class ManualMangaStagingStore internal constructor(
         activeFileNames: MutableSet<String>
     ): String {
         if (rawUrl.startsWith("file:", ignoreCase = true)) {
-            resolveLocalFile(rawUrl)?.name?.let { activeFileNames.add(it) }
+            val localFile = resolveLocalFile(rawUrl)
+            if (localFile != null && localFile.exists() && localFile.isFile) {
+                if (localFile.parentFile?.absolutePath == imagesDir.absolutePath) {
+                    activeFileNames.add(localFile.name)
+                    return rawUrl
+                }
+                val ext = localFile.extension.lowercase().ifBlank { "jpg" }
+                val destFile = File(imagesDir, "${fileBaseName}.${ext}")
+                val copied = runCatching {
+                    localFile.inputStream().use { inp ->
+                        FileOutputStream(destFile).use { fos ->
+                            inp.copyTo(fos)
+                            fos.fd.sync()
+                        }
+                    }
+                    activeFileNames.add(destFile.name)
+                    val path = destFile.absolutePath.let { if (it.startsWith("/")) it else "/$it" }
+                    "file://$path"
+                }.getOrNull()
+                if (copied != null) return copied
+                activeFileNames.add(localFile.name)
+            }
             return rawUrl
         }
         if (!rawUrl.startsWith("data:image/", ignoreCase = true)) {

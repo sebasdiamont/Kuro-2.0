@@ -562,8 +562,14 @@ fun WebCaptureReviewModal(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    val subtitleUrl = img.highResUrl ?: img.url
+                                    val displaySubtitle = when {
+                                        img.isCanvasDataUri || subtitleUrl.startsWith("data:image/", ignoreCase = true) -> "Extraída del visor"
+                                        subtitleUrl.startsWith("file:", ignoreCase = true) -> "Extraída directamente (${subtitleUrl.substringAfterLast('/')})"
+                                        else -> subtitleUrl
+                                    }
                                     Text(
-                                        text = if (img.isCanvasDataUri) "data:image/..." else (img.highResUrl ?: img.url),
+                                        text = displaySubtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textMuted,
                                         maxLines = 2,
@@ -771,7 +777,10 @@ fun WebCaptureReviewModal(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (img.width > 0) "${img.width} × ${img.height}" else "Vista previa",
+                            text = buildString {
+                                append(if (img.width > 0) "${img.width} × ${img.height}" else "Vista previa")
+                                if (!img.highResUrl.isNullOrBlank()) append(" · HD / Original")
+                            },
                             fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelMedium,
                             color = kuro.accent
@@ -834,10 +843,22 @@ private fun WebImageThumbnail(
     contentScale: ContentScale = ContentScale.Crop
 ) {
     val context = LocalContext.current
-    if (image.isCanvasDataUri && image.url.startsWith("data:image/", ignoreCase = true)) {
-        val bitmap = remember(image.url) {
+    val preferredHighRes = image.highResUrl?.takeIf {
+        it.isNotBlank() && !it.startsWith("blob:", ignoreCase = true)
+    }
+    var useFallbackUrl by remember(image.id, preferredHighRes, image.url) {
+        mutableStateOf(false)
+    }
+    val displayUrl = if (!useFallbackUrl && preferredHighRes != null) {
+        preferredHighRes
+    } else {
+        image.url
+    }
+
+    if (displayUrl.startsWith("data:image/", ignoreCase = true)) {
+        val bitmap = remember(displayUrl) {
             runCatching {
-                val payload = image.url.substringAfter(',')
+                val payload = displayUrl.substringAfter(',')
                 val bytes = Base64.decode(payload, Base64.DEFAULT)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }.getOrNull()
@@ -855,9 +876,9 @@ private fun WebImageThumbnail(
             }
         }
     } else {
-        val request = remember(image.url, referer, userAgent, cookies) {
+        val request = remember(displayUrl, referer, userAgent, cookies) {
             ImageRequest.Builder(context)
-                .data(image.url)
+                .data(displayUrl)
                 .apply {
                     if (referer.isNotBlank()) addHeader("Referer", referer)
                     if (userAgent.isNotBlank()) addHeader("User-Agent", userAgent)
@@ -870,6 +891,11 @@ private fun WebImageThumbnail(
             model = request,
             contentDescription = image.alt.ifBlank { "Web page image" },
             contentScale = contentScale,
+            onError = {
+                if (!useFallbackUrl && preferredHighRes != null && image.url != preferredHighRes) {
+                    useFallbackUrl = true
+                }
+            },
             modifier = modifier
         )
     }
@@ -1600,7 +1626,10 @@ private fun StagedChapterPagesEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (img.width > 0) "${img.width} × ${img.height}" else "Vista previa",
+                            text = buildString {
+                                append(if (img.width > 0) "${img.width} × ${img.height}" else "Vista previa")
+                                if (!img.highResUrl.isNullOrBlank()) append(" · HD / Original")
+                            },
                             fontFamily = KuroMonoFont,
                             style = MaterialTheme.typography.labelMedium,
                             color = kuro.accent
