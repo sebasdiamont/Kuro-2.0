@@ -65,6 +65,7 @@ import coil.size.Precision
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.ViewMode
+import com.example.data.parser.BookLanguageDetector
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.io.File
@@ -148,6 +149,9 @@ fun MangaCard(
     val isFinished = manga.isFinished
     val isInternal = manga.storageType == StorageType.INTERNAL
     val isBook = manga.format.isTextOrPdfBook
+    val langCode = remember(manga.language, manga.title, manga.description, manga.tags, manga.format) {
+        BookLanguageDetector.resolveBadgeCode(manga)
+    }
     val typeAccent = if (isBook) kuro.infoAccent else kuro.accent
     val unitLabel = if (manga.format.isBookFormat) "Cap." else "Pág."
     val borderColor = if (isSelected) kuro.accent else kuro.border.copy(alpha = 0.7f)
@@ -185,8 +189,13 @@ fun MangaCard(
                             .align(Alignment.TopStart)
                             .padding(5.dp)
                     ) {
+                        val listTopLabel = if (isBook && langCode.isNotBlank()) {
+                            "${manga.format.ext.uppercase()}·$langCode"
+                        } else {
+                            manga.format.ext.uppercase()
+                        }
                         BadgePill(
-                            text = manga.format.ext.uppercase(),
+                            text = listTopLabel,
                             bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.78f),
                             fg = Color.White
                         )
@@ -403,11 +412,24 @@ fun MangaCard(
                         .fillMaxWidth()
                         .padding(8.dp)
                 ) {
-                    BadgePill(
-                        text = manga.format.ext.uppercase(),
-                        bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.75f),
-                        fg = Color.White
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BadgePill(
+                            text = manga.format.ext.uppercase(),
+                            bg = if (isBook) kuro.infoAccent.copy(alpha = 0.92f) else Color.Black.copy(alpha = 0.75f),
+                            fg = Color.White
+                        )
+                        if (isBook && langCode.isNotBlank()) {
+                            BadgePill(
+                                text = langCode,
+                                bg = Color.Black.copy(alpha = 0.78f),
+                                fg = Color.White,
+                                modifier = Modifier.testTag("manga_lang_badge_${manga.id}")
+                            )
+                        }
+                    }
                     when {
                         selectionMode -> {
                             Icon(
@@ -553,17 +575,23 @@ fun MangaCard(
 }
 
 @Composable
-private fun BadgePill(text: String, bg: Color, fg: Color) {
+private fun BadgePill(
+    text: String,
+    bg: Color,
+    fg: Color,
+    modifier: Modifier = Modifier
+) {
+    val compact = text.length > 6
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
-            .padding(horizontal = 6.dp, vertical = 2.5.dp)
+            .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 2.5.dp)
     ) {
         Text(
             text = text,
             fontFamily = KuroMonoFont,
-            fontSize = 9.sp,
+            fontSize = if (compact) 8.sp else 9.sp,
             fontWeight = FontWeight.Bold,
             color = fg,
             maxLines = 1,

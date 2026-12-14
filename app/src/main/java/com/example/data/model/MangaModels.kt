@@ -214,7 +214,8 @@ data class MangaItem(
     val storageType: StorageType = StorageType.REFERENCE,
     val isAvailable: Boolean = true,
     val fileUri: String? = null,
-    val internalFilePath: String? = null
+    val internalFilePath: String? = null,
+    val language: String = ""
 ) {
     val progressPercent: Int
         get() = if (pageCount > 0) ((currentPage.toFloat() / pageCount) * 100).toInt().coerceIn(0, 100) else 0

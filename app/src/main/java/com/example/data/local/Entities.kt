@@ -65,7 +65,8 @@ data class MangaEntity(
     val storageTypeName: String,
     val isAvailable: Boolean,
     val fileUri: String?,
-    val internalFilePath: String?
+    val internalFilePath: String?,
+    val language: String = ""
 )
 
 @Entity(tableName = "series")
@@ -136,7 +137,8 @@ fun MangaEntity.toDomain(): MangaItem {
         storageType = StorageType.entries.firstOrNull { it.name == storageTypeName } ?: StorageType.REFERENCE,
         isAvailable = isAvailable,
         fileUri = fileUri,
-        internalFilePath = internalFilePath
+        internalFilePath = internalFilePath,
+        language = language
     )
 }
 
@@ -169,7 +171,8 @@ fun MangaItem.toEntity(): MangaEntity = MangaEntity(
     storageTypeName = storageType.name,
     isAvailable = isAvailable,
     fileUri = fileUri,
-    internalFilePath = internalFilePath
+    internalFilePath = internalFilePath,
+    language = language
 )
 
 fun SeriesEntity.toDomain(): Series {

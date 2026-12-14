@@ -158,6 +158,14 @@ object EpubBuilder {
             )
         }
 
+        val detectedNovelLang = com.example.data.parser.BookLanguageDetector.detectFromTextSample(
+            chaptersWithEmbeddedImages.asSequence()
+                .take(2)
+                .joinToString(" ") { it.plainPreview.ifBlank { it.htmlBody.replace(Regex("<[^>]+>"), " ") } }
+        ).ifBlank {
+            com.example.data.parser.BookLanguageDetector.detectFromMetadata(cleanTitle, summary)
+        }
+
         MangaItem(
             id = id,
             title = cleanTitle,
@@ -181,7 +189,8 @@ object EpubBuilder {
             storageType = StorageType.INTERNAL,
             isAvailable = true,
             fileUri = null,
-            internalFilePath = epubFile.absolutePath
+            internalFilePath = epubFile.absolutePath,
+            language = detectedNovelLang
         )
     }
 
@@ -252,6 +261,12 @@ object EpubBuilder {
             )
         }
 
+        val updatedLang = com.example.data.parser.BookLanguageDetector.detectFromTextSample(
+            selected.asSequence()
+                .take(2)
+                .joinToString(" ") { it.plainPreview.ifBlank { it.htmlBody.replace(Regex("<[^>]+>"), " ") } }
+        ).ifBlank { existing.language }
+
         existing.copy(
             title = cleanTitle,
             originalFilename = if (existing.originalFilename.endsWith(".epub", true)) existing.originalFilename else "${safeBase}.epub",
@@ -264,7 +279,8 @@ object EpubBuilder {
             chapters = domainChapters,
             storageType = StorageType.INTERNAL,
             isAvailable = true,
-            internalFilePath = epubFile.absolutePath
+            internalFilePath = epubFile.absolutePath,
+            language = updatedLang
         )
     }
 

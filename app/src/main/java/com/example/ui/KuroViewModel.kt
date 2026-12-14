@@ -520,6 +520,24 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     WebSeriesCrawler.configureOffscreenConcurrency(conc)
                 }
         }
+        val probedLanguageIds = mutableSetOf<String>()
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.mangasFlow.collect { items ->
+                val missingLangBooks = items.filter { item ->
+                    item.format.isTextOrPdfBook &&
+                        item.language.isBlank() &&
+                        probedLanguageIds.add(item.id)
+                }
+                for (book in missingLangBooks) {
+                    val detected = runCatching {
+                        com.example.data.parser.BookLanguageDetector.detectForMangaItem(application, book)
+                    }.getOrDefault("")
+                    if (detected.isNotBlank()) {
+                        runCatching { repository.saveManga(book.copy(language = detected)) }
+                    }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
@@ -3014,6 +3032,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
         val resolvedSourceAuthor = sourceManga?.author?.takeIf { it.isNotBlank() }.orEmpty()
         val resolvedSourceDesc = sourceManga?.description?.takeIf { it.isNotBlank() } ?: "Documento traducido"
+        val normalizedTargetLang = com.example.data.parser.BookLanguageDetector.normalizeLanguageTag(targetLang)
         val createdItem = if (isPdf) {
             val imported = repository.importFromFile(
                 file = translatedFile,
@@ -3029,7 +3048,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 description = "$resolvedSourceDesc · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
                 seriesId = seriesId,
                 coverPath = imported.coverPath.ifBlank { sourceManga?.coverPath.orEmpty() },
-                tags = (imported.tags + listOf("PDF", "Traducido", engineLabel)).distinct()
+                tags = (imported.tags + listOf("PDF", "Traducido", engineLabel)).distinct(),
+                language = normalizedTargetLang.ifBlank { imported.language }
             )
             repository.saveManga(updated)
             if (seriesId != null) repository.addTomeToSeries(seriesId, updated.id)
@@ -3046,7 +3066,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 coverBytesOverride = coverBytes
             )
             val updated = imported.copy(
-                tags = (imported.tags + listOf("Traducido", engineLabel)).distinct()
+                tags = (imported.tags + listOf("Traducido", engineLabel)).distinct(),
+                language = normalizedTargetLang.ifBlank { imported.language }
             )
             repository.saveManga(updated)
             offlineStatusStore.recordComplete(updated.id, updated.pageCount.coerceAtLeast(1), "")

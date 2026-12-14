@@ -692,6 +692,11 @@ object FileParserService {
                                 bmp.recycle()
                             }
 
+                            val detectedPdfLang = BookLanguageDetector.detectFromFile(
+                                file = targetFile,
+                                format = SupportedFormat.PDF,
+                                title = meta.title
+                            )
                             MangaItem(
                                 id = id,
                                 title = meta.title,
@@ -724,7 +729,8 @@ object FileParserService {
                                 storageType = strategy,
                                 isAvailable = true,
                                 fileUri = fileUriString,
-                                internalFilePath = internalFilePath
+                                internalFilePath = internalFilePath,
+                                language = detectedPdfLang
                             )
                         }
                     }
@@ -732,6 +738,13 @@ object FileParserService {
 
                 format == SupportedFormat.EPUB -> {
                     val epubMeta = parseEpubMetadata(targetFile, filename, coverOutFile)
+                    val detectedEpubLang = BookLanguageDetector.detectFromFile(
+                        file = targetFile,
+                        format = SupportedFormat.EPUB,
+                        title = epubMeta.title,
+                        description = epubMeta.description,
+                        epubLangHint = epubMeta.languageTag
+                    )
                     MangaItem(
                         id = id,
                         title = epubMeta.title,
@@ -764,7 +777,8 @@ object FileParserService {
                         storageType = strategy,
                         isAvailable = true,
                         fileUri = fileUriString,
-                        internalFilePath = internalFilePath
+                        internalFilePath = internalFilePath,
+                        language = detectedEpubLang
                     )
                 }
 
@@ -787,12 +801,22 @@ object FileParserService {
                             endPage = idx + 1
                         )
                     }
+                    val docTitle = parsedDoc.title.ifBlank { meta.title }
+                    val docSummary = parsedDoc.summary.ifBlank { "Documento ${format.displayLabel} importado ($filename)." }
+                    val detectedBookLang = BookLanguageDetector.detectFromTextSample(
+                        parsedDoc.chapters.asSequence()
+                            .take(2)
+                            .joinToString(" ") { it.htmlBody }
+                            .replace(Regex("""<[^>]+>"""), " ")
+                    ).ifBlank {
+                        BookLanguageDetector.detectFromMetadata(docTitle, docSummary)
+                    }
                     MangaItem(
                         id = id,
-                        title = parsedDoc.title.ifBlank { meta.title },
+                        title = docTitle,
                         originalFilename = filename,
                         author = parsedDoc.author.ifBlank { meta.author },
-                        description = parsedDoc.summary.ifBlank { "Documento ${format.displayLabel} importado ($filename)." },
+                        description = docSummary,
                         format = format,
                         coverPath = if (coverOutFile.exists()) coverOutFile.absolutePath else "",
                         pageCount = docChapters.size.coerceAtLeast(1),
@@ -809,7 +833,8 @@ object FileParserService {
                         storageType = strategy,
                         isAvailable = true,
                         fileUri = fileUriString,
-                        internalFilePath = internalFilePath
+                        internalFilePath = internalFilePath,
+                        language = detectedBookLang
                     )
                 }
 
@@ -1097,7 +1122,8 @@ object FileParserService {
         val title: String,
         val author: String,
         val description: String,
-        val spineCount: Int
+        val spineCount: Int,
+        val languageTag: String? = null
     )
 
     private fun parseXmlSafely(rawBytes: ByteArray): org.w3c.dom.Document {
@@ -1183,7 +1209,8 @@ object FileParserService {
                 title = firstText("title") ?: fallback.title,
                 author = firstText("creator") ?: fallback.author,
                 description = firstText("description") ?: "Libro EPUB importado desde $filename.",
-                spineCount = spineNodes.length
+                spineCount = spineNodes.length,
+                languageTag = firstText("language")
             )
         }
     }
