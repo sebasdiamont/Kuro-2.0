@@ -1221,6 +1221,7 @@ fun KuroLibraryApp(
                 onCreate = { title, author, dir, sid, chTitle, imgs, openAfter ->
                     viewModel.createMangaFromWebCapture(title, author, dir, sid, imgs, chTitle, openAfter)
                 },
+                onCancelCreate = viewModel::cancelWebMangaCreation,
                 onDismiss = viewModel::dismissWebCaptureDraft
             )
         }
@@ -1242,6 +1243,7 @@ fun KuroLibraryApp(
                 onBuildNow = { title, author, dir, sid, openAfter ->
                     viewModel.finalizeStagedWebMangaWithMeta(title, author, dir, sid, openAfter)
                 },
+                onCancelCreate = viewModel::cancelWebMangaCreation,
                 onDiscardAll = viewModel::clearStagedWebChapters,
                 onDismiss = viewModel::dismissStagedMangaReview
             )
@@ -1659,9 +1661,13 @@ fun KuroLibraryApp(
             LibraryEnhancerModal(
                 state = enhancerState,
                 visualLibraryItems = visualLibraryItems,
+                onSelectSourceMode = viewModel::selectEnhancerSourceMode,
                 onSelectManga = viewModel::selectEnhancerManga,
+                onSelectDeviceImages = viewModel::selectEnhancerDeviceImages,
                 onRequestPreview = viewModel::requestEnhancerPreview,
+                onRequestDevicePreview = viewModel::requestDeviceEnhancerPreview,
                 onStartEnhance = viewModel::startMangaEnhancement,
+                onStartDeviceEnhance = viewModel::startDeviceImagesEnhancement,
                 onCancelEnhance = viewModel::cancelMangaEnhancement,
                 onOpenEnhancedManga = { enhancedManga ->
                     viewModel.dismissLibraryEnhancer()

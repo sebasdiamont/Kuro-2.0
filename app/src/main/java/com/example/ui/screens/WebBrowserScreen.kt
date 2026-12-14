@@ -23,6 +23,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.example.data.model.KuroFeatureFlags
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.WebPageImageScanner
+import kotlinx.coroutines.Job
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -609,6 +610,7 @@ fun WebBrowserScreen(
     var canGoBack by remember(activeWebTabId) { mutableStateOf(webView.canGoBack()) }
     var canGoForward by remember(activeWebTabId) { mutableStateOf(webView.canGoForward()) }
     var isScanning by remember { mutableStateOf(false) }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
     var extractionProgressText by remember { mutableStateOf<String?>(null) }
     var showCaptureMenu by remember { mutableStateOf(false) }
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
@@ -1959,7 +1961,18 @@ fun WebBrowserScreen(
                             .clip(RoundedCornerShape(20.dp))
                             .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
                             .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
-                            .clickable(enabled = !isScanning) { showCaptureMenu = true }
+                            .clickable {
+                                if (isScanning) {
+                                    scanJob?.cancel()
+                                    scanJob = null
+                                    webHolder.onManualBlobImagesResolved = null
+                                    webHolder.onManualExtractionProgress = null
+                                    isScanning = false
+                                    extractionProgressText = null
+                                } else {
+                                    showCaptureMenu = true
+                                }
+                            }
                             .heightIn(min = 48.dp)
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("web_floating_capture_button")
@@ -1982,7 +1995,7 @@ fun WebBrowserScreen(
                             Text(
                                 text = when {
                                     pilotChapterPlusOneText != null -> pilotChapterPlusOneText!!
-                                    isScanning -> extractionProgressText ?: s.captureScanning
+                                    isScanning -> "${extractionProgressText ?: s.captureScanning} · Cancelar"
                                     else -> s.capturePageBtn
                                 },
                                 style = MaterialTheme.typography.labelLarge,
@@ -2057,28 +2070,36 @@ fun WebBrowserScreen(
                                 val capturedPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
                                 val capturedPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
                                 val useAutoScroll = settings.webCaptureAutoScrollEnabled
-                                ioScope.launch {
-                                    val draft = scanWebViewImagesWithHydration(
-                                        webView = webView,
-                                        webHolder = webHolder,
-                                        fallbackUrl = capturedPageUrl,
-                                        fallbackTitle = capturedPageTitle,
-                                        autoScrollEnabled = useAutoScroll,
-                                        onProgress = { done, total ->
-                                            extractionProgressText = if (total > 0) {
-                                                "Extrayendo $done/$total…"
+                                scanJob?.cancel()
+                                scanJob = ioScope.launch {
+                                    try {
+                                        val draft = scanWebViewImagesWithHydration(
+                                            webView = webView,
+                                            webHolder = webHolder,
+                                            fallbackUrl = capturedPageUrl,
+                                            fallbackTitle = capturedPageTitle,
+                                            autoScrollEnabled = useAutoScroll,
+                                            onProgress = { done, total ->
+                                                extractionProgressText = if (total > 0) {
+                                                    "Extrayendo $done/$total…"
+                                                } else {
+                                                    "Extrayendo…"
+                                                }
+                                            }
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            isScanning = false
+                                            extractionProgressText = null
+                                            if (draft == null || draft.images.isEmpty()) {
+                                                onShowMessage(s.captureNoImages)
                                             } else {
-                                                "Extrayendo…"
+                                                onImagesCaptured(draft)
                                             }
                                         }
-                                    )
-                                    withContext(Dispatchers.Main) {
-                                        isScanning = false
-                                        extractionProgressText = null
-                                        if (draft == null || draft.images.isEmpty()) {
-                                            onShowMessage(s.captureNoImages)
-                                        } else {
-                                            onImagesCaptured(draft)
+                                    } catch (_: kotlinx.coroutines.CancellationException) {
+                                        withContext(Dispatchers.Main) {
+                                            isScanning = false
+                                            extractionProgressText = null
                                         }
                                     }
                                 }
@@ -4644,7 +4665,7 @@ private suspend fun scanWebViewImagesWithHydration(
 
     val enrichedPayload = WebPageImageScanner.buildEnrichedExtractorInputJson(unwrapped, liveUrl)
     val extractedJson = try {
-        withTimeoutOrNull(45_000L) {
+        withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<String> { cont ->
                 webHolder.onManualExtractionProgress = { done, total ->
                     onProgress(done, total)
