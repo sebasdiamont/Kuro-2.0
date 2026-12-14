@@ -127,7 +127,6 @@ object HiddenWebViewHost {
         return runCatching {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
-            cm.flush()
             val direct = cm.getCookie(cleanUrl).orEmpty()
             if (direct.isNotBlank()) return@runCatching direct
             val uri = java.net.URI(cleanUrl)

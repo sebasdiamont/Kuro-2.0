@@ -748,34 +748,42 @@ object BackupExportManager {
             }
 
             SupportedFormat.CBZ, SupportedFormat.ZIP -> {
-                val tempCache = File(context.cacheDir, "zip_exp_${manga.id}.tmp")
-                val srcFile = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
-                    ?: run {
-                        val uri = manga.fileUri?.let { Uri.parse(it) } ?: return@withContext emptyList()
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(tempCache).use { fos -> input.copyTo(fos) }
+                val tempCache = File(context.cacheDir, "zip_exp_${manga.id}_${System.currentTimeMillis()}.tmp")
+                try {
+                    val srcFile = manga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+                        ?: run {
+                            val uri = manga.fileUri?.let { Uri.parse(it) } ?: return@withContext emptyList()
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(tempCache).use { fos -> input.copyTo(fos) }
+                            }
+                            tempCache
                         }
-                        tempCache
+                    val entries = ZipFile(srcFile).use { zf ->
+                        zf.entries().asSequence()
+                            .filter { !it.isDirectory }
+                            .map { it.name }
+                            .filter { path ->
+                                val base = path.substringAfterLast('/')
+                                !path.contains("__MACOSX") && !base.startsWith(".") &&
+                                    IMAGE_EXTS.any { path.lowercase().endsWith(it) }
+                            }
+                            .sortedWith(FileParserService::naturalCompare)
+                            .toList()
                     }
-                ZipFile(srcFile).use { zf ->
-                    val entries = zf.entries().asSequence()
-                        .filter { !it.isDirectory }
-                        .map { it.name }
-                        .filter { path ->
-                            val base = path.substringAfterLast('/')
-                            !path.contains("__MACOSX") && !base.startsWith(".") &&
-                                IMAGE_EXTS.any { path.lowercase().endsWith(it) }
-                        }
-                        .sortedWith(FileParserService::naturalCompare)
-                        .toList()
 
                     entries.forEachIndexed { idx, entryName ->
                         val ext = entryName.substringAfterLast('.', "jpg")
-                        val rawBytes = zf.getInputStream(zf.getEntry(entryName)).use { it.readBytes() }
-                        addPage(idx + 1, ext) { rawBytes }
+                        addPage(idx + 1, ext) {
+                            ZipFile(srcFile).use { zf ->
+                                zf.getEntry(entryName)?.let { entry ->
+                                    zf.getInputStream(entry).use { it.readBytes() }
+                                }
+                            }
+                        }
                     }
+                } finally {
+                    runCatching { tempCache.delete() }
                 }
-                if (tempCache.exists()) runCatching { tempCache.delete() }
             }
 
             else -> Unit

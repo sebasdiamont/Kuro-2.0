@@ -871,7 +871,7 @@ fun WebBrowserScreen(
                 val host = request?.url?.host?.lowercase() ?: return null
                 val allowedOnce = host == allowOnceHostState
                 if (adGuardEnabledState && !allowedOnce && (
-                        AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = true) ||
+                        AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
                             AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
                     )
                 ) {
@@ -1104,7 +1104,7 @@ fun WebBrowserScreen(
                         val host = req?.url?.host?.lowercase() ?: return null
                         val allowedOnce = host == allowOnceHostState
                         if (adGuardEnabledState && !allowedOnce && (
-                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = true) ||
+                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
                                     AdGuardDnsBlocker.isAdRequestUrl(reqUrl, sourceUrl)
                             )
                         ) {
