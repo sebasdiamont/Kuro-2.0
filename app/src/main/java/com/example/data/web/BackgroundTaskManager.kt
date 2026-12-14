@@ -2123,7 +2123,7 @@ class BackgroundTaskManager(
         // Navegación automática secuencial 1x1 siguiendo exactamente el orden elegido por el usuario,
         // entrando a cada capítulo -> ejecutando "Extraer imágenes" -> guardando -> continuando al siguiente.
         val scanConc = 1
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(6, 20)
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount)
         val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
@@ -2135,6 +2135,7 @@ class BackgroundTaskManager(
         val chapterGenerations = ConcurrentHashMap<Int, AtomicLong>()
         val remainingPagesByChapter = ConcurrentHashMap<Int, Pair<Long, AtomicInteger>>()
         val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<WebMangaCreator.DiskStagedImageResult>>()
+        val fileCrc32Map = ConcurrentHashMap<String, Long>()
 
         val overrides = chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }
         val resumeChannel = Channel<Int>(Channel.UNLIMITED)
@@ -2398,6 +2399,35 @@ class BackgroundTaskManager(
             }
         }
 
+        val pendingSyncNeedsLibrary = AtomicBoolean(false)
+        val syncSignal = Channel<Unit>(Channel.CONFLATED)
+
+        fun updateChapterImageEntry(
+            base: ChapterTaskState,
+            targetImageIdx: Int,
+            transform: (ChapterImageDownloadDetail) -> ChapterImageDownloadDetail
+        ): Triple<List<ChapterImageDownloadDetail>, Int, Int> {
+            val imgs = base.images
+            val pos = if (targetImageIdx in imgs.indices && imgs[targetImageIdx].imageIndex == targetImageIdx) {
+                targetImageIdx
+            } else {
+                imgs.indexOfFirst { it.imageIndex == targetImageIdx }
+            }
+            if (pos < 0) return Triple(imgs, base.downloadedCount, base.failedCount)
+            val oldDet = imgs[pos]
+            val newDet = transform(oldDet)
+            val updatedImgs = ArrayList<ChapterImageDownloadDetail>(imgs).apply { set(pos, newDet) }
+            val wasDone = oldDet.completed
+            val wasFailed = !oldDet.completed && !oldDet.error.isNullOrBlank()
+            val isDone = newDet.completed
+            val isFailed = !newDet.completed && !newDet.error.isNullOrBlank()
+            val newDone = (base.downloadedCount + (if (isDone) 1 else 0) - (if (wasDone) 1 else 0))
+                .coerceIn(0, updatedImgs.size)
+            val newFailed = (base.failedCount + (if (isFailed) 1 else 0) - (if (wasFailed) 1 else 0))
+                .coerceIn(0, updatedImgs.size)
+            return Triple(updatedImgs, newDone, newFailed)
+        }
+
         suspend fun finalizeSingleChapter(chIdx: Int) {
             val prev = chapterStatesMap[chIdx] ?: return
             val chDir = chapterFolderFor(chIdx, prev.folderPath)
@@ -2433,15 +2463,20 @@ class BackgroundTaskManager(
                 errorMessage = errMsg,
                 folderPath = chDir.absolutePath
             )
-            flushCheckpointNow()
             if (doneCount > 0) {
-                syncProgressiveMangaToLibrary()
+                pendingSyncNeedsLibrary.set(true)
             }
-            flushTaskChapterProgress(forcePersist = true)
+            if (syncSignal.trySend(Unit).isFailure) {
+                flushCheckpointNow()
+                if (doneCount > 0) {
+                    syncProgressiveMangaToLibrary()
+                }
+                flushTaskChapterProgress(forcePersist = true)
+            }
         }
 
         val scanChannel = Channel<Int>(Channel.UNLIMITED)
-        val pageChannel = Channel<QueuedPageTask>(capacity = 96)
+        val pageChannel = Channel<QueuedPageTask>(capacity = 256)
         val dlStartMono = SystemClock.elapsedRealtime()
 
         fun maybeCloseChannels(watcher: Job? = null) {
@@ -2503,6 +2538,16 @@ class BackgroundTaskManager(
 
             if (initialToProcess.isNotEmpty()) {
                 coroutineScope {
+                    val syncActorJob = launch(Dispatchers.IO) {
+                        for (sig in syncSignal) {
+                            val needLib = pendingSyncNeedsLibrary.getAndSet(false)
+                            runCatching { flushCheckpointNow() }
+                            if (needLib) {
+                                runCatching { syncProgressiveMangaToLibrary() }
+                            }
+                            runCatching { flushTaskChapterProgress(forcePersist = true) }
+                        }
+                    }
                     var resumeWatcherJob: Job? = null
                     resumeWatcherJob = launch {
                         for (resumedIdx in resumeChannel) {
@@ -2810,8 +2855,8 @@ class BackgroundTaskManager(
                                     if (existingFile != null) {
                                         chapterStatesMap.compute(item.chapterIdx) { _, old ->
                                             val base = old ?: return@compute null
-                                            val updatedImgs = base.images.map { det ->
-                                                if (det.imageIndex == item.imageIdx && !det.completed) {
+                                            val (updatedImgs, doneNow, failedNow) = updateChapterImageEntry(base, item.imageIdx) { det ->
+                                                if (!det.completed) {
                                                     det.copy(
                                                         fileName = existingFile.name,
                                                         localPath = existingFile.absolutePath,
@@ -2822,7 +2867,8 @@ class BackgroundTaskManager(
                                                 } else det
                                             }
                                             base.copy(
-                                                downloadedCount = updatedImgs.count { it.completed },
+                                                downloadedCount = doneNow,
+                                                failedCount = failedNow,
                                                 images = updatedImgs
                                             )
                                         }
@@ -2896,29 +2942,32 @@ class BackgroundTaskManager(
                                                     WebMangaCreator.DiskStagedImageResult(error = err.message)
                                                 }
                                                 if (upgradedRes.file == null && !isChapterPausedOrCancelled(item.chapterIdx) && isTokenActive(taskId)) {
-                                                    val viewerCands = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates).distinct().take(3)
-                                                    for (vCand in viewerCands) {
-                                                        if (vCand.startsWith("data:", ignoreCase = true)) continue
-                                                        val fetched = runCatching {
-                                                            WebSeriesCrawler.fetchImageViaWebViewCoalesced(
+                                                    val viewerCands = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates)
+                                                        .distinct()
+                                                        .filter { !it.startsWith("data:", ignoreCase = true) }
+                                                        .take(3)
+                                                    val fetched = if (viewerCands.isNotEmpty()) {
+                                                        runCatching {
+                                                            WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
                                                                 context = context,
-                                                                imageUrl = vCand,
+                                                                candidateUrls = viewerCands,
                                                                 pageReferer = viewerUrl,
                                                                 adGuardEnabled = adGuardEnabled
                                                             )
-                                                        }.getOrNull() ?: continue
+                                                        }.getOrNull()
+                                                    } else null
+                                                    if (fetched != null) {
                                                         val saved = runCatching {
                                                             WebMangaCreator.saveRawImageBytesToDiskStaged(
                                                                 bytes = fetched.bytes,
                                                                 contentType = fetched.mimeType,
-                                                                urlUsed = vCand,
+                                                                urlUsed = viewerCands.first(),
                                                                 baseFileWithoutExt = upgradeBaseFile,
                                                                 isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
                                                             )
                                                         }.getOrNull()
                                                         if (saved?.file != null && saved.file.exists() && saved.file.length() > 0L) {
                                                             upgradedRes = saved
-                                                            break
                                                         }
                                                     }
                                                 }
@@ -2976,24 +3025,28 @@ class BackgroundTaskManager(
                                             val fallbackCandidates = (listOfNotNull(
                                                 item.image.highResUrl?.trim()?.takeIf { it.isNotBlank() },
                                                 item.image.url.trim().takeIf { it.isNotBlank() }
-                                            ) + item.image.candidateUrls.map { it.trim() }.filter { it.isNotBlank() }).distinct().take(5)
+                                            ) + item.image.candidateUrls.map { it.trim() }.filter { it.isNotBlank() })
+                                                .distinct()
+                                                .filter { !it.startsWith("data:", ignoreCase = true) }
+                                                .take(5)
                                             val webViewReferer = item.image.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
                                                 ?: item.referer
-                                            for (candUrl in fallbackCandidates) {
-                                                if (candUrl.startsWith("data:", ignoreCase = true)) continue
-                                                val fetched = runCatching {
-                                                    WebSeriesCrawler.fetchImageViaWebViewCoalesced(
+                                            val fetched = if (fallbackCandidates.isNotEmpty()) {
+                                                runCatching {
+                                                    WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
                                                         context = context,
-                                                        imageUrl = candUrl,
+                                                        candidateUrls = fallbackCandidates,
                                                         pageReferer = webViewReferer,
                                                         adGuardEnabled = adGuardEnabled
                                                     )
-                                                }.getOrNull() ?: continue
+                                                }.getOrNull()
+                                            } else null
+                                            if (fetched != null) {
                                                 val saved = runCatching {
                                                     WebMangaCreator.saveRawImageBytesToDiskStaged(
                                                         bytes = fetched.bytes,
                                                         contentType = fetched.mimeType,
-                                                        urlUsed = candUrl,
+                                                        urlUsed = fallbackCandidates.first(),
                                                         baseFileWithoutExt = pageBaseFile,
                                                         isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
                                                     )
@@ -3044,6 +3097,9 @@ class BackgroundTaskManager(
 
                                     val savedFile = outcome.file
                                     if (savedFile != null && savedFile.exists() && savedFile.length() > 0L) {
+                                        if (outcome.crc32 >= 0L) {
+                                            fileCrc32Map[savedFile.absolutePath] = outcome.crc32
+                                        }
                                         downloadedPagesMap[pageKey] = SerializedDownloadedMangaPage(
                                             chapterIdx = item.chapterIdx,
                                             imageIdx = item.imageIdx,
@@ -3079,28 +3135,25 @@ class BackgroundTaskManager(
 
                                         chapterStatesMap.compute(item.chapterIdx) { _, old ->
                                             val base = old ?: return@compute null
-                                            val updatedImgs = base.images.map { det ->
-                                                if (det.imageIndex == item.imageIdx) {
-                                                    det.copy(
-                                                        fileName = savedFile.name,
-                                                        localPath = savedFile.absolutePath,
-                                                        byteSize = outcome.byteSize,
-                                                        width = outcome.width,
-                                                        height = outcome.height,
-                                                        completed = true,
-                                                        error = null,
-                                                        isThumbnailWarning = outcome.isThumbnailWarning
-                                                    )
-                                                } else det
+                                            val (updatedImgs, doneNow, failedNow) = updateChapterImageEntry(base, item.imageIdx) { det ->
+                                                det.copy(
+                                                    fileName = savedFile.name,
+                                                    localPath = savedFile.absolutePath,
+                                                    byteSize = outcome.byteSize,
+                                                    width = outcome.width,
+                                                    height = outcome.height,
+                                                    completed = true,
+                                                    error = null,
+                                                    isThumbnailWarning = outcome.isThumbnailWarning
+                                                )
                                             }
                                             val now = System.currentTimeMillis()
                                             val curBase = applyOverrideToState(base)
-                                            val doneNow = updatedImgs.count { it.completed }
                                             liveStepDetail.set("Descargando página $doneNow/${base.detectedCount} (Cap. ${item.chapterIdx + 1})…")
                                             curBase.copy(
                                                 status = if (isChapterPausedOrCancelled(item.chapterIdx)) curBase.status else ChapterDownloadStatus.DOWNLOADING,
                                                 downloadedCount = doneNow,
-                                                failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
+                                                failedCount = failedNow,
                                                 bytesDownloaded = chTotalBytes,
                                                 speedBytesPerSec = if (isChapterPausedOrCancelled(item.chapterIdx)) 0L else chSpeed,
                                                 elapsedMs = base.startedAtMs?.let { (now - it).coerceAtLeast(base.elapsedMs) } ?: base.elapsedMs,
@@ -3115,13 +3168,12 @@ class BackgroundTaskManager(
 
                                         chapterStatesMap.compute(item.chapterIdx) { _, old ->
                                             val base = old ?: return@compute null
-                                            val updatedImgs = base.images.map { det ->
-                                                if (det.imageIndex == item.imageIdx) {
-                                                    det.copy(completed = false, error = errReason)
-                                                } else det
+                                            val (updatedImgs, doneNow, failedNow) = updateChapterImageEntry(base, item.imageIdx) { det ->
+                                                det.copy(completed = false, error = errReason)
                                             }
                                             base.copy(
-                                                failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
+                                                downloadedCount = doneNow,
+                                                failedCount = failedNow,
                                                 images = updatedImgs
                                             )
                                         }
@@ -3139,13 +3191,12 @@ class BackgroundTaskManager(
                                         val errReason = t.message?.takeIf { it.isNotBlank() } ?: "Error al procesar imagen"
                                         chapterStatesMap.compute(item.chapterIdx) { _, old ->
                                             val base = old ?: return@compute null
-                                            val updatedImgs = base.images.map { det ->
-                                                if (det.imageIndex == item.imageIdx) {
-                                                    det.copy(completed = false, error = errReason)
-                                                } else det
+                                            val (updatedImgs, doneNow, failedNow) = updateChapterImageEntry(base, item.imageIdx) { det ->
+                                                det.copy(completed = false, error = errReason)
                                             }
                                             base.copy(
-                                                failedCount = updatedImgs.count { !it.completed && !it.error.isNullOrBlank() },
+                                                downloadedCount = doneNow,
+                                                failedCount = failedNow,
                                                 images = updatedImgs
                                             )
                                         }
@@ -3162,6 +3213,8 @@ class BackgroundTaskManager(
                     scanWorkers.forEach { it.join() }
                     consumerJobs.forEach { it.join() }
                     resumeWatcherJob?.cancel()
+                    syncSignal.close()
+                    syncActorJob.join()
                 }
             }
 
@@ -3192,7 +3245,8 @@ class BackgroundTaskManager(
                         val diskFiles = FileParserService.collectOrderedFolderImages(chDir)
                         if (diskFiles.isEmpty()) return@mapNotNull null
                         val pageSpecs = diskFiles.mapIndexed { pageIdx, imgFile ->
-                            val recorded = chState.images.getOrNull(pageIdx)
+                            val recorded = chState.images.firstOrNull { it.localPath == imgFile.absolutePath }
+                                ?: chState.images.getOrNull(pageIdx)
                             WebMangaCreator.DiskCbzPageSpec(
                                 id = "${targetMangaId}_c${chState.chapterNumber}_p$pageIdx",
                                 imageFile = imgFile,
@@ -3202,7 +3256,8 @@ class BackgroundTaskManager(
                                 height = recorded?.height ?: 0,
                                 byteSize = imgFile.length(),
                                 isThumbnailWarning = recorded?.isThumbnailWarning ?: false,
-                                candidatesTested = 1
+                                candidatesTested = 1,
+                                precomputedCrc32 = fileCrc32Map[imgFile.absolutePath] ?: -1L
                             )
                         }
                         WebMangaCreator.DiskCbzChapterSpec(

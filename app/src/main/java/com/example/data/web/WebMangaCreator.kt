@@ -19,13 +19,16 @@ import com.example.data.parser.FileParserService
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -60,17 +63,17 @@ import okhttp3.Request
 object WebMangaCreator {
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 96
-        maxRequestsPerHost = 32
+        maxRequests = 128
+        maxRequestsPerHost = 48
     }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(48, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(24, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
@@ -79,6 +82,34 @@ object WebMangaCreator {
     }
 
     private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val cookieCacheByHost = ConcurrentHashMap<String, Pair<Long, String>>()
+    private val viewerUrlCache = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    private fun computeCrc32(bytes: ByteArray): Long {
+        val crc = CRC32()
+        crc.update(bytes)
+        return crc.value
+    }
+
+    private fun getCachedHostCookies(urlStr: String): String {
+        val hostKey = runCatching {
+            val u = URL(urlStr)
+            "${u.protocol}://${u.host}".lowercase()
+        }.getOrDefault(urlStr)
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cached = cookieCacheByHost[hostKey]
+        if (cached != null && now - cached.first < 2_500L) {
+            return cached.second
+        }
+        val fresh = runCatching {
+            android.webkit.CookieManager.getInstance()?.getCookie(urlStr)
+        }.getOrNull().orEmpty()
+        cookieCacheByHost[hostKey] = now to fresh
+        if (cookieCacheByHost.size > 64) {
+            cookieCacheByHost.entries.removeIf { now - it.value.first > 10_000L }
+        }
+        return fresh
+    }
 
     data class DiskStagedImageResult(
         val file: File? = null,
@@ -89,7 +120,8 @@ object WebMangaCreator {
         val byteSize: Long = 0L,
         val isThumbnailWarning: Boolean = false,
         val candidatesTested: Int = 0,
-        val error: String? = null
+        val error: String? = null,
+        val crc32: Long = -1L
     )
 
     data class DiskCbzPageSpec(
@@ -101,7 +133,8 @@ object WebMangaCreator {
         val height: Int,
         val byteSize: Long,
         val isThumbnailWarning: Boolean,
-        val candidatesTested: Int
+        val candidatesTested: Int,
+        val precomputedCrc32: Long = -1L
     )
 
     data class DiskCbzChapterSpec(
@@ -110,13 +143,18 @@ object WebMangaCreator {
         val pages: List<DiskCbzPageSpec>
     )
 
-    private fun putStoredZipEntry(zos: ZipOutputStream, entryName: String, bytes: ByteArray) {
-        val crc = CRC32().apply { update(bytes) }
+    private fun putStoredZipEntry(
+        zos: ZipOutputStream,
+        entryName: String,
+        bytes: ByteArray,
+        precomputedCrc32: Long = -1L
+    ) {
+        val crcValue = if (precomputedCrc32 >= 0L) precomputedCrc32 else computeCrc32(bytes)
         val entry = ZipEntry(entryName).apply {
             method = ZipEntry.STORED
             size = bytes.size.toLong()
             compressedSize = bytes.size.toLong()
-            this.crc = crc.value
+            this.crc = crcValue
         }
         zos.putNextEntry(entry)
         zos.write(bytes)
@@ -127,25 +165,37 @@ object WebMangaCreator {
         zos: ZipOutputStream,
         entryName: String,
         file: File,
-        ioBuffer: ByteArray
+        ioBuffer: ByteArray,
+        precomputedCrc32: Long = -1L,
+        precomputedSize: Long = -1L
     ) {
-        val crc = CRC32()
-        var len = 0L
-        FileInputStream(file).buffered(ioBuffer.size).use { inp ->
-            var n = inp.read(ioBuffer)
-            while (n >= 0) {
-                if (n > 0) {
-                    crc.update(ioBuffer, 0, n)
-                    len += n
+        val fileLen = file.length()
+        val finalLen: Long
+        val finalCrc: Long
+        if (precomputedCrc32 >= 0L && precomputedSize > 0L && fileLen == precomputedSize) {
+            finalLen = precomputedSize
+            finalCrc = precomputedCrc32
+        } else {
+            val crc = CRC32()
+            var len = 0L
+            FileInputStream(file).buffered(ioBuffer.size).use { inp ->
+                var n = inp.read(ioBuffer)
+                while (n >= 0) {
+                    if (n > 0) {
+                        crc.update(ioBuffer, 0, n)
+                        len += n
+                    }
+                    n = inp.read(ioBuffer)
                 }
-                n = inp.read(ioBuffer)
             }
+            finalLen = len
+            finalCrc = crc.value
         }
         val entry = ZipEntry(entryName).apply {
             method = ZipEntry.STORED
-            size = len
-            compressedSize = len
-            this.crc = crc.value
+            size = finalLen
+            compressedSize = finalLen
+            this.crc = finalCrc
         }
         zos.putNextEntry(entry)
         FileInputStream(file).buffered(ioBuffer.size).use { inp ->
@@ -165,7 +215,8 @@ object WebMangaCreator {
         val width: Int,
         val height: Int,
         val isThumbnailWarning: Boolean,
-        val candidatesTested: Int
+        val candidatesTested: Int,
+        val crc32: Long = computeCrc32(bytes)
     )
 
     private data class FetchAttemptResult(
@@ -258,7 +309,7 @@ object WebMangaCreator {
         if (!diskCheck.hasEnoughSpace) {
             throw IOException("Espacio insuficiente para guardar el manga (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
         }
-        val concurrency = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context).coerceIn(12, 40)
+        val concurrency = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
 
         val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
@@ -284,6 +335,7 @@ object WebMangaCreator {
             val width: Int = 0,
             val height: Int = 0,
             val byteSize: Int = 0,
+            val crc32: Long = -1L,
             val isThumbnailWarning: Boolean = false,
             val candidatesTested: Int = 0,
             val error: String? = null
@@ -299,7 +351,8 @@ object WebMangaCreator {
         val processedCounter = AtomicInteger(0)
         val totalBytesCounter = AtomicLong(0L)
         val heapBytesBudget = AtomicLong(0L)
-        val maxInMemoryHeapBytes = 32L * 1024L * 1024L
+        val freeHeapBytes = (Runtime.getRuntime().maxMemory() - (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())).coerceAtLeast(16L * 1024L * 1024L)
+        val maxInMemoryHeapBytes = minOf(24L * 1024L * 1024L, (freeHeapBytes / 4L).coerceAtLeast(6L * 1024L * 1024L))
         var originalResCount = 0
         var smallOnlyCount = 0
         var firstImageBytes: ByteArray? = null
@@ -309,280 +362,378 @@ object WebMangaCreator {
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
         try {
-            val sem = Semaphore(concurrency)
-            val allResults = coroutineScope {
+            val resultSlots = Array(allTasks.size) { CompletableDeferred<PipelinedPageResult>() }
+            val taskChannel = Channel<Pair<Int, PipelinedPageTask>>(Channel.UNLIMITED)
+            allTasks.forEachIndexed { globalIdx, t -> taskChannel.trySend(globalIdx to t) }
+            taskChannel.close()
+
+            val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<FetchAttemptResult>>()
+            val workerCount = concurrency.coerceAtMost(allTasks.size.coerceAtLeast(1))
+
+            coroutineScope {
                 val parentJob = coroutineContext[Job]
                 val isCancelledCheck = { parentJob?.isActive == false }
-                allTasks.map { task ->
-                    async {
-                        sem.withPermit {
+
+                val workers = (0 until workerCount).map {
+                    launch(Dispatchers.IO) {
+                        for ((globalIdx, task) in taskChannel) {
                             coroutineContext.ensureActive()
-                            val cleanUa = HiddenWebViewHost.stripWebViewToken(task.stagedCh.userAgent)
-                            var out = fetchBestImageBytes(
-                                image = task.img,
-                                referer = task.stagedCh.pageUrl,
-                                userAgent = cleanUa,
-                                cookies = task.stagedCh.cookies,
-                                isCancelledOrPaused = isCancelledCheck
-                            )
-                            coroutineContext.ensureActive()
-                            if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
-                                !task.img.viewerPageUrl.isNullOrBlank() &&
-                                (out.payload == null || out.payload.isThumbnailWarning)
-                            ) {
-                                val viewerUrl = task.img.viewerPageUrl.trim()
-                                val resolvedViewer = runCatching {
-                                    WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
-                                        context = context,
-                                        viewerUrl = viewerUrl,
-                                        pageReferer = task.stagedCh.pageUrl,
-                                        adGuardEnabled = true
-                                    )
-                                }.getOrNull()
-                                if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
-                                    val upgradedImg = task.img.copy(
-                                        url = resolvedViewer.imageUrl,
-                                        highResUrl = resolvedViewer.imageUrl,
-                                        candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + task.img.candidateUrls).distinct(),
-                                        viewerPageUrl = null
-                                    )
-                                    val viewerCookies = resolvedViewer.cookies.ifBlank { task.stagedCh.cookies }
-                                    var resolvedOut = fetchBestImageBytes(
-                                        image = upgradedImg,
-                                        referer = viewerUrl,
+                            try {
+                                val cleanUa = HiddenWebViewHost.stripWebViewToken(task.stagedCh.userAgent)
+                                suspend fun downloadOne(): FetchAttemptResult {
+                                    var out = fetchBestImageBytes(
+                                        image = task.img,
+                                        referer = task.stagedCh.pageUrl,
                                         userAgent = cleanUa,
-                                        cookies = viewerCookies,
+                                        cookies = task.stagedCh.cookies,
                                         isCancelledOrPaused = isCancelledCheck
                                     )
-                                    if (resolvedOut.payload == null && !isCancelledCheck()) {
-                                        val viewerCands = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates).distinct().take(3)
-                                        for (vCand in viewerCands) {
-                                            coroutineContext.ensureActive()
-                                            val fetched = runCatching {
-                                                WebSeriesCrawler.fetchImageViaWebViewCoalesced(
-                                                    context = context,
-                                                    imageUrl = vCand,
-                                                    pageReferer = viewerUrl,
-                                                    adGuardEnabled = true
-                                                )
-                                            }.getOrNull() ?: continue
-                                            val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, vCand)
-                                            if (normalized != null) {
-                                                val (finalBytes, finalExt, dims) = normalized
-                                                resolvedOut = FetchAttemptResult(
-                                                    payload = VerifiedImagePayload(
-                                                        bytes = finalBytes,
-                                                        ext = finalExt,
-                                                        urlUsed = vCand,
-                                                        width = dims.first,
-                                                        height = dims.second,
-                                                        isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
-                                                        candidatesTested = (out.payload?.candidatesTested ?: 1) + 1
+                                    coroutineContext.ensureActive()
+                                    if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
+                                        !task.img.viewerPageUrl.isNullOrBlank() &&
+                                        (out.payload == null || out.payload.isThumbnailWarning)
+                                    ) {
+                                        val viewerUrl = task.img.viewerPageUrl.trim()
+                                        val resolvedViewer = runCatching {
+                                            WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                                context = context,
+                                                viewerUrl = viewerUrl,
+                                                pageReferer = task.stagedCh.pageUrl,
+                                                adGuardEnabled = true
+                                            )
+                                        }.getOrNull()
+                                        if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
+                                            val upgradedImg = task.img.copy(
+                                                url = resolvedViewer.imageUrl,
+                                                highResUrl = resolvedViewer.imageUrl,
+                                                candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + task.img.candidateUrls).distinct(),
+                                                viewerPageUrl = null
+                                            )
+                                            val viewerCookies = resolvedViewer.cookies.ifBlank { task.stagedCh.cookies }
+                                            var resolvedOut = fetchBestImageBytes(
+                                                image = upgradedImg,
+                                                referer = viewerUrl,
+                                                userAgent = cleanUa,
+                                                cookies = viewerCookies,
+                                                isCancelledOrPaused = isCancelledCheck
+                                            )
+                                            if (resolvedOut.payload == null && !isCancelledCheck()) {
+                                                val viewerCands = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates).distinct().take(3)
+                                                val fetched = runCatching {
+                                                    WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
+                                                        context = context,
+                                                        candidateUrls = viewerCands,
+                                                        pageReferer = viewerUrl,
+                                                        adGuardEnabled = true
                                                     )
-                                                )
-                                                break
+                                                }.getOrNull()
+                                                if (fetched != null) {
+                                                    val usedUrl = viewerCands.firstOrNull() ?: resolvedViewer.imageUrl
+                                                    val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, usedUrl)
+                                                    if (normalized != null) {
+                                                        val (finalBytes, finalExt, dims) = normalized
+                                                        resolvedOut = FetchAttemptResult(
+                                                            payload = VerifiedImagePayload(
+                                                                bytes = finalBytes,
+                                                                ext = finalExt,
+                                                                urlUsed = usedUrl,
+                                                                width = dims.first,
+                                                                height = dims.second,
+                                                                isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
+                                                                candidatesTested = (out.payload?.candidatesTested ?: 1) + 1
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            val candidatePayload = resolvedOut.payload
+                                            if (candidatePayload != null) {
+                                                val oldArea = out.payload?.let { it.width.toLong() * it.height.toLong() } ?: -1L
+                                                val newArea = candidatePayload.width.toLong() * candidatePayload.height.toLong()
+                                                if (out.payload == null || newArea > oldArea) {
+                                                    out = FetchAttemptResult(
+                                                        payload = candidatePayload.copy(
+                                                            candidatesTested = maxOf(candidatePayload.candidatesTested, (out.payload?.candidatesTested ?: 0) + 1)
+                                                        )
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                    val candidatePayload = resolvedOut.payload
-                                    if (candidatePayload != null) {
-                                        val oldArea = out.payload?.let { it.width.toLong() * it.height.toLong() } ?: -1L
-                                        val newArea = candidatePayload.width.toLong() * candidatePayload.height.toLong()
-                                        if (out.payload == null || newArea > oldArea) {
-                                            out = FetchAttemptResult(
-                                                payload = candidatePayload.copy(
-                                                    candidatesTested = maxOf(candidatePayload.candidatesTested, (out.payload?.candidatesTested ?: 0) + 1)
-                                                )
-                                            )
+                                    coroutineContext.ensureActive()
+                                    if (out.payload == null && !task.img.isCanvasDataUri && !isCancelledCheck()) {
+                                        val errLower = out.error?.lowercase().orEmpty()
+                                        val shouldTryWebView = errLower.contains("403") ||
+                                            errLower.contains("401") ||
+                                            errLower.contains("429") ||
+                                            errLower.contains("503") ||
+                                            errLower.contains("html") ||
+                                            errLower.contains("blob") ||
+                                            errLower.contains("sin respuesta") ||
+                                            errLower.contains("denegado") ||
+                                            errLower.contains("cloudflare")
+                                        if (shouldTryWebView) {
+                                            val fallbackCandidates = (listOfNotNull(
+                                                task.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
+                                                task.img.url.trim().takeIf { it.isNotBlank() }
+                                            ) + task.img.candidateUrls.map { it.trim() }.filter { it.isNotBlank() })
+                                                .filterNot { it.startsWith("data:", ignoreCase = true) || it.startsWith("file:", ignoreCase = true) }
+                                                .distinct()
+                                                .take(5)
+                                            val webViewReferer = task.img.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
+                                                ?: task.stagedCh.pageUrl
+                                            if (fallbackCandidates.isNotEmpty()) {
+                                                val fetched = runCatching {
+                                                    WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
+                                                        context = context,
+                                                        candidateUrls = fallbackCandidates,
+                                                        pageReferer = webViewReferer,
+                                                        adGuardEnabled = true
+                                                    )
+                                                }.getOrNull()
+                                                if (fetched != null) {
+                                                    val usedUrl = fallbackCandidates.first()
+                                                    val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, usedUrl)
+                                                    if (normalized != null) {
+                                                        val (finalBytes, finalExt, dims) = normalized
+                                                        out = FetchAttemptResult(
+                                                            payload = VerifiedImagePayload(
+                                                                bytes = finalBytes,
+                                                                ext = finalExt,
+                                                                urlUsed = usedUrl,
+                                                                width = dims.first,
+                                                                height = dims.second,
+                                                                isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
+                                                                candidatesTested = (out.payload?.candidatesTested ?: 1) + 1
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
+                                    return out
                                 }
-                            }
-                            coroutineContext.ensureActive()
-                            if (out.payload == null && !task.img.isCanvasDataUri && !isCancelledCheck()) {
-                                val errLower = out.error?.lowercase().orEmpty()
-                                val shouldTryWebView = errLower.contains("403") ||
-                                    errLower.contains("401") ||
-                                    errLower.contains("429") ||
-                                    errLower.contains("503") ||
-                                    errLower.contains("html") ||
-                                    errLower.contains("blob") ||
-                                    errLower.contains("sin respuesta") ||
-                                    errLower.contains("denegado") ||
-                                    errLower.contains("cloudflare")
-                                if (shouldTryWebView) {
-                                    val fallbackCandidates = (listOfNotNull(
-                                        task.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
-                                        task.img.url.trim().takeIf { it.isNotBlank() }
-                                    ) + task.img.candidateUrls.map { it.trim() }.filter { it.isNotBlank() }).distinct().take(5)
-                                    val webViewReferer = task.img.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
-                                        ?: task.stagedCh.pageUrl
-                                    for (candUrl in fallbackCandidates) {
-                                        coroutineContext.ensureActive()
-                                        if (candUrl.startsWith("data:", ignoreCase = true) || candUrl.startsWith("file:", ignoreCase = true)) continue
-                                        val fetched = runCatching {
-                                            WebSeriesCrawler.fetchImageViaWebViewCoalesced(
-                                                context = context,
-                                                imageUrl = candUrl,
-                                                pageReferer = webViewReferer,
-                                                adGuardEnabled = true
-                                            )
-                                        }.getOrNull() ?: continue
-                                        val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, candUrl)
-                                        if (normalized != null) {
-                                            val (finalBytes, finalExt, dims) = normalized
-                                            out = FetchAttemptResult(
-                                                payload = VerifiedImagePayload(
-                                                    bytes = finalBytes,
-                                                    ext = finalExt,
-                                                    urlUsed = candUrl,
-                                                    width = dims.first,
-                                                    height = dims.second,
-                                                    isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
-                                                    candidatesTested = (out.payload?.candidatesTested ?: 1) + 1
-                                                )
-                                            )
-                                            break
+
+                                val dedupeKey = (task.img.highResUrl ?: task.img.url).trim()
+                                    .takeIf { it.isNotBlank() && !task.img.isCanvasDataUri && !it.startsWith("data:", true) }
+                                    ?.let { "${task.stagedCh.pageUrl}|$it" }
+                                val out = if (dedupeKey != null) {
+                                    val own = CompletableDeferred<FetchAttemptResult>()
+                                    val prev = inFlightByUrl.putIfAbsent(dedupeKey, own)
+                                    if (prev != null) {
+                                        prev.await()
+                                    } else {
+                                        try {
+                                            val res = downloadOne()
+                                            own.complete(res)
+                                            res
+                                        } catch (t: Throwable) {
+                                            own.complete(FetchAttemptResult(error = t.message))
+                                            throw t
+                                        } finally {
+                                            inFlightByUrl.remove(dedupeKey, own)
                                         }
                                     }
+                                } else {
+                                    downloadOne()
                                 }
-                            }
-                            coroutineContext.ensureActive()
-                            val payload = out.payload
-                            val done = processedCounter.incrementAndGet()
-                            onProgress(done, totalToDownload)
-                            if (payload != null && payload.bytes.isNotEmpty()) {
-                                val sz = payload.bytes.size
-                                val totalNow = totalBytesCounter.addAndGet(sz.toLong())
-                                onBytesProgress(totalNow)
-                                val currentHeap = heapBytesBudget.addAndGet(sz.toLong())
-                                if (currentHeap > maxInMemoryHeapBytes) {
-                                    heapBytesBudget.addAndGet(-sz.toLong())
-                                    val spillFile = runCatching {
-                                        if (!stageDir.exists()) stageDir.mkdirs()
-                                        File(stageDir, "p_${task.chIdx}_${task.imgIdx}.${payload.ext}").apply {
-                                            FileOutputStream(this).buffered(64 * 1024).use { it.write(payload.bytes) }
+
+                                coroutineContext.ensureActive()
+                                val payload = out.payload
+                                val done = processedCounter.incrementAndGet()
+                                onProgress(done, totalToDownload)
+                                val pageResult = if (payload != null && payload.bytes.isNotEmpty()) {
+                                    val sz = payload.bytes.size
+                                    val totalNow = totalBytesCounter.addAndGet(sz.toLong())
+                                    onBytesProgress(totalNow)
+                                    val currentHeap = heapBytesBudget.addAndGet(sz.toLong())
+                                    if (currentHeap > maxInMemoryHeapBytes) {
+                                        heapBytesBudget.addAndGet(-sz.toLong())
+                                        val spillFile = runCatching {
+                                            if (!stageDir.exists()) stageDir.mkdirs()
+                                            File(stageDir, "p_${task.chIdx}_${task.imgIdx}.${payload.ext}").apply {
+                                                FileOutputStream(this).buffered(64 * 1024).use { it.write(payload.bytes) }
+                                            }
+                                        }.getOrNull()
+                                        if (spillFile != null) {
+                                            PipelinedPageResult(
+                                                chIdx = task.chIdx,
+                                                imgIdx = task.imgIdx,
+                                                img = task.img,
+                                                spillFile = spillFile,
+                                                ext = payload.ext,
+                                                urlUsed = payload.urlUsed,
+                                                width = payload.width,
+                                                height = payload.height,
+                                                byteSize = sz,
+                                                crc32 = payload.crc32,
+                                                isThumbnailWarning = payload.isThumbnailWarning,
+                                                candidatesTested = payload.candidatesTested
+                                            )
+                                        } else {
+                                            PipelinedPageResult(
+                                                chIdx = task.chIdx,
+                                                imgIdx = task.imgIdx,
+                                                img = task.img,
+                                                bytes = payload.bytes,
+                                                ext = payload.ext,
+                                                urlUsed = payload.urlUsed,
+                                                width = payload.width,
+                                                height = payload.height,
+                                                byteSize = sz,
+                                                crc32 = payload.crc32,
+                                                isThumbnailWarning = payload.isThumbnailWarning,
+                                                candidatesTested = payload.candidatesTested
+                                            )
                                         }
-                                    }.getOrNull()
-                                    if (spillFile != null) {
-                                        return@async PipelinedPageResult(
+                                    } else {
+                                        PipelinedPageResult(
                                             chIdx = task.chIdx,
                                             imgIdx = task.imgIdx,
                                             img = task.img,
-                                            spillFile = spillFile,
+                                            bytes = payload.bytes,
                                             ext = payload.ext,
                                             urlUsed = payload.urlUsed,
                                             width = payload.width,
                                             height = payload.height,
                                             byteSize = sz,
+                                            crc32 = payload.crc32,
                                             isThumbnailWarning = payload.isThumbnailWarning,
                                             candidatesTested = payload.candidatesTested
                                         )
                                     }
+                                } else {
+                                    PipelinedPageResult(
+                                        chIdx = task.chIdx,
+                                        imgIdx = task.imgIdx,
+                                        img = task.img,
+                                        error = out.error ?: "No se pudo descargar o validar la imagen"
+                                    )
                                 }
-                                PipelinedPageResult(
-                                    chIdx = task.chIdx,
-                                    imgIdx = task.imgIdx,
-                                    img = task.img,
-                                    bytes = payload.bytes,
-                                    ext = payload.ext,
-                                    urlUsed = payload.urlUsed,
-                                    width = payload.width,
-                                    height = payload.height,
-                                    byteSize = sz,
-                                    isThumbnailWarning = payload.isThumbnailWarning,
-                                    candidatesTested = payload.candidatesTested
-                                )
-                            } else {
-                                PipelinedPageResult(
-                                    chIdx = task.chIdx,
-                                    imgIdx = task.imgIdx,
-                                    img = task.img,
-                                    error = out.error ?: "No se pudo descargar o validar la imagen"
+                                resultSlots[globalIdx].complete(pageResult)
+                            } catch (ce: CancellationException) {
+                                resultSlots[globalIdx].cancel(ce)
+                                throw ce
+                            } catch (t: Throwable) {
+                                resultSlots[globalIdx].complete(
+                                    PipelinedPageResult(
+                                        chIdx = task.chIdx,
+                                        imgIdx = task.imgIdx,
+                                        img = task.img,
+                                        error = t.message ?: "Error al descargar imagen"
+                                    )
                                 )
                             }
                         }
-                    }
-                }.awaitAll()
-            }
-            coroutineContext.ensureActive()
-
-            val resultsByChapter = allResults.groupBy { it.chIdx }
-            val ioBuffer = ByteArray(128 * 1024)
-            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(512 * 1024)).use { zos ->
-                normalizedChapters.forEachIndexed { chIdx, stagedCh ->
-                    val chNum = chIdx + 1
-                    val chStartPage = totalSaved + 1
-                    var chPageCount = 0
-                    val folderPrefix = String.format("ch_%03d", chNum)
-                    val chOutcomes = resultsByChapter[chIdx].orEmpty().sortedBy { it.imgIdx }
-
-                    chOutcomes.forEach { res ->
-                        val hasData = (res.bytes != null && res.bytes.isNotEmpty()) ||
-                            (res.spillFile != null && res.spillFile.exists() && res.spillFile.length() > 0L)
-                        if (hasData) {
-                            totalSaved++
-                            chPageCount++
-                            if (res.isThumbnailWarning) smallOnlyCount++ else originalResCount++
-                            diagnostics.add(
-                                CapturedImageDiagnostic(
-                                    id = res.img.id,
-                                    urlUsed = res.urlUsed,
-                                    width = res.width,
-                                    height = res.height,
-                                    byteSize = res.byteSize,
-                                    format = res.ext.uppercase(),
-                                    isThumbnailWarning = res.isThumbnailWarning,
-                                    candidatesTested = res.candidatesTested,
-                                    note = buildString {
-                                        if (res.isThumbnailWarning) {
-                                            append("Solo disponible en baja resolución (${res.width}x${res.height} px · ${res.byteSize / 1024} KB)")
-                                        } else {
-                                            append("${res.width}x${res.height} px · ${res.byteSize / 1024} KB")
-                                        }
-                                        if (res.img.width >= 600 && res.width > 0 && res.width < res.img.width / 2) {
-                                            append(" · Aviso: origen DOM declaraba ${res.img.width}x${res.img.height} px")
-                                        }
-                                    }
-                                )
-                            )
-                            if (firstImageBytes == null) {
-                                firstImageBytes = res.bytes ?: res.spillFile?.let { runCatching { it.readBytes() }.getOrNull() }
-                            }
-                            val entryName = if (normalizedChapters.size > 1) {
-                                String.format("%s/%04d.%s", folderPrefix, chPageCount, res.ext)
-                            } else {
-                                String.format("%04d.%s", chPageCount, res.ext)
-                            }
-                            if (res.bytes != null) {
-                                putStoredZipEntry(zos, entryName, res.bytes)
-                            } else if (res.spillFile != null) {
-                                putStoredZipEntryFromFile(zos, entryName, res.spillFile, ioBuffer)
-                            }
-                        } else {
-                            failedImages.add(
-                                res.img.copy(lastError = res.error ?: "No se pudo descargar o validar la imagen")
-                            )
-                        }
-                    }
-
-                    if (chPageCount > 0) {
-                        builtChapters.add(
-                            MangaChapter(
-                                id = "${id}_ch$chNum",
-                                mangaId = id,
-                                title = stagedCh.title.trim().ifBlank { "Capítulo $chNum" },
-                                chapterNumber = chNum,
-                                pageCount = chPageCount,
-                                currentPage = chStartPage,
-                                isRead = false,
-                                startPage = chStartPage,
-                                endPage = totalSaved
-                            )
-                        )
                     }
                 }
+
+                // Escritor progresivo en orden: escribe al CBZ conforme llegan las páginas y libera RAM inmediatamente
+                val writerJob = launch(Dispatchers.IO) {
+                    val ioBuffer = ByteArray(128 * 1024)
+                    ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(512 * 1024)).use { zos ->
+                        var currentChIdx = 0
+                        var chStartPage = 1
+                        var chPageCount = 0
+
+                        fun flushChapterMeta(finishedChIdx: Int) {
+                            if (chPageCount > 0 && finishedChIdx in normalizedChapters.indices) {
+                                val chNum = finishedChIdx + 1
+                                val stagedCh = normalizedChapters[finishedChIdx]
+                                builtChapters.add(
+                                    MangaChapter(
+                                        id = "${id}_ch$chNum",
+                                        mangaId = id,
+                                        title = stagedCh.title.trim().ifBlank { "Capítulo $chNum" },
+                                        chapterNumber = chNum,
+                                        pageCount = chPageCount,
+                                        currentPage = chStartPage,
+                                        isRead = false,
+                                        startPage = chStartPage,
+                                        endPage = totalSaved
+                                    )
+                                )
+                            }
+                        }
+
+                        for (globalIdx in allTasks.indices) {
+                            coroutineContext.ensureActive()
+                            val res = resultSlots[globalIdx].await()
+                            if (res.chIdx != currentChIdx) {
+                                flushChapterMeta(currentChIdx)
+                                currentChIdx = res.chIdx
+                                chStartPage = totalSaved + 1
+                                chPageCount = 0
+                            }
+
+                            val memBytes = res.bytes
+                            val spillFile = res.spillFile
+                            val hasData = (memBytes != null && memBytes.isNotEmpty()) ||
+                                (spillFile != null && spillFile.exists() && spillFile.length() > 0L)
+                            if (hasData) {
+                                totalSaved++
+                                chPageCount++
+                                if (res.isThumbnailWarning) smallOnlyCount++ else originalResCount++
+                                diagnostics.add(
+                                    CapturedImageDiagnostic(
+                                        id = res.img.id,
+                                        urlUsed = res.urlUsed,
+                                        width = res.width,
+                                        height = res.height,
+                                        byteSize = res.byteSize,
+                                        format = res.ext.uppercase(),
+                                        isThumbnailWarning = res.isThumbnailWarning,
+                                        candidatesTested = res.candidatesTested,
+                                        note = buildString {
+                                            if (res.isThumbnailWarning) {
+                                                append("Solo disponible en baja resolución (${res.width}x${res.height} px · ${res.byteSize / 1024} KB)")
+                                            } else {
+                                                append("${res.width}x${res.height} px · ${res.byteSize / 1024} KB")
+                                            }
+                                            if (res.img.width >= 600 && res.width > 0 && res.width < res.img.width / 2) {
+                                                append(" · Aviso: origen DOM declaraba ${res.img.width}x${res.img.height} px")
+                                            }
+                                        }
+                                    )
+                                )
+                                if (firstImageBytes == null) {
+                                    firstImageBytes = memBytes ?: spillFile?.let { runCatching { it.readBytes() }.getOrNull() }
+                                }
+                                val chNum = res.chIdx + 1
+                                val entryName = if (normalizedChapters.size > 1) {
+                                    String.format("ch_%03d/%04d.%s", chNum, chPageCount, res.ext)
+                                } else {
+                                    String.format("%04d.%s", chPageCount, res.ext)
+                                }
+                                if (memBytes != null) {
+                                    putStoredZipEntry(zos, entryName, memBytes, res.crc32)
+                                    heapBytesBudget.addAndGet(-memBytes.size.toLong())
+                                } else if (spillFile != null) {
+                                    putStoredZipEntryFromFile(
+                                        zos = zos,
+                                        entryName = entryName,
+                                        file = spillFile,
+                                        ioBuffer = ioBuffer,
+                                        precomputedCrc32 = res.crc32,
+                                        precomputedSize = res.byteSize.toLong()
+                                    )
+                                    runCatching { spillFile.delete() }
+                                }
+                            } else {
+                                failedImages.add(
+                                    res.img.copy(lastError = res.error ?: "No se pudo descargar o validar la imagen")
+                                )
+                            }
+                        }
+                        flushChapterMeta(currentChIdx)
+                    }
+                }
+
+                workers.forEach { it.join() }
+                writerJob.join()
             }
+            coroutineContext.ensureActive()
 
             if (totalSaved == 0) {
                 runCatching { tempStagingCbz.delete() }
@@ -606,7 +757,7 @@ object WebMangaCreator {
             KuroDiagnostics.record(
                 operation = "cbz_builder",
                 stage = "GUARDADO_CBZ",
-                message = "Manga CBZ guardado atómicamente ($totalSaved/$totalToDownload págs., conc=$concurrency)"
+                message = "Manga CBZ guardado progresivamente ($totalSaved/$totalToDownload págs., conc=$workerCount)"
             )
         } catch (t: Throwable) {
             runCatching { if (tempStagingCbz.exists()) tempStagingCbz.delete() }
@@ -681,50 +832,115 @@ object WebMangaCreator {
             throw IllegalStateException("El archivo CBZ no fue encontrado en almacenamiento interno.")
         }
 
+        val workerCount = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
+            .coerceAtMost(imagesToRetry.size.coerceAtLeast(1))
+        val doneCounter = AtomicInteger(0)
+        val results = coroutineScope {
+            val sem = Semaphore(workerCount)
+            imagesToRetry.mapIndexed { idx, img ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        coroutineContext.ensureActive()
+                        var outcome = fetchBestImageBytes(img, referer, userAgent, cookies)
+                        if (!img.isCanvasDataUri && !img.viewerPageUrl.isNullOrBlank() &&
+                            (outcome.payload == null || outcome.payload?.isThumbnailWarning == true)
+                        ) {
+                            val viewerUrl = img.viewerPageUrl.trim()
+                            val resolvedViewer = runCatching {
+                                WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                    context = context,
+                                    viewerUrl = viewerUrl,
+                                    pageReferer = referer,
+                                    adGuardEnabled = true
+                                )
+                            }.getOrNull()
+                            if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
+                                val upgradedImg = img.copy(
+                                    url = resolvedViewer.imageUrl,
+                                    highResUrl = resolvedViewer.imageUrl,
+                                    candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + img.candidateUrls).distinct(),
+                                    viewerPageUrl = null
+                                )
+                                val resolvedOut = fetchBestImageBytes(
+                                    image = upgradedImg,
+                                    referer = viewerUrl,
+                                    userAgent = userAgent,
+                                    cookies = resolvedViewer.cookies.ifBlank { cookies }
+                                )
+                                val candPayload = resolvedOut.payload
+                                if (candPayload != null) {
+                                    val oldArea = outcome.payload?.let { it.width.toLong() * it.height.toLong() } ?: -1L
+                                    val newArea = candPayload.width.toLong() * candPayload.height.toLong()
+                                    if (outcome.payload == null || newArea > oldArea) {
+                                        outcome = resolvedOut
+                                    }
+                                }
+                            }
+                        }
+                        if (outcome.payload == null && !img.isCanvasDataUri) {
+                            val errLower = outcome.error?.lowercase().orEmpty()
+                            val shouldTryWebView = errLower.contains("403") ||
+                                errLower.contains("401") ||
+                                errLower.contains("429") ||
+                                errLower.contains("503") ||
+                                errLower.contains("html") ||
+                                errLower.contains("blob") ||
+                                errLower.contains("sin respuesta") ||
+                                errLower.contains("denegado") ||
+                                errLower.contains("cloudflare")
+                            if (shouldTryWebView) {
+                                val fallbackCandidates = (listOfNotNull(
+                                    img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
+                                    img.url.trim().takeIf { it.isNotBlank() }
+                                ) + img.candidateUrls.map { it.trim() }.filter { it.isNotBlank() })
+                                    .filterNot { it.startsWith("data:", true) || it.startsWith("file:", true) }
+                                    .distinct()
+                                    .take(5)
+                                val webViewReferer = img.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() } ?: referer
+                                if (fallbackCandidates.isNotEmpty()) {
+                                    val fetched = runCatching {
+                                        WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
+                                            context = context,
+                                            candidateUrls = fallbackCandidates,
+                                            pageReferer = webViewReferer,
+                                            adGuardEnabled = true
+                                        )
+                                    }.getOrNull()
+                                    if (fetched != null) {
+                                        val usedUrl = fallbackCandidates.first()
+                                        val norm = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, usedUrl)
+                                        if (norm != null) {
+                                            val (finalBytes, finalExt, dims) = norm
+                                            outcome = FetchAttemptResult(
+                                                payload = VerifiedImagePayload(
+                                                    bytes = finalBytes,
+                                                    ext = finalExt,
+                                                    urlUsed = usedUrl,
+                                                    width = dims.first,
+                                                    height = dims.second,
+                                                    isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
+                                                    candidatesTested = (outcome.payload?.candidatesTested ?: 1) + 1
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        onProgress(doneCounter.incrementAndGet(), imagesToRetry.size)
+                        Triple(idx, img, outcome)
+                    }
+                }
+            }.awaitAll().sortedBy { it.first }
+        }
+
         val recovered = mutableListOf<VerifiedImagePayload>()
         val stillFailed = mutableListOf<ExtractedWebImage>()
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
         var originalResCount = 0
         var smallOnlyCount = 0
 
-        imagesToRetry.forEachIndexed { idx, img ->
-            onProgress(idx + 1, imagesToRetry.size)
-            var outcome = fetchBestImageBytes(img, referer, userAgent, cookies)
-            if (!img.isCanvasDataUri && !img.viewerPageUrl.isNullOrBlank() &&
-                (outcome.payload == null || outcome.payload?.isThumbnailWarning == true)
-            ) {
-                val viewerUrl = img.viewerPageUrl.trim()
-                val resolvedViewer = runCatching {
-                    WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
-                        context = context,
-                        viewerUrl = viewerUrl,
-                        pageReferer = referer,
-                        adGuardEnabled = true
-                    )
-                }.getOrNull()
-                if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
-                    val upgradedImg = img.copy(
-                        url = resolvedViewer.imageUrl,
-                        highResUrl = resolvedViewer.imageUrl,
-                        candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + img.candidateUrls).distinct(),
-                        viewerPageUrl = null
-                    )
-                    val resolvedOut = fetchBestImageBytes(
-                        image = upgradedImg,
-                        referer = viewerUrl,
-                        userAgent = userAgent,
-                        cookies = resolvedViewer.cookies.ifBlank { cookies }
-                    )
-                    val candPayload = resolvedOut.payload
-                    if (candPayload != null) {
-                        val oldArea = outcome.payload?.let { it.width.toLong() * it.height.toLong() } ?: -1L
-                        val newArea = candPayload.width.toLong() * candPayload.height.toLong()
-                        if (outcome.payload == null || newArea > oldArea) {
-                            outcome = resolvedOut
-                        }
-                    }
-                }
-            }
+        results.forEach { (_, img, outcome) ->
             val data = outcome.payload
             if (data != null && data.bytes.isNotEmpty()) {
                 recovered.add(data)
@@ -760,19 +976,31 @@ object WebMangaCreator {
 
         val tempOut = File(cbzFile.parentFile, "${cbzFile.nameWithoutExtension}_tmp_${System.currentTimeMillis()}.cbz")
         val existingCount = existingManga.pageCount
+        val copyBuf = ByteArray(128 * 1024)
         ZipFile(cbzFile).use { zf ->
-            ZipOutputStream(FileOutputStream(tempOut)).use { zos ->
+            ZipOutputStream(FileOutputStream(tempOut).buffered(512 * 1024)).use { zos ->
                 val entries = zf.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
                     if (entry.isDirectory) continue
                     zos.putNextEntry(ZipEntry(entry.name))
-                    zf.getInputStream(entry).use { it.copyTo(zos) }
+                    zf.getInputStream(entry).use { inp ->
+                        var n = inp.read(copyBuf)
+                        while (n >= 0) {
+                            if (n > 0) zos.write(copyBuf, 0, n)
+                            n = inp.read(copyBuf)
+                        }
+                    }
                     zos.closeEntry()
                 }
                 recovered.forEachIndexed { idx, item ->
                     val entryNum = existingCount + idx + 1
-                    putStoredZipEntry(zos, String.format("z_recovered/%04d.%s", entryNum, item.ext), item.bytes)
+                    putStoredZipEntry(
+                        zos,
+                        String.format("z_recovered/%04d.%s", entryNum, item.ext),
+                        item.bytes,
+                        item.crc32
+                    )
                 }
             }
         }
@@ -848,65 +1076,150 @@ object WebMangaCreator {
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
         val cbzFile = File(filesDir, "${id}_${safeBase}.cbz")
         val coverFile = File(coversDir, "${id}_cover.jpg")
+        val stageDir = File(context.cacheDir, "kuro_local_stage_$id")
+
+        data class LocalTask(val chIdx: Int, val uriStr: String)
+        data class LocalResult(
+            val chIdx: Int,
+            val bytes: ByteArray? = null,
+            val spillFile: File? = null,
+            val ext: String = "",
+            val byteSize: Long = 0L,
+            val crc32: Long = -1L
+        )
+
+        val allLocalTasks = validChapters.flatMapIndexed { chIdx, draftCh ->
+            draftCh.imageUris.map { uriStr -> LocalTask(chIdx, uriStr) }
+        }
 
         var totalSaved = 0
-        var processed = 0
+        val processed = AtomicInteger(0)
+        val heapBytesBudget = AtomicLong(0L)
+        val maxLocalHeapBytes = 20L * 1024L * 1024L
         var firstImageBytes: ByteArray? = null
         val builtChapters = mutableListOf<MangaChapter>()
+        val ioWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 12).coerceAtMost(allLocalTasks.size.coerceAtLeast(1))
 
-        ZipOutputStream(FileOutputStream(cbzFile)).use { zos ->
-            validChapters.forEachIndexed { chIdx, draftCh ->
-                val chNum = chIdx + 1
-                val chStartPage = totalSaved + 1
-                var chPageCount = 0
-                val folderPrefix = String.format("ch_%03d", chNum)
+        try {
+            val slots = Array(allLocalTasks.size) { CompletableDeferred<LocalResult>() }
+            val channel = Channel<Pair<Int, LocalTask>>(Channel.UNLIMITED)
+            allLocalTasks.forEachIndexed { i, t -> channel.trySend(i to t) }
+            channel.close()
 
-                draftCh.imageUris.forEach { uriStr ->
-                    processed++
-                    onProgress(processed, totalImages)
-                    val uri = android.net.Uri.parse(uriStr)
-                    val rawBytes = runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    }.getOrNull()
-
-                    val validated = rawBytes?.let {
-                        validateAndNormalizeImage(
-                            bytes = it,
-                            contentType = context.contentResolver.getType(uri).orEmpty(),
-                            url = uriStr
-                        )
-                    }
-                    if (validated != null) {
-                        totalSaved++
-                        chPageCount++
-                        if (firstImageBytes == null) {
-                            firstImageBytes = validated.first
+            coroutineScope {
+                val workers = (0 until ioWorkerCount).map {
+                    launch(Dispatchers.IO) {
+                        for ((idx, task) in channel) {
+                            coroutineContext.ensureActive()
+                            val uri = android.net.Uri.parse(task.uriStr)
+                            val rawBytes = runCatching {
+                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            }.getOrNull()
+                            val validated = rawBytes?.let {
+                                validateAndNormalizeImage(
+                                    bytes = it,
+                                    contentType = context.contentResolver.getType(uri).orEmpty(),
+                                    url = task.uriStr
+                                )
+                            }
+                            onProgress(processed.incrementAndGet(), totalImages)
+                            if (validated != null) {
+                                val bytes = validated.first
+                                val ext = validated.second
+                                val crc = computeCrc32(bytes)
+                                val sz = bytes.size.toLong()
+                                val curHeap = heapBytesBudget.addAndGet(sz)
+                                val res = if (curHeap > maxLocalHeapBytes) {
+                                    heapBytesBudget.addAndGet(-sz)
+                                    val spill = runCatching {
+                                        if (!stageDir.exists()) stageDir.mkdirs()
+                                        File(stageDir, "l_$idx.$ext").apply {
+                                            FileOutputStream(this).buffered(64 * 1024).use { it.write(bytes) }
+                                        }
+                                    }.getOrNull()
+                                    if (spill != null) {
+                                        LocalResult(task.chIdx, spillFile = spill, ext = ext, byteSize = sz, crc32 = crc)
+                                    } else {
+                                        LocalResult(task.chIdx, bytes = bytes, ext = ext, byteSize = sz, crc32 = crc)
+                                    }
+                                } else {
+                                    LocalResult(task.chIdx, bytes = bytes, ext = ext, byteSize = sz, crc32 = crc)
+                                }
+                                slots[idx].complete(res)
+                            } else {
+                                slots[idx].complete(LocalResult(task.chIdx))
+                            }
                         }
-                        val entryName = if (validChapters.size > 1) {
-                            String.format("%s/%04d.%s", folderPrefix, chPageCount, validated.second)
-                        } else {
-                            String.format("%04d.%s", chPageCount, validated.second)
-                        }
-                        putStoredZipEntry(zos, entryName, validated.first)
                     }
                 }
 
-                if (chPageCount > 0) {
-                    builtChapters.add(
-                        MangaChapter(
-                            id = "${id}_ch$chNum",
-                            mangaId = id,
-                            title = draftCh.title.trim().ifBlank { "Capítulo $chNum" },
-                            chapterNumber = chNum,
-                            pageCount = chPageCount,
-                            currentPage = chStartPage,
-                            isRead = false,
-                            startPage = chStartPage,
-                            endPage = totalSaved
-                        )
-                    )
+                val writer = launch(Dispatchers.IO) {
+                    val ioBuf = ByteArray(128 * 1024)
+                    ZipOutputStream(FileOutputStream(cbzFile).buffered(512 * 1024)).use { zos ->
+                        var curChIdx = 0
+                        var chStartPage = 1
+                        var chPageCount = 0
+
+                        fun flushCh(finishedChIdx: Int) {
+                            if (chPageCount > 0 && finishedChIdx in validChapters.indices) {
+                                val chNum = finishedChIdx + 1
+                                val draftCh = validChapters[finishedChIdx]
+                                builtChapters.add(
+                                    MangaChapter(
+                                        id = "${id}_ch$chNum",
+                                        mangaId = id,
+                                        title = draftCh.title.trim().ifBlank { "Capítulo $chNum" },
+                                        chapterNumber = chNum,
+                                        pageCount = chPageCount,
+                                        currentPage = chStartPage,
+                                        isRead = false,
+                                        startPage = chStartPage,
+                                        endPage = totalSaved
+                                    )
+                                )
+                            }
+                        }
+
+                        for (idx in allLocalTasks.indices) {
+                            val res = slots[idx].await()
+                            if (res.chIdx != curChIdx) {
+                                flushCh(curChIdx)
+                                curChIdx = res.chIdx
+                                chStartPage = totalSaved + 1
+                                chPageCount = 0
+                            }
+                            val mem = res.bytes
+                            val sf = res.spillFile
+                            if (mem != null || (sf != null && sf.exists())) {
+                                totalSaved++
+                                chPageCount++
+                                if (firstImageBytes == null) {
+                                    firstImageBytes = mem ?: sf?.let { runCatching { it.readBytes() }.getOrNull() }
+                                }
+                                val chNum = res.chIdx + 1
+                                val entryName = if (validChapters.size > 1) {
+                                    String.format("ch_%03d/%04d.%s", chNum, chPageCount, res.ext)
+                                } else {
+                                    String.format("%04d.%s", chPageCount, res.ext)
+                                }
+                                if (mem != null) {
+                                    putStoredZipEntry(zos, entryName, mem, res.crc32)
+                                    heapBytesBudget.addAndGet(-mem.size.toLong())
+                                } else if (sf != null) {
+                                    putStoredZipEntryFromFile(zos, entryName, sf, ioBuf, res.crc32, res.byteSize)
+                                    runCatching { sf.delete() }
+                                }
+                            }
+                        }
+                        flushCh(curChIdx)
+                    }
                 }
+
+                workers.forEach { it.join() }
+                writer.join()
             }
+        } finally {
+            runCatching { if (stageDir.exists()) stageDir.deleteRecursively() }
         }
 
         if (totalSaved == 0) {
@@ -992,7 +1305,8 @@ object WebMangaCreator {
             height = payload.height,
             byteSize = payload.bytes.size.toLong(),
             isThumbnailWarning = payload.isThumbnailWarning,
-            candidatesTested = payload.candidatesTested
+            candidatesTested = payload.candidatesTested,
+            crc32 = payload.crc32
         )
     }
 
@@ -1013,6 +1327,7 @@ object WebMangaCreator {
         if (w <= 4 || h <= 4) {
             return DiskStagedImageResult(error = "Imagen demasiado pequeña (${w}x${h})")
         }
+        val crc = computeCrc32(finalBytes)
         baseFileWithoutExt.parentFile?.mkdirs()
         val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.$finalExt")
         AdaptiveResourceManager.writeFileAtomically(
@@ -1035,7 +1350,8 @@ object WebMangaCreator {
             height = h,
             byteSize = finalBytes.size.toLong(),
             isThumbnailWarning = isThumb,
-            candidatesTested = 1
+            candidatesTested = 1,
+            crc32 = crc
         )
     }
 
@@ -1133,7 +1449,14 @@ object WebMangaCreator {
                         } else {
                             String.format("%04d.%s", chPageCount, page.ext)
                         }
-                        putStoredZipEntryFromFile(zos, entryName, page.imageFile, ioBuffer)
+                        putStoredZipEntryFromFile(
+                            zos = zos,
+                            entryName = entryName,
+                            file = page.imageFile,
+                            ioBuffer = ioBuffer,
+                            precomputedCrc32 = page.precomputedCrc32,
+                            precomputedSize = page.byteSize
+                        )
                         if (totalSaved % 5 == 0 || totalSaved == totalToPack) {
                             onProgress(totalSaved, totalToPack)
                         }
@@ -1300,25 +1623,11 @@ object WebMangaCreator {
             addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
         }
 
-        // 3. Viewer page target (when thumbnail wraps an <a> link to a gallery/post page)
-        if (!baseViewerUrl.isNullOrBlank()) {
-            val resolvedFromViewer = runCatching {
-                resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies)
-            }.getOrNull()
-            if (!resolvedFromViewer.isNullOrBlank()) {
-                val normViewerImg = normalizeFetchUrl(resolvedFromViewer, baseViewerUrl)
-                deriveFullResolutionCandidates(normViewerImg, includeSpeculative = false).forEach {
-                    addSpec(it, baseViewerUrl, isUpgrade = true)
-                }
-                addSpec(normViewerImg, baseViewerUrl, isUpgrade = true)
-            }
-        }
-
-        // 4. Always keep all real/explicit non-speculative URLs + base DOM URL, then append speculative mutations
+        // 3. Direct non-speculative + base + speculative candidates (defer synchronous viewer HTML fetch unless needed)
         addSpec(baseImageUrl, referer, isUpgrade = false)
         val combinedSpecs = (nonSpeculativeSpecs + speculativeSpecs).distinctBy { it.url }
-        val candidatesToTest = if (combinedSpecs.size > 14) {
-            (combinedSpecs.take(13) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
+        val candidatesToTest = if (combinedSpecs.size > 8) {
+            (combinedSpecs.take(7) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
         } else {
             combinedSpecs
         }
@@ -1330,11 +1639,7 @@ object WebMangaCreator {
         var testedCount = 0
         var speculativeFailed = false
 
-        for (i in candidatesToTest.indices) {
-            if (isCancelledOrPaused()) {
-                return FetchAttemptResult(error = "Pausado")
-            }
-            val spec = candidatesToTest[i]
+        fun testCandidateSpec(spec: CandidateSpec, maxRetries: Int): Boolean {
             testedCount++
             val attempt = runCatching {
                 fetchImageBytesWithRetry(
@@ -1342,21 +1647,22 @@ object WebMangaCreator {
                     referer = spec.referer,
                     userAgent = userAgent,
                     cookies = cookies,
-                    isCancelledOrPaused = isCancelledOrPaused
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    maxRetries = maxRetries
                 )
             }
             val rawOutcome = attempt.getOrNull()
             if (rawOutcome == null) {
                 if (spec.isSpeculativeDerived) speculativeFailed = true
                 lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
-                continue
+                return false
             }
             val (bytes, contentType, finalUrl) = rawOutcome
             val normalized = validateAndNormalizeImage(bytes, contentType, finalUrl)
             if (normalized == null) {
                 if (spec.isSpeculativeDerived) speculativeFailed = true
                 lastErr = detectRejectionReason(bytes, contentType)
-                continue
+                return false
             }
             if (spec.url == baseImageUrl && speculativeFailed && hostKey.isNotBlank()) {
                 hostTransformMissCounts.getOrPut(hostKey) { AtomicInteger(0) }.incrementAndGet()
@@ -1365,10 +1671,9 @@ object WebMangaCreator {
             }
             val (finalBytes, finalExt, dims) = normalized
             val (w, h) = dims
-            // Skip obvious tracking pixels or tiny 1x1 beacons if other candidates exist
             if ((w <= 4 || h <= 4) && candidatesToTest.size > 1) {
                 lastErr = "Pixel de seguimiento (${w}x${h})"
-                continue
+                return false
             }
             val area = w.toLong() * h.toLong()
             val maxDim = maxOf(w, h)
@@ -1388,20 +1693,62 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            val remainingNonSpeculativeUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade && !it.isSpeculativeDerived }
-            // Never short-circuit before testing non-speculative upgrade candidates or base fallback if current result is small
-            if (!isThumb && !remainingNonSpeculativeUpgrades && ((i >= baseIndex && maxDim >= 1000) || (maxDim >= 1800 && minDim >= 1000))) {
+            return !isThumb && !isDomDowngrade && (
+                (spec.url == baseHighResUrl && maxDim >= 800 && minDim >= 450) ||
+                    (maxDim >= 1400 && minDim >= 800) ||
+                    maxDim >= 900
+                )
+        }
+
+        for (i in candidatesToTest.indices) {
+            if (isCancelledOrPaused()) {
+                return FetchAttemptResult(error = "Pausado")
+            }
+            val spec = candidatesToTest[i]
+            val retriesForSpec = when {
+                bestPayload != null && !bestPayload!!.isThumbnailWarning -> 0
+                spec.isSpeculativeDerived -> 0
+                else -> 2
+            }
+            val isFullQualityHit = testCandidateSpec(spec, maxRetries = retriesForSpec)
+            val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
+                val rem = candidatesToTest[idx]
+                rem.isUpgrade && !rem.isSpeculativeDerived
+            }
+            if (isFullQualityHit && (!remainingNonSpeculativeUpgrades || spec.url == baseHighResUrl || i >= baseIndex)) {
                 break
             }
         }
 
-        return if (bestPayload != null) {
+        // Only resolve viewer HTML page when direct candidates failed or only returned a thumbnail
+        if (!baseViewerUrl.isNullOrBlank() && (bestPayload == null || bestPayload!!.isThumbnailWarning) && !isCancelledOrPaused()) {
+            val resolvedFromViewer = runCatching {
+                resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies)
+            }.getOrNull()
+            if (!resolvedFromViewer.isNullOrBlank()) {
+                val normViewerImg = normalizeFetchUrl(resolvedFromViewer, baseViewerUrl)
+                val viewerSpecs = (deriveFullResolutionCandidates(normViewerImg, includeSpeculative = false) + normViewerImg)
+                    .distinct()
+                    .filter { seenUrls.add(it) }
+                for (vUrl in viewerSpecs) {
+                    if (isCancelledOrPaused()) return FetchAttemptResult(error = "Pausado")
+                    val hit = testCandidateSpec(
+                        CandidateSpec(vUrl, baseViewerUrl, isUpgrade = true),
+                        maxRetries = 1
+                    )
+                    if (hit) break
+                }
+            }
+        }
+
+        val finalBest = bestPayload
+        return if (finalBest != null) {
             KuroDiagnostics.record(
                 operation = "image_capture_dims",
-                stage = if (bestPayload.isThumbnailWarning) "LOW_RES_WARNING" else "ORIGINAL_VERIFIED",
-                message = "DOM=${image.width}x${image.height} -> Descargado=${bestPayload.width}x${bestPayload.height} (${bestPayload.bytes.size / 1024} KB, cand=$testedCount, src=${KuroDiagnostics.sanitizeUrl(bestPayload.urlUsed)})"
+                stage = if (finalBest.isThumbnailWarning) "LOW_RES_WARNING" else "ORIGINAL_VERIFIED",
+                message = "DOM=${image.width}x${image.height} -> Descargado=${finalBest.width}x${finalBest.height} (${finalBest.bytes.size / 1024} KB, cand=$testedCount, src=${KuroDiagnostics.sanitizeUrl(finalBest.urlUsed)})"
             )
-            FetchAttemptResult(payload = bestPayload.copy(candidatesTested = testedCount))
+            FetchAttemptResult(payload = finalBest.copy(candidatesTested = testedCount))
         } else {
             FetchAttemptResult(error = lastErr ?: "No se pudo descargar ni decodificar la imagen")
         }
@@ -1645,6 +1992,10 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String
     ): String? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        viewerUrlCache[viewerUrl]?.let { (ts, cachedUrl) ->
+            if (now - ts < 60_000L && cachedUrl.isNotBlank()) return cachedUrl
+        }
         val reqBuilder = Request.Builder()
             .url(viewerUrl)
             .get()
@@ -1658,7 +2009,10 @@ object WebMangaCreator {
             if (!resp.isSuccessful) return null
             val ct = resp.header("Content-Type")?.lowercase().orEmpty()
             val finalUrlStr = resp.request.url.toString()
-            if (ct.startsWith("image/")) return finalUrlStr
+            if (ct.startsWith("image/")) {
+                viewerUrlCache[viewerUrl] = now to finalUrlStr
+                return finalUrlStr
+            }
             resp.body?.charStream()?.buffered()?.use { r ->
                 val buf = CharArray(300_000)
                 val read = r.read(buf)
@@ -1666,7 +2020,9 @@ object WebMangaCreator {
             }.orEmpty()
         }
         if (html.isBlank()) return null
-        return extractBestViewerImageUrlFromHtml(html, viewerUrl)
+        return extractBestViewerImageUrlFromHtml(html, viewerUrl)?.also { resolved ->
+            viewerUrlCache[viewerUrl] = now to resolved
+        }
     }
 
     internal fun extractBestViewerImageUrlFromHtml(html: String, viewerUrl: String): String? {
@@ -1875,7 +2231,8 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        maxRetries: Int = 2
     ): Triple<ByteArray, String, String>? {
         val refererCandidates = buildList {
             if (referer.isNotBlank()) add(referer)
@@ -1886,8 +2243,9 @@ object WebMangaCreator {
 
         var lastError: Throwable? = null
         var refererIdx = 0
+        val totalAttempts = maxRetries.coerceIn(0, 2)
 
-        for (attempt in 0..2) {
+        for (attempt in 0..totalAttempts) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val activeReferer = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = System.nanoTime() / 1_000_000L
@@ -1923,11 +2281,11 @@ object WebMangaCreator {
                 lastError is java.net.ProtocolException ||
                 lastError is java.net.ConnectException
 
-            if (attempt < 2 && isTransient) {
+            if (attempt < totalAttempts && isTransient) {
                 val backoffMs = if (isRateLimited) {
-                    (lastError as HttpRateLimitedException).retryAfterMs.coerceIn(500L, 5_000L)
+                    (lastError as HttpRateLimitedException).retryAfterMs.coerceIn(400L, 4_000L)
                 } else {
-                    450L * (attempt + 1)
+                    350L * (attempt + 1)
                 }
                 sleepInterruptibly(backoffMs, isCancelledOrPaused)
             } else if (!isTransient && statusCode != null) {
@@ -1993,9 +2351,7 @@ object WebMangaCreator {
                 .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                 .header("Sec-Fetch-Dest", "image")
                 .header("Sec-Fetch-Mode", "no-cors")
-            val hostCookies = runCatching {
-                android.webkit.CookieManager.getInstance()?.getCookie(currentUrl)
-            }.getOrNull().orEmpty()
+            val hostCookies = getCachedHostCookies(currentUrl)
             val mergedReqCookies = when {
                 effectiveCookies.isBlank() -> hostCookies
                 hostCookies.isBlank() -> effectiveCookies
@@ -2068,9 +2424,16 @@ object WebMangaCreator {
         }
     }
 
+    private fun readTrimmedAsciiHead(bytes: ByteArray, limit: Int = 96): String {
+        val len = minOf(bytes.size, limit)
+        var start = 0
+        while (start < len && (bytes[start].toInt() and 0xFF) <= 0x20) start++
+        return if (start >= len) "" else String(bytes, start, len - start, Charsets.ISO_8859_1).lowercase()
+    }
+
     private fun detectRejectionReason(bytes: ByteArray, contentType: String): String {
         if (bytes.isEmpty()) return "Archivo vacío (0 bytes)"
-        val head = bytes.take(120).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        val head = readTrimmedAsciiHead(bytes, 120)
         return when {
             head.startsWith("<!doctype") || head.startsWith("<html") -> "El enlace devolvió HTML en lugar de imagen (protección o viewer)"
             head.startsWith("<svg") -> "Imagen vectorial SVG no compatible con visor raster"
@@ -2081,7 +2444,7 @@ object WebMangaCreator {
     }
 
     /**
-     * Validates magic bytes + real pixel dimensions via BitmapFactory or API 28+ ImageDecoder.
+     * Validates magic bytes + real pixel dimensions via BitmapFactory, pure header parsing, or API 28+ ImageDecoder.
      * NEVER recompresses or resizes downloaded chapter images so 100% original quality and format
      * (JPEG, PNG, WebP, AVIF, HEIC, GIF, BMP) are preserved untouched on disk.
      */
@@ -2091,12 +2454,17 @@ object WebMangaCreator {
         url: String
     ): Triple<ByteArray, String, Pair<Int, Int>>? {
         if (bytes.size < 16) return null
-        val head = bytes.take(96).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        val head = readTrimmedAsciiHead(bytes, 96)
         if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<svg") || head.startsWith("<?xml") || head.startsWith("{")) {
             return null
         }
 
         val realExt = detectImageExtension(bytes, contentType, url) ?: return null
+        val headerBounds = parseRasterHeaderDimensions(bytes)
+        if (headerBounds != null) {
+            return Triple(bytes, realExt, headerBounds)
+        }
+
         val bitmapBounds = runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -2128,10 +2496,6 @@ object WebMangaCreator {
             }
         }
 
-        val headerBounds = parseRasterHeaderDimensions(bytes)
-        if (headerBounds != null) {
-            return Triple(bytes, realExt, headerBounds)
-        }
         return null
     }
 
@@ -2194,7 +2558,9 @@ object WebMangaCreator {
                 val w = 1 + ((bytes[24].toInt() and 0xFF) or ((bytes[25].toInt() and 0xFF) shl 8) or ((bytes[26].toInt() and 0xFF) shl 16))
                 val h = 1 + ((bytes[27].toInt() and 0xFF) or ((bytes[28].toInt() and 0xFF) shl 8) or ((bytes[29].toInt() and 0xFF) shl 16))
                 if (w > 0 && h > 0) return w to h
-            } else if (chunk == "VP8 " && bytes.size >= 30) {
+            } else if (chunk == "VP8 " && bytes.size >= 30 &&
+                bytes[23] == 0x9D.toByte() && bytes[24] == 0x01.toByte() && bytes[25] == 0x2A.toByte()
+            ) {
                 val w = u16Le(26) and 0x3FFF
                 val h = u16Le(28) and 0x3FFF
                 if (w > 0 && h > 0) return w to h

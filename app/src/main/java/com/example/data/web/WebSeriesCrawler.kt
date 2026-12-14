@@ -3546,12 +3546,16 @@ object WebSeriesCrawler {
     }
 
     private data class PendingWebImageRequest(
-        val url: String,
+        val candidateUrls: List<String>,
         val deferred: CompletableDeferred<WebViewFetchedImage?>
     )
 
-    private val coalescedImageQueues = ConcurrentHashMap<String, MutableList<PendingWebImageRequest>>()
-    private val coalescedLeaderFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private class CoalescedRefererQueue {
+        val pending = ArrayDeque<PendingWebImageRequest>()
+        var active = false
+    }
+
+    private val coalescedImageQueues = ConcurrentHashMap<String, CoalescedRefererQueue>()
 
     /**
      * Descarga imágenes bloqueadas por Cloudflare / hotlink / blob usando una única sesión WebView
@@ -3565,42 +3569,68 @@ object WebSeriesCrawler {
     ): WebViewFetchedImage? {
         val cleanUrl = imageUrl.trim()
         if (cleanUrl.isBlank()) return null
-        val refererKey = normalizeChapterUrl(pageReferer).ifBlank { pageReferer }.ifBlank { cleanUrl }
-        val deferred = CompletableDeferred<WebViewFetchedImage?>()
-        val queue = coalescedImageQueues.computeIfAbsent(refererKey) {
-            java.util.Collections.synchronizedList(mutableListOf())
-        }
-        queue.add(PendingWebImageRequest(cleanUrl, deferred))
+        return fetchFirstValidImageViaWebViewCoalesced(
+            context = context,
+            candidateUrls = listOf(cleanUrl),
+            pageReferer = pageReferer,
+            adGuardEnabled = adGuardEnabled
+        )
+    }
 
-        val isLeader = coalescedLeaderFlags.computeIfAbsent(refererKey) { AtomicBoolean(false) }
-            .compareAndSet(false, true)
+    /**
+     * Prueba una lista ordenada de URLs candidatas para una misma imagen dentro de una sola sesión
+     * WebView compartida por capítulo, evitando recargar la página por cada candidato o lote.
+     */
+    suspend fun fetchFirstValidImageViaWebViewCoalesced(
+        context: Context,
+        candidateUrls: List<String>,
+        pageReferer: String,
+        adGuardEnabled: Boolean
+    ): WebViewFetchedImage? {
+        val cleanCandidates = candidateUrls.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) && !it.startsWith("file:", ignoreCase = true) }
+            .distinct()
+            .take(5)
+            .toList()
+        if (cleanCandidates.isEmpty()) return null
+
+        val primaryUrl = cleanCandidates.first()
+        val refererKey = normalizeChapterUrl(pageReferer).ifBlank { pageReferer }.ifBlank { primaryUrl }
+        val deferred = CompletableDeferred<WebViewFetchedImage?>()
+        val queueState = coalescedImageQueues.computeIfAbsent(refererKey) { CoalescedRefererQueue() }
+
+        val isLeader = synchronized(queueState) {
+            queueState.pending.addLast(PendingWebImageRequest(cleanCandidates, deferred))
+            if (!queueState.active) {
+                queueState.active = true
+                true
+            } else {
+                false
+            }
+        }
 
         if (isLeader) {
             try {
-                // Breve ventana para agrupar imágenes del mismo capítulo que fallen a la vez
-                delay(180L)
-                val batch: List<PendingWebImageRequest> = synchronized(queue) {
-                    val copy = queue.toList()
-                    queue.clear()
-                    coalescedLeaderFlags.remove(refererKey)
-                    copy
+                // Breve pausa de coalescencia sin bloquear la adquisición si llegan ráfagas simultáneas
+                delay(60L)
+                withOffscreenWebViewPermit {
+                    executeWebViewImageBatch(
+                        context = context,
+                        pageReferer = pageReferer.ifBlank { primaryUrl },
+                        queueState = queueState,
+                        adGuardEnabled = adGuardEnabled
+                    )
                 }
-                if (batch.isNotEmpty()) {
-                    try {
-                        withOffscreenWebViewPermit {
-                            executeWebViewImageBatch(
-                                context = context,
-                                pageReferer = pageReferer.ifBlank { cleanUrl },
-                                requests = batch,
-                                adGuardEnabled = adGuardEnabled
-                            )
-                        }
-                    } catch (_: Throwable) {
-                        batch.forEach { it.deferred.complete(null) }
-                    }
-                }
+            } catch (_: Throwable) {
+                // Cleanup handles pending requests below
             } finally {
-                coalescedLeaderFlags.remove(refererKey)
+                synchronized(queueState) {
+                    while (queueState.pending.isNotEmpty()) {
+                        queueState.pending.removeFirst().deferred.complete(null)
+                    }
+                    queueState.active = false
+                }
                 deferred.complete(null)
             }
         }
@@ -3614,7 +3644,7 @@ object WebSeriesCrawler {
     private suspend fun executeWebViewImageBatch(
         context: Context,
         pageReferer: String,
-        requests: List<PendingWebImageRequest>,
+        queueState: CoalescedRefererQueue,
         adGuardEnabled: Boolean
     ) {
         withTimeoutOrNull(OFFSCREEN_BATCH_TIMEOUT_MS) {
@@ -3629,8 +3659,20 @@ object WebSeriesCrawler {
                     var destroyed = false
                     var finished = false
                     var generation = 0
-                    var fetchStarted = false
+                    var pageReadyForBatch = false
+                    var batchInProgress = false
                     var pendingPollRunnable: Runnable? = null
+                    var activeBatch: List<PendingWebImageRequest> = emptyList()
+
+                    fun pollNextBatchLocked(): List<PendingWebImageRequest> = synchronized(queueState) {
+                        if (queueState.pending.isEmpty()) {
+                            emptyList()
+                        } else {
+                            val list = queueState.pending.toList()
+                            queueState.pending.clear()
+                            list
+                        }
+                    }
 
                     fun cleanup() {
                         if (destroyed) return
@@ -3644,54 +3686,51 @@ object WebSeriesCrawler {
                     fun finishBatch() {
                         if (finished) return
                         finished = true
-                        requests.forEach { it.deferred.complete(null) }
+                        activeBatch.forEach { it.deferred.complete(null) }
+                        activeBatch = emptyList()
+                        synchronized(queueState) {
+                            while (queueState.pending.isNotEmpty()) {
+                                queueState.pending.removeFirst().deferred.complete(null)
+                            }
+                            queueState.active = false
+                        }
                         cleanup()
                         if (cont.isActive) cont.resume(Unit)
                     }
 
                     cont.invokeOnCancellation {
                         webView.post {
-                            requests.forEach { it.deferred.complete(null) }
+                            activeBatch.forEach { it.deferred.complete(null) }
+                            activeBatch = emptyList()
+                            synchronized(queueState) {
+                                while (queueState.pending.isNotEmpty()) {
+                                    queueState.pending.removeFirst().deferred.complete(null)
+                                }
+                                queueState.active = false
+                            }
                             cleanup()
                         }
                     }
 
-                    webView.addJavascriptInterface(
-                        ImageBatchFetchBridge(
-                            onItem = { index, mime, b64, error ->
-                                val req = requests.getOrNull(index) ?: return@ImageBatchFetchBridge
-                                if (error.isBlank() && b64.isNotBlank()) {
-                                    val decoded = runCatching {
-                                        Base64.decode(b64, Base64.DEFAULT)
-                                    }.getOrNull()
-                                    if (decoded != null && decoded.size >= 16) {
-                                        req.deferred.complete(
-                                            WebViewFetchedImage(
-                                                bytes = decoded,
-                                                mimeType = mime.ifBlank { "image/jpeg" }
-                                            )
-                                        )
-                                        return@ImageBatchFetchBridge
-                                    }
-                                }
-                                req.deferred.complete(null)
-                            },
-                            onComplete = {
-                                webView.post { finishBatch() }
+                    fun dispatchNextBatchIfAny() {
+                        if (destroyed || finished || batchInProgress) return
+                        val next = pollNextBatchLocked()
+                        if (next.isEmpty()) {
+                            finishBatch()
+                            return
+                        }
+                        batchInProgress = true
+                        activeBatch = next
+                        val groupsJson = JSONArray().apply {
+                            next.forEach { req ->
+                                val sub = JSONArray()
+                                req.candidateUrls.forEach { sub.put(it) }
+                                put(sub)
                             }
-                        ),
-                        "__kuroImgBatchBridge"
-                    )
-
-                    val urlArrayJson = JSONArray().apply {
-                        requests.forEach { put(it.url) }
-                    }.toString()
-
-                    fun runBatchFetchInPage() {
-                        if (fetchStarted || destroyed || finished) return
-                        fetchStarted = true
+                        }.toString()
+                        val jsConcurrency = 12
                         val fetchScript = """
-                            (async function(urls) {
+                            (async function(groups) {
                               function blobToBase64(blob) {
                                 return new Promise(function(resolve) {
                                   try {
@@ -3727,7 +3766,7 @@ object WebSeriesCrawler {
                                   try {
                                     var img = new Image();
                                     img.crossOrigin = 'anonymous';
-                                    var timer = setTimeout(function() { resolve(null); }, 10000);
+                                    var timer = setTimeout(function() { resolve(null); }, 5000);
                                     img.onload = function() {
                                       clearTimeout(timer);
                                       try {
@@ -3751,12 +3790,19 @@ object WebSeriesCrawler {
                                   } catch (e2) { resolve(null); }
                                 });
                               }
-                              var concurrency = 4;
+                              async function fetchGroup(candList) {
+                                for (var ci = 0; ci < candList.length; ci++) {
+                                  var res = await fetchOne(candList[ci]);
+                                  if (res && res.b64) return res;
+                                }
+                                return null;
+                              }
+                              var concurrency = $jsConcurrency;
                               var cursor = 0;
                               async function worker() {
-                                while (cursor < urls.length) {
+                                while (cursor < groups.length) {
                                   var idx = cursor++;
-                                  var out = await fetchOne(urls[idx]);
+                                  var out = await fetchGroup(groups[idx] || []);
                                   if (out && out.b64) {
                                     window.__kuroImgBatchBridge && window.__kuroImgBatchBridge.onImageData(idx, out.mime || 'image/jpeg', out.b64, '');
                                   } else {
@@ -3765,13 +3811,45 @@ object WebSeriesCrawler {
                                 }
                               }
                               var workers = [];
-                              for (var w = 0; w < Math.min(concurrency, urls.length); w++) workers.push(worker());
+                              for (var w = 0; w < Math.min(concurrency, groups.length); w++) workers.push(worker());
                               await Promise.all(workers);
                               window.__kuroImgBatchBridge && window.__kuroImgBatchBridge.onBatchFinished();
-                            })($urlArrayJson);
+                            })($groupsJson);
                         """.trimIndent()
                         webView.evaluateJavascript(fetchScript, null)
                     }
+
+                    webView.addJavascriptInterface(
+                        ImageBatchFetchBridge(
+                            onItem = { index, mime, b64, error ->
+                                val req = activeBatch.getOrNull(index) ?: return@ImageBatchFetchBridge
+                                if (error.isBlank() && b64.isNotBlank()) {
+                                    val decoded = runCatching {
+                                        Base64.decode(b64, Base64.DEFAULT)
+                                    }.getOrNull()
+                                    if (decoded != null && decoded.size >= 16) {
+                                        req.deferred.complete(
+                                            WebViewFetchedImage(
+                                                bytes = decoded,
+                                                mimeType = mime.ifBlank { "image/jpeg" }
+                                            )
+                                        )
+                                        return@ImageBatchFetchBridge
+                                    }
+                                }
+                                req.deferred.complete(null)
+                            },
+                            onComplete = {
+                                webView.post {
+                                    activeBatch.forEach { it.deferred.complete(null) }
+                                    activeBatch = emptyList()
+                                    batchInProgress = false
+                                    dispatchNextBatchIfAny()
+                                }
+                            }
+                        ),
+                        "__kuroImgBatchBridge"
+                    )
 
                     val probeJs = """
                         (function() {
@@ -3790,19 +3868,20 @@ object WebSeriesCrawler {
                     """.trimIndent()
 
                     fun pollReady(activeGen: Int, attempt: Int) {
-                        if (destroyed || finished || fetchStarted || activeGen != generation) return
+                        if (destroyed || finished || pageReadyForBatch || activeGen != generation) return
                         webView.evaluateJavascript(probeJs) { status ->
-                            if (destroyed || finished || fetchStarted || activeGen != generation) return@evaluateJavascript
+                            if (destroyed || finished || pageReadyForBatch || activeGen != generation) return@evaluateJavascript
                             val challenge = status?.contains("CHALLENGE") == true
                             val ready = status?.contains("READY") == true
                             if (challenge && attempt < 130) {
-                                webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 500L)
+                                webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 450L)
                             } else if (challenge) {
                                 finishBatch()
-                            } else if (ready || attempt >= 30) {
-                                runBatchFetchInPage()
+                            } else if (ready || attempt >= 24) {
+                                pageReadyForBatch = true
+                                dispatchNextBatchIfAny()
                             } else {
-                                webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 260L)
+                                webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 200L)
                             }
                         }
                     }
@@ -3832,7 +3911,7 @@ object WebSeriesCrawler {
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (destroyed || finished || fetchStarted) return
+                            if (destroyed || finished || pageReadyForBatch) return
                             CoroutineScope(Dispatchers.IO).launch {
                                 HiddenWebViewHost.flushCookies()
                             }
@@ -3841,7 +3920,7 @@ object WebSeriesCrawler {
                             pendingPollRunnable?.let { view?.removeCallbacks(it) }
                             val r = Runnable { pollReady(activeGen, 0) }
                             pendingPollRunnable = r
-                            view?.postDelayed(r, 350L)
+                            view?.postDelayed(r, 220L)
                         }
 
                         override fun onReceivedError(
@@ -3849,7 +3928,7 @@ object WebSeriesCrawler {
                             request: WebResourceRequest?,
                             error: WebResourceError?
                         ) {
-                            if (request?.isForMainFrame == true && !fetchStarted && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
+                            if (request?.isForMainFrame == true && !pageReadyForBatch && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
                                 finishBatch()
                             }
                         }
@@ -3858,7 +3937,12 @@ object WebSeriesCrawler {
                 }
             }
         } ?: run {
-            requests.forEach { it.deferred.complete(null) }
+            synchronized(queueState) {
+                while (queueState.pending.isNotEmpty()) {
+                    queueState.pending.removeFirst().deferred.complete(null)
+                }
+                queueState.active = false
+            }
         }
     }
 
@@ -4018,7 +4102,7 @@ object WebSeriesCrawler {
             }
 
             val queue = ConcurrentLinkedQueue(pendingUrls)
-            val poolSize = pendingUrls.size.coerceIn(1, 3)
+            val poolSize = pendingUrls.size.coerceIn(1, configuredMaxConcurrency.coerceIn(3, 6))
             coroutineScope {
                 (0 until poolSize).map {
                     async {
