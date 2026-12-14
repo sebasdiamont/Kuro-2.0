@@ -132,16 +132,4 @@ class BiggerPicsEnhancerTest {
         val oB = orange and 0xFF
         assertTrue(oR > 220 && oB < 50)
     }
-
-    @Test
-    fun neuralModelAssetIsBundledAndValid() {
-        val candidates = listOf(
-            java.io.File("src/main/assets/realesr-general-x4v3.onnx"),
-            java.io.File("app/src/main/assets/realesr-general-x4v3.onnx")
-        )
-        val modelFile = candidates.firstOrNull { it.exists() }
-        assertTrue("Expected Real-ESRGAN ONNX asset to exist in assets/", modelFile != null)
-        assertTrue("Expected ONNX model file > 1 MB, got ${modelFile!!.length()}", modelFile.length() > 1_000_000L)
-    }
 }
-

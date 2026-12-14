@@ -1,10 +1,5 @@
 package com.example.ui.modals
 
-import android.content.Intent
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,7 +16,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,17 +37,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,7 +57,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -86,11 +79,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -99,30 +92,20 @@ import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.web.BiggerPicsConfig
 import com.example.data.web.DenoiseStrength
-import com.example.data.web.DeviceImagesEnhancementResult
 import com.example.data.web.EnhancedMangaResult
 import com.example.data.web.EnhancementPreset
 import com.example.data.web.EnhancementPreviewResult
 import com.example.data.web.EnhancementScale
 import com.example.data.web.FileQualityScanReport
-import com.example.data.web.MangaQualityEnhancerEngine
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class EnhancerSourceMode(val label: String) {
-    LIBRARY_ARCHIVE("Archivo de biblioteca"),
-    DEVICE_IMAGES("Imágenes del dispositivo")
-}
-
 data class LibraryEnhancerUiState(
     val isOpen: Boolean = false,
-    val sourceMode: EnhancerSourceMode = EnhancerSourceMode.LIBRARY_ARCHIVE,
     val selectedMangaId: String? = null,
-    val deviceImageUris: List<Uri> = emptyList(),
-    val deviceImageNames: List<String> = emptyList(),
     val isScanning: Boolean = false,
     val scanReport: FileQualityScanReport? = null,
     val scanError: String? = null,
@@ -134,8 +117,7 @@ data class LibraryEnhancerUiState(
     val progressTotal: Int = 0,
     val progressText: String = "",
     val processError: String? = null,
-    val completedResult: EnhancedMangaResult? = null,
-    val completedDeviceResult: DeviceImagesEnhancementResult? = null
+    val completedResult: EnhancedMangaResult? = null
 )
 
 private enum class PreviewCompareMode(val label: String) {
@@ -149,110 +131,50 @@ private enum class PreviewCompareMode(val label: String) {
 fun LibraryEnhancerModal(
     state: LibraryEnhancerUiState,
     visualLibraryItems: List<MangaItem>,
-    onSelectSourceMode: (EnhancerSourceMode) -> Unit,
     onSelectManga: (String) -> Unit,
-    onSelectDeviceImages: (List<Uri>) -> Unit,
     onRequestPreview: (manga: MangaItem, pageNumber: Int, config: BiggerPicsConfig) -> Unit,
-    onRequestDevicePreview: (uris: List<Uri>, pageNumber: Int, config: BiggerPicsConfig) -> Unit,
     onStartEnhance: (
         manga: MangaItem,
         config: BiggerPicsConfig,
         onlyLowQualityPages: Boolean,
         replaceExisting: Boolean
     ) -> Unit,
-    onStartDeviceEnhance: (
-        uris: List<Uri>,
-        title: String,
-        config: BiggerPicsConfig,
-        saveToGallery: Boolean,
-        saveToLibrary: Boolean
-    ) -> Unit,
     onCancelEnhance: () -> Unit,
     onOpenEnhancedManga: (MangaItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     val kuro = LocalKuroColors.current
     val selectedManga = remember(visualLibraryItems, state.selectedMangaId) {
         visualLibraryItems.firstOrNull { it.id == state.selectedMangaId }
             ?: visualLibraryItems.firstOrNull()
     }
-    val deviceKey = remember(state.deviceImageUris) {
-        state.deviceImageUris.joinToString("|") { it.toString() }
-    }
-    val activeStateKey = if (state.sourceMode == EnhancerSourceMode.DEVICE_IMAGES) {
-        "device:$deviceKey"
-    } else {
-        "manga:${selectedManga?.id.orEmpty()}"
-    }
 
-    var preset by remember(activeStateKey) {
-        mutableStateOf(
-            state.scanReport?.recommendedPreset
-                ?: if (state.sourceMode == EnhancerSourceMode.DEVICE_IMAGES) {
-                    EnhancementPreset.PHOTO_DETAIL
-                } else {
-                    EnhancementPreset.MANGA_LINEART
-                }
-        )
+    var preset by remember(selectedManga?.id) {
+        mutableStateOf(state.scanReport?.recommendedPreset ?: EnhancementPreset.MANGA_LINEART)
     }
-    var scale by remember(activeStateKey) { mutableStateOf(EnhancementScale.UPSCALE_2X) }
-    var denoise by remember(activeStateKey) { mutableStateOf(DenoiseStrength.MEDIUM) }
-    var onlyLowQuality by remember(activeStateKey) { mutableStateOf(true) }
-    var replaceExisting by remember(activeStateKey) { mutableStateOf(false) }
-    var saveToGallery by remember(activeStateKey) { mutableStateOf(true) }
-    var saveToLibrary by remember(activeStateKey) { mutableStateOf(true) }
-    var deviceBatchTitle by remember(deviceKey) {
-        val defaultTitle = state.deviceImageNames.firstOrNull()
-            ?.substringBeforeLast('.')
-            ?.takeIf { it.isNotBlank() }
-            ?.let { if (state.deviceImageUris.size == 1) "$it HD" else "$it (${state.deviceImageUris.size} imgs HD)" }
-            ?: "Imágenes IA HD"
-        mutableStateOf(defaultTitle)
-    }
-    var previewPage by remember(activeStateKey) { mutableIntStateOf(1) }
+    var scale by remember(selectedManga?.id) { mutableStateOf(EnhancementScale.UPSCALE_2X) }
+    var denoise by remember(selectedManga?.id) { mutableStateOf(DenoiseStrength.MEDIUM) }
+    var onlyLowQuality by remember(selectedManga?.id) { mutableStateOf(true) }
+    var replaceExisting by remember(selectedManga?.id) { mutableStateOf(false) }
+    var previewPage by remember(selectedManga?.id) { mutableIntStateOf(1) }
     var compareMode by remember { mutableStateOf(PreviewCompareMode.SPLIT) }
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
     var showFilePickerDialog by remember { mutableStateOf(false) }
     var initializedFromScanId by remember { mutableStateOf<String?>(null) }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            onSelectDeviceImages(uris)
-        }
-    }
-
-    val filesPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            uris.forEach { uri ->
-                runCatching {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                }
-            }
-            onSelectDeviceImages(uris)
-        }
-    }
-
-    // Apply smart defaults when scan completes for the current target
+    // Apply smart defaults when scan completes for the current manga
     LaunchedEffect(state.scanReport) {
         val report = state.scanReport ?: return@LaunchedEffect
-        val key = "${report.mangaId}:${report.totalPages}:${report.lowQualityPages}:$deviceKey"
+        val key = "${report.mangaId}:${report.totalPages}:${report.lowQualityPages}"
         if (initializedFromScanId != key) {
             initializedFromScanId = key
             preset = report.recommendedPreset
             previewPage = report.sampleLowResPage.coerceIn(1, report.totalPages.coerceAtLeast(1))
             onlyLowQuality = report.lowQualityPages in 1 until report.totalPages
-            scale = if (report.minWidth in 1..600) {
-                EnhancementScale.UPSCALE_4X
+            if (report.minWidth in 1..480) {
+                scale = EnhancementScale.UPSCALE_4X
             } else {
-                EnhancementScale.UPSCALE_2X
+                scale = EnhancementScale.UPSCALE_2X
             }
         }
     }
@@ -265,30 +187,11 @@ fun LibraryEnhancerModal(
         )
     }
 
-    // Re-render live preview whenever target, page, or neural parameters change
-    LaunchedEffect(
-        state.sourceMode,
-        selectedManga?.id,
-        deviceKey,
-        state.scanReport?.mangaId,
-        previewPage,
-        currentConfig
-    ) {
-        if (state.isProcessing) return@LaunchedEffect
-        when (state.sourceMode) {
-            EnhancerSourceMode.DEVICE_IMAGES -> {
-                if (state.deviceImageUris.isNotEmpty() &&
-                    state.scanReport?.mangaId == MangaQualityEnhancerEngine.DEVICE_IMAGES_ID
-                ) {
-                    onRequestDevicePreview(state.deviceImageUris, previewPage, currentConfig)
-                }
-            }
-            EnhancerSourceMode.LIBRARY_ARCHIVE -> {
-                val target = selectedManga ?: return@LaunchedEffect
-                if (state.scanReport?.mangaId == target.id) {
-                    onRequestPreview(target, previewPage, currentConfig)
-                }
-            }
+    // Re-render live preview whenever target, page, or enhancement parameters change
+    LaunchedEffect(selectedManga?.id, state.scanReport?.mangaId, previewPage, currentConfig) {
+        val target = selectedManga ?: return@LaunchedEffect
+        if (state.scanReport?.mangaId == target.id && !state.isProcessing) {
+            onRequestPreview(target, previewPage, currentConfig)
         }
     }
 
@@ -332,7 +235,7 @@ fun LibraryEnhancerModal(
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Mejorador IA Super-Resolución",
+                            text = "Mejorador de Calidad HD",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary,
@@ -340,7 +243,7 @@ fun LibraryEnhancerModal(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Real-ESRGAN Neural (ONNX) · Archivos y galería",
+                            text = "Super-resolución y restauración estilo bigger.pics",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary,
                             maxLines = 1,
@@ -350,54 +253,7 @@ fun LibraryEnhancerModal(
                 }
                 HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
 
-                // Source mode switcher: Library Archive vs Device Images
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(kuro.bgSurface.copy(alpha = 0.7f))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    EnhancerSourceMode.entries.forEach { mode ->
-                        val isSelected = state.sourceMode == mode
-                        FilterChip(
-                            selected = isSelected,
-                            enabled = !state.isProcessing,
-                            onClick = { onSelectSourceMode(mode) },
-                            label = {
-                                Text(
-                                    text = mode.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag(
-                                    if (mode == EnhancerSourceMode.LIBRARY_ARCHIVE) {
-                                        "enhancer_mode_library"
-                                    } else {
-                                        "enhancer_mode_device"
-                                    }
-                                )
-                        )
-                    }
-                }
-                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
-
-                val isDeviceMode = state.sourceMode == EnhancerSourceMode.DEVICE_IMAGES
-                val hasActiveTarget = if (isDeviceMode) {
-                    state.deviceImageUris.isNotEmpty()
-                } else {
-                    selectedManga != null
-                }
-
-                if (!isDeviceMode && selectedManga == null) {
+                if (selectedManga == null) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -409,28 +265,16 @@ fun LibraryEnhancerModal(
                             Icon(Icons.Default.HighQuality, null, tint = kuro.textMuted, modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "No hay archivos visuales en tu biblioteca",
+                                text = "No hay mangas, cómics o PDFs en tu biblioteca",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = kuro.textPrimary
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Puedes elegir imágenes directamente desde la galería o archivos de tu dispositivo para mejorarlas con IA.",
+                                text = "Importa o captura un archivo de imágenes para analizar su resolución y mejorarlo en HD.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = { onSelectSourceMode(EnhancerSourceMode.DEVICE_IMAGES) },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("enhancer_empty_switch_device_btn")
-                            ) {
-                                Icon(Icons.Default.AddPhotoAlternate, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Elegir imágenes del dispositivo")
-                            }
                         }
                     }
                     return@Column
@@ -443,237 +287,444 @@ fun LibraryEnhancerModal(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    if (isDeviceMode) {
-                        // Device Image Picker Card
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                    // Selected File Card + Switch File
+                    Surface(
+                        color = kuro.bgCard,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(12.dp)
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(14.dp)
-                            ) {
+                            MangaCoverImage(
+                                coverPath = selectedManga.coverPath,
+                                title = selectedManga.title,
+                                modifier = Modifier
+                                    .width(52.dp)
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Imágenes del dispositivo",
+                                    text = selectedManga.title,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary
+                                    color = kuro.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(Modifier.height(3.dp))
+                                val sizeMb = if (selectedManga.fileSize > 0L) {
+                                    String.format(Locale.US, "%.1f MB", selectedManga.fileSize / (1024f * 1024f))
+                                } else "Local"
                                 Text(
-                                    text = "Carga fotos, ilustraciones o capturas desde tu galería o gestor de archivos para reescalarlas con Real-ESRGAN.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = kuro.textSecondary
+                                    text = "${selectedManga.format.displayLabel} · ${selectedManga.pageCount} pág. · $sizeMb",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted
                                 )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Button(
-                                        enabled = !state.isProcessing,
-                                        onClick = {
-                                            photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("enhancer_pick_gallery_btn")
-                                    ) {
-                                        Icon(Icons.Default.AddPhotoAlternate, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Galería", maxLines = 1, softWrap = false)
-                                    }
-                                    OutlinedButton(
-                                        enabled = !state.isProcessing,
-                                        onClick = { filesPickerLauncher.launch(arrayOf("image/*")) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("enhancer_pick_files_btn")
-                                    ) {
-                                        Icon(Icons.Default.FolderOpen, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Archivos", color = kuro.accent, maxLines = 1, softWrap = false)
-                                    }
-                                }
-
-                                if (state.deviceImageUris.isNotEmpty()) {
-                                    HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
-                                    val previewNames = state.deviceImageNames.take(3).joinToString(", ")
-                                    val extra = (state.deviceImageUris.size - 3).coerceAtLeast(0)
-                                    Text(
-                                        text = "${state.deviceImageUris.size} imagen(es): $previewNames" +
-                                            if (extra > 0) " +$extra más" else "",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent
-                                    )
-                                    if (saveToLibrary) {
-                                        OutlinedTextField(
-                                            value = deviceBatchTitle,
-                                            onValueChange = { deviceBatchTitle = it },
-                                            enabled = !state.isProcessing,
-                                            singleLine = true,
-                                            label = { Text("Título en biblioteca (si se importa)") },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("enhancer_device_title_input")
-                                        )
-                                    }
-                                }
                             }
-                        }
-                    } else if (selectedManga != null) {
-                        // Selected Library File Card + Switch File
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(12.dp)
-                            ) {
-                                MangaCoverImage(
-                                    coverPath = selectedManga.coverPath,
-                                    title = selectedManga.title,
+                            if (visualLibraryItems.size > 1 && !state.isProcessing) {
+                                OutlinedButton(
+                                    onClick = { showFilePickerDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     modifier = Modifier
-                                        .width(52.dp)
-                                        .height(74.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = selectedManga.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(3.dp))
-                                    val sizeMb = if (selectedManga.fileSize > 0L) {
-                                        String.format(Locale.US, "%.1f MB", selectedManga.fileSize / (1024f * 1024f))
-                                    } else "Local"
-                                    Text(
-                                        text = "${selectedManga.format.displayLabel} · ${selectedManga.pageCount} pág. · $sizeMb",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textMuted
-                                    )
-                                }
-                                if (visualLibraryItems.size > 1 && !state.isProcessing) {
-                                    OutlinedButton(
-                                        onClick = { showFilePickerDialog = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("enhancer_change_file_btn")
-                                    ) {
-                                        Icon(Icons.Default.SwapHoriz, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Cambiar", color = kuro.accent, maxLines = 1, softWrap = false)
-                                    }
+                                        .heightIn(min = 48.dp)
+                                        .testTag("enhancer_change_file_btn")
+                                ) {
+                                    Icon(Icons.Default.SwapHoriz, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Cambiar", color = kuro.accent, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                     }
 
-                    if (hasActiveTarget) {
-                        // Quality Diagnostic Card
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    // Quality Diagnostic Card
+                    Surface(
+                        color = kuro.bgCard,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(12.dp)
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(12.dp)
-                            ) {
-                                when {
-                                    state.isScanning -> {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                                            Text(
-                                                text = "Analizando resolución real de las imágenes…",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = kuro.textSecondary
-                                            )
-                                        }
-                                    }
-                                    state.scanError != null -> {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
-                                            Text(state.scanError, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
-                                        }
-                                    }
-                                    state.scanReport != null -> {
-                                        val rep = state.scanReport
-                                        val hasLow = rep.lowQualityPages > 0
-                                        val badgeColor = if (hasLow) kuro.warning else kuro.success
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (hasLow) Icons.Default.HighQuality else Icons.Default.CheckCircle,
-                                                contentDescription = null,
-                                                tint = badgeColor,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = if (hasLow) {
-                                                    "${rep.lowQualityPages} de ${rep.totalPages} imágenes tienen baja resolución"
-                                                } else {
-                                                    "Las ${rep.totalPages} imágenes tienen buena base (IA HD disponible)"
-                                                },
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = badgeColor
-                                            )
-                                        }
+                            when {
+                                state.isScanning -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                                         Text(
-                                            text = "Resolución media: ${rep.avgWidth}×${rep.avgHeight} px · Mínima: ${rep.minWidth}×${rep.minHeight} px",
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            text = "Analizando resolución real de todas las páginas…",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = kuro.textSecondary
                                         )
                                     }
                                 }
+                                state.scanError != null -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                        Text(state.scanError, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
+                                    }
+                                }
+                                state.scanReport != null -> {
+                                    val rep = state.scanReport
+                                    val hasLow = rep.lowQualityPages > 0
+                                    val badgeColor = if (hasLow) kuro.warning else kuro.success
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (hasLow) Icons.Default.HighQuality else Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = badgeColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (hasLow) {
+                                                "${rep.lowQualityPages} de ${rep.totalPages} páginas tienen baja resolución"
+                                            } else {
+                                                "Las ${rep.totalPages} páginas tienen buena resolución (puedes afinarlas igual)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeColor
+                                        )
+                                    }
+                                    Text(
+                                        text = "Resolución media: ${rep.avgWidth}×${rep.avgHeight} px · Mínima: ${rep.minWidth}×${rep.minHeight} px",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
                             }
                         }
+                    }
 
-                        // Before / After Live Preview Card
-                        val totalPages = (state.scanReport?.totalPages
-                            ?: if (isDeviceMode) state.deviceImageUris.size else selectedManga?.pageCount ?: 1)
-                            .coerceAtLeast(1)
+                    // Before / After Live Preview Card
+                    val totalPages = (state.scanReport?.totalPages ?: selectedManga.pageCount).coerceAtLeast(1)
+                    Surface(
+                        color = kuro.bgCard,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Default.Compare, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "Vista previa Antes / Después",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        enabled = previewPage > 1 && !state.isProcessing,
+                                        onClick = { previewPage = (previewPage - 1).coerceAtLeast(1) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = "Página anterior",
+                                            tint = if (previewPage > 1) kuro.textPrimary else kuro.textMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = "$previewPage/$totalPages",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.textPrimary
+                                    )
+                                    IconButton(
+                                        enabled = previewPage < totalPages && !state.isProcessing,
+                                        onClick = { previewPage = (previewPage + 1).coerceAtMost(totalPages) },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Página siguiente",
+                                            tint = if (previewPage < totalPages) kuro.textPrimary else kuro.textMuted
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Mode pills (Split / Before / After)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PreviewCompareMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = compareMode == mode,
+                                        onClick = { compareMode = mode },
+                                        label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = kuro.accentSubtle,
+                                            selectedLabelColor = kuro.accent
+                                        ),
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    )
+                                }
+                            }
+
+                            val preview = state.previewResult
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(260.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(kuro.bgBase)
+                                    .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            ) {
+                                when {
+                                    preview != null -> {
+                                        BeforeAfterCompareCanvas(
+                                            preview = preview,
+                                            mode = compareMode,
+                                            splitFraction = splitFraction,
+                                            onSplitChange = { splitFraction = it.coerceIn(0.05f, 0.95f) },
+                                            accentColor = kuro.accent
+                                        )
+                                        if (state.isPreviewLoading) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.72f))
+                                                    .padding(8.dp)
+                                            ) {
+                                                CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                    state.isPreviewLoading || state.isScanning -> {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+                                            Spacer(Modifier.height(8.dp))
+                                            Text("Procesando muestra HD…", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+                                        }
+                                    }
+                                    state.previewError != null -> {
+                                        Text(state.previewError, style = MaterialTheme.typography.bodySmall, color = kuro.danger, modifier = Modifier.padding(12.dp))
+                                    }
+                                }
+                            }
+
+                            if (compareMode == PreviewCompareMode.SPLIT && preview != null) {
+                                Slider(
+                                    value = splitFraction,
+                                    onValueChange = { splitFraction = it },
+                                    valueRange = 0.05f..0.95f,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+
+                            if (preview != null) {
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${preview.beforeWidth}×${preview.beforeHeight} px → ${preview.afterWidth}×${preview.afterHeight} px",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (preview.isLowQuality) "Baja calidad detectada" else "Pág. estándar",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (preview.isLowQuality) kuro.warning else kuro.textMuted
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Enhancement Preset
+                    Text("Modelo de restauración (bigger.pics)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EnhancementPreset.entries.forEach { item ->
+                            FilterChip(
+                                selected = preset == item,
+                                enabled = !state.isProcessing,
+                                onClick = { preset = item },
+                                label = { Text(item.labelEs, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enhancer_preset_${item.id}")
+                            )
+                        }
+                    }
+                    Text(preset.shortDescEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+
+                    // Scale Factor
+                    Text("Ampliación de resolución", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EnhancementScale.entries.forEach { sc ->
+                            FilterChip(
+                                selected = scale == sc,
+                                enabled = !state.isProcessing,
+                                onClick = { scale = sc },
+                                label = { Text(sc.labelEs, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enhancer_scale_${sc.factor}x")
+                            )
+                        }
+                    }
+
+                    // Denoise & Deblocking Strength
+                    Text("Eliminación de ruido y bloques JPEG", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        DenoiseStrength.entries.forEach { dn ->
+                            FilterChip(
+                                selected = denoise == dn,
+                                enabled = !state.isProcessing,
+                                onClick = { denoise = dn },
+                                label = { Text(dn.labelEs, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enhancer_denoise_${dn.id}")
+                            )
+                        }
+                    }
+
+                    // Scope & Output Options
+                    Surface(
+                        color = kuro.bgCard,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Solo páginas de baja calidad", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                    Text(
+                                        text = if (onlyLowQuality) {
+                                            "Conserva intactas las páginas que ya están en HD."
+                                        } else {
+                                            "Mejora y reescala todas las páginas del archivo."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = kuro.textSecondary
+                                    )
+                                }
+                                Switch(
+                                    checked = onlyLowQuality,
+                                    enabled = !state.isProcessing,
+                                    onCheckedChange = { onlyLowQuality = it },
+                                    modifier = Modifier.testTag("enhancer_only_low_switch")
+                                )
+                            }
+
+                            if (selectedManga.storageType == StorageType.INTERNAL) {
+                                HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Reemplazar archivo actual", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                        Text(
+                                            text = if (replaceExisting) {
+                                                "Actualiza esta entrada directamente en biblioteca."
+                                            } else {
+                                                "Crea una copia nueva «${selectedManga.title} (HD)»."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
+                                    }
+                                    Switch(
+                                        checked = replaceExisting,
+                                        enabled = !state.isProcessing,
+                                        onCheckedChange = { replaceExisting = it },
+                                        modifier = Modifier.testTag("enhancer_replace_switch")
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "Se guardará una copia HD interna en Kuro Library sin alterar el archivo original externo.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textMuted
+                                )
+                            }
+                        }
+                    }
+
+                    // Active Progress / Error / Completion Card
+                    if (state.isProcessing) {
                         Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(16.dp),
+                            color = kuro.accentSubtle.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(12.dp)
                             ) {
                                 Row(
@@ -681,501 +732,95 @@ fun LibraryEnhancerModal(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(Icons.Default.Compare, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                        Text(
-                                            text = "Vista previa IA Antes / Después",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary
-                                        )
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            enabled = previewPage > 1 && !state.isProcessing,
-                                            onClick = { previewPage = (previewPage - 1).coerceAtLeast(1) },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                                contentDescription = "Imagen anterior",
-                                                tint = if (previewPage > 1) kuro.textPrimary else kuro.textMuted
-                                            )
-                                        }
-                                        Text(
-                                            text = "$previewPage/$totalPages",
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = kuro.textPrimary
-                                        )
-                                        IconButton(
-                                            enabled = previewPage < totalPages && !state.isProcessing,
-                                            onClick = { previewPage = (previewPage + 1).coerceAtMost(totalPages) },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                contentDescription = "Imagen siguiente",
-                                                tint = if (previewPage < totalPages) kuro.textPrimary else kuro.textMuted
-                                            )
-                                        }
-                                    }
+                                    Text(
+                                        text = state.progressText.ifBlank { "Procesando archivo…" },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    val pct = if (state.progressTotal > 0) {
+                                        ((state.progressDone.toFloat() / state.progressTotal) * 100f).roundToInt().coerceIn(0, 100)
+                                    } else 0
+                                    Text("$pct%", fontFamily = KuroMonoFont, color = kuro.accent, fontWeight = FontWeight.Bold)
                                 }
-
-                                // Mode pills (Split / Before / After)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    PreviewCompareMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = compareMode == mode,
-                                            onClick = { compareMode = mode },
-                                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = kuro.accentSubtle,
-                                                selectedLabelColor = kuro.accent
-                                            ),
-                                            modifier = Modifier.heightIn(min = 48.dp)
-                                        )
-                                    }
-                                }
-
-                                val preview = state.previewResult
-                                Box(
-                                    contentAlignment = Alignment.Center,
+                                LinearProgressIndicator(
+                                    progress = {
+                                        if (state.progressTotal > 0) (state.progressDone.toFloat() / state.progressTotal).coerceIn(0f, 1f) else 0f
+                                    },
+                                    color = kuro.accent,
+                                    trackColor = kuro.bgElevated,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(260.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(kuro.bgBase)
-                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                ) {
-                                    when {
-                                        preview != null -> {
-                                            BeforeAfterCompareCanvas(
-                                                preview = preview,
-                                                mode = compareMode,
-                                                splitFraction = splitFraction,
-                                                onSplitChange = { splitFraction = it.coerceIn(0.05f, 0.95f) },
-                                                accentColor = kuro.accent
-                                            )
-                                            if (state.isPreviewLoading) {
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopEnd)
-                                                        .padding(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color.Black.copy(alpha = 0.72f))
-                                                        .padding(8.dp)
-                                                ) {
-                                                    CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                                                }
-                                            }
-                                        }
-                                        state.isPreviewLoading || state.isScanning -> {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                                                Spacer(Modifier.height(8.dp))
-                                                Text("Procesando muestra con red neural IA…", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                                            }
-                                        }
-                                        state.previewError != null -> {
-                                            Text(state.previewError, style = MaterialTheme.typography.bodySmall, color = kuro.danger, modifier = Modifier.padding(12.dp))
-                                        }
-                                    }
-                                }
-
-                                if (compareMode == PreviewCompareMode.SPLIT && preview != null) {
-                                    Slider(
-                                        value = splitFraction,
-                                        onValueChange = { splitFraction = it },
-                                        valueRange = 0.05f..0.95f,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-
-                                if (preview != null) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "${preview.beforeWidth}×${preview.beforeHeight} px → ${preview.afterWidth}×${preview.afterHeight} px",
-                                            fontFamily = KuroMonoFont,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.accent,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = preview.engineLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.success
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Enhancement Preset
-                        Text("Modelo Real-ESRGAN (IA Neural)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            EnhancementPreset.entries.forEach { item ->
-                                FilterChip(
-                                    selected = preset == item,
-                                    enabled = !state.isProcessing,
-                                    onClick = { preset = item },
-                                    label = { Text(item.labelEs, maxLines = 1, softWrap = false) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("enhancer_preset_${item.id}")
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(99.dp))
                                 )
                             }
                         }
-                        Text(preset.shortDescEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                    }
 
-                        // Scale Factor
-                        Text("Ampliación de resolución", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            EnhancementScale.entries.forEach { sc ->
-                                FilterChip(
-                                    selected = scale == sc,
-                                    enabled = !state.isProcessing,
-                                    onClick = { scale = sc },
-                                    label = { Text(sc.labelEs, maxLines = 1, softWrap = false) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("enhancer_scale_${sc.factor}x")
-                                )
-                            }
-                        }
-
-                        // Denoise & Deblocking Strength
-                        Text("Eliminación de ruido y compresión JPEG", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            DenoiseStrength.entries.forEach { dn ->
-                                FilterChip(
-                                    selected = denoise == dn,
-                                    enabled = !state.isProcessing,
-                                    onClick = { denoise = dn },
-                                    label = { Text(dn.labelEs, maxLines = 1, softWrap = false) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("enhancer_denoise_${dn.id}")
-                                )
-                            }
-                        }
-
-                        // Scope / Output Options
+                    if (state.processError != null) {
                         Surface(
-                            color = kuro.bgCard,
+                            color = kuro.danger.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger)
+                                Text(state.processError, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
+                            }
+                        }
+                    }
+
+                    val completed = state.completedResult
+                    if (completed != null) {
+                        val outMb = String.format(Locale.US, "%.1f MB", completed.outputFileSize / (1024f * 1024f))
+                        Surface(
+                            color = kuro.success.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                .border(1.dp, kuro.success.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                         ) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(12.dp)
                             ) {
-                                if (isDeviceMode) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Guardar en galería (Pictures/KuroHD)", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                            Text(
-                                                text = "Exporta las imágenes mejoradas directamente al almacenamiento del teléfono.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = kuro.textSecondary
-                                            )
-                                        }
-                                        Switch(
-                                            checked = saveToGallery,
-                                            enabled = !state.isProcessing,
-                                            onCheckedChange = { saveToGallery = it },
-                                            modifier = Modifier.testTag("enhancer_save_gallery_switch")
-                                        )
-                                    }
-                                    HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Añadir también a biblioteca", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                            Text(
-                                                text = if (state.deviceImageUris.size == 1) {
-                                                    "Guarda la imagen HD en Kuro para abrirla en el lector."
-                                                } else {
-                                                    "Empaqueta las imágenes HD en un CBZ dentro de Kuro."
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = kuro.textSecondary
-                                            )
-                                        }
-                                        Switch(
-                                            checked = saveToLibrary,
-                                            enabled = !state.isProcessing,
-                                            onCheckedChange = { saveToLibrary = it },
-                                            modifier = Modifier.testTag("enhancer_save_library_switch")
-                                        )
-                                    }
-                                } else if (selectedManga != null) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Solo páginas de baja calidad", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                            Text(
-                                                text = if (onlyLowQuality) {
-                                                    "Conserva intactas las páginas que ya están en HD."
-                                                } else {
-                                                    "Aplica super-resolución IA a todas las páginas."
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = kuro.textSecondary
-                                            )
-                                        }
-                                        Switch(
-                                            checked = onlyLowQuality,
-                                            enabled = !state.isProcessing,
-                                            onCheckedChange = { onlyLowQuality = it },
-                                            modifier = Modifier.testTag("enhancer_only_low_switch")
-                                        )
-                                    }
-
-                                    if (selectedManga.storageType == StorageType.INTERNAL) {
-                                        HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("Reemplazar archivo actual", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                                Text(
-                                                    text = if (replaceExisting) {
-                                                        "Actualiza esta entrada directamente en biblioteca."
-                                                    } else {
-                                                        "Crea una copia nueva «${selectedManga.title} (HD)»."
-                                                    },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = kuro.textSecondary
-                                                )
-                                            }
-                                            Switch(
-                                                checked = replaceExisting,
-                                                enabled = !state.isProcessing,
-                                                onCheckedChange = { replaceExisting = it },
-                                                modifier = Modifier.testTag("enhancer_replace_switch")
-                                            )
-                                        }
-                                    } else {
-                                        Text(
-                                            text = "Se guardará una copia HD interna en Kuro Library sin alterar el archivo original externo.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = kuro.textMuted
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Active Progress / Error / Completion Card
-                        if (state.isProcessing) {
-                            Surface(
-                                color = kuro.accentSubtle.copy(alpha = 0.35f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(12.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = state.progressText.ifBlank { "Procesando con IA…" },
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.textPrimary,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        val pct = if (state.progressTotal > 0) {
-                                            ((state.progressDone.toFloat() / state.progressTotal) * 100f).roundToInt().coerceIn(0, 100)
-                                        } else 0
-                                        Text("$pct%", fontFamily = KuroMonoFont, color = kuro.accent, fontWeight = FontWeight.Bold)
-                                    }
-                                    LinearProgressIndicator(
-                                        progress = {
-                                            if (state.progressTotal > 0) (state.progressDone.toFloat() / state.progressTotal).coerceIn(0f, 1f) else 0f
-                                        },
-                                        color = kuro.accent,
-                                        trackColor = kuro.bgElevated,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(6.dp)
-                                            .clip(RoundedCornerShape(99.dp))
-                                    )
-                                }
-                            }
-                        }
-
-                        if (state.processError != null) {
-                            Surface(
-                                color = kuro.danger.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.ErrorOutline, null, tint = kuro.danger)
-                                    Text(state.processError, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
-                                }
-                            }
-                        }
-
-                        val completed = state.completedResult
-                        if (!isDeviceMode && completed != null) {
-                            val outMb = String.format(Locale.US, "%.1f MB", completed.outputFileSize / (1024f * 1024f))
-                            Surface(
-                                color = kuro.success.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, kuro.success.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(12.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
-                                        Text(
-                                            text = "¡Archivo mejorado con IA listo!",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.success
-                                        )
-                                    }
+                                    Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
                                     Text(
-                                        text = "${completed.enhancedPagesCount} pág. mejoradas (${completed.engineLabel}) · ${completed.preservedPagesCount} pág. intactas · $outMb",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textPrimary
+                                        text = "¡Archivo mejorado listo!",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.success
                                     )
-                                    Button(
-                                        onClick = { onOpenEnhancedManga(completed.updatedOrCreatedManga) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("enhancer_open_result_btn")
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Abrir en lector", fontWeight = FontWeight.Bold)
-                                    }
                                 }
-                            }
-                        }
-
-                        val completedDev = state.completedDeviceResult
-                        if (isDeviceMode && completedDev != null) {
-                            Surface(
-                                color = kuro.success.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, kuro.success.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
-                            ) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(12.dp)
+                                Text(
+                                    text = "${completed.enhancedPagesCount} pág. mejoradas · ${completed.preservedPagesCount} pág. originales intactas · $outMb",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textPrimary
+                                )
+                                Button(
+                                    onClick = { onOpenEnhancedManga(completed.updatedOrCreatedManga) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("enhancer_open_result_btn")
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
-                                        Text(
-                                            text = "¡Imágenes mejoradas con IA listas!",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = kuro.success
-                                        )
-                                    }
-                                    val summaryParts = buildList {
-                                        add("${completedDev.enhancedCount}/${completedDev.totalCount} procesadas (${completedDev.engineLabel})")
-                                        if (completedDev.savedGalleryCount > 0) {
-                                            add("Guardadas en ${completedDev.galleryLocationLabel}")
-                                        }
-                                        if (completedDev.createdManga != null) {
-                                            add("Añadido a biblioteca")
-                                        }
-                                    }.joinToString(" · ")
-                                    Text(
-                                        text = summaryParts,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textPrimary
-                                    )
-                                    if (completedDev.createdManga != null) {
-                                        Button(
-                                            onClick = { onOpenEnhancedManga(completedDev.createdManga) },
-                                            colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 48.dp)
-                                                .testTag("enhancer_open_device_result_btn")
-                                        ) {
-                                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Abrir en lector", fontWeight = FontWeight.Bold)
-                                        }
-                                    }
+                                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Abrir en lector", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1201,40 +846,9 @@ fun LibraryEnhancerModal(
                                 .heightIn(min = 48.dp)
                                 .testTag("enhancer_cancel_btn")
                         ) {
-                            Text("Cancelar mejora IA", color = kuro.danger, fontWeight = FontWeight.Bold)
+                            Text("Cancelar mejora", color = kuro.danger, fontWeight = FontWeight.Bold)
                         }
-                    } else if (isDeviceMode) {
-                        Button(
-                            enabled = !state.isScanning &&
-                                state.scanError == null &&
-                                state.deviceImageUris.isNotEmpty() &&
-                                (saveToGallery || saveToLibrary),
-                            onClick = {
-                                onStartDeviceEnhance(
-                                    state.deviceImageUris,
-                                    deviceBatchTitle,
-                                    currentConfig,
-                                    saveToGallery,
-                                    saveToLibrary
-                                )
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("enhancer_start_device_btn")
-                        ) {
-                            Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Mejorar imágenes con IA (${scale.labelEs})",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    } else if (selectedManga != null) {
+                    } else {
                         Button(
                             enabled = !state.isScanning && state.scanError == null,
                             onClick = {
@@ -1255,7 +869,7 @@ fun LibraryEnhancerModal(
                             Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Mejorar con IA (${scale.labelEs})",
+                                text = "Mejorar archivo (${scale.labelEs})",
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1386,11 +1000,11 @@ private fun BeforeAfterCompareCanvas(
             PreviewCompareMode.AFTER -> {
                 Image(
                     bitmap = afterImg,
-                    contentDescription = "Vista previa mejorada IA",
+                    contentDescription = "Vista previa mejorada HD",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-                PreviewCornerTag("DESPUÉS IA", Alignment.TopEnd, Modifier.align(Alignment.TopEnd).padding(8.dp), accentColor)
+                PreviewCornerTag("DESPUÉS HD", Alignment.TopEnd, Modifier.align(Alignment.TopEnd).padding(8.dp), accentColor)
             }
             PreviewCompareMode.SPLIT -> {
                 Canvas(
@@ -1447,7 +1061,7 @@ private fun BeforeAfterCompareCanvas(
                     )
                 }
                 PreviewCornerTag("ANTES", Alignment.TopStart, Modifier.align(Alignment.TopStart).padding(8.dp))
-                PreviewCornerTag("DESPUÉS IA", Alignment.TopEnd, Modifier.align(Alignment.TopEnd).padding(8.dp), accentColor)
+                PreviewCornerTag("DESPUÉS HD", Alignment.TopEnd, Modifier.align(Alignment.TopEnd).padding(8.dp), accentColor)
             }
         }
     }

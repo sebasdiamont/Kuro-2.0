@@ -350,10 +350,8 @@ object WebPageImageScanner {
                       }
                     }
                   }
-                  var dataSrcsetParsed = pickBestFromSrcset(el.getAttribute('data-srcset'));
-                  var srcsetParsed = pickBestFromSrcset(el.getAttribute('srcset'));
-                  var dataSrcsetBest = dataSrcsetParsed.url;
-                  var srcsetBest = srcsetParsed.url;
+                  var dataSrcsetBest = pickFromSrcset(el.getAttribute('data-srcset'));
+                  var srcsetBest = pickFromSrcset(el.getAttribute('srcset'));
                   var explicitAttrHiRes =
                     cleanCandidate(el.getAttribute('data-full')) ||
                     cleanCandidate(el.getAttribute('data-full-url')) ||
@@ -362,16 +360,13 @@ object WebPageImageScanner {
                     cleanCandidate(el.getAttribute('data-hi-res')) ||
                     cleanCandidate(el.getAttribute('data-highres')) ||
                     cleanCandidate(el.getAttribute('data-high-res')) ||
-                    cleanCandidate(el.getAttribute('data-high-quality')) ||
                     cleanCandidate(el.getAttribute('data-orig-file')) ||
                     cleanCandidate(el.getAttribute('data-original-src')) ||
                     cleanCandidate(el.getAttribute('data-original')) ||
                     cleanCandidate(el.getAttribute('data-orig')) ||
                     cleanCandidate(el.getAttribute('data-src-original')) ||
-                    cleanCandidate(el.getAttribute('data-origin')) ||
                     cleanCandidate(el.getAttribute('data-raw')) ||
                     cleanCandidate(el.getAttribute('data-raw-src')) ||
-                    cleanCandidate(el.getAttribute('data-raw-url')) ||
                     cleanCandidate(el.getAttribute('data-big')) ||
                     cleanCandidate(el.getAttribute('data-zoom-image')) ||
                     cleanCandidate(el.getAttribute('data-zoom')) ||
@@ -385,54 +380,37 @@ object WebPageImageScanner {
                     cleanCandidate(el.getAttribute('data-max-src')) ||
                     cleanCandidate(el.getAttribute('data-download')) ||
                     cleanCandidate(el.getAttribute('data-real-src')) ||
-                    cleanCandidate(el.getAttribute('data-source-url')) ||
                     cleanCandidate(el.getAttribute('data-unscaled')) ||
                     cleanCandidate(el.getAttribute('data-2x')) ||
                     '';
-                  var lazyDataSrc =
-                    cleanCandidate(el.getAttribute('data-src')) ||
-                    cleanCandidate(el.getAttribute('data-lazy-src')) ||
-                    cleanCandidate(el.getAttribute('data-lazy-url')) ||
-                    cleanCandidate(el.getAttribute('data-lazy-load')) ||
-                    cleanCandidate(el.getAttribute('data-lazy')) ||
-                    cleanCandidate(el.getAttribute('data-actualsrc')) ||
-                    cleanCandidate(el.getAttribute('data-image-src')) ||
-                    cleanCandidate(el.getAttribute('data-img-src')) ||
-                    cleanCandidate(el.getAttribute('data-image-url')) ||
-                    cleanCandidate(el.getAttribute('data-img-url')) ||
-                    cleanCandidate(el.getAttribute('data-pagespeed-lazy-src')) ||
-                    cleanCandidate(el.getAttribute('data-file')) ||
-                    cleanCandidate(el.getAttribute('data-src-webp')) ||
-                    cleanCandidate(el.getAttribute('data-source')) ||
-                    cleanCandidate(el.getAttribute('data-url')) ||
-                    cleanCandidate(el.getAttribute('data-img')) ||
-                    cleanCandidate(el.getAttribute('data-image')) ||
-                    '';
-                  var highSrcsetUrl = '';
-                  var fallbackSrcsetUrl = '';
-                  if (picSource && (picBestScore >= 700 || picBestScore <= 0) && !isLikelyThumbToken(picSource)) {
-                    highSrcsetUrl = picSource;
-                  } else if (dataSrcsetBest && (dataSrcsetParsed.score >= 700 || dataSrcsetParsed.score <= 0) && !isLikelyThumbToken(dataSrcsetBest)) {
-                    highSrcsetUrl = dataSrcsetBest;
-                  } else if (srcsetBest && (srcsetParsed.score >= 700 || srcsetParsed.score <= 0) && !isLikelyThumbToken(srcsetBest)) {
-                    highSrcsetUrl = srcsetBest;
-                  } else {
-                    fallbackSrcsetUrl = picSource || dataSrcsetBest || srcsetBest;
-                  }
                   var hiResCand =
                     explicitAttrHiRes ||
-                    cleanCandidate(highSrcsetUrl) ||
-                    (lazyDataSrc && !isLikelyThumbToken(lazyDataSrc) ? lazyDataSrc : '') ||
+                    cleanCandidate(picSource) ||
+                    cleanCandidate(dataSrcsetBest) ||
+                    cleanCandidate(srcsetBest) ||
                     '';
                   var candidates = [
                     explicitAttrHiRes,
-                    cleanCandidate(highSrcsetUrl),
-                    lazyDataSrc,
+                    cleanCandidate(picSource),
+                    cleanCandidate(dataSrcsetBest),
+                    cleanCandidate(srcsetBest),
+                    el.getAttribute('data-src'),
+                    el.getAttribute('data-lazy-src'),
+                    el.getAttribute('data-lazy-url'),
+                    el.getAttribute('data-lazy-load'),
+                    el.getAttribute('data-lazy'),
+                    el.getAttribute('data-actualsrc'),
+                    el.getAttribute('data-image-src'),
+                    el.getAttribute('data-img-src'),
+                    el.getAttribute('data-src-webp'),
+                    el.getAttribute('data-source'),
+                    el.getAttribute('data-url'),
+                    el.getAttribute('data-img'),
+                    el.getAttribute('data-image'),
                     el.getAttribute('data-echo'),
                     el.getAttribute('data-cfsrc'),
                     el.getAttribute('data-wpfc-original-src'),
                     el.getAttribute('data-fallback-src'),
-                    cleanCandidate(fallbackSrcsetUrl),
                     el.currentSrc,
                     el.getAttribute('src')
                   ];
@@ -444,22 +422,11 @@ object WebPageImageScanner {
                       break;
                     }
                   }
-                  if (chosen && isLikelyThumbToken(chosen)) {
-                    for (var c2 = 0; c2 < candidates.length; c2++) {
-                      var altC = cleanCandidate(candidates[c2]);
-                      if (altC && !isLikelyThumbToken(altC)) {
-                        chosen = altC;
-                        break;
-                      }
-                    }
-                  }
                   var fallbackDomSrc = cleanCandidate(el.getAttribute('data-src') || el.currentSrc || el.getAttribute('src'));
                   var cleanHiRes = cleanCandidate(hiResCand);
                   if (cleanHiRes && chosen && isLikelyThumbToken(chosen) && !isLikelyThumbToken(cleanHiRes)) {
                     chosen = cleanHiRes;
                   }
-                  var nw = el.naturalWidth || 0;
-                  var nh = el.naturalHeight || 0;
                   var anchor = el.closest ? el.closest('a[href]') : null;
                   var aHref = anchor ? absUrl(anchor.getAttribute('href'), baseHref) : '';
                   var viewerUrl = '';
@@ -474,18 +441,15 @@ object WebPageImageScanner {
                       if (chosen && isLikelyThumbToken(chosen) && !isLikelyThumbToken(aHref)) {
                         chosen = aHref;
                       }
-                    } else if (
-                      aHref !== window.location.href &&
-                      !/\/(login|register|signup|search|tag|tags|category|user|profile|author|comments?|chap(?:ter)?|cap(?:itulo)?|episode|next|prev|siguiente|anterior)\b/i.test(aHref)
-                    ) {
-                      var seemsAlreadyFullDom = (nw >= 680 && nh >= 720) && !isLikelyThumbToken(chosen || '');
-                      var looksLikeImageViewer = /\/(view|viewer|photo|image|img|media|gallery|post|p|pin|art|illust)\b|[?&](?:pid|img|image|photo|id)=/i.test(aHref);
+                    } else if (aHref !== window.location.href && !/\/(login|register|signup|search|tag|tags|category|user|profile|author|comments?)\b/i.test(aHref)) {
                       var anchorTextLen = ((anchor.innerText || '').trim()).length;
-                      if ((!seemsAlreadyFullDom || looksLikeImageViewer) && (aHref.indexOf(window.location.origin) === 0 || (!inNoise && anchorTextLen < 40))) {
+                      if (aHref.indexOf(window.location.origin) === 0 || (!inNoise && anchorTextLen < 40)) {
                         viewerUrl = aHref;
                       }
                     }
                   }
+                  var nw = el.naturalWidth || 0;
+                  var nh = el.naturalHeight || 0;
                   var attrW = parseInt(el.getAttribute('width') || '0', 10) || 0;
                   var attrH = parseInt(el.getAttribute('height') || '0', 10) || 0;
                   var rw = Math.round(rect.width || 0);
@@ -723,16 +687,19 @@ object WebPageImageScanner {
                             WebMangaCreator.deriveFullResolutionCandidates(normHiRes, includeSpeculative = false)
                                 .forEach { cands.add(it) }
                             cands.add(normHiRes)
+                            WebMangaCreator.deriveFullResolutionCandidates(normHiRes, includeSpeculative = true)
+                                .forEach { cands.add(it) }
                         }
                         WebMangaCreator.deriveFullResolutionCandidates(normUrl, includeSpeculative = false)
                             .forEach { cands.add(it) }
+                        WebMangaCreator.deriveFullResolutionCandidates(normUrl, includeSpeculative = true)
+                            .forEach { cands.add(it) }
                     }
                     cands.add(normUrl)
-                    val bestHiRes = cands.firstOrNull { it != normUrl } ?: normHiRes
 
                     add(buildJsonObject {
                         put("url", normUrl)
-                        put("highResUrl", bestHiRes)
+                        put("highResUrl", normHiRes)
                         put("viewerPageUrl", if (viewerUrl.isNotBlank()) WebMangaCreator.normalizeFetchUrl(viewerUrl, pageUrl) else "")
                         put("w", w)
                         put("h", h)
@@ -742,7 +709,7 @@ object WebPageImageScanner {
                         put("canvas", isCanvas)
                         put("inNoise", inNoise)
                         put("candidates", buildJsonArray {
-                            cands.take(4).forEach { add(it) }
+                            cands.take(6).forEach { add(it) }
                         })
                     })
                 }
@@ -982,106 +949,132 @@ object WebPageImageScanner {
             } catch (e) {}
             return '';
           }
-          function probeImageQuick(url) {
-            return new Promise(function(resolve) {
-              try {
-                var im = new Image();
-                var done = false;
-                var timer = setTimeout(function() {
-                  if (!done) { done = true; resolve({ ok: false, w: 0, h: 0 }); }
-                }, 2200);
-                im.referrerPolicy = 'no-referrer-when-downgrade';
-                im.onload = function() {
-                  if (!done) {
-                    done = true; clearTimeout(timer);
-                    resolve({ ok: (im.naturalWidth || 0) > 0, w: im.naturalWidth || 0, h: im.naturalHeight || 0 });
-                  }
-                };
-                im.onerror = function() {
-                  if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, w: 0, h: 0 }); }
-                };
-                im.src = url;
-              } catch (e) {
-                resolve({ ok: false, w: 0, h: 0 });
-              }
-            });
-          }
           try {
             var imgs = payload.images || [];
             var workIndices = [];
             for (var i = 0; i < imgs.length; i++) {
               var item = imgs[i];
               var isTinyIcon = item.w > 0 && item.w <= 140 && item.h > 0 && item.h <= 140;
-              if (!item.inNoise && (!isTinyIcon || item.highResUrl || item.viewerPageUrl)) {
+              if (!item.inNoise && (!isTinyIcon || item.highResUrl)) {
                 workIndices.push(i);
               }
             }
             var totalWork = workIndices.length;
             var doneWork = 0;
             var cursor = 0;
-            var viewerCache = {};
-            var shouldQuickProbeDims = workIndices.length <= 32;
             async function processItem(idx) {
               var item = imgs[idx];
               try {
                 var cands = (item.candidates || []).slice();
                 if (item.viewerPageUrl && !item.highResUrl) {
-                  var vUrl = item.viewerPageUrl;
-                  if (!viewerCache[vUrl]) {
-                    viewerCache[vUrl] = resolveViewerInWebView(vUrl);
-                  }
-                  var resolvedViewer = await viewerCache[vUrl];
+                  var resolvedViewer = await resolveViewerInWebView(item.viewerPageUrl);
                   if (resolvedViewer && cands.indexOf(resolvedViewer) === -1) {
                     cands.unshift(resolvedViewer);
-                    item.highResUrl = resolvedViewer;
                   }
                 }
                 if (cands.length === 0 && item.url) cands.push(item.url);
 
-                var firstCand = unwrapJsUrl(cands[0] || item.highResUrl || item.url || '');
-                if (firstCand && firstCand.indexOf('blob:') === 0) {
+                var bestFileUri = '';
+                var bestRemoteUrl = '';
+                var bestW = item.w || 0;
+                var bestH = item.h || 0;
+                var bestArea = -1;
+
+                for (var ci = 0; ci < cands.length; ci++) {
+                  var candUrl = cands[ci];
+                  if (!candUrl) continue;
+                  if (candUrl.indexOf('data:image/') === 0) {
+                    var dataProbe = await probeImageElement(candUrl, false);
+                    if (dataProbe.ok && dataProbe.w > 16 && dataProbe.h > 16) {
+                      var savedDataUri = await streamDataUriToDisk(candUrl);
+                      var dArea = dataProbe.w * dataProbe.h;
+                      if (dArea > bestArea) {
+                        bestArea = dArea;
+                        bestW = dataProbe.w;
+                        bestH = dataProbe.h;
+                        if (savedDataUri) bestFileUri = savedDataUri;
+                      }
+                      if (Math.max(dataProbe.w, dataProbe.h) >= 600) break;
+                    }
+                    continue;
+                  }
+
+                  var fetchedOk = false;
                   try {
-                    var bResp = await fetch(firstCand, { credentials: 'include' });
-                    if (bResp && bResp.ok) {
-                      var bBlob = await bResp.blob();
-                      var bDims = await probeBlobDims(bBlob);
-                      var bUri = await streamBlobToDisk(bBlob, bBlob.type || 'image/jpeg');
-                      if (bUri) {
-                        item.url = bUri;
-                        item.highResUrl = bUri;
-                        item.canvas = false;
-                        item.directExtracted = true;
-                        if (bDims.w > 0) item.w = bDims.w;
-                        if (bDims.h > 0) item.h = bDims.h;
+                    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+                    var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 6500) : null;
+                    var resp = await fetch(candUrl, {
+                      credentials: 'include',
+                      headers: { 'Accept': 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.5' },
+                      signal: ctrl ? ctrl.signal : undefined
+                    });
+                    if (timer) clearTimeout(timer);
+                    if (resp && resp.ok) {
+                      var blob = await resp.blob();
+                      var bType = (blob.type || '').toLowerCase();
+                      if (blob.size >= 512 && bType.indexOf('text/') !== 0 && bType.indexOf('html') === -1 && bType.indexOf('json') === -1) {
+                        var dims = await probeBlobDims(blob);
+                        if (dims.w > 16 && dims.h > 16) {
+                          fetchedOk = true;
+                          var area = dims.w * dims.h;
+                          if (area > bestArea) {
+                            var diskUri = await streamBlobToDisk(blob, bType);
+                            bestArea = area;
+                            bestW = dims.w;
+                            bestH = dims.h;
+                            bestRemoteUrl = resp.url || candUrl;
+                            if (diskUri) bestFileUri = diskUri;
+                          }
+                          if (Math.max(dims.w, dims.h) >= 1000 && Math.min(dims.w, dims.h) >= 450) break;
+                          if (ci === cands.length - 1) break;
+                        }
                       }
                     }
-                  } catch (blobErr) {}
-                } else if (firstCand && firstCand.indexOf('data:image/') === 0) {
-                  var dataProbe = await probeImageElement(firstCand, false);
-                  if (dataProbe.ok && dataProbe.w > 16 && dataProbe.h > 16) {
-                    var savedDataUri = firstCand.length > 65536 ? await streamDataUriToDisk(firstCand) : firstCand;
-                    if (savedDataUri) {
-                      item.url = savedDataUri;
-                      item.highResUrl = savedDataUri;
-                      item.canvas = savedDataUri.indexOf('data:image/') === 0;
-                      item.directExtracted = true;
+                  } catch (fetchErr) {}
+
+                  if (!fetchedOk) {
+                    var corsRes = await probeImageElement(candUrl, true);
+                    if (corsRes.ok && corsRes.w > 16 && corsRes.h > 16) {
+                      var cArea = corsRes.w * corsRes.h;
+                      if (cArea > bestArea) {
+                        var canvasBlob = await canvasToBlobAsync(corsRes.img);
+                        var canvasDiskUri = canvasBlob ? await streamBlobToDisk(canvasBlob, canvasBlob.type || 'image/png') : '';
+                        bestArea = cArea;
+                        bestW = corsRes.w;
+                        bestH = corsRes.h;
+                        bestRemoteUrl = candUrl;
+                        if (canvasDiskUri) bestFileUri = canvasDiskUri;
+                      }
+                      if (Math.max(corsRes.w, corsRes.h) >= 1000 && Math.min(corsRes.w, corsRes.h) >= 450) break;
+                    } else {
+                      var plainRes = await probeImageElement(candUrl, false);
+                      if (plainRes.ok && plainRes.w > 16 && plainRes.h > 16) {
+                        var pArea = plainRes.w * plainRes.h;
+                        if (pArea > bestArea) {
+                          bestArea = pArea;
+                          bestW = plainRes.w;
+                          bestH = plainRes.h;
+                          bestRemoteUrl = candUrl;
+                        }
+                        if (Math.max(plainRes.w, plainRes.h) >= 1000 && Math.min(plainRes.w, plainRes.h) >= 450) break;
+                      }
                     }
-                    item.w = dataProbe.w;
-                    item.h = dataProbe.h;
                   }
-                } else if (firstCand) {
-                  if (firstCand !== item.url) {
-                    item.highResUrl = firstCand;
-                  }
-                  if (shouldQuickProbeDims && (item.w <= 0 || item.h <= 0)) {
-                    var qp = await probeImageQuick(firstCand);
-                    if (qp.ok && qp.w > 16 && qp.h > 16) {
-                      item.w = qp.w;
-                      item.h = qp.h;
-                      item.url = firstCand;
-                      item.highResUrl = firstCand;
-                    }
-                  }
+                }
+
+                if (bestFileUri) {
+                  item.url = bestFileUri;
+                  item.highResUrl = bestFileUri;
+                  item.canvas = false;
+                  item.directExtracted = true;
+                  if (bestW > 0) item.w = bestW;
+                  if (bestH > 0) item.h = bestH;
+                } else if (bestRemoteUrl) {
+                  item.url = bestRemoteUrl;
+                  item.highResUrl = bestRemoteUrl;
+                  item.directExtracted = bestW >= 220;
+                  if (bestW > 0) item.w = bestW;
+                  if (bestH > 0) item.h = bestH;
                 }
               } catch (itemErr) {}
               doneWork++;
@@ -1097,7 +1090,7 @@ object WebPageImageScanner {
               }
             }
             var workers = [];
-            var poolSize = Math.min(8, Math.max(1, workIndices.length));
+            var poolSize = Math.min(4, Math.max(1, workIndices.length));
             for (var wi = 0; wi < poolSize; wi++) {
               workers.push(worker());
             }

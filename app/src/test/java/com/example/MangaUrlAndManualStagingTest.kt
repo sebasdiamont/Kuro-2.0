@@ -608,42 +608,5 @@ class MangaUrlAndManualStagingTest {
         assertTrue(copiedUri.startsWith("file://"))
         assertTrue(File(URI(copiedUri)).exists())
     }
-
-    @Test
-    fun pageScanner_preventsLowResSrcsetAndChapterLinksFromOverridingHighRes() {
-        val scannerJs = WebPageImageScanner.PAGE_IMAGE_SCANNER_JS
-        assertTrue(
-            "srcset must not override explicit data-src/data-original unless >= 700w",
-            scannerJs.contains("srcsetParsed.score >= 700")
-        )
-        assertTrue(
-            "viewerPageUrl must ignore chapter navigation wrappers around large pages",
-            scannerJs.contains("chap(?:ter)?|cap(?:itulo)?|episode|next|prev|siguiente|anterior")
-        )
-
-        val scanJson = """
-            {
-              "title": "Cap 5",
-              "url": "https://cdn.example.com/cap-5",
-              "ua": "KuroUA",
-              "images": [
-                {
-                  "url": "https://scans.example.com/cdn-cgi/image/width=300,quality=60/full/page01.webp",
-                  "highResUrl": "https://scans.example.com/full/page01.webp",
-                  "viewerPageUrl": "",
-                  "w": 800,
-                  "h": 1200,
-                  "alt": "Page 1",
-                  "canvas": false,
-                  "inNoise": false
-                }
-              ]
-            }
-        """.trimIndent()
-        val enriched = WebPageImageScanner.buildEnrichedExtractorInputJson(scanJson, "https://cdn.example.com/cap-5")
-        assertTrue(enriched.contains("https://scans.example.com/full/page01.webp"))
-        // Should stay compact and not bloat speculative URLs into extractor
-        assertFalse(enriched.contains("_1200."))
-    }
 }
 

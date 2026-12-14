@@ -81,7 +81,6 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.tukaani.xz)
     implementation(libs.junrar)
-    implementation(libs.onnxruntime.android)
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
 }
