@@ -136,6 +136,10 @@ fun LibraryTranslateModal(
     settings: AppSettings,
     backgroundTasks: List<BackgroundBookTask>,
     seriesList: List<Series> = emptyList(),
+    autoOpenPortalNonce: Long = 0L,
+    autoOpenProvider: DocumentTranslationProvider? = null,
+    autoOpenTargetLang: String? = null,
+    onConsumeAutoOpenPortal: () -> Unit = {},
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit = {},
     onEnqueueTranslation: (
         outputName: String,
@@ -314,6 +318,20 @@ fun LibraryTranslateModal(
                 isMaterializingSource = false
                 prepError = err.message ?: "No se pudo preparar el archivo para el traductor."
             }
+        }
+    }
+
+    LaunchedEffect(manga.id, autoOpenPortalNonce) {
+        if (autoOpenPortalNonce > 0L && activePortalPackage == null && !isMaterializingSource) {
+            autoOpenProvider?.let { selectedProvider = it }
+            autoOpenTargetLang?.takeIf { it.isNotBlank() && it != "auto" }?.let { lang ->
+                targetLang = lang
+                if (!outputNameEdited) {
+                    outputDisplayName = "${manga.title} (${lang.uppercase(Locale.ROOT)})"
+                }
+            }
+            onConsumeAutoOpenPortal()
+            openDirectTranslatorPage()
         }
     }
 

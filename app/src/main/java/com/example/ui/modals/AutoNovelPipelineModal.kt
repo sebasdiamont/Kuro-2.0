@@ -1,5 +1,8 @@
 package com.example.ui.modals
 
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,12 +69,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.MangaItem
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.web.DeviceDownloadExporter
+import com.example.data.web.KuroBrowserEye
 import com.example.data.web.NovelAcquisitionSource
 import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.ui.theme.LocalKuroColors
@@ -108,6 +115,7 @@ data class AutoNovelDownloaderUiState(
 @Composable
 fun AutoNovelPipelineModal(
     state: AutoNovelDownloaderUiState,
+    eyeChallenge: KuroBrowserEye.InteractiveEyeChallenge? = null,
     onUrlChange: (String) -> Unit,
     onSourceChange: (NovelAcquisitionSource) -> Unit,
     onTranslateEnabledChange: (Boolean) -> Unit,
@@ -265,9 +273,9 @@ fun AutoNovelPipelineModal(
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Traducir novela en la app", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                    Text("Traducir novela al terminar", fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
                                     Text(
-                                        "Se guarda en tu biblioteca automáticamente.",
+                                        "Primero descarga el EPUB y luego abre el traductor en pantalla con el archivo ya listo.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
@@ -355,7 +363,7 @@ fun AutoNovelPipelineModal(
                                 Icon(Icons.Default.CloudDownload, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    if (state.translateEnabled) "Descargar y traducir" else "Descargar libro (.epub)",
+                                    if (state.translateEnabled) "Descargar y abrir traductor" else "Descargar libro (.epub)",
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -593,6 +601,201 @@ fun AutoNovelPipelineModal(
                                     Text("Reintentar", maxLines = 1, softWrap = false)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (eyeChallenge != null) {
+        KuroBrowserEyeChallengeDialog(challenge = eyeChallenge)
+    }
+}
+
+@Composable
+fun KuroBrowserEyeChallengeDialog(
+    challenge: KuroBrowserEye.InteractiveEyeChallenge
+) {
+    val kuro = LocalKuroColors.current
+    var confirming by remember(challenge.id) { mutableStateOf(false) }
+
+    LaunchedEffect(challenge.id) {
+        confirming = false
+    }
+
+    Dialog(
+        onDismissRequest = challenge.onCancel,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            color = kuro.bgSurface,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(8.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                .testTag("kuro_browser_eye_challenge_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(kuro.bgCard)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Visibility,
+                        contentDescription = null,
+                        tint = kuro.accent
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Vista Directa • ${challenge.siteName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = if (challenge.detectedChaptersCount >= 2) {
+                                "¡Se detectaron ${challenge.detectedChaptersCount} capítulos! Extrayendo..."
+                            } else {
+                                challenge.reason
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (challenge.detectedChaptersCount >= 2) kuro.success else kuro.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { runCatching { challenge.webView.reload() } },
+                        modifier = Modifier
+                            .defaultMinSize(48.dp, 48.dp)
+                            .testTag("kuro_eye_reload_btn")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Recargar página", tint = kuro.textPrimary)
+                    }
+                    IconButton(
+                        onClick = challenge.onCancel,
+                        modifier = Modifier
+                            .defaultMinSize(48.dp, 48.dp)
+                            .testTag("kuro_eye_close_btn")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cancelar verificación", tint = kuro.textMuted)
+                    }
+                }
+                HorizontalDivider(color = kuro.border)
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(kuro.bgSurface)
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            FrameLayout(ctx).apply {
+                                val wv = challenge.webView
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.alpha = 1f
+                                wv.visibility = View.VISIBLE
+                                wv.translationX = 0f
+                                wv.isClickable = true
+                                wv.isFocusable = true
+                                wv.isFocusableInTouchMode = true
+                                wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                                wv.layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                addView(wv)
+                            }
+                        },
+                        update = { container ->
+                            val wv = challenge.webView
+                            if (wv.parent !== container) {
+                                (wv.parent as? ViewGroup)?.removeView(wv)
+                                wv.alpha = 1f
+                                wv.visibility = View.VISIBLE
+                                wv.isClickable = true
+                                wv.isFocusable = true
+                                wv.isFocusableInTouchMode = true
+                                wv.layoutParams = FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                container.addView(wv)
+                            }
+                        },
+                        onRelease = { container ->
+                            val wv = challenge.webView
+                            if (wv.parent === container) {
+                                container.removeView(wv)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                HorizontalDivider(color = kuro.border)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = challenge.onCancel,
+                        enabled = !confirming,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("kuro_eye_cancel_btn")
+                    ) {
+                        Text("Cancelar", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = {
+                            confirming = true
+                            challenge.onConfirmSolved()
+                        },
+                        enabled = !confirming,
+                        modifier = Modifier
+                            .weight(1.7f)
+                            .heightIn(min = 48.dp)
+                            .testTag("kuro_eye_confirm_btn")
+                    ) {
+                        if (confirming) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Leyendo índice...", maxLines = 1, softWrap = false)
+                        } else {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (challenge.detectedChaptersCount >= 2) {
+                                    "Extraer (${challenge.detectedChaptersCount} cap.)"
+                                } else {
+                                    "Ya veo los capítulos — Extraer"
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }

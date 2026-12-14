@@ -34,6 +34,9 @@ enum class KuroNovelPlatform(val displayName: String) {
     INKITT("Inkitt"),
     GUTENBERG("Project Gutenberg"),
     STANDARD_EBOOKS("Standard Ebooks"),
+    RANOBES("Ranobes"),
+    NOVELUPDATES("NovelUpdates"),
+    READLIGHTNOVEL("ReadLightNovel"),
     GENERIC("Web")
 }
 
@@ -42,7 +45,8 @@ internal data class PaginatedNovelIndex(
     val nextTocPageUrl: String? = null,
     val ajaxChaptersUrl: String? = null,
     val ajaxPostBody: String? = null,
-    val parentBookUrl: String? = null
+    val parentBookUrl: String? = null,
+    val catalogSubUrl: String? = null
 )
 
 /**
@@ -185,9 +189,12 @@ object KuroNovelParsers {
             host.contains("inkitt.com") -> KuroNovelPlatform.INKITT
             host.contains("gutenberg.org") -> KuroNovelPlatform.GUTENBERG
             host.contains("standardebooks.org") -> KuroNovelPlatform.STANDARD_EBOOKS
+            host.contains("ranobes.") -> KuroNovelPlatform.RANOBES
+            host.contains("novelupdates.com") -> KuroNovelPlatform.NOVELUPDATES
+            host.contains("readlightnovel.") -> KuroNovelPlatform.READLIGHTNOVEL
             host.contains("novelfull") || host.contains("novelbin") || host.contains("readnovelfull") ||
                 host.contains("allnovelfull") || host.contains("boxnovel") || host.contains("freewebnovel") ||
-                host.contains("libread") || host.contains("novelfire") || host.contains("novelupdates") -> KuroNovelPlatform.NOVEL_AGGREGATOR
+                host.contains("libread") || host.contains("novelfire") -> KuroNovelPlatform.NOVEL_AGGREGATOR
             else -> KuroNovelPlatform.GENERIC
         }
     }
@@ -528,6 +535,57 @@ object KuroNovelParsers {
             baseUrl = baseUrl
         ) ?: return null
         return WebSeriesCrawler.CrawledChapterNovelResult(chapter = ch)
+    }
+
+    fun extractWebNovelCsrfFromHtml(html: String): String? {
+        return Regex("""(?:_csrfToken|csrfToken)["']?\s*[:=]\s*["']([a-zA-Z0-9_-]{8,})["']""")
+            .find(html)?.groupValues?.getOrNull(1)
+    }
+
+    /**
+     * Parses WebNovel's `/go/pcm/chapter/getChapterContent` JSON response (`data.chapterInfo.contents`).
+     */
+    fun parseWebNovelChapterContentApiJson(
+        rawJson: String,
+        chapterIndex: Int,
+        fallbackTitle: String
+    ): WebSeriesCrawler.CrawledChapterNovelResult? {
+        val root = runCatching { jsonParser.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return null
+        val data = root["data"] as? JsonObject ?: root
+        val chapterInfo = data["chapterInfo"] as? JsonObject ?: data
+        val vipStatus = chapterInfo.intVal("vipStatus") ?: 0
+        val chapterLevel = chapterInfo.intVal("chapterLevel") ?: 0
+        val isAuth = chapterInfo.intVal("isAuth")
+        val contents = chapterInfo["contents"] as? JsonArray
+        if ((vipStatus > 0 || chapterLevel > 0) && isAuth != 1 && (contents == null || contents.isEmpty())) {
+            return WebSeriesCrawler.CrawledChapterNovelResult(null, "LOCKED:Capítulo VIP bloqueado en WebNovel.")
+        }
+        if (contents == null || contents.isEmpty()) return null
+        val chTitle = decodeEntities(chapterInfo.str("chapterName")).ifBlank { fallbackTitle }
+        val paras = buildList {
+            for (el in contents) {
+                val obj = el as? JsonObject ?: continue
+                val p = decodeEntities(obj.str("content"))
+                    .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+                    .replace(Regex("""<[^>]+>"""), "")
+                    .trim()
+                if (p.isNotBlank()) add(p)
+            }
+        }
+        val words = paras.sumOf { it.split(Regex("""\s+""")).count { w -> w.isNotBlank() } }
+        if (words < 8) return null
+        val htmlBody = paras.joinToString("\n") { "<p>${escapeXmlHtml(it)}</p>" }
+        return WebSeriesCrawler.CrawledChapterNovelResult(
+            chapter = ExtractedNovelChapter(
+                id = "wn_api_${chapterIndex}_${System.currentTimeMillis()}",
+                chapterNumber = chapterIndex,
+                title = chTitle.ifBlank { "Capítulo $chapterIndex" },
+                htmlBody = htmlBody,
+                plainPreview = paras.joinToString("\n\n").take(260),
+                wordCount = words,
+                selected = true
+            )
+        )
     }
 
     // =========================================================================
@@ -919,22 +977,46 @@ object KuroNovelParsers {
                 val d = parseKakuyomuWorkHtml(html, baseUrl)
                 if (d != null && d.chapters.isNotEmpty()) return PaginatedNovelIndex(d)
             }
+            KuroNovelPlatform.RANOBES -> {
+                val d = parseRanobesWorkHtml(html, baseUrl)
+                if (d != null) return d
+            }
             else -> Unit
         }
 
         val origin = extractOrigin(baseUrl)
-        // NovelFull / NovelBin / ReadNovelFull / AllNovelFull AJAX chapter endpoint detection
+        // NovelFull / NovelBin / ReadNovelFull / AllNovelFull / NovelFire / NovelUpdates AJAX chapter endpoints
         val novelId = Regex("""data-novel-id=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             ?: Regex("""novelId\s*[:=]\s*["']?(\d+)["']?""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        val novelFirePostId = Regex("""listChapterDataAjax\?post_id=(\d+)""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        val nuPostId = if (platform == KuroNovelPlatform.NOVELUPDATES) {
+            Regex("""id=["']mypostid["'][^>]+value=["'](\d+)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+        } else null
+
         val ajaxCandidates = buildList {
+            if (!novelFirePostId.isNullOrBlank() && origin.isNotBlank()) {
+                add("$origin/listChapterDataAjax?post_id=$novelFirePostId")
+            }
             if (!novelId.isNullOrBlank() && origin.isNotBlank()) {
                 when {
                     html.contains("ajax/chapter-archive", true) -> add("$origin/ajax/chapter-archive?novelId=$novelId")
+                    html.contains("ajax/chapter-option", true) -> add("$origin/ajax/chapter-option?novelId=$novelId")
                     html.contains("ajax-chapter-option", true) -> add("$origin/ajax-chapter-option?novelId=$novelId")
                     html.contains("ajax/chapter-list", true) -> add("$origin/ajax/chapter-list?novelId=$novelId")
                     platform == KuroNovelPlatform.NOVEL_AGGREGATOR -> add("$origin/ajax/chapter-archive?novelId=$novelId")
                 }
             }
+        }
+        val ajaxPostBody = if (!nuPostId.isNullOrBlank()) "action=nd_getchapters&mygrr=0&mypostid=$nuPostId" else null
+        val nuAjaxUrl = if (!nuPostId.isNullOrBlank() && origin.isNotBlank()) "$origin/wp-admin/admin-ajax.php" else null
+
+        // LightNovelPub / LightNovelWorld / NovelFire / WebNovel catalog subpage (/chapters or /catalog)
+        var catalogSubUrl: String? = null
+        if ((platform == KuroNovelPlatform.LIGHTNOVELPUB || baseUrl.contains("novelfire", true)) &&
+            !baseUrl.trimEnd('/').endsWith("/chapters", true)
+        ) {
+            val chTab = Regex("""<a\b[^>]*href=["']([^"']+/chapters/?)["']""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
+            catalogSubUrl = chTab?.let { resolveAbsUrl(baseUrl, it) }
         }
 
         val generic = parseGenericNovelHtml(html, baseUrl)
@@ -944,10 +1026,12 @@ object KuroNovelParsers {
             PaginatedNovelIndex(
                 draft = generic,
                 nextTocPageUrl = nextToc,
-                ajaxChaptersUrl = ajaxCandidates.firstOrNull(),
-                parentBookUrl = parentBook
+                ajaxChaptersUrl = ajaxCandidates.firstOrNull() ?: nuAjaxUrl,
+                ajaxPostBody = ajaxPostBody,
+                parentBookUrl = parentBook,
+                catalogSubUrl = catalogSubUrl
             )
-        } else if (ajaxCandidates.isNotEmpty() || parentBook != null) {
+        } else if (ajaxCandidates.isNotEmpty() || nuAjaxUrl != null || parentBook != null || catalogSubUrl != null) {
             PaginatedNovelIndex(
                 draft = WebSeriesCrawlDraft(
                     sourceUrl = baseUrl,
@@ -958,10 +1042,64 @@ object KuroNovelParsers {
                     chapters = emptyList()
                 ),
                 nextTocPageUrl = nextToc,
-                ajaxChaptersUrl = ajaxCandidates.firstOrNull(),
-                parentBookUrl = parentBook
+                ajaxChaptersUrl = ajaxCandidates.firstOrNull() ?: nuAjaxUrl,
+                ajaxPostBody = ajaxPostBody,
+                parentBookUrl = parentBook,
+                catalogSubUrl = catalogSubUrl
             )
         } else null
+    }
+
+    internal fun parseRanobesWorkHtml(html: String, baseUrl: String): PaginatedNovelIndex? {
+        val dataJson = Regex("""window\.__DATA__\s*=\s*(\{.*?\})\s*;?\s*</script>""", setOf(RegexOption.DOT_MATCHES_ALL))
+            .find(html)?.groupValues?.getOrNull(1) ?: return null
+        val root = runCatching { jsonParser.parseToJsonElement(dataJson) as? JsonObject }.getOrNull() ?: return null
+        val chaptersArr = root["chapters"] as? JsonArray ?: return null
+        val bookObj = root["book"] as? JsonObject
+        val title = decodeEntities(bookObj?.str("title").orEmpty())
+            .ifBlank { extractTitleTag(html).substringBefore(" - Ranobes").trim() }
+            .ifBlank { "Ranobes" }
+        val chapters = mutableListOf<DiscoveredChapterLink>()
+        val seen = linkedSetOf<String>()
+        for (el in chaptersArr) {
+            val c = el as? JsonObject ?: continue
+            val link = c.str("link").ifBlank { c.str("url") }
+            val abs = resolveAbsUrl(baseUrl, link) ?: continue
+            val canon = WebSeriesCrawler.normalizeChapterUrl(abs)
+            if (seen.add(canon)) {
+                val ord = chapters.size + 1
+                chapters.add(
+                    DiscoveredChapterLink(
+                        id = canon,
+                        index = ord,
+                        title = decodeEntities(c.str("title")).ifBlank { "Chapter $ord" }.take(120),
+                        url = abs,
+                        canonicalUrl = canon,
+                        discoveryOrder = ord,
+                        selected = true,
+                        status = DiscoveredChapterStatus.SELECTED
+                    )
+                )
+            }
+        }
+        if (chapters.isEmpty()) return null
+        val pagesCount = root.intVal("pages_count") ?: 1
+        val curPage = root.intVal("cpage") ?: 1
+        val nextUrl = if (curPage < pagesCount) {
+            val baseNoPage = baseUrl.replace(Regex("""/page/\d+/?$"""), "").trimEnd('/')
+            "$baseNoPage/page/${curPage + 1}/"
+        } else null
+        return PaginatedNovelIndex(
+            draft = WebSeriesCrawlDraft(
+                sourceUrl = baseUrl,
+                siteName = "Ranobes",
+                seriesTitle = title,
+                author = "Ranobes",
+                suggestedType = CrawlTargetType.NOVEL,
+                chapters = chapters
+            ),
+            nextTocPageUrl = nextUrl
+        )
     }
 
     fun parseGenericNovelHtml(html: String, baseUrl: String): WebSeriesCrawlDraft? {
@@ -1013,9 +1151,10 @@ object KuroNovelParsers {
         // 1. Dedicated novel/book TOC containers
         val containerBlocks = buildList {
             extractBalancedBlockByMarker(html, listOf("list-chapter", "chapter-list", "chapters-list", "chapterlist", "eplister"))?.let(::add)
-            extractBalancedBlockByMarker(html, listOf("listing-chapters_wrap", "wp-manga-chapters-list", "kuro-madara-ajax"))?.let(::add)
+            extractBalancedBlockByMarker(html, listOf("listing-chapters_wrap", "wp-manga-chapters-list", "kuro-madara-ajax", "mychapters"))?.let(::add)
+            extractBalancedBlockByMarker(html, listOf("ul-list5", "idData", "m-newest2"))?.let(::add) // FreeWebNovel / LibRead
             extractBalancedBlockByMarker(html, listOf("index_box", "p-eplist", "novel_sublist2"))?.let(::add) // Syosetu
-            extractBalancedBlockByMarker(html, listOf("table-of-contents", "toc-list", "book-chapters", "kuro-sh-ajax"))?.let(::add)
+            extractBalancedBlockByMarker(html, listOf("table-of-contents", "toc-list", "book-chapters", "kuro-sh-ajax", "toc_ol"))?.let(::add)
         }
         val anchorRe = Regex("""<a\b([^>]*)href=["']([^"']+)["']([^>]*)>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         for (block in containerBlocks) {
@@ -1242,6 +1381,7 @@ object KuroNovelParsers {
             .replace(Regex("""<style\b[^>]*>.*?</style>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("""<noscript\b[^>]*>.*?</noscript>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("""<(button|svg|iframe|form|nav)\b[^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
+            .replace(Regex("""<(span|p|div)\b[^>]*style=["'][^"']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"']*["'][^>]*>.*?</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("""<span[^>]*class=["'][^"']*(comment|badge|num-comment|comment-marker|para-comment)[^"']*["'][^>]*>.*?</span>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
             .replace(Regex("""<h3[^>]*class=["']landmark[^"']*["'][^>]*>.*?</h3>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "")
 
@@ -1282,13 +1422,17 @@ object KuroNovelParsers {
 
         val plain = htmlFragmentToCleanPlainText(withMarkers)
         val markerRe = Regex("""^__KURO_IMG_(\d+)__$""")
+        val watermarkRe = Regex(
+            """^(?:read\s+(?:latest|more)\s+chapters?\s+at\s+\S+|source\s*:\s*https?://|this\s+chapter\s+is\s+updated\s+by\s+\S+|if\s+you\s+find\s+any\s+errors.*report|prev(?:ious)?|next|siguiente|anterior|table of contents|advertisement|publicidad)$""",
+            RegexOption.IGNORE_CASE
+        )
         val paragraphs = plain
             .split(Regex("""\n\s*\n+"""))
             .map { it.trim() }
             .filter {
                 it.isNotBlank() &&
                     !Regex("""^\d{1,4}$""").matches(it) &&
-                    !Regex("""^(?:prev(?:ious)?|next|siguiente|anterior|table of contents|advertisement|publicidad)$""", RegexOption.IGNORE_CASE).matches(it)
+                    !watermarkRe.matches(it)
             }
 
         val textOnly = paragraphs.filterNot { markerRe.matches(it) }.joinToString("\n\n")
@@ -1336,31 +1480,50 @@ object KuroNovelParsers {
 
     internal fun extractBalancedBlockByMarker(html: String, markers: List<String>): String? {
         for (marker in markers) {
-            val idx = html.indexOf(marker, ignoreCase = true)
-            if (idx < 0) continue
-            val tagOpen = html.lastIndexOf('<', idx)
-            if (tagOpen < 0) continue
-            val gt = html.indexOf('>', tagOpen)
-            if (gt < 0) continue
-            val tagName = html.substring(tagOpen + 1, gt).trim().substringBefore(' ').lowercase(Locale.ROOT)
-            if (tagName.isBlank() || tagName.startsWith("/")) continue
-            val openTag = "<$tagName"
-            val closeTag = "</$tagName>"
-            var depth = 1
-            var cursor = gt + 1
-            while (depth > 0 && cursor < html.length) {
-                val nextOpen = html.indexOf(openTag, cursor, ignoreCase = true)
-                val nextClose = html.indexOf(closeTag, cursor, ignoreCase = true)
-                if (nextClose < 0) break
-                if (nextOpen in 0 until nextClose) {
-                    depth++
-                    cursor = nextOpen + openTag.length
-                } else {
-                    depth--
-                    if (depth == 0) return html.substring(gt + 1, nextClose)
-                    cursor = nextClose + closeTag.length
+            val markerPattern = Regex.escape(marker).replace("\\ ", "\\s+")
+            val attrRegex = Regex(
+                """<(div|article|section|main|ul|ol|blockquote|dl|tbody|table|p|span|form)\b[^>]*\b(?:id|class)\s*=\s*(?:"[^"]*(?<![a-z0-9.])$markerPattern(?![a-z0-9.])[^"]*"|'[^']*(?<![a-z0-9.])$markerPattern(?![a-z0-9.])[^']*')[^>]*>""",
+                setOf(RegexOption.IGNORE_CASE)
+            )
+            var bestCandidate: String? = null
+            var bestTextLen = -1
+            for (match in attrRegex.findAll(html)) {
+                val tagName = match.groupValues[1].lowercase(Locale.ROOT)
+                val bodyStart = match.range.last + 1
+                val openTag = "<$tagName"
+                val closeTag = "</$tagName>"
+                var depth = 1
+                var cursor = bodyStart
+                var extracted: String? = null
+                while (depth > 0 && cursor < html.length) {
+                    val nextOpen = html.indexOf(openTag, cursor, ignoreCase = true)
+                    val nextClose = html.indexOf(closeTag, cursor, ignoreCase = true)
+                    if (nextClose < 0) break
+                    if (nextOpen in 0 until nextClose) {
+                        depth++
+                        cursor = nextOpen + openTag.length
+                    } else {
+                        depth--
+                        if (depth == 0) {
+                            extracted = html.substring(bodyStart, nextClose)
+                            break
+                        }
+                        cursor = nextClose + closeTag.length
+                    }
+                }
+                if (!extracted.isNullOrBlank()) {
+                    val textLen = extracted.replace(Regex("""<[^>]+>"""), " ").trim().length
+                    if (textLen > bestTextLen) {
+                        bestTextLen = textLen
+                        bestCandidate = extracted
+                    }
+                    // If substantial text or anchor links already found, no need to scan huge remainder
+                    if (textLen >= 160 || extracted.contains("<a ", ignoreCase = true)) {
+                        return extracted
+                    }
                 }
             }
+            if (bestCandidate != null) return bestCandidate
         }
         return null
     }

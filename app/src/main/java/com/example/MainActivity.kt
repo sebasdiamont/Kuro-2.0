@@ -1596,6 +1596,10 @@ fun KuroLibraryApp(
                 settings = settings,
                 backgroundTasks = backgroundTasks,
                 seriesList = seriesList,
+                autoOpenPortalNonce = uiState.autoOpenTranslatePortalNonce,
+                autoOpenProvider = uiState.autoOpenTranslateProvider,
+                autoOpenTargetLang = uiState.autoOpenTranslateTargetLang,
+                onConsumeAutoOpenPortal = viewModel::consumeAutoOpenTranslatePortal,
                 onUpdateSettings = viewModel::updateSettings,
                 onEnqueueTranslation = { outputName, sourceLang, targetLang, sid, keepOriginal, localCopy, provider, exportTreeUri, autoImport ->
                     viewModel.enqueueDocumentTranslationTask(
@@ -1833,10 +1837,18 @@ private fun VideoDownloaderModalHost(
 @Composable
 private fun AutoNovelPipelineModalHost(viewModel: KuroViewModel) {
     val autoNovelState by viewModel.autoNovelDownloaderState.collectAsStateWithLifecycle()
+    val eyeChallenge by com.example.data.web.KuroBrowserEye.activeChallenge.collectAsStateWithLifecycle()
     if (autoNovelState.isOpen) {
-        BackHandler { viewModel.dismissAutoNovelPipelineModal() }
+        BackHandler {
+            if (eyeChallenge != null) {
+                eyeChallenge?.onCancel?.invoke()
+            } else {
+                viewModel.dismissAutoNovelPipelineModal()
+            }
+        }
         AutoNovelPipelineModal(
             state = autoNovelState,
+            eyeChallenge = eyeChallenge,
             onUrlChange = viewModel::updateAutoNovelUrl,
             onSourceChange = viewModel::updateAutoNovelSource,
             onTranslateEnabledChange = viewModel::updateAutoNovelTranslateEnabled,
@@ -1860,6 +1872,8 @@ private fun AutoNovelPipelineModalHost(viewModel: KuroViewModel) {
             },
             onDismiss = viewModel::dismissAutoNovelPipelineModal
         )
+    } else if (eyeChallenge != null) {
+        com.example.ui.modals.KuroBrowserEyeChallengeDialog(challenge = eyeChallenge!!)
     }
 }
 

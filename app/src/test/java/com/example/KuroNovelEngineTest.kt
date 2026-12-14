@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.web.KuroBrowserEye
 import com.example.data.web.KuroNovelParsers
 import com.example.data.web.KuroNovelPlatform
 import com.example.data.web.NovelAcquisitionSource
@@ -324,4 +325,155 @@ class KuroNovelEngineTest {
         assertEquals(NovelAcquisitionSource.KURO_HTTP_FAST, NovelAcquisitionSource.fromId("fast"))
         assertNull(KuroNovelParsers.inferParentBookUrl("https://unknown-blog.example/post/hello"))
     }
+
+    @Test
+    fun webNovelContentApi_csrfAndHoneypotWatermarkSanitization_workCleanly() {
+        val pageHtml = """<html><script>window.__CONF = {"_csrfToken":"AbCdEfGhIj123456"};</script></html>"""
+        assertEquals("AbCdEfGhIj123456", KuroNovelParsers.extractWebNovelCsrfFromHtml(pageHtml))
+
+        val apiJson = """
+            {
+              "code": 0,
+              "data": {
+                "chapterInfo": {
+                  "chapterName": "Chapter 7: Stormfront",
+                  "vipStatus": 0,
+                  "isAuth": 1,
+                  "contents": [
+                    {"content": "Lightning split the horizon above the sunken citadel."},
+                    {"content": "Alaric gripped the brass compass and stepped into the gale."}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val apiRes = KuroNovelParsers.parseWebNovelChapterContentApiJson(apiJson, 7, "Fallback 7")
+        assertNotNull(apiRes?.chapter)
+        assertEquals("Chapter 7: Stormfront", apiRes!!.chapter!!.title)
+        assertTrue(apiRes.chapter!!.htmlBody.contains("sunken citadel"))
+
+        val dirtyFrag = """
+            <div id="chapter-content">
+              <p>Read latest chapters at fake-watermark-mirror.com</p>
+              <span style="display:none">DO NOT COPY THIS HONEYPOT TRAP TEXT</span>
+              <p>The lantern flickered along the wet cobblestones as midnight approached slowly across the harbor.</p>
+              <p>They boarded the ironclad vessel before the harbor master sounded the final bell.</p>
+            </div>
+        """.trimIndent()
+        val sanitized = KuroNovelParsers.buildChapterFromRawHtmlFragment(
+            fragmentHtml = dirtyFrag,
+            chapterIndex = 1,
+            chapterTitle = "Night Harbor",
+            minWords = 10,
+            baseUrl = "https://example.org/ch/1"
+        )
+        assertNotNull(sanitized)
+        assertFalse(sanitized!!.htmlBody.contains("HONEYPOT TRAP"))
+        assertFalse(sanitized.htmlBody.contains("fake-watermark-mirror"))
+        assertTrue(sanitized.htmlBody.contains("ironclad vessel"))
+    }
+
+    @Test
+    fun ranobesNovelFireLightNovelPub_andBrowserEyeJsonParsers_extractIndexesAccurately() {
+        val ranobesHtml = """
+            <html><head><title>Dungeon Born - Ranobes</title></head><body>
+              <script>
+                window.__DATA__ = {
+                  "book": {"title": "Dungeon Born"},
+                  "cpage": 1,
+                  "pages_count": 3,
+                  "chapters": [
+                    {"title": "Prologue", "link": "/chapters/dungeon-born/101.html"},
+                    {"title": "Chapter 1: Core", "link": "/chapters/dungeon-born/102.html"}
+                  ]
+                };
+              </script>
+            </body></html>
+        """.trimIndent()
+        val ranobesIdx = KuroNovelParsers.parseRanobesWorkHtml(ranobesHtml, "https://ranobes.net/chapters/12345/")
+        assertNotNull(ranobesIdx)
+        assertEquals("Dungeon Born", ranobesIdx!!.draft.seriesTitle)
+        assertEquals(2, ranobesIdx.draft.chapters.size)
+        assertEquals("https://ranobes.net/chapters/12345/page/2/", ranobesIdx.nextTocPageUrl)
+
+        val lnpHtml = """
+            <html><body>
+              <h1>Shadow Sovereign</h1>
+              <div class="header-stats"><a class="grdbtn" href="/novel/shadow-sovereign/chapters">Read Chapters</a></div>
+            </body></html>
+        """.trimIndent()
+        val lnpIdx = KuroNovelParsers.parsePaginatedNovelHtml(lnpHtml, "https://www.lightnovelpub.com/novel/shadow-sovereign")
+        assertNotNull(lnpIdx)
+        assertEquals("https://www.lightnovelpub.com/novel/shadow-sovereign/chapters", lnpIdx!!.catalogSubUrl)
+
+        val nfHtml = """
+            <html><body>
+              <h1>Flame Monarch</h1>
+              <script>var url = "/listChapterDataAjax?post_id=88421";</script>
+            </body></html>
+        """.trimIndent()
+        val nfIdx = KuroNovelParsers.parsePaginatedNovelHtml(nfHtml, "https://novelfire.net/book/flame-monarch")
+        assertNotNull(nfIdx)
+        assertEquals("https://novelfire.net/listChapterDataAjax?post_id=88421", nfIdx!!.ajaxChaptersUrl)
+
+        val eyeJson = """
+            {
+              "url": "https://www.webnovel.com/book/demo_555/catalog",
+              "siteName": "WebNovel",
+              "title": "Stellar Forge",
+              "author": "K. Lin",
+              "summary": "Forging stars.",
+              "coverUrl": "https://img.webnovel.com/cover/555.jpg",
+              "isChallenge": false,
+              "catalogSubUrl": "",
+              "nextPageUrl": "",
+              "items": [
+                {"title": "Chapter 1: Spark", "url": "https://www.webnovel.com/book/demo_555/1001", "locked": false, "lockReason": ""},
+                {"title": "Chapter 2: Anvil", "url": "https://www.webnovel.com/book/demo_555/1002", "locked": true, "lockReason": "VIP"}
+              ]
+            }
+        """.trimIndent()
+        val eyeRes = KuroBrowserEye.parseEyeScanJson(eyeJson, "https://www.webnovel.com/book/demo_555")
+        assertFalse(eyeRes.wasChallenge)
+        assertNotNull(eyeRes.draft)
+        assertEquals(2, eyeRes.draft!!.chapters.size)
+        assertFalse(eyeRes.draft!!.chapters[0].isLocked)
+        assertTrue(eyeRes.draft!!.chapters[1].isLocked)
+    }
+
+    @Test
+    fun readabilityExtractor_ignoresHeadMetaAndScriptMarkersBeforeRealContentDiv() {
+        val trickyHtml = """
+            <html>
+              <head>
+                <meta name="robots" content="index,follow,robots.txt" />
+                <script>
+                  var dummyConfig = { container: "chapter-content", txtKey: "txt", empty: "" };
+                </script>
+              </head>
+              <body>
+                <div class="chapter-content"></div>
+                <div id="txt">
+                  <p>Wind howled across the crimson canyon as Lyra raised the obsidian talisman against the storm.</p>
+                  <p>Every rune along its surface ignited with pale blue fire, illuminating the hidden archway ahead.</p>
+                </div>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val frag = KuroNovelParsers.extractReadableNovelFragment(trickyHtml)
+        assertNotNull(frag)
+        val ch = KuroNovelParsers.buildChapterFromRawHtmlFragment(
+            fragmentHtml = frag!!,
+            chapterIndex = 1,
+            chapterTitle = "Chapter 1: Crimson Canyon",
+            minWords = 10,
+            baseUrl = "https://example-novels.org/book/1/1"
+        )
+        assertNotNull(ch)
+        assertTrue(ch!!.htmlBody.contains("obsidian talisman"))
+        assertTrue(ch.htmlBody.contains("hidden archway ahead"))
+        assertFalse(ch.htmlBody.contains("dummyConfig"))
+    }
 }
+

@@ -226,6 +226,9 @@ data class KuroUiState(
     val deleteTargetMangaId: String? = null,
     val chapterManagerMangaId: String? = null,
     val translateTargetMangaId: String? = null,
+    val autoOpenTranslatePortalNonce: Long = 0L,
+    val autoOpenTranslateProvider: DocumentTranslationProvider? = null,
+    val autoOpenTranslateTargetLang: String? = null,
     // Import queue
     val importQueue: List<ImportQueueItem> = emptyList(),
     val isImporting: Boolean = false,
@@ -4044,61 +4047,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
                 _autoNovelDownloaderState.update {
                     it.copy(
-                        phase = AutoNovelPhase.TRANSLATING_INTERNAL,
-                        progressRatio = 0f,
-                        statusText = "Traduciendo ${acq.chapters.size} capítulos con ${selectedProvider.labelEs}…"
-                    )
-                }
-                val translatedTitle = "${acq.title} (${targetLang.uppercase()})"
-                val sourceForTranslation = originalManga.internalFilePath?.let { File(it) }?.takeIf { it.exists() } ?: acq.epubFile
-                val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
-                    context = ctx,
-                    sourceEpub = sourceForTranslation,
-                    outputTitle = translatedTitle,
-                    author = acq.author,
-                    summary = acq.summary,
-                    sourceLang = "auto",
-                    targetLang = targetLang,
-                    provider = selectedProvider,
-                    adGuardEnabled = adGuard,
-                    onStatus = { msg, done, tot ->
-                        _autoNovelDownloaderState.update { st ->
-                            st.copy(
-                                statusText = msg,
-                                progressRatio = if (tot > 0) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else st.progressRatio
-                            )
-                        }
-                    }
-                )
-
-                _autoNovelDownloaderState.update {
-                    it.copy(
-                        phase = AutoNovelPhase.REBUILDING_EPUB,
-                        statusText = "Guardando y validando EPUB traducido…"
-                    )
-                }
-                val created = repository.createNovelEpubFromWeb(
-                    title = translatedTitle,
-                    author = translatedRes.author,
-                    summary = translatedRes.summary,
-                    sourceUrl = "",
-                    seriesId = null,
-                    chapters = translatedRes.chapters,
-                    coverBytesOverride = translatedRes.coverBytes
-                )
-                val valid = withContext(Dispatchers.IO) {
-                    FileParserService.openEpubSession(ctx, created)?.chapters?.isNotEmpty() == true
-                }
-                if (!valid) error("El EPUB traducido no superó la validación offline.")
-                offlineStatusStore.recordComplete(created.id, created.pageCount, urlClean)
-                _autoNovelDownloaderState.update {
-                    it.copy(
-                        builtTranslatedItem = created,
+                        isOpen = false,
+                        builtTranslatedItem = originalManga,
                         phase = AutoNovelPhase.COMPLETED,
-                        statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
+                        statusText = "EPUB guardado (${acq.sourceUsed}). Abriendo página del traductor…"
                     )
                 }
-                notifyAutoNovelTranslatedCreated(created)
+                openDirectLibraryTranslationPortal(
+                    mangaId = originalManga.id,
+                    provider = selectedProvider,
+                    targetLang = targetLang
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -4118,84 +4077,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun retryAutoNovelTranslation(overrideProvider: DocumentTranslationProvider) {
         val current = _autoNovelDownloaderState.value
         val original = current.savedOriginalItem ?: return
-        val sourceFile = original.internalFilePath?.let { File(it) }?.takeIf { it.exists() } ?: return
-        val adGuard = settings.value.adGuardDnsEnabled
-        val targetLang = current.targetLang
-        val novelUrl = current.novelUrl
-
         _autoNovelDownloaderState.update {
             it.copy(
+                isOpen = false,
                 selectedProvider = overrideProvider,
                 errorText = null,
-                phase = AutoNovelPhase.TRANSLATING_INTERNAL,
-                progressRatio = 0f,
-                statusText = "Reintentando traducción con ${overrideProvider.labelEs}…"
+                builtTranslatedItem = original,
+                phase = AutoNovelPhase.COMPLETED,
+                statusText = "Abriendo página del traductor con el EPUB guardado…"
             )
         }
-        autoNovelPipelineJob?.cancel()
-        autoNovelPipelineJob = viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            try {
-                val translatedTitle = "${original.title} (${targetLang.uppercase()})"
-                val translatedRes = DocumentWebTranslatorEngine.translateEpubInvisible(
-                    context = ctx,
-                    sourceEpub = sourceFile,
-                    outputTitle = translatedTitle,
-                    author = original.author,
-                    summary = original.description,
-                    sourceLang = "auto",
-                    targetLang = targetLang,
-                    provider = overrideProvider,
-                    adGuardEnabled = adGuard,
-                    onStatus = { msg, done, tot ->
-                        _autoNovelDownloaderState.update { st ->
-                            st.copy(
-                                statusText = msg,
-                                progressRatio = if (tot > 0) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else st.progressRatio
-                            )
-                        }
-                    }
-                )
-                _autoNovelDownloaderState.update {
-                    it.copy(
-                        phase = AutoNovelPhase.REBUILDING_EPUB,
-                        statusText = "Guardando y validando EPUB traducido…"
-                    )
-                }
-                val created = repository.createNovelEpubFromWeb(
-                    title = translatedTitle,
-                    author = translatedRes.author,
-                    summary = translatedRes.summary,
-                    sourceUrl = "",
-                    seriesId = null,
-                    chapters = translatedRes.chapters,
-                    coverBytesOverride = translatedRes.coverBytes
-                )
-                val valid = withContext(Dispatchers.IO) {
-                    FileParserService.openEpubSession(ctx, created)?.chapters?.isNotEmpty() == true
-                }
-                if (!valid) error("El EPUB traducido no superó la validación offline.")
-                offlineStatusStore.recordComplete(created.id, created.pageCount, novelUrl)
-                _autoNovelDownloaderState.update {
-                    it.copy(
-                        builtTranslatedItem = created,
-                        phase = AutoNovelPhase.COMPLETED,
-                        statusText = "EPUB traducido listo y guardado (${created.pageCount} cap.)."
-                    )
-                }
-                notifyAutoNovelTranslatedCreated(created)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                val cat = KuroDiagnostics.recordError("auto_novel_pipeline", "PIPELINE_RETRY_TRANSLATE", t)
-                _autoNovelDownloaderState.update {
-                    it.copy(
-                        errorText = t.message?.takeIf { m -> m.isNotBlank() } ?: cat.userMessage,
-                        phase = AutoNovelPhase.FAILED
-                    )
-                }
-            }
-        }
+        openDirectLibraryTranslationPortal(
+            mangaId = original.id,
+            provider = overrideProvider,
+            targetLang = current.targetLang
+        )
     }
 
     // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> Background Capture Queue)
@@ -4955,7 +4851,43 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 selectedDetailsMangaId = null,
-                translateTargetMangaId = mangaId
+                translateTargetMangaId = mangaId,
+                autoOpenTranslatePortalNonce = 0L,
+                autoOpenTranslateProvider = null,
+                autoOpenTranslateTargetLang = null
+            )
+        }
+    }
+
+    fun openDirectLibraryTranslationPortal(
+        mangaId: String,
+        provider: DocumentTranslationProvider,
+        targetLang: String
+    ) {
+        val cleanLang = targetLang.takeIf { it.isNotBlank() && it != "auto" } ?: "es"
+        updateSettings { st ->
+            st.copy(
+                translatorProviderId = provider.id,
+                webTranslationTargetLang = cleanLang
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedDetailsMangaId = null,
+                translateTargetMangaId = mangaId,
+                autoOpenTranslatePortalNonce = System.currentTimeMillis(),
+                autoOpenTranslateProvider = provider,
+                autoOpenTranslateTargetLang = cleanLang
+            )
+        }
+    }
+
+    fun consumeAutoOpenTranslatePortal() {
+        _uiState.update {
+            it.copy(
+                autoOpenTranslatePortalNonce = 0L,
+                autoOpenTranslateProvider = null,
+                autoOpenTranslateTargetLang = null
             )
         }
     }
@@ -4978,7 +4910,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         selectedDetailsMangaId = null,
-                        translateTargetMangaId = imported.id
+                        translateTargetMangaId = imported.id,
+                        autoOpenTranslatePortalNonce = 0L
                     )
                 }
             } else {
@@ -4988,7 +4921,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissLibraryTranslate() {
-        _uiState.update { it.copy(translateTargetMangaId = null) }
+        _uiState.update {
+            it.copy(
+                translateTargetMangaId = null,
+                autoOpenTranslatePortalNonce = 0L,
+                autoOpenTranslateProvider = null,
+                autoOpenTranslateTargetLang = null
+            )
+        }
     }
 
     fun onTranslatedMangaSaved(created: MangaItem, openAfter: Boolean) {

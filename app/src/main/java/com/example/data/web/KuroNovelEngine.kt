@@ -160,6 +160,7 @@ object KuroNovelEngine {
 
         onStatus("Resolviendo ficha e índice de capítulos (${platform.displayName})…")
         val preExtractedChapters = ConcurrentHashMap<String, ExtractedNovelChapter>()
+        var discoveredViaBrowserEye = false
         var draft = if (!deepOnly) {
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -174,12 +175,18 @@ object KuroNovelEngine {
         } else null
 
         if ((draft == null || draft.chapters.isEmpty()) && !fastOnly) {
-            onStatus("Analizando página en navegador profundo (${platform.displayName})…")
+            discoveredViaBrowserEye = true
+            onStatus("Activando Ojos Reales de Kuro (${platform.displayName})…")
             val targetForBrowser = KuroNovelParsers.inferParentBookUrl(resolvedInputUrl)
                 ?.let { parent ->
                     if (platform == KuroNovelPlatform.WEBNOVEL) {
                         val bookId = KuroNovelParsers.extractWebNovelBookId(resolvedInputUrl)
-                        if (!bookId.isNullOrBlank()) "https://www.webnovel.com/book/$bookId/catalog" else parent
+                        val slugMatch = Regex("""webnovel\.com/(?:[^/]+/)?book/([^/?#]+)_$bookId""", RegexOption.IGNORE_CASE).find(resolvedInputUrl)
+                        val slug = slugMatch?.groupValues?.getOrNull(1).orEmpty()
+                        if (!bookId.isNullOrBlank()) {
+                            val bookPath = if (slug.isNotBlank()) "${slug}_$bookId" else bookId
+                            "https://www.webnovel.com/book/$bookPath/catalog"
+                        } else parent
                     } else parent
                 } ?: resolvedInputUrl
 
@@ -256,7 +263,7 @@ object KuroNovelEngine {
             )
         }
 
-        // 5. Parallel / Rate-aware Chapter Extraction
+        // 5. Turbo Parallel / Authenticated In-Browser Session Chapter Extraction
         val totalToExtract = unlocked.size
         val defaultConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context).coerceIn(6, 20)
         val effectiveConc = when (platform) {
@@ -265,44 +272,121 @@ object KuroNovelEngine {
             else -> defaultConc
         }.coerceAtMost(totalToExtract.coerceAtLeast(1))
 
-        val channel = Channel<Pair<Int, DiscoveredChapterLink>>(totalToExtract)
-        unlocked.forEachIndexed { idx, link -> channel.trySend(idx to link) }
-        channel.close()
-
         val resultsMap = ConcurrentHashMap<Int, ExtractedNovelChapter?>()
-        val doneCounter = AtomicInteger(0)
         val lastUiReportMs = AtomicLong(0L)
         onProgress?.invoke(0, totalToExtract)
 
-        coroutineScope {
-            repeat(effectiveConc) {
-                launch(Dispatchers.IO) {
-                    for ((idx, link) in channel) {
-                        val cached = preExtractedChapters[link.canonicalUrl]
-                            ?: preExtractedChapters[WebSeriesCrawler.normalizeChapterUrl(link.url)]
-                        val ch = if (cached != null) {
-                            cached.copy(chapterNumber = link.index, title = link.title.ifBlank { cached.title })
-                        } else {
-                            extractChapterContent(
-                                context = context,
-                                link = link,
-                                adGuardEnabled = adGuardEnabled,
-                                allowHttp = !deepOnly,
-                                allowWebView = !fastOnly
-                            ).chapter
+        // Pre-fill cached chapters from Next-Chapter chain discovery
+        val uncachedEntries = mutableListOf<Pair<Int, DiscoveredChapterLink>>()
+        unlocked.forEachIndexed { idx, link ->
+            val cached = preExtractedChapters[link.canonicalUrl]
+                ?: preExtractedChapters[WebSeriesCrawler.normalizeChapterUrl(link.url)]
+            if (cached != null) {
+                resultsMap[idx] = cached.copy(chapterNumber = link.index, title = link.title.ifBlank { cached.title })
+            } else {
+                uncachedEntries.add(idx to link)
+            }
+        }
+
+        // Phase 5A: Fast HTTP/API extraction when site allows direct HTTP (and not deep-only / browser-eye-protected)
+        val remainingAfterHttp = mutableListOf<Pair<Int, DiscoveredChapterLink>>()
+        if (!deepOnly && !discoveredViaBrowserEye && uncachedEntries.isNotEmpty()) {
+            val httpChannel = Channel<Pair<Int, DiscoveredChapterLink>>(uncachedEntries.size)
+            uncachedEntries.forEach { httpChannel.trySend(it) }
+            httpChannel.close()
+            val httpDone = AtomicInteger(resultsMap.size)
+            val httpConc = effectiveConc.coerceAtMost(uncachedEntries.size)
+            coroutineScope {
+                repeat(httpConc) {
+                    launch(Dispatchers.IO) {
+                        for ((idx, link) in httpChannel) {
+                            val res = runCatching { tryExtractChapterViaHttp(context, link) }.getOrNull()
+                            if (res?.chapter != null) {
+                                resultsMap[idx] = res.chapter
+                            } else if (res?.skippedReason?.startsWith("LOCKED:") != true) {
+                                synchronized(remainingAfterHttp) { remainingAfterHttp.add(idx to link) }
+                            }
+                            val done = httpDone.incrementAndGet()
+                            val now = System.currentTimeMillis()
+                            val prev = lastUiReportMs.get()
+                            if (done == totalToExtract || (now - prev >= 180L && lastUiReportMs.compareAndSet(prev, now))) {
+                                onProgress?.invoke(done, totalToExtract)
+                                onStatus("Descargando (${platform.displayName}) $done/$totalToExtract: ${link.title}")
+                            }
                         }
-                        resultsMap[idx] = ch
-                        val done = doneCounter.incrementAndGet()
-                        val now = System.currentTimeMillis()
-                        val prev = lastUiReportMs.get()
-                        if (done == totalToExtract || (now - prev >= 180L && lastUiReportMs.compareAndSet(prev, now))) {
+                    }
+                }
+            }
+        } else {
+            remainingAfterHttp.addAll(uncachedEntries)
+        }
+
+        // Phase 5B: Ultra-fast concurrent in-browser fetch() pool using ONE authenticated session
+        val remainingAfterBatch = mutableListOf<Pair<Int, DiscoveredChapterLink>>()
+        if (remainingAfterHttp.isNotEmpty() && !fastOnly) {
+            remainingAfterHttp.sortBy { it.first }
+            val batchLinks = remainingAfterHttp.map { it.second }
+            val firstChapOrigin = batchLinks.firstOrNull()?.url?.let { KuroNovelParsers.extractOrigin(it) }?.takeIf { it.isNotBlank() }
+            val draftOrigin = KuroNovelParsers.extractOrigin(draft.sourceUrl)
+            val originAnchor = if (!firstChapOrigin.isNullOrBlank() && firstChapOrigin != draftOrigin) {
+                firstChapOrigin
+            } else {
+                draft.sourceUrl.takeIf { it.startsWith("http", true) } ?: resolvedInputUrl
+            }
+            onStatus("Extracción turbo en sesión (${platform.displayName}): ${batchLinks.size} cap.…")
+            val baseCompleted = resultsMap.size
+            val batchResults = KuroBrowserEye.batchExtractChaptersInBrowserSession(
+                context = context,
+                originPageUrl = originAnchor,
+                chapters = batchLinks,
+                adGuardEnabled = adGuardEnabled,
+                concurrency = effectiveConc.coerceIn(4, 10),
+                onChapterReady = { batchDone, _, latestTitle ->
+                    val doneTotal = (baseCompleted + batchDone).coerceAtMost(totalToExtract)
+                    val now = System.currentTimeMillis()
+                    val prev = lastUiReportMs.get()
+                    if (doneTotal == totalToExtract || (now - prev >= 180L && lastUiReportMs.compareAndSet(prev, now))) {
+                        onProgress?.invoke(doneTotal, totalToExtract)
+                        onStatus("Leyendo (${platform.displayName}) $doneTotal/$totalToExtract: $latestTitle")
+                    }
+                }
+            )
+            remainingAfterHttp.forEachIndexed { batchPos, (origIdx, link) ->
+                val res = batchResults[batchPos]
+                if (res?.chapter != null) {
+                    resultsMap[origIdx] = res.chapter
+                } else if (res?.skippedReason?.startsWith("LOCKED:") != true) {
+                    remainingAfterBatch.add(origIdx to link)
+                }
+            }
+        }
+
+        // Phase 5C: Full WebView DOM rendering fallback ONLY for chapters requiring client-side JS decryption
+        if (remainingAfterBatch.isNotEmpty() && !fastOnly) {
+            val domChannel = Channel<Pair<Int, DiscoveredChapterLink>>(remainingAfterBatch.size)
+            remainingAfterBatch.forEach { domChannel.trySend(it) }
+            domChannel.close()
+            val domDone = AtomicInteger(resultsMap.size)
+            val domConc = effectiveConc.coerceIn(1, 4).coerceAtMost(remainingAfterBatch.size)
+            coroutineScope {
+                repeat(domConc) {
+                    launch(Dispatchers.IO) {
+                        for ((idx, link) in domChannel) {
+                            val res = WebSeriesCrawler.extractSingleNovelChapterFast(
+                                context = context,
+                                chapterLink = link,
+                                adGuardEnabled = adGuardEnabled
+                            )
+                            resultsMap[idx] = res.chapter
+                            val done = domDone.incrementAndGet().coerceAtMost(totalToExtract)
                             onProgress?.invoke(done, totalToExtract)
-                            onStatus("Descargando (${platform.displayName}) $done/$totalToExtract: ${link.title}")
+                            onStatus("Renderizando (${platform.displayName}) $done/$totalToExtract: ${link.title}")
                         }
                     }
                 }
             }
         }
+        onProgress?.invoke(totalToExtract, totalToExtract)
 
         val extractedChapters = mutableListOf<ExtractedNovelChapter>()
         var failedCount = 0
@@ -454,6 +538,26 @@ object KuroNovelEngine {
 
         var parsed = KuroNovelParsers.parsePaginatedNovelHtml(pageResp.body, pageResp.finalUrl)
 
+        // Follow LightNovelPub / NovelFire /Catalog /Chapters dedicated subpage
+        if ((parsed == null || parsed.draft.chapters.size <= 12) && !parsed?.catalogSubUrl.isNullOrBlank()) {
+            val subUrl = parsed!!.catalogSubUrl!!
+            val subResp = httpGetWithHeaders(subUrl, ua, safeGetCookies(subUrl), pageResp.finalUrl)
+            if (subResp != null && !WebSeriesCrawler.isCloudflareChallengeText(subResp.body)) {
+                val subParsed = KuroNovelParsers.parsePaginatedNovelHtml(subResp.body, subResp.finalUrl)
+                if (subParsed != null && subParsed.draft.chapters.size > parsed.draft.chapters.size) {
+                    pageResp = subResp
+                    parsed = subParsed.copy(
+                        draft = subParsed.draft.copy(
+                            seriesTitle = parsed.draft.seriesTitle.ifBlank { subParsed.draft.seriesTitle },
+                            author = parsed.draft.author.ifBlank { subParsed.draft.author },
+                            summary = parsed.draft.summary.ifBlank { subParsed.draft.summary },
+                            coverUrl = parsed.draft.coverUrl.ifBlank { subParsed.draft.coverUrl }
+                        )
+                    )
+                }
+            }
+        }
+
         // Follow anchor-discovered Parent TOC URL once (if user pasted a generic chapter link)
         if ((parsed == null || parsed.draft.chapters.size <= 1) && !parsed?.parentBookUrl.isNullOrBlank()) {
             val parentUrl = parsed!!.parentBookUrl!!
@@ -467,11 +571,15 @@ object KuroNovelEngine {
             }
         }
 
-        // Follow AJAX chapter list endpoint (NovelFull / NovelBin / ReadNovelFull / AllNovelFull)
+        // Follow AJAX chapter list endpoint (NovelFull / NovelBin / NovelFire / NovelUpdates)
         if (parsed != null && !parsed.ajaxChaptersUrl.isNullOrBlank()) {
-            val ajaxResp = httpGetWithHeaders(parsed.ajaxChaptersUrl!!, ua, cookies, pageResp.finalUrl)
-            if (ajaxResp != null && ajaxResp.body.isNotBlank()) {
-                val combined = "${pageResp.body}\n<div id=\"chapter-list\">${ajaxResp.body}</div>"
+            val ajaxBodyText = if (!parsed.ajaxPostBody.isNullOrBlank()) {
+                httpPostForm(parsed.ajaxChaptersUrl!!, parsed.ajaxPostBody!!, ua, cookies, pageResp.finalUrl)
+            } else {
+                httpGetWithHeaders(parsed.ajaxChaptersUrl!!, ua, cookies, pageResp.finalUrl)?.body
+            }
+            if (!ajaxBodyText.isNullOrBlank()) {
+                val combined = "${pageResp.body}\n<div id=\"chapter-list\">$ajaxBodyText</div>"
                 val ajaxParsed = KuroNovelParsers.parseGenericNovelHtml(combined, pageResp.finalUrl)
                 if (ajaxParsed != null && ajaxParsed.chapters.size > parsed.draft.chapters.size) {
                     return ajaxParsed.copy(
@@ -581,18 +689,32 @@ object KuroNovelEngine {
         adGuardEnabled: Boolean,
         onStatus: (String) -> Unit
     ): WebSeriesCrawlDraft? {
+        // 1. Primary: Kuro Visual Browser Eye (XHR hook + overlay dismissal + tab clicks + in-browser fetch + interactive shield fallback)
+        val eyeDraft = KuroBrowserEye.discoverChaptersWithVisualEye(
+            context = context,
+            startUrl = startUrl,
+            adGuardEnabled = adGuardEnabled,
+            onStatus = onStatus
+        )
+        if (eyeDraft != null && eyeDraft.chapters.isNotEmpty()) {
+            return eyeDraft
+        }
+        if (eyeDraft?.warningMessage == WebSeriesCrawler.CLOUDFLARE_ACTIONABLE_ERROR) {
+            return eyeDraft
+        }
+
+        // 2. Secondary fallback: generic offscreen crawler
         val firstDraft = WebSeriesCrawler.discoverChaptersFromUrlOffscreen(
             context = context,
             url = startUrl,
             adGuardEnabled = adGuardEnabled,
             onStatus = onStatus
-        ) ?: return null
+        ) ?: return eyeDraft
 
         if (firstDraft.nextPageUrl.isNullOrBlank() || firstDraft.chapters.size < 2) {
             return firstDraft
         }
 
-        // Paginate TOC in WebView mode if nextPageUrl is present
         val accumulated = firstDraft.chapters.toMutableList()
         val seen = accumulated.map { it.canonicalUrl }.toMutableSet()
         val visitedPages = hashSetOf(WebSeriesCrawler.normalizeChapterUrl(firstDraft.sourceUrl))
@@ -633,35 +755,56 @@ object KuroNovelEngine {
         cookies: String
     ): WebSeriesCrawlDraft? {
         val bookId = KuroNovelParsers.extractWebNovelBookId(inputUrl) ?: return null
-        val bookUrl = "https://www.webnovel.com/book/$bookId"
+        val slugMatch = Regex("""webnovel\.com/(?:[^/]+/)?book/([^/?#]+)_$bookId""", RegexOption.IGNORE_CASE).find(inputUrl)
+        val bookSlug = slugMatch?.groupValues?.getOrNull(1).orEmpty()
+        val bookPath = if (bookSlug.isNotBlank()) "${bookSlug}_$bookId" else bookId
+        val bookUrl = "https://www.webnovel.com/book/$bookPath"
         val bookResp = httpGetWithHeaders(bookUrl, ua, cookies, inputUrl)
         val mergedCookies = mergeCookieHeaders(cookies, bookResp?.setCookies.orEmpty())
         val csrfToken = extractCookieValue(mergedCookies, "_csrfToken")
+            ?: bookResp?.body?.let { KuroNovelParsers.extractWebNovelCsrfFromHtml(it) }
 
-        // 1. Try __NEXT_DATA__ or HTML on /book/$bookId
+        // 1. Try __NEXT_DATA__ or HTML on /book/$bookPath
         if (bookResp != null && !WebSeriesCrawler.isCloudflareChallengeText(bookResp.body)) {
             KuroNovelParsers.parseWebNovelBookHtml(bookResp.body, bookResp.finalUrl)?.let {
                 if (it.chapters.isNotEmpty()) return it
             }
         }
 
-        // 2. Try /go/pcm/chapter/get-chapter-list JSON endpoint
+        // 2. Try /go/pcm/chapter/get-chapter-list JSON endpoint across pages
         if (!csrfToken.isNullOrBlank()) {
-            val pcmUrl = "https://www.webnovel.com/go/pcm/chapter/get-chapter-list?_csrfToken=$csrfToken&bookId=$bookId&pageIndex=0"
-            val pcmResp = httpGetWithHeaders(
-                targetUrl = pcmUrl,
-                userAgent = ua,
-                cookies = mergedCookies,
-                referer = "$bookUrl/catalog",
-                extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "application/json")
-            )
-            if (pcmResp != null && pcmResp.statusCode in 200..299 && pcmResp.body.contains("chapterItems", true)) {
-                val parsed = KuroNovelParsers.parseWebNovelPcmChapterListJson(pcmResp.body, bookId)
-                if (parsed != null && parsed.chapters.isNotEmpty()) return parsed
+            var baseDraft: WebSeriesCrawlDraft? = null
+            val allChapters = mutableListOf<DiscoveredChapterLink>()
+            val seenIds = linkedSetOf<String>()
+            for (pIdx in 0..20) {
+                val pcmUrl = "https://www.webnovel.com/go/pcm/chapter/get-chapter-list?_csrfToken=$csrfToken&bookId=$bookId&pageIndex=$pIdx"
+                val pcmResp = httpGetWithHeaders(
+                    targetUrl = pcmUrl,
+                    userAgent = ua,
+                    cookies = mergedCookies,
+                    referer = "$bookUrl/catalog",
+                    extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "application/json")
+                )
+                if (pcmResp == null || pcmResp.statusCode !in 200..299 || !pcmResp.body.contains("chapterItems", true)) break
+                val parsed = KuroNovelParsers.parseWebNovelPcmChapterListJson(pcmResp.body, bookId, bookSlug = bookSlug)
+                    ?: break
+                if (baseDraft == null) baseDraft = parsed
+                var addedHere = 0
+                parsed.chapters.forEach { ch ->
+                    if (seenIds.add(ch.canonicalUrl)) {
+                        val ord = allChapters.size + 1
+                        allChapters.add(ch.copy(index = ord, discoveryOrder = ord))
+                        addedHere++
+                    }
+                }
+                if (addedHere == 0 || pcmResp.body.contains("\"volumeItems\"", true)) break
+            }
+            if (baseDraft != null && allChapters.isNotEmpty()) {
+                return baseDraft.copy(chapters = allChapters)
             }
         }
 
-        // 3. Try /book/$bookId/catalog directly
+        // 3. Try /book/$bookPath/catalog directly
         val catalogResp = httpGetWithHeaders("$bookUrl/catalog", ua, mergedCookies, bookUrl)
         if (catalogResp != null && !WebSeriesCrawler.isCloudflareChallengeText(catalogResp.body)) {
             KuroNovelParsers.parseWebNovelBookHtml(catalogResp.body, catalogResp.finalUrl)?.let {
