@@ -911,6 +911,21 @@ data class StagedWebChapter(
     val images: List<ExtractedWebImage>
 )
 
+enum class MangaAutoPilotStep(val labelEs: String) {
+    IDLE("Inactivo"),
+    PREPARANDO_CAPITULOS("Preparando capítulos"),
+    NAVEGANDO("Navegando al capítulo"),
+    ESPERANDO_PAGINA("Esperando carga completa"),
+    ABRIENDO_MENU("Abriendo menú de captura"),
+    ACTIVANDO_CAPTURA("Pulsando Capturar imágenes"),
+    ESPERANDO_CAPTURA("Esperando fin de captura"),
+    REGISTRANDO_RESULTADO("Registrando resultado"),
+    SIGUIENTE_CAPITULO("Pasando al siguiente capítulo"),
+    REVISION_FINAL("Revisión final"),
+    COMPLETADO("Completado"),
+    ERROR("Error")
+}
+
 data class MangaAutoPilotState(
     val isActive: Boolean = false,
     val isVisualExpanded: Boolean = false,
@@ -925,12 +940,17 @@ data class MangaAutoPilotState(
     val translateTargetLang: String? = null,
     val openEditorBeforeSave: Boolean = false,
     val openReaderAfter: Boolean = true,
+    val readingDirection: ReadingDirection = ReadingDirection.WEBTOON,
     val queue: List<DiscoveredChapterLink> = emptyList(),
     val currentIndex: Int = 0,
     val completedChaptersCount: Int = 0,
     val extractedPagesTotal: Int = 0,
     val statusText: String = "",
-    val isPaused: Boolean = false
+    val isPaused: Boolean = false,
+    val step: MangaAutoPilotStep = MangaAutoPilotStep.IDLE,
+    val failedChapters: List<CrawlFailedChapter> = emptyList(),
+    val lastErrorMessage: String? = null,
+    val retryTrigger: Int = 0
 )
 
 data class ExtractedNovelChapter(

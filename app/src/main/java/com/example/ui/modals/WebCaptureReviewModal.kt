@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,9 +40,11 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SwapVert
@@ -58,24 +63,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.data.model.CrawlFailedChapter
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.ReadingDirection
 import com.example.data.model.Series
@@ -85,6 +99,7 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedLabel
+import kotlinx.coroutines.launch
 import java.net.URL
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -934,6 +949,8 @@ fun WebCaptureFinalizeDialog(
     defaultDirection: ReadingDirection,
     isCreating: Boolean,
     progress: Pair<Int, Int>?,
+    failedChapters: List<CrawlFailedChapter> = emptyList(),
+    onRetryFailedChapters: () -> Unit = {},
     onMoveChapter: (fromIdx: Int, toIdx: Int) -> Unit,
     onRemoveChapter: (String) -> Unit,
     onUpdateChapter: (StagedWebChapter) -> Unit = {},
@@ -1016,10 +1033,12 @@ fun WebCaptureFinalizeDialog(
                                     confirmDiscard = true
                                 }
                             },
-                            modifier = Modifier.heightIn(min = 40.dp)
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("finalize_cancel_discard_btn")
                         ) {
                             Text(
-                                text = if (confirmDiscard) "¿Confirmar?" else "Descartar",
+                                text = if (confirmDiscard) "¿Confirmar descarte?" else "Cancelar sin guardar",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.danger
                             )
@@ -1147,6 +1166,49 @@ fun WebCaptureFinalizeDialog(
                                     color = kuro.textPrimary,
                                     modifier = Modifier.padding(12.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    if (failedChapters.isNotEmpty()) {
+                        item {
+                            Surface(
+                                color = kuro.danger.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "${failedChapters.size} capítulo(s) con error o sin imágenes",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.danger
+                                    )
+                                    failedChapters.take(4).forEach { fc ->
+                                        Text(
+                                            text = "• ${fc.link.title}: ${fc.reason}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        enabled = !isCreating,
+                                        onClick = onRetryFailedChapters,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Reintentar capítulos fallidos (${failedChapters.size})", color = kuro.accent)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1291,11 +1353,19 @@ fun WebCaptureFinalizeDialog(
                                     onClick = { onBuildNow(title, author, direction, selectedSeriesId, false) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .weight(1.1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("finalize_build_save_btn")
                                 ) {
-                                    Text("Construir ($totalPages)", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                    Icon(Icons.Default.Save, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "Guardar ($totalPages)",
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 Button(
                                     enabled = canBuild,
@@ -1303,13 +1373,13 @@ fun WebCaptureFinalizeDialog(
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
-                                        .weight(1.3f)
+                                        .weight(1.25f)
                                         .heightIn(min = 48.dp)
                                         .testTag("finalize_build_and_read_btn")
                                 ) {
                                     Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Construir y leer", maxLines = 1, softWrap = false)
+                                    Text("Guardar y leer", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -1340,9 +1410,15 @@ private fun StagedChapterPagesEditorDialog(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var chapterTitle by remember(chapter.id) { mutableStateOf(chapter.title) }
     var images by remember(chapter.id, chapter.images) { mutableStateOf(chapter.images) }
     var zoomedImage by remember { mutableStateOf<ExtractedWebImage?>(null) }
+    var draggedItemId by remember { mutableStateOf<String?>(null) }
+    var draggedOffsetY by remember { mutableFloatStateOf(0f) }
+    val currentImages by rememberUpdatedState(images)
 
     val selectedCount = remember(images) { images.count { it.selected } }
     val lowQualityDisabledCount = remember(images) { images.count { !it.selected && it.isLowQuality } }
@@ -1407,16 +1483,17 @@ private fun StagedChapterPagesEditorDialog(
                             .heightIn(min = 48.dp)
                             .testTag("staged_chapter_editor_save")
                     ) {
-                        Text("Guardar", maxLines = 1, softWrap = false)
+                        Text("Guardar cambios", maxLines = 1, softWrap = false)
                     }
                 }
 
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    item {
+                    item(key = "header_title") {
                         OutlinedTextField(
                             value = chapterTitle,
                             onValueChange = { chapterTitle = it },
@@ -1426,53 +1503,79 @@ private fun StagedChapterPagesEditorDialog(
                         )
                     }
 
-                    item {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            QuickToolChip(
-                                label = "Activar todas",
-                                icon = Icons.Default.DoneAll,
-                                enabled = true,
-                                onClick = { images = images.map { it.copy(selected = true) } }
-                            )
-                            QuickToolChip(
-                                label = "Desactivar todas",
-                                icon = Icons.Default.RemoveDone,
-                                enabled = true,
-                                onClick = { images = images.map { it.copy(selected = false) } }
-                            )
-                            QuickToolChip(
-                                label = "Solo buena calidad",
-                                icon = Icons.Default.FilterAlt,
-                                enabled = true,
-                                onClick = {
-                                    images = images.map { img ->
-                                        img.copy(selected = !img.isLowQuality)
+                    item(key = "header_tools") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                QuickToolChip(
+                                    label = "Activar todas",
+                                    icon = Icons.Default.DoneAll,
+                                    enabled = true,
+                                    onClick = { images = images.map { it.copy(selected = true) } }
+                                )
+                                QuickToolChip(
+                                    label = "Desactivar todas",
+                                    icon = Icons.Default.RemoveDone,
+                                    enabled = true,
+                                    onClick = { images = images.map { it.copy(selected = false) } }
+                                )
+                                QuickToolChip(
+                                    label = "Solo buena calidad",
+                                    icon = Icons.Default.FilterAlt,
+                                    enabled = true,
+                                    onClick = {
+                                        images = images.map { img ->
+                                            img.copy(selected = !img.isLowQuality)
+                                        }
                                     }
-                                }
-                            )
-                            QuickToolChip(
-                                label = "Invertir orden",
-                                icon = Icons.Default.SwapVert,
-                                enabled = true,
-                                onClick = { images = images.reversed() }
+                                )
+                                QuickToolChip(
+                                    label = "Invertir orden",
+                                    icon = Icons.Default.SwapVert,
+                                    enabled = true,
+                                    onClick = { images = images.reversed() }
+                                )
+                            }
+                            Text(
+                                text = "Mantén pulsada cualquier imagen para arrastrarla y reordenarla.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
                             )
                         }
                     }
 
                     itemsIndexed(images, key = { _, item -> item.id }) { idx, img ->
+                        val isDragged = draggedItemId == img.id
                         Surface(
-                            color = if (img.selected) kuro.bgCard else kuro.bgSurface.copy(alpha = 0.65f),
+                            color = when {
+                                isDragged -> kuro.bgElevated
+                                img.selected -> kuro.bgCard
+                                else -> kuro.bgSurface.copy(alpha = 0.65f)
+                            },
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItem()
+                                .then(
+                                    if (isDragged) {
+                                        Modifier
+                                            .zIndex(1f)
+                                            .graphicsLayer {
+                                                translationY = draggedOffsetY
+                                                scaleX = 1.02f
+                                                scaleY = 1.02f
+                                                shadowElevation = 14f
+                                            }
+                                    } else {
+                                        Modifier.animateItem()
+                                    }
+                                )
                                 .border(
-                                    1.dp,
+                                    if (isDragged) 1.5.dp else 1.dp,
                                     when {
+                                        isDragged -> kuro.accent
                                         img.selected -> kuro.accent.copy(alpha = 0.45f)
                                         img.isLowQuality -> kuro.warning.copy(alpha = 0.4f)
                                         else -> kuro.border
@@ -1480,6 +1583,62 @@ private fun StagedChapterPagesEditorDialog(
                                     RoundedCornerShape(14.dp)
                                 )
                                 .clip(RoundedCornerShape(14.dp))
+                                .pointerInput(img.id) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            draggedItemId = img.id
+                                            draggedOffsetY = 0f
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onDragEnd = {
+                                            draggedItemId = null
+                                            draggedOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggedItemId = null
+                                            draggedOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            draggedOffsetY += dragAmount.y
+                                            val list = currentImages
+                                            val curIdx = list.indexOfFirst { it.id == img.id }
+                                            if (curIdx >= 0) {
+                                                val visibleItems = listState.layoutInfo.visibleItemsInfo
+                                                val curInfo = visibleItems.firstOrNull { it.key == img.id }
+                                                if (curInfo != null) {
+                                                    val curCenter = curInfo.offset + curInfo.size / 2f + draggedOffsetY
+                                                    val targetInfo = visibleItems.firstOrNull { info ->
+                                                        info.key != img.id &&
+                                                            list.any { it.id == info.key } &&
+                                                            curCenter >= info.offset.toFloat() &&
+                                                            curCenter <= (info.offset + info.size).toFloat()
+                                                    }
+                                                    if (targetInfo != null) {
+                                                        val targetIdx = list.indexOfFirst { it.id == targetInfo.key }
+                                                        if (targetIdx >= 0 && targetIdx != curIdx) {
+                                                            val mutable = list.toMutableList()
+                                                            val moved = mutable.removeAt(curIdx)
+                                                            mutable.add(targetIdx, moved)
+                                                            images = mutable
+                                                            draggedOffsetY -= (targetInfo.offset - curInfo.offset).toFloat()
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        }
+                                                    }
+                                                    val viewportEnd = listState.layoutInfo.viewportEndOffset
+                                                    val viewportStart = listState.layoutInfo.viewportStartOffset
+                                                    val draggedBottom = curInfo.offset + curInfo.size + draggedOffsetY
+                                                    val draggedTop = curInfo.offset + draggedOffsetY
+                                                    if (draggedBottom > viewportEnd - 60f) {
+                                                        scope.launch { listState.scrollBy(18f) }
+                                                    } else if (draggedTop < viewportStart + 60f) {
+                                                        scope.launch { listState.scrollBy(-18f) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
                                 .clickable {
                                     images = images.mapIndexed { i, it ->
                                         if (i == idx) it.copy(selected = !it.selected) else it
@@ -1490,6 +1649,14 @@ private fun StagedChapterPagesEditorDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(10.dp)
                             ) {
+                                Icon(
+                                    imageVector = Icons.Default.DragIndicator,
+                                    contentDescription = "Mantén pulsado para arrastrar",
+                                    tint = if (isDragged) kuro.accent else kuro.textMuted,
+                                    modifier = Modifier
+                                        .padding(end = 6.dp)
+                                        .size(20.dp)
+                                )
                                 Box(
                                     modifier = Modifier
                                         .width(62.dp)

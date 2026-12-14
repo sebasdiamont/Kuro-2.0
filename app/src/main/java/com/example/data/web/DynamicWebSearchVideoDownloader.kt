@@ -143,7 +143,7 @@ object DynamicWebSearchVideoDownloader {
                     "descargar video facebook online gratis"
                 )
             )
-            host.endsWith("reddit.com") || host == "redd.it" -> PlatformInfo(
+            host.endsWith("reddit.com") || host == "redd.it" || host == "v.redd.it" -> PlatformInfo(
                 label = "Reddit",
                 sourceHost = "reddit",
                 searchQueries = listOf(

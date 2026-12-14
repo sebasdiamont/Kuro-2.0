@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -117,6 +118,12 @@ data class VideoDownloaderUiState(
     val targetFolderId: String? = null,
     val destination: ExternalDownloadDestination = ExternalDownloadDestination.APP_AND_DEVICE,
     val isDownloading: Boolean = false,
+    val isPaused: Boolean = false,
+    val pausedStageFilePath: String? = null,
+    val pausedVideo: DetectedWebVideoItem? = null,
+    val pausedOption: VideoQualityOption? = null,
+    val pausedCustomTitle: String = "",
+    val pausedFolderId: String? = null,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
     val speedBytesPerSec: Long = 0L,
@@ -151,6 +158,8 @@ fun VideoDownloaderModal(
         destination: ExternalDownloadDestination
     ) -> Unit,
     onCancelResolve: () -> Unit = {},
+    onPauseDownload: () -> Unit = {},
+    onResumeDownload: () -> Unit = {},
     onCancelDownload: () -> Unit,
     onPlayCompletedVideo: (VideoItem) -> Unit,
     onOpenInWebBrowser: (String) -> Unit = {},
@@ -291,7 +300,7 @@ fun VideoDownloaderModal(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("TikTok", "Instagram", "YouTube", "X / Twitter", "Reddit", "Facebook", "MP4 / M3U8").forEach { tag ->
+                        listOf("TikTok", "Instagram", "Facebook", "X / Twitter", "Reddit", "Pinterest", "Vimeo", "Dailymotion", "MP4 / M3U8").forEach { tag ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -911,14 +920,18 @@ fun VideoDownloaderModal(
                     }
                 }
 
-                // Live Download Progress Card
-                AnimatedVisibility(visible = state.isDownloading) {
+                // Live Download Progress Card (active or paused)
+                AnimatedVisibility(visible = state.isDownloading || state.isPaused) {
                     Surface(
-                        color = kuro.accentSubtle.copy(alpha = 0.45f),
+                        color = if (state.isPaused) kuro.warning.copy(alpha = 0.14f) else kuro.accentSubtle.copy(alpha = 0.45f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .border(
+                                1.dp,
+                                if (state.isPaused) kuro.warning.copy(alpha = 0.45f) else kuro.accent.copy(alpha = 0.45f),
+                                RoundedCornerShape(14.dp)
+                            )
                     ) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -930,7 +943,11 @@ fun VideoDownloaderModal(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = state.downloadStatusText.ifBlank { "Descargando a máxima velocidad…" },
+                                    text = if (state.isPaused) {
+                                        "Descarga en pausa"
+                                    } else {
+                                        state.downloadStatusText.ifBlank { "Descargando a máxima velocidad…" }
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = kuro.textPrimary,
@@ -939,10 +956,10 @@ fun VideoDownloaderModal(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${state.activeConnections} flujo(s)",
+                                    text = if (state.isPaused) "Pausado" else "${state.activeConnections} flujo(s)",
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.accent
+                                    color = if (state.isPaused) kuro.warning else kuro.accent
                                 )
                             }
 
@@ -950,11 +967,11 @@ fun VideoDownloaderModal(
                                 val pct = (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
                                 LinearProgressIndicator(
                                     progress = { pct },
-                                    color = kuro.accent,
+                                    color = if (state.isPaused) kuro.warning else kuro.accent,
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                            } else {
+                            } else if (state.isDownloading) {
                                 LinearProgressIndicator(
                                     color = kuro.accent,
                                     trackColor = kuro.bgElevated,
@@ -981,16 +998,20 @@ fun VideoDownloaderModal(
                                     color = kuro.textSecondary
                                 )
                                 Text(
-                                    text = HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec),
+                                    text = if (state.isPaused) "Listo para reanudar" else HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec),
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = kuro.success
+                                    color = if (state.isPaused) kuro.warning else kuro.success
                                 )
                             }
 
                             Text(
-                                text = "Puedes salir de la app mientras se descarga (mantenla abierta en segundo plano).",
+                                text = if (state.isPaused) {
+                                    "Pulsa Reanudar para continuar desde donde se quedó, o Cancelar para descartarla."
+                                } else {
+                                    "Puedes pausar, cancelar o salir de la app mientras se descarga."
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textSecondary
                             )
@@ -1006,12 +1027,35 @@ fun VideoDownloaderModal(
                             .fillMaxWidth()
                             .border(1.dp, kuro.danger.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                     ) {
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.danger,
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.padding(12.dp)
-                        )
+                        ) {
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.danger
+                            )
+                            if (selectedVideo != null && selectedOption != null && !state.isDownloading) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onStartDownload(
+                                            selectedVideo,
+                                            selectedOption,
+                                            customTitle.ifBlank { selectedVideo.title },
+                                            state.targetFolderId,
+                                            state.destination
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Reintentar descarga", fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1098,12 +1142,40 @@ fun VideoDownloaderModal(
         },
         confirmButton = {
             if (state.isDownloading) {
-                Button(
-                    onClick = onCancelDownload,
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text("Cancelar descarga")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onPauseDownload,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Pausar", color = kuro.textPrimary)
+                    }
+                    Button(
+                        onClick = onCancelDownload,
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.danger),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancelar")
+                    }
+                }
+            } else if (state.isPaused) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancelar", color = kuro.danger)
+                    }
+                    Button(
+                        onClick = onResumeDownload,
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reanudar")
+                    }
                 }
             } else if (state.isResolving) {
                 Button(

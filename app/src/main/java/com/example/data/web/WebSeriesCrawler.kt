@@ -218,6 +218,70 @@ object WebSeriesCrawler {
             .filter { !it.isLocked && it.canonicalUrl in selectedKeys && it.url.isNotBlank() }
             .mapIndexed { idx, ch -> ch.copy(index = idx + 1) }
 
+    private val CHAPTER_NUM_TITLE_RE = Regex(
+        """(?:cap[ií]tulo|chapter|chap\.?|cap\.?|ch\.?|ep\.?|episode|parte|part|#)\s*(\d+(?:[.,]\d+)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CHAPTER_VOL_NUM_RE = Regex(
+        """(?:vol(?:ume)?|tomo|t\.?)\s*(\d+)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CHAPTER_LEADING_NUM_RE = Regex("""^\s*(\d+(?:[.,]\d+)?)(?:\b|[-:.])""")
+    private val CHAPTER_URL_NUM_RE = Regex(
+        """(?:cap(?:itulo)?|chapter|chap|ch|ep|episode|parte|part)?[-_/]*(\d+(?:[._-]\d+)?)/?(?:\?.*)?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun extractNaturalChapterSortKey(title: String, url: String): Pair<Double, Double>? {
+        val vol = CHAPTER_VOL_NUM_RE.find(title)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+        val titleNumRaw = CHAPTER_NUM_TITLE_RE.find(title)?.groupValues?.getOrNull(1)
+            ?: CHAPTER_LEADING_NUM_RE.find(title)?.groupValues?.getOrNull(1)
+        val titleNum = titleNumRaw?.replace(',', '.')?.toDoubleOrNull()
+        if (titleNum != null) return vol to titleNum
+
+        val path = runCatching { URI(url).path.orEmpty() }.getOrDefault(url)
+        val urlMatch = CHAPTER_URL_NUM_RE.find(path)?.groupValues?.getOrNull(1)
+        val urlNum = urlMatch?.replace('_', '.')?.replace('-', '.')?.toDoubleOrNull()
+        return urlNum?.let { vol to it }
+    }
+
+    /**
+     * Ordena capítulos numéricamente (1, 2, ..., 10 en lugar de 1, 10, 2 o descendente N..1)
+     * cuando la lista contiene numeración reconocible y está desordenada o invertida.
+     */
+    fun sortChaptersNaturally(chapters: List<DiscoveredChapterLink>): List<DiscoveredChapterLink> {
+        if (chapters.size < 2) return chapters
+        val keyed = chapters.mapIndexed { idx, ch ->
+            Triple(ch, extractNaturalChapterSortKey(ch.title, ch.url), idx)
+        }
+        val numericCount = keyed.count { it.second != null }
+        if (numericCount < 2 || numericCount * 10 < chapters.size * 5) {
+            return chapters
+        }
+        val alreadyAsc = keyed.mapNotNull { it.second }.zipWithNext().all { (a, b) ->
+            a.first < b.first || (a.first == b.first && a.second <= b.second)
+        }
+        if (alreadyAsc) return chapters
+
+        val sorted = keyed.sortedWith { a, b ->
+            val ka = a.second
+            val kb = b.second
+            when {
+                ka != null && kb != null -> {
+                    val cmpVol = ka.first.compareTo(kb.first)
+                    if (cmpVol != 0) cmpVol else {
+                        val cmpCh = ka.second.compareTo(kb.second)
+                        if (cmpCh != 0) cmpCh else a.third.compareTo(b.third)
+                    }
+                }
+                else -> a.third.compareTo(b.third)
+            }
+        }.mapIndexed { idx, (ch, _, _) ->
+            ch.copy(index = idx + 1, discoveryOrder = idx + 1)
+        }
+        return sorted
+    }
+
     val CHAPTER_DISCOVERY_JS = """
         (function() {
           try {
@@ -572,6 +636,50 @@ object WebSeriesCrawler {
               }
             }
 
+            // 5b. Modalidad B helper: detect series index / next chapter links when opened directly on a chapter page
+            var seriesIndexUrl = '';
+            var nextChapterUrl = '';
+            try {
+              var idxCandEls = document.querySelectorAll('.breadcrumb a[href], .breadcrumbs a[href], .chapter-header a[href], .allc a[href], .series-title a[href], a[class*="series" i][href], a[class*="manga" i][href], a.back[href], a[rel="up"][href], .nav-links a[href], .select-pagination a[href]');
+              for (var ix = 0; ix < idxCandEls.length; ix++) {
+                var ia = idxCandEls[ix];
+                var ih = absUrl(ia.getAttribute('href'));
+                if (!ih || sameUrlNoSlash(ih, curUrl) || ih.indexOf(window.location.origin) !== 0) continue;
+                var ilab = (ia.innerText || ia.textContent || '').replace(/\s+/g, ' ').trim();
+                var ipath = '';
+                try { ipath = new URL(ih).pathname; } catch (ep2) {}
+                if (ipath.length > 1 && curUrl.indexOf(ipath.replace(/\/+$/, '')) !== -1 && !/(chapter|capitulo|cap[-_\/]|ch[-_\/])/i.test(ipath)) {
+                  seriesIndexUrl = ih;
+                  break;
+                }
+                if (/^(todos|cap[ií]tulos|chapters|index|[ií]ndice|serie|manga|volver)$/i.test(ilab) || /manga|series|comic|title|work/i.test(ipath)) {
+                  if (!/(chapter|capitulo|cap[-_\/]|ch[-_\/]|next|prev)/i.test(ipath)) {
+                    seriesIndexUrl = ih;
+                  }
+                }
+              }
+              var nextChSelectors = 'a.next_page[href], a.ch-next-btn[href], a[rel="next"][href], .nav-next a[href], .next-chap a[href], a[class*="next" i][href]';
+              var nextChCand = document.querySelector(nextChSelectors);
+              if (nextChCand) {
+                var nch = absUrl(nextChCand.getAttribute('href'));
+                if (nch && !sameUrlNoSlash(nch, curUrl)) nextChapterUrl = nch;
+              }
+              if (!nextChapterUrl) {
+                var readerNavLinks = document.querySelectorAll('a[href]');
+                for (var rnl = 0; rnl < readerNavLinks.length; rnl++) {
+                  var rna = readerNavLinks[rnl];
+                  var rnt = (rna.innerText || rna.textContent || '').replace(/\s+/g, ' ').trim();
+                  if (/^(siguiente|next|siguiente cap[ií]tulo|next chapter|pr[oó]ximo|cap\.?\s*siguiente)\s*[›»>]*$/i.test(rnt)) {
+                    var rnh = absUrl(rna.getAttribute('href'));
+                    if (rnh && !sameUrlNoSlash(rnh, curUrl) && rnh.indexOf(window.location.origin) === 0) {
+                      nextChapterUrl = rnh;
+                      break;
+                    }
+                  }
+                }
+              }
+            } catch (eModB) {}
+
             // 6. Single-chapter / direct reader page fallback when no multi-chapter TOC exists
             if (items.length === 0) {
               var cleanCurUrl = curUrl.split('#')[0];
@@ -632,6 +740,8 @@ object WebSeriesCrawler {
               suggestedType: suggestedType,
               warning: warning,
               nextPageUrl: nextPageUrl,
+              seriesIndexUrl: seriesIndexUrl,
+              nextChapterUrl: nextChapterUrl,
               chapters: items
             });
           } catch (e) {
@@ -707,6 +817,7 @@ object WebSeriesCrawler {
                 }
             }
 
+            val naturalSorted = sortChaptersNaturally(list)
             WebSeriesCrawlDraft(
                 sourceUrl = sourceUrl,
                 siteName = siteName,
@@ -717,10 +828,25 @@ object WebSeriesCrawler {
                 ao3WorkId = ao3WorkId,
                 suggestedType = suggestedType,
                 warningMessage = warning,
-                chapters = list,
+                chapters = naturalSorted,
                 nextPageUrl = nextPageUrl
             )
         }.getOrNull()
+    }
+
+    private fun extractSeriesAndNextHintsFromRawJson(raw: String?): Pair<String?, String?> {
+        if (raw.isNullOrBlank() || raw == "null") return null to null
+        return runCatching {
+            val unwrapped = when (val tok = JSONTokener(raw).nextValue()) {
+                is String -> tok
+                is JSONObject -> tok.toString()
+                else -> raw
+            }
+            val obj = JSONObject(unwrapped)
+            val seriesIdx = obj.optString("seriesIndexUrl", "").trim().takeIf { it.startsWith("http", true) }
+            val nextCh = obj.optString("nextChapterUrl", "").trim().takeIf { it.startsWith("http", true) }
+            seriesIdx to nextCh
+        }.getOrDefault(null to null)
     }
 
     data class CrawledChapterNovelResult(
@@ -754,7 +880,7 @@ object WebSeriesCrawler {
         val structuredApiDraft = withContext(Dispatchers.IO) {
             runCatching { tryDiscoverChaptersViaHttp(cleanUrl, allowGenericHtmlFallback = true) }.getOrNull()
         }
-        if (structuredApiDraft != null && structuredApiDraft.chapters.isNotEmpty()) {
+        if (structuredApiDraft != null && structuredApiDraft.chapters.size >= 2) {
             KuroDiagnostics.record(
                 operation = "chapter_discovery",
                 stage = "API_FAST_OK",
@@ -776,8 +902,82 @@ object WebSeriesCrawler {
         }
         val raw = outcome.rawJson
         val webDraft = parseDiscoveredChaptersJson(raw, cleanUrl, "")
-        if (webDraft != null && webDraft.chapters.isNotEmpty()) {
+        if (webDraft != null && webDraft.chapters.size >= 2) {
             return webDraft
+        }
+
+        // Modalidad B: Si la página actual devolvió 0 o 1 capítulo (página de lectura directa),
+        // intentamos detectar la serie padre o seguir los enlaces "Siguiente capítulo" sin perder el capítulo actual.
+        val (seriesIndexUrl, nextChapterUrl) = extractSeriesAndNextHintsFromRawJson(raw)
+        if (!seriesIndexUrl.isNullOrBlank() && normalizeChapterUrl(seriesIndexUrl) != normalizeChapterUrl(cleanUrl)) {
+            onStatus?.invoke("Detectando lista completa desde la serie principal…")
+            val parentHttpDraft = withContext(Dispatchers.IO) {
+                runCatching { tryDiscoverChaptersViaHttp(seriesIndexUrl, allowGenericHtmlFallback = true) }.getOrNull()
+            }
+            val parentDraft = if (parentHttpDraft != null && parentHttpDraft.chapters.size >= 2) {
+                parentHttpDraft
+            } else {
+                val parentOutcome = withOffscreenWebViewPermit {
+                    runOffscreenScriptWithRetryOutcome(
+                        context = context,
+                        targetUrl = seriesIndexUrl,
+                        script = CHAPTER_DISCOVERY_JS,
+                        adGuardEnabled = adGuardEnabled,
+                        allowImagesAndLazyScroll = false,
+                        onStatus = onStatus
+                    )
+                }
+                parseDiscoveredChaptersJson(parentOutcome.rawJson, seriesIndexUrl, "")
+            }
+            if (parentDraft != null && parentDraft.chapters.size >= 2) {
+                val curCanon = normalizeChapterUrl(cleanUrl).ifBlank { cleanUrl }
+                val hasCur = parentDraft.chapters.any { it.canonicalUrl == curCanon }
+                val mergedChapters = if (hasCur) {
+                    parentDraft.chapters
+                } else {
+                    val curFallback = (webDraft ?: structuredApiDraft)?.chapters?.firstOrNull()
+                        ?: DiscoveredChapterLink(
+                            id = curCanon,
+                            index = 1,
+                            title = webDraft?.seriesTitle?.ifBlank { "Capítulo actual" } ?: "Capítulo actual",
+                            url = cleanUrl,
+                            canonicalUrl = curCanon,
+                            discoveryOrder = 1,
+                            selected = true,
+                            status = DiscoveredChapterStatus.SELECTED
+                        )
+                    sortChaptersNaturally(listOf(curFallback) + parentDraft.chapters)
+                }
+                return parentDraft.copy(
+                    sourceUrl = cleanUrl,
+                    chapters = mergedChapters,
+                    warningMessage = null
+                )
+            }
+        }
+
+        val singleDraft = when {
+            webDraft != null && webDraft.chapters.isNotEmpty() -> webDraft
+            structuredApiDraft != null && structuredApiDraft.chapters.isNotEmpty() -> structuredApiDraft
+            else -> null
+        }
+        if (singleDraft != null && singleDraft.chapters.size == 1 && !nextChapterUrl.isNullOrBlank()) {
+            val chained = followNextChaptersLightweight(
+                seedChapter = singleDraft.chapters.first(),
+                firstNextUrl = nextChapterUrl,
+                cookies = runCatching { CookieManager.getInstance().getCookie(cleanUrl).orEmpty() }.getOrDefault(""),
+                onStatus = onStatus
+            )
+            if (chained.size >= 2) {
+                return singleDraft.copy(
+                    sourceUrl = cleanUrl,
+                    chapters = sortChaptersNaturally(chained),
+                    warningMessage = "Se incorporaron ${chained.size} capítulos consecutivos desde el capítulo abierto."
+                )
+            }
+        }
+        if (singleDraft != null && singleDraft.chapters.isNotEmpty()) {
+            return singleDraft
         }
         if (outcome.errorReason == CLOUDFLARE_ACTIONABLE_ERROR) {
             KuroDiagnostics.record(
@@ -819,6 +1019,51 @@ object WebSeriesCrawler {
                 baseDraft
             }
         }
+    }
+
+    private suspend fun followNextChaptersLightweight(
+        seedChapter: DiscoveredChapterLink,
+        firstNextUrl: String,
+        cookies: String,
+        onStatus: ((String) -> Unit)? = null,
+        maxFollow: Int = 15
+    ): List<DiscoveredChapterLink> = withContext(Dispatchers.IO) {
+        val out = mutableListOf(seedChapter)
+        val seen = hashSetOf(seedChapter.canonicalUrl)
+        var nextUrl: String? = firstNextUrl
+        var hops = 0
+        while (!nextUrl.isNullOrBlank() && hops < maxFollow) {
+            val currentUrl = nextUrl!!
+            val canon = normalizeChapterUrl(currentUrl).ifBlank { currentUrl }
+            if (!seen.add(canon)) break
+            hops++
+            onStatus?.invoke("Siguiendo enlace al capítulo siguiente ($hops)…")
+            val html = runCatching { httpGetText(currentUrl, cookies, out.last().url) }.getOrNull()
+            val pageTitle = html?.let { extractTitleTag(it) }?.take(120)?.ifBlank { null } ?: "Capítulo ${out.size + 1}"
+            out.add(
+                DiscoveredChapterLink(
+                    id = canon,
+                    index = out.size + 1,
+                    title = pageTitle,
+                    url = currentUrl,
+                    canonicalUrl = canon,
+                    discoveryOrder = out.size + 1,
+                    selected = true,
+                    status = DiscoveredChapterStatus.SELECTED
+                )
+            )
+            if (html.isNullOrBlank() || isCloudflareChallengeText(html)) break
+            val anchorNext = Regex(
+                """<a[^>]+(?:rel=["']next["']|class=["'][^"']*(?:next_page|ch-next-btn|nav-next|next-chap)[^"']*["'])[^>]+href=["']([^"']+)["']""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)
+                ?: Regex(
+                    """<a[^>]+href=["']([^"']+)["'][^>]*>\s*(?:Siguiente|Next|Siguiente cap[ií]tulo|Next Chapter|Pr[oó]ximo)\s*[›»>]*\s*</a>""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+            nextUrl = anchorNext?.let { resolveAbsUrl(currentUrl, it) }
+        }
+        out
     }
 
     private fun isWebtoonsHost(host: String): Boolean =
@@ -1688,6 +1933,7 @@ object WebSeriesCrawler {
         }
 
         if (links.isEmpty()) return null
+        val sortedLinks = sortChaptersNaturally(links)
         return WebSeriesCrawlDraft(
             sourceUrl = baseUrl,
             siteName = siteName,
@@ -1697,7 +1943,7 @@ object WebSeriesCrawler {
             coverUrl = coverUrl,
             suggestedType = suggestedType,
             warningMessage = warning,
-            chapters = links
+            chapters = sortedLinks
         )
     }
 

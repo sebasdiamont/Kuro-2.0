@@ -737,16 +737,25 @@ fun KuroLibraryApp(
                                             activeBackgroundTasksCount = activeDownloadsCount,
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
                                             onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
-                                            onOpenAutoMangaPipeline = { url -> viewModel.openAutoMangaPipelineModal(url) },
+                                            onOpenAutoMangaPipeline = { url ->
+                                                viewModel.openAutoMangaPipelineModal(
+                                                    initialUrl = url,
+                                                    autoAnalyze = url.isNotBlank()
+                                                )
+                                            },
                                             onVideosCaptured = { pageUrl, pageTitle, detectedVideos ->
                                                 viewModel.openWebVideoDownloader(pageUrl, pageTitle, detectedVideos)
                                             },
                                             onImportDownloadedFile = viewModel::importExternalDownloadedFile,
                                             autoPilotState = mangaAutoPilotState,
                                             onAutoPilotStatus = viewModel::updateMangaAutoPilotStatus,
+                                            onAutoPilotStepUpdate = viewModel::updateMangaAutoPilotStep,
                                             onAutoPilotChapterExtracted = viewModel::onAutoPilotChapterExtracted,
                                             onAutoPilotNovelChapterExtracted = viewModel::onAutoPilotNovelChapterExtracted,
                                             onAutoPilotChapterSkipped = viewModel::onAutoPilotChapterSkipped,
+                                            onAutoPilotChapterFailed = viewModel::onAutoPilotChapterFailed,
+                                            onRetryAutoPilotChapter = viewModel::retryCurrentAutoPilotChapter,
+                                            onFinishAutoPilotToReview = viewModel::finishAutoPilotToReview,
                                             onTogglePauseAutoPilot = viewModel::togglePauseMangaAutoPilot,
                                             onSkipAutoPilotChapter = viewModel::skipCurrentAutoPilotChapter,
                                             onMinimizeAutoPilot = viewModel::minimizeMangaAutoPilot,
@@ -1244,6 +1253,8 @@ fun KuroLibraryApp(
                 defaultDirection = settings.defaultReadingDirection,
                 isCreating = uiState.isCreatingWebManga,
                 progress = uiState.webCreateProgress,
+                failedChapters = mangaAutoPilotState.failedChapters,
+                onRetryFailedChapters = viewModel::retryFailedAutoPilotChapters,
                 onMoveChapter = viewModel::reorderStagedWebChapter,
                 onRemoveChapter = viewModel::removeStagedWebChapter,
                 onUpdateChapter = viewModel::updateStagedWebChapter,
@@ -1902,8 +1913,12 @@ private fun VideoDownloaderModalHost(
             onSelectQuality = viewModel::selectVideoDownloaderQuality,
             onSelectFolder = viewModel::selectVideoDownloaderFolder,
             onSelectDestination = viewModel::selectVideoDownloaderDestination,
-            onStartDownload = viewModel::startVideoOptionDownload,
+            onStartDownload = { video, option, customTitle, folderId, destination ->
+                viewModel.startVideoOptionDownload(video, option, customTitle, folderId, destination)
+            },
             onCancelResolve = viewModel::cancelVideoResolveJob,
+            onPauseDownload = viewModel::pauseVideoDownloaderJob,
+            onResumeDownload = viewModel::resumeVideoDownloaderJob,
             onCancelDownload = viewModel::cancelVideoDownloaderJob,
             onPlayCompletedVideo = { vid ->
                 viewModel.dismissVideoDownloader()
@@ -1993,6 +2008,8 @@ private fun AutoMangaPipelineModalHost(
             onSelectNone = viewModel::selectNoAutoMangaChapters,
             onInvertSelection = viewModel::invertAutoMangaChapters,
             onToggleReverseOrder = viewModel::toggleAutoMangaReverseOrder,
+            onSelectFromCurrentChapterOnly = viewModel::selectFromCurrentAutoMangaChapter,
+            onSelectCurrentChapterSingle = viewModel::selectOnlyCurrentAutoMangaChapter,
             onRangeFromChange = viewModel::updateAutoMangaRangeFrom,
             onRangeToChange = viewModel::updateAutoMangaRangeTo,
             onApplyRange = viewModel::applyAutoMangaRange,

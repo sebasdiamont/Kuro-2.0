@@ -123,7 +123,9 @@ data class AutoMangaDownloaderUiState(
     val rangeFrom: String = "",
     val rangeTo: String = "",
     val isLoadingMorePages: Boolean = false,
-    val liveBrowserPilot: Boolean = true
+    val liveBrowserPilot: Boolean = true,
+    val openedFromCurrentPageUrl: String = "",
+    val currentChapterMatchedCanonicalUrl: String? = null
 ) {
     val isAnalyzing: Boolean
         get() = phase == AutoMangaPhase.ANALYZING || isLoadingMorePages
@@ -154,6 +156,8 @@ fun AutoMangaPipelineModal(
     onSelectNone: () -> Unit,
     onInvertSelection: () -> Unit,
     onToggleReverseOrder: () -> Unit,
+    onSelectFromCurrentChapterOnly: () -> Unit = {},
+    onSelectCurrentChapterSingle: () -> Unit = {},
     onRangeFromChange: (String) -> Unit,
     onRangeToChange: (String) -> Unit,
     onApplyRange: () -> Unit,
@@ -898,6 +902,44 @@ fun AutoMangaPipelineModal(
                                             }
                                         }
 
+                                        if (state.currentChapterMatchedCanonicalUrl != null) {
+                                            Surface(
+                                                color = kuro.accentSubtle.copy(alpha = 0.6f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                            ) {
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.padding(10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Detectado desde tu capítulo abierto · Iniciará aquí y seguirá los siguientes.",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = kuro.textPrimary
+                                                    )
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        OutlinedButton(
+                                                            onClick = onSelectFromCurrentChapterOnly,
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                                        ) {
+                                                            Text("Desde este cap. →", style = MaterialTheme.typography.labelSmall, color = kuro.accent)
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = onSelectCurrentChapterSingle,
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                                                        ) {
+                                                            Text("Solo este capítulo", style = MaterialTheme.typography.labelSmall, color = kuro.textPrimary)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -943,7 +985,7 @@ fun AutoMangaPipelineModal(
                                         ) {
                                             Icon(Icons.Default.SwapVert, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                             Text(
-                                                text = "Define el orden (↑ / ↓) y qué URLs descargar. La app entrará capítulo por capítulo en ese orden, extraerá imágenes y creará 1 archivo completo.",
+                                                text = "Define el orden (↑ / ↓) y qué capítulos incluir. Kuro entrará capítulo a capítulo, pulsará «Capturar Imágenes (Manga)» y al terminar abrirá la revisión final antes de guardar.",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = kuro.textSecondary
                                             )
@@ -1012,18 +1054,33 @@ fun AutoMangaPipelineModal(
                                                 )
                                             }
                                         }
+                                        val isCurrentOpenChapter = state.currentChapterMatchedCanonicalUrl == ch.canonicalUrl
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(2.dp),
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text(
-                                                text = ch.title,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (ch.isLocked) kuro.textMuted else kuro.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = ch.title,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (ch.isLocked) kuro.textMuted else kuro.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isCurrentOpenChapter) {
+                                                    Text(
+                                                        text = "Actual",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = kuro.accent
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = if (ch.isLocked) ch.lockReason.ifBlank { "VIP / Bloqueado" } else ch.url,
                                                 fontFamily = KuroMonoFont,

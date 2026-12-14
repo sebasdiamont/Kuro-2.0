@@ -138,6 +138,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -174,6 +175,7 @@ import com.example.data.model.DEFAULT_WEB_BOOKMARKS
 import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.MangaAutoPilotState
+import com.example.data.model.MangaAutoPilotStep
 import com.example.data.model.SUPPORTED_TRANSLATION_LANGUAGES
 import com.example.data.model.SavedWebPage
 import com.example.data.model.StagedWebChapter
@@ -574,9 +576,15 @@ fun WebBrowserScreen(
     },
     autoPilotState: MangaAutoPilotState = MangaAutoPilotState(),
     onAutoPilotStatus: (String) -> Unit = {},
+    onAutoPilotStepUpdate: (MangaAutoPilotStep, String) -> Unit = { _, msg -> onAutoPilotStatus(msg) },
     onAutoPilotChapterExtracted: (taskId: String, chapterIndex: Int, chapter: StagedWebChapter) -> Unit = { _, _, _ -> },
     onAutoPilotNovelChapterExtracted: (taskId: String, chapterIndex: Int, chapter: ExtractedNovelChapter, draft: WebNovelDraft) -> Unit = { _, _, _, _ -> },
     onAutoPilotChapterSkipped: (taskId: String, chapterIndex: Int, reason: String) -> Unit = { _, _, _ -> },
+    onAutoPilotChapterFailed: (taskId: String, chapterIndex: Int, reason: String) -> Unit = { tid, idx, reason ->
+        onAutoPilotChapterSkipped(tid, idx, reason)
+    },
+    onRetryAutoPilotChapter: () -> Unit = {},
+    onFinishAutoPilotToReview: () -> Unit = {},
     onTogglePauseAutoPilot: () -> Unit = {},
     onSkipAutoPilotChapter: () -> Unit = {},
     onMinimizeAutoPilot: () -> Unit = {},
@@ -613,6 +621,7 @@ fun WebBrowserScreen(
     var extractionProgressText by remember { mutableStateOf<String?>(null) }
     var activeCaptureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showCaptureMenu by remember { mutableStateOf(false) }
+    val captureMangaMenuActionRef = remember { mutableStateOf<(() -> Unit)?>(null) }
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
     var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
     var pilotPageFinishedSeq by remember { mutableIntStateOf(0) }
@@ -1195,17 +1204,34 @@ fun WebBrowserScreen(
     }
 
     val autoPilotStatusCb by rememberUpdatedState(onAutoPilotStatus)
+    val autoPilotStepCb by rememberUpdatedState(onAutoPilotStepUpdate)
     val autoPilotExtractedCb by rememberUpdatedState(onAutoPilotChapterExtracted)
     val autoPilotNovelExtractedCb by rememberUpdatedState(onAutoPilotNovelChapterExtracted)
     val autoPilotSkippedCb by rememberUpdatedState(onAutoPilotChapterSkipped)
+    val autoPilotFailedCb by rememberUpdatedState(onAutoPilotChapterFailed)
     val autoPilotTogglePauseCb by rememberUpdatedState(onTogglePauseAutoPilot)
+    val autoPilotLatestState by rememberUpdatedState(autoPilotState)
+    val isScanningLatest by rememberUpdatedState(isScanning)
+    val activeCaptureJobLatest by rememberUpdatedState(activeCaptureJob)
+    val extractionProgressLatest by rememberUpdatedState(extractionProgressText)
+
+    LaunchedEffect(autoPilotState.taskId, autoPilotState.completedChaptersCount) {
+        if (autoPilotState.completedChaptersCount > 0 && autoPilotState.taskId.isNotBlank()) {
+            pilotChapterPlusOneText = "Capítulo + 1"
+            delay(650L)
+            pilotChapterPlusOneText = null
+        } else {
+            pilotChapterPlusOneText = null
+        }
+    }
 
     LaunchedEffect(
         autoPilotState.isActive,
         autoPilotState.taskId,
         autoPilotState.targetType,
         autoPilotState.currentIndex,
-        autoPilotState.isPaused
+        autoPilotState.isPaused,
+        autoPilotState.retryTrigger
     ) {
         if (!autoPilotState.isActive || autoPilotState.isPaused) return@LaunchedEffect
         val chapterIdx = autoPilotState.currentIndex
@@ -1213,14 +1239,17 @@ fun WebBrowserScreen(
         val chapter = autoPilotState.queue.getOrNull(chapterIdx) ?: return@LaunchedEffect
         val targetUrl = chapter.url.trim()
         if (targetUrl.isBlank()) {
-            autoPilotSkippedCb(autoPilotState.taskId, chapterIdx, "URL vacía")
+            autoPilotFailedCb(autoPilotState.taskId, chapterIdx, "La URL del capítulo está vacía")
             return@LaunchedEffect
         }
 
         val previousLiveUrl = withContext(Dispatchers.Main) { webView.url.orEmpty() }
         val baselineStarted = pilotPageStartedSeq
         val baselineFinished = pilotPageFinishedSeq
-        autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Cargando ${chapter.title}…")
+        autoPilotStepCb(
+            MangaAutoPilotStep.NAVEGANDO,
+            "Cap. ${chapterIdx + 1}/$totalChapters: Navegando a ${chapter.title}…"
+        )
         withContext(Dispatchers.Main) {
             runCatching { webView.onResume() }
             omniboxText = targetUrl
@@ -1228,11 +1257,14 @@ fun WebBrowserScreen(
             blockedMainHost = null
             allowOnceHost = null
             showCaptureMenu = false
-            pilotChapterPlusOneText = null
             isScanning = false
             webView.evaluateJavascript("window.__kuroPilotPageLoaded = false;", null)
             webView.loadUrl(targetUrl)
         }
+        autoPilotStepCb(
+            MangaAutoPilotStep.ESPERANDO_PAGINA,
+            "Cap. ${chapterIdx + 1}/$totalChapters: Esperando carga completa…"
+        )
 
         val startMono = SystemClock.elapsedRealtime()
         var lastProbeAt = 0L
@@ -1373,109 +1405,115 @@ fun WebBrowserScreen(
             return@LaunchedEffect
         }
 
-        // Unified lazy hydration & viewport scroll sweep to load original high-res manga pages
-        autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Cargando páginas originales…")
-        hydrateWebViewForImageScan(
-            webView = webView,
-            performViewportScroll = true,
-            maxDecodeWaitMs = 1500L
-        )
+        // UI Automation for Manga: open the capture menu visibly and invoke the existing "Capturar Imágenes (Manga)" button without modifying its internals
+        while (isActive && (isScanningLatest || activeCaptureJobLatest?.isActive == true)) {
+            delay(150L)
+        }
         if (!isActive) return@LaunchedEffect
 
-        // Step 1: Visibly expand floating capture button & choose "Capturar Imágenes (Manga)"
-        autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Abriendo Capturar Imágenes (Manga)…")
+        // Paso: Abrir el menú desplegable de captura tal como lo haría el usuario
+        autoPilotStepCb(
+            MangaAutoPilotStep.ABRIENDO_MENU,
+            "Cap. ${chapterIdx + 1}/$totalChapters: Abriendo menú de captura…"
+        )
         withContext(Dispatchers.Main) {
             showCaptureMenu = true
         }
-        delay(350L)
+        delay(340L)
+        var menuWaitMs = 0L
+        while (isActive && captureMangaMenuActionRef.value == null && menuWaitMs < 1500L) {
+            delay(80L)
+            menuWaitMs += 80L
+        }
         if (!isActive) {
             withContext(Dispatchers.Main) { showCaptureMenu = false }
             return@LaunchedEffect
         }
 
-        val liveUrl: String
-        val cookies: String
-        val ua: String
-        var draft: WebCaptureDraft? = null
-        try {
-            withContext(Dispatchers.Main) {
-                showCaptureMenu = false
-                isScanning = true
-            }
-            delay(80L)
+        val triggerExistingCaptureButton = captureMangaMenuActionRef.value
+        if (triggerExistingCaptureButton == null) {
+            withContext(Dispatchers.Main) { showCaptureMenu = false }
+            autoPilotFailedCb(
+                autoPilotState.taskId,
+                chapterIdx,
+                "No se pudo activar el botón 'Capturar Imágenes (Manga)' en pantalla."
+            )
+            return@LaunchedEffect
+        }
 
-            liveUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: targetUrl }
-            cookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
-            ua = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
+        // Paso: Pulsar el botón real 'Capturar Imágenes (Manga)' (su lógica interna permanece intacta)
+        autoPilotStepCb(
+            MangaAutoPilotStep.ACTIVANDO_CAPTURA,
+            "Cap. ${chapterIdx + 1}/$totalChapters: Pulsando 'Capturar Imágenes (Manga)'…"
+        )
+        withContext(Dispatchers.Main) {
+            triggerExistingCaptureButton()
+        }
+        delay(150L)
 
-            var rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
-            rawJson = resolveBlobImagesIfNeeded(webView, webHolder, rawJson)
-            draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
-
-            if (draft == null || draft.images.isEmpty() || draft.images.none { it.selected }) {
-                hydrateWebViewForImageScan(
-                    webView = webView,
-                    performViewportScroll = true,
-                    maxDecodeWaitMs = 1200L
-                )
-                rawJson = webView.evalJsForPilot(WebPageImageScanner.PAGE_IMAGE_SCANNER_JS)
-                rawJson = resolveBlobImagesIfNeeded(webView, webHolder, rawJson)
-                draft = WebPageImageScanner.parseScannedImagesJson(rawJson, liveUrl, chapter.title, cookies)
-            }
-            if (draft != null && draft.images.isNotEmpty()) {
-                draft = resolveDraftViewerLinksInvisibly(
-                    draft = draft,
-                    webView = webView,
-                    webHolder = webHolder,
-                    liveUrl = liveUrl,
-                    adGuardEnabled = settings.adGuardDnsEnabled,
-                    onProgress = { done, total ->
-                        if (total > 0) {
-                            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Extrayendo originales ($done/$total)…")
-                        }
-                    }
+        // Paso: Esperar a que termine la captura real de 'Capturar Imágenes (Manga)'
+        autoPilotStepCb(
+            MangaAutoPilotStep.ESPERANDO_CAPTURA,
+            "Cap. ${chapterIdx + 1}/$totalChapters: Esperando resultado de Capturar Imágenes…"
+        )
+        val captureStartMono = SystemClock.elapsedRealtime()
+        var lastReportedCaptureProgress = ""
+        while (isActive && (isScanningLatest || activeCaptureJobLatest?.isActive == true)) {
+            val curProg = extractionProgressLatest.orEmpty()
+            if (curProg.isNotBlank() && curProg != lastReportedCaptureProgress) {
+                lastReportedCaptureProgress = curProg
+                autoPilotStepCb(
+                    MangaAutoPilotStep.ESPERANDO_CAPTURA,
+                    "Cap. ${chapterIdx + 1}/$totalChapters: $curProg"
                 )
             }
-        } finally {
-            withContext(Dispatchers.Main) {
-                showCaptureMenu = false
-                isScanning = false
+            if (SystemClock.elapsedRealtime() - captureStartMono >= 120_000L) {
+                withContext(Dispatchers.Main) {
+                    activeCaptureJob?.cancel()
+                    activeCaptureJob = null
+                    isScanning = false
+                    extractionProgressText = null
+                }
+                autoPilotFailedCb(
+                    autoPilotState.taskId,
+                    chapterIdx,
+                    "Tiempo de espera agotado al capturar imágenes de este capítulo."
+                )
+                return@LaunchedEffect
             }
+            delay(150L)
+        }
+
+        // Esperar brevemente a que KuroViewModel.openWebCaptureDraft procese la entrega del borrador
+        var settleWaitMs = 0L
+        while (isActive && settleWaitMs < 900L) {
+            val curPilot = autoPilotLatestState
+            if (!curPilot.isActive ||
+                curPilot.taskId != autoPilotState.taskId ||
+                curPilot.currentIndex != chapterIdx ||
+                curPilot.step == MangaAutoPilotStep.REVISION_FINAL ||
+                curPilot.step == MangaAutoPilotStep.ERROR
+            ) {
+                break
+            }
+            delay(100L)
+            settleWaitMs += 100L
         }
 
         if (!isActive) return@LaunchedEffect
-        val images = draft?.images.orEmpty()
-        val finalCookies = draft?.cookies?.ifBlank { cookies } ?: cookies
-        val selCount = images.count { it.selected }
-        if (images.isNotEmpty() && selCount > 0) {
-            // Step 2: Visibly pulse "Capítulo + 1" on the floating capture button & advance to next chapter
-            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Capítulo + 1 ($selCount págs.)")
-            withContext(Dispatchers.Main) {
-                pilotChapterPlusOneText = "Capítulo + 1 ($selCount)"
-            }
-            delay(320L)
-            withContext(Dispatchers.Main) {
-                pilotChapterPlusOneText = null
-            }
-            if (!isActive) return@LaunchedEffect
-            autoPilotExtractedCb(
+        val afterPilot = autoPilotLatestState
+        if (afterPilot.isActive &&
+            afterPilot.taskId == autoPilotState.taskId &&
+            afterPilot.currentIndex == chapterIdx &&
+            afterPilot.step != MangaAutoPilotStep.REVISION_FINAL &&
+            afterPilot.step != MangaAutoPilotStep.ERROR &&
+            !afterPilot.isPaused
+        ) {
+            autoPilotFailedCb(
                 autoPilotState.taskId,
                 chapterIdx,
-                StagedWebChapter(
-                    id = "pilot_${autoPilotState.taskId}_$chapterIdx",
-                    chapterNumber = chapterIdx + 1,
-                    title = chapter.title,
-                    pageUrl = liveUrl,
-                    userAgent = ua,
-                    cookies = finalCookies,
-                    images = images
-                )
+                "Capturar Imágenes (Manga) no encontró imágenes descargables en este capítulo."
             )
-        } else {
-            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Sin imágenes válidas, omitiendo…")
-            delay(200L)
-            if (!isActive) return@LaunchedEffect
-            autoPilotSkippedCb(autoPilotState.taskId, chapterIdx, "Sin imágenes válidas detectadas en el capítulo")
         }
     }
 
@@ -1937,6 +1975,7 @@ fun WebBrowserScreen(
                 if (autoPilotState.isActive) {
                     val activeCh = autoPilotState.queue.getOrNull(autoPilotState.currentIndex)
                     val prog = ((autoPilotState.currentIndex + 1).toFloat() / autoPilotState.queue.size.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val isErrorStep = autoPilotState.step == MangaAutoPilotStep.ERROR
                     Surface(
                         color = kuro.bgCard.copy(alpha = 0.96f),
                         shape = RoundedCornerShape(18.dp),
@@ -1945,7 +1984,11 @@ fun WebBrowserScreen(
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 10.dp)
-                            .border(1.2.dp, kuro.accent.copy(alpha = 0.7f), RoundedCornerShape(18.dp))
+                            .border(
+                                1.2.dp,
+                                if (isErrorStep) kuro.danger.copy(alpha = 0.8f) else kuro.accent.copy(alpha = 0.7f),
+                                RoundedCornerShape(18.dp)
+                            )
                             .testTag("web_manga_autopilot_hud")
                     ) {
                         Column(
@@ -1957,7 +2000,12 @@ fun WebBrowserScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Default.AutoAwesome,
+                                    null,
+                                    tint = if (isErrorStep) kuro.danger else kuro.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "Piloto automático · ${autoPilotState.seriesTitle}",
@@ -1968,27 +2016,38 @@ fun WebBrowserScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val unitLabel = if (autoPilotState.targetType == CrawlTargetType.NOVEL) "palabras" else "págs."
+                                    val stepPrefix = if (autoPilotState.step != MangaAutoPilotStep.IDLE) "[${autoPilotState.step.labelEs}] " else ""
                                     Text(
-                                        text = autoPilotState.statusText.ifBlank {
+                                        text = stepPrefix + autoPilotState.statusText.ifBlank {
                                             "Cap. ${autoPilotState.currentIndex + 1}/${autoPilotState.queue.size} · ${autoPilotState.extractedPagesTotal} $unitLabel"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent,
-                                        maxLines = 1,
+                                        color = if (isErrorStep) kuro.danger else kuro.accent,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = "${autoPilotState.currentIndex + 1}/${autoPilotState.queue.size}",
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary
-                                )
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "${autoPilotState.currentIndex + 1}/${autoPilotState.queue.size}",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                    if (autoPilotState.failedChapters.isNotEmpty()) {
+                                        Text(
+                                            text = "${autoPilotState.failedChapters.size} fallido(s)",
+                                            fontFamily = KuroMonoFont,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.warning
+                                        )
+                                    }
+                                }
                             }
                             LinearProgressIndicator(
                                 progress = { prog },
-                                color = kuro.accent,
+                                color = if (isErrorStep) kuro.danger else kuro.accent,
                                 trackColor = kuro.bgElevated,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2005,26 +2064,51 @@ fun WebBrowserScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (isErrorStep && !autoPilotState.lastErrorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = autoPilotState.lastErrorMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.danger,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                OutlinedButton(
-                                    onClick = onTogglePauseAutoPilot,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 40.dp)
-                                        .testTag("autopilot_pause_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = if (autoPilotState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                        contentDescription = null,
-                                        tint = kuro.textPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (autoPilotState.isPaused) "Seguir" else "Pausar", maxLines = 1, color = kuro.textPrimary)
+                                if (isErrorStep) {
+                                    Button(
+                                        onClick = onRetryAutoPilotChapter,
+                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 40.dp)
+                                            .testTag("autopilot_retry_btn")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reintentar", maxLines = 1)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = onTogglePauseAutoPilot,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 40.dp)
+                                            .testTag("autopilot_pause_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (autoPilotState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                            contentDescription = null,
+                                            tint = kuro.textPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (autoPilotState.isPaused) "Seguir" else "Pausar", maxLines = 1, color = kuro.textPrimary)
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = onSkipAutoPilotChapter,
@@ -2037,6 +2121,17 @@ fun WebBrowserScreen(
                                     Icon(Icons.Default.SkipNext, null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Omitir", maxLines = 1, color = kuro.textPrimary)
+                                }
+                                if (stagedWebChaptersCount > 0 && autoPilotState.targetType == CrawlTargetType.MANGA) {
+                                    OutlinedButton(
+                                        onClick = onFinishAutoPilotToReview,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 40.dp)
+                                            .testTag("autopilot_finish_review_btn")
+                                    ) {
+                                        Text("Revisar ($stagedWebChaptersCount)", maxLines = 1, color = kuro.accent)
+                                    }
                                 }
                                 IconButton(
                                     onClick = onCancelAutoPilot,
@@ -2177,6 +2272,61 @@ fun WebBrowserScreen(
                         val highlightNovelCapture = autoPilotState.isActive &&
                             !autoPilotState.isPaused &&
                             autoPilotState.targetType == CrawlTargetType.NOVEL
+                        val captureMangaImagesAction: () -> Unit = {
+                            showCaptureMenu = false
+                            isScanning = true
+                            extractionProgressText = "Escaneando imágenes…"
+                            val capturedPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+                            val capturedPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
+                            val useAutoScroll = settings.webCaptureAutoScrollEnabled
+                            activeCaptureJob?.cancel()
+                            activeCaptureJob = ioScope.launch {
+                                try {
+                                    val draft = scanWebViewImagesWithHydration(
+                                        webView = webView,
+                                        webHolder = webHolder,
+                                        fallbackUrl = capturedPageUrl,
+                                        fallbackTitle = capturedPageTitle,
+                                        autoScrollEnabled = useAutoScroll,
+                                        adGuardEnabled = settings.adGuardDnsEnabled,
+                                        onProgress = { done, total ->
+                                            extractionProgressText = if (total > 0) {
+                                                "Resolviendo $done/$total…"
+                                            } else {
+                                                "Escaneando…"
+                                            }
+                                        }
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        isScanning = false
+                                        extractionProgressText = null
+                                        activeCaptureJob = null
+                                        if (draft == null || draft.images.isEmpty()) {
+                                            onShowMessage(s.captureNoImages)
+                                        } else {
+                                            onImagesCaptured(draft)
+                                        }
+                                    }
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    withContext(Dispatchers.Main) {
+                                        isScanning = false
+                                        extractionProgressText = null
+                                        activeCaptureJob = null
+                                    }
+                                    throw ce
+                                } catch (e: Throwable) {
+                                    withContext(Dispatchers.Main) {
+                                        isScanning = false
+                                        extractionProgressText = null
+                                        activeCaptureJob = null
+                                        onShowMessage(e.message ?: s.captureNoImages)
+                                    }
+                                }
+                            }
+                        }
+                        SideEffect {
+                            captureMangaMenuActionRef.value = captureMangaImagesAction
+                        }
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -2186,58 +2336,7 @@ fun WebBrowserScreen(
                                 )
                             },
                             leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
-                            onClick = {
-                                showCaptureMenu = false
-                                isScanning = true
-                                extractionProgressText = "Escaneando imágenes…"
-                                val capturedPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
-                                val capturedPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
-                                val useAutoScroll = settings.webCaptureAutoScrollEnabled
-                                activeCaptureJob?.cancel()
-                                activeCaptureJob = ioScope.launch {
-                                    try {
-                                        val draft = scanWebViewImagesWithHydration(
-                                            webView = webView,
-                                            webHolder = webHolder,
-                                            fallbackUrl = capturedPageUrl,
-                                            fallbackTitle = capturedPageTitle,
-                                            autoScrollEnabled = useAutoScroll,
-                                            adGuardEnabled = settings.adGuardDnsEnabled,
-                                            onProgress = { done, total ->
-                                                extractionProgressText = if (total > 0) {
-                                                    "Resolviendo $done/$total…"
-                                                } else {
-                                                    "Escaneando…"
-                                                }
-                                            }
-                                        )
-                                        withContext(Dispatchers.Main) {
-                                            isScanning = false
-                                            extractionProgressText = null
-                                            activeCaptureJob = null
-                                            if (draft == null || draft.images.isEmpty()) {
-                                                onShowMessage(s.captureNoImages)
-                                            } else {
-                                                onImagesCaptured(draft)
-                                            }
-                                        }
-                                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                                        withContext(Dispatchers.Main) {
-                                            isScanning = false
-                                            extractionProgressText = null
-                                            activeCaptureJob = null
-                                        }
-                                        throw ce
-                                    } catch (e: Throwable) {
-                                        withContext(Dispatchers.Main) {
-                                            isScanning = false
-                                            extractionProgressText = null
-                                            activeCaptureJob = null
-                                            onShowMessage(e.message ?: s.captureNoImages)
-                                        }
-                                    }
-                                }
-                            },
+                            onClick = captureMangaImagesAction,
                             modifier = Modifier
                                 .let { if (highlightMangaCapture) it.background(kuro.accentSubtle.copy(alpha = 0.65f)) else it }
                                 .testTag("capture_mode_images")
@@ -2345,7 +2444,8 @@ fun WebBrowserScreen(
                                 leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
                                 onClick = {
                                     showCaptureMenu = false
-                                    onOpenAutoMangaPipeline(activeLoadedUrl)
+                                    val livePageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
+                                    onOpenAutoMangaPipeline(livePageUrl)
                                 },
                                 modifier = Modifier.testTag("capture_mode_auto_manga_pipeline")
                             )

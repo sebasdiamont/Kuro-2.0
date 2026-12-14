@@ -31,6 +31,7 @@ import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.LocalBookChapterDraft
 import com.example.data.model.LocalMangaChapterDraft
 import com.example.data.model.MangaAutoPilotState
+import com.example.data.model.MangaAutoPilotStep
 import com.example.data.model.MangaItem
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ReaderSettings
@@ -92,6 +93,7 @@ import com.example.data.web.BackgroundTaskStatus
 import com.example.data.web.CrawlBatchStore
 import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DeviceDownloadExporter
+import com.example.data.web.DownloadPausedException
 import com.example.data.web.DynamicWebSearchVideoDownloader
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.HighSpeedDownloadEngine
@@ -288,6 +290,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private var videoDownloadJob: Job? = null
     @Volatile
     private var videoDownloadCancelled = false
+    @Volatile
+    private var videoDownloadPaused = false
+    private var currentVideoStageFile: File? = null
 
     private val _autoMangaDownloaderState = MutableStateFlow(AutoMangaDownloaderUiState())
     val autoMangaDownloaderState: StateFlow<AutoMangaDownloaderUiState> = _autoMangaDownloaderState.asStateFlow()
@@ -347,11 +352,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    val pausedDownloadsCount: StateFlow<Int> = backgroundTasks.map { list ->
-        list.count {
-            it.status == BackgroundTaskStatus.PAUSED ||
-                it.status == BackgroundTaskStatus.FAILED
-        }
+    val pausedDownloadsCount: StateFlow<Int> = combine(
+        backgroundTasks.map { list ->
+            list.count {
+                it.status == BackgroundTaskStatus.PAUSED ||
+                    it.status == BackgroundTaskStatus.FAILED
+            }
+        }.distinctUntilChanged(),
+        _videoDownloaderState.map { it.isPaused }.distinctUntilChanged(),
+        _mangaAutoPilotState.map { it.isActive && (it.isPaused || it.step == MangaAutoPilotStep.ERROR) }.distinctUntilChanged()
+    ) { bgPaused, vidPaused, pilotPaused ->
+        bgPaused + (if (vidPaused) 1 else 0) + (if (pilotPaused) 1 else 0)
     }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
@@ -1578,6 +1589,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun resetAdGuardBlocked() = _uiState.update { it.copy(adGuardBlockedCount = 0) }
 
     fun openWebCaptureDraft(draft: WebCaptureDraft) {
+        val pilot = _mangaAutoPilotState.value
+        if (pilot.isActive && !pilot.isPaused && pilot.targetType == CrawlTargetType.MANGA) {
+            val curCh = pilot.queue.getOrNull(pilot.currentIndex)
+            val staged = StagedWebChapter(
+                id = "pilot_${pilot.taskId}_${pilot.currentIndex}",
+                chapterNumber = pilot.currentIndex + 1,
+                title = curCh?.title?.ifBlank { draft.pageTitle } ?: draft.pageTitle.ifBlank { "Capítulo ${pilot.currentIndex + 1}" },
+                pageUrl = draft.pageUrl,
+                userAgent = draft.userAgent,
+                cookies = draft.cookies,
+                images = draft.images
+            )
+            onAutoPilotChapterExtracted(pilot.taskId, pilot.currentIndex, staged)
+            return
+        }
         _uiState.update { it.copy(webCaptureDraft = draft) }
     }
 
@@ -1707,6 +1733,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 showStagedMangaReviewDialog = false
             )
         }
+        _mangaAutoPilotState.value = MangaAutoPilotState()
         viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
     }
 
@@ -1830,6 +1857,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isReaderMinimized = if (openAfter && !showDiagnosticModal) false else it.isReaderMinimized
                     )
                 }
+                _mangaAutoPilotState.value = MangaAutoPilotState()
                 viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
                 if (err is CancellationException) {
@@ -3256,12 +3284,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 sourceUrl = draft.sourceUrl,
                 coverUrl = draft.coverUrl,
                 seriesId = seriesId,
+                readingDirection = readingDirection,
                 queue = combinedQueue,
                 currentIndex = 0,
                 completedChaptersCount = 0,
                 extractedPagesTotal = 0,
-                statusText = "Entrando al Cap. 1/${combinedQueue.size}…",
-                isPaused = false
+                statusText = "Preparando Cap. 1/${combinedQueue.size}…",
+                isPaused = false,
+                step = MangaAutoPilotStep.PREPARANDO_CAPITULOS
             )
             _uiState.update { st ->
                 val label = firstUrl.removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { "Web" }
@@ -4183,19 +4213,24 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> Background Capture Queue)
-    fun openAutoMangaPipelineModal(initialUrl: String = "") {
+    // Automated Manga Link Pipeline (Discover Chapters -> Select Chapters -> UI Automation -> Final Review)
+    fun openAutoMangaPipelineModal(initialUrl: String = "", autoAnalyze: Boolean = false) {
         if (!KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) return
         val cur = _autoMangaDownloaderState.value
         if (cur.isAnalyzing) {
             _autoMangaDownloaderState.update { it.copy(isOpen = true) }
             return
         }
+        val cleanInitial = initialUrl.trim()
         _autoMangaDownloaderState.value = AutoMangaDownloaderUiState(
             isOpen = true,
-            inputUrl = initialUrl.trim(),
+            inputUrl = cleanInitial,
+            openedFromCurrentPageUrl = cleanInitial,
             direction = settings.value.defaultReadingDirection
         )
+        if (autoAnalyze && (cleanInitial.startsWith("http://", true) || cleanInitial.startsWith("https://", true))) {
+            analyzeAutoMangaUrl(cleanInitial)
+        }
     }
 
     fun dismissAutoMangaPipelineModal() {
@@ -4239,6 +4274,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateMangaAutoPilotStep(step: MangaAutoPilotStep, status: String) {
+        _mangaAutoPilotState.update { st ->
+            if (!st.isActive) st else st.copy(step = step, statusText = status)
+        }
+    }
+
     fun startNovelLiveAutoPilotFromUrl(rawUrl: String, translateTargetLang: String? = null) {
         val clean = rawUrl.trim().let {
             if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
@@ -4279,11 +4320,28 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _mangaAutoPilotState.value
         if (!cur.isActive || cur.targetType != CrawlTargetType.MANGA || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
         val selectedCount = chapter.images.count { it.selected }
-        if (selectedCount == 0) {
-            onAutoPilotChapterSkipped(taskId, chapterIndex, "Sin imágenes válidas seleccionadas")
+        if (chapter.images.isEmpty() || selectedCount == 0) {
+            onAutoPilotChapterFailed(
+                taskId = taskId,
+                chapterIndex = chapterIndex,
+                reason = if (chapter.images.isEmpty()) "Sin imágenes detectadas en el capítulo" else "Sin imágenes válidas seleccionadas en el capítulo"
+            )
             return
         }
+        val activeCanonical = cur.queue.getOrNull(chapterIndex)?.canonicalUrl
+        val remainingFailures = if (activeCanonical != null) {
+            cur.failedChapters.filterNot { it.link.canonicalUrl == activeCanonical }
+        } else cur.failedChapters
+
         val nextIdx = chapterIndex + 1
+        _mangaAutoPilotState.update {
+            it.copy(
+                step = MangaAutoPilotStep.REGISTRANDO_RESULTADO,
+                lastErrorMessage = null,
+                failedChapters = remainingFailures,
+                statusText = "Registrando Cap. ${chapterIndex + 1} ($selectedCount págs.)…"
+            )
+        }
 
         if (nextIdx >= cur.queue.size) {
             _uiState.update { st ->
@@ -4294,15 +4352,24 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     title = chapter.title.ifBlank { "Capítulo $nextNum" },
                     images = chapter.images
                 )
+                val updatedCount = st.stagedWebChapters.size + 1
                 st.copy(
                     stagedWebChapters = st.stagedWebChapters + stagedCh,
                     showStagedMangaReviewDialog = true,
-                    snackbarMessage = "Descargando ${cur.completedChaptersCount + 1} capítulo(s) capturados…"
+                    snackbarMessage = "Revisión final lista ($updatedCount capítulo(s) preparados). Guarda cuando termines de revisar."
                 )
             }
-            _mangaAutoPilotState.value = MangaAutoPilotState()
+            _mangaAutoPilotState.value = cur.copy(
+                isActive = false,
+                isPaused = false,
+                step = MangaAutoPilotStep.REVISION_FINAL,
+                completedChaptersCount = cur.completedChaptersCount + 1,
+                extractedPagesTotal = cur.extractedPagesTotal + selectedCount,
+                failedChapters = remainingFailures,
+                lastErrorMessage = null,
+                statusText = "Captura completada · Revisión final abierta."
+            )
             persistManualMangaStaging()
-            finalizeStagedWebManga(openAfter = false)
         } else {
             val nextUrl = cur.queue[nextIdx].url
             _uiState.update { st ->
@@ -4328,6 +4395,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     currentIndex = nextIdx,
                     completedChaptersCount = it.completedChaptersCount + 1,
                     extractedPagesTotal = it.extractedPagesTotal + selectedCount,
+                    failedChapters = remainingFailures,
+                    lastErrorMessage = null,
+                    step = MangaAutoPilotStep.SIGUIENTE_CAPITULO,
                     statusText = "Cap. ${chapterIndex + 1} (+1) listo · yendo a Cap. ${nextIdx + 1}/${it.queue.size}…"
                 )
             }
@@ -4507,13 +4577,107 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onAutoPilotChapterFailed(taskId: String, chapterIndex: Int, reason: String) {
+        val cur = _mangaAutoPilotState.value
+        if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
+        val failedLink = cur.queue.getOrNull(chapterIndex)
+        val updatedFailures = if (failedLink != null) {
+            cur.failedChapters.filterNot { it.link.canonicalUrl == failedLink.canonicalUrl } +
+                CrawlFailedChapter(link = failedLink, reason = reason)
+        } else cur.failedChapters
+        _mangaAutoPilotState.value = cur.copy(
+            isPaused = true,
+            step = MangaAutoPilotStep.ERROR,
+            failedChapters = updatedFailures,
+            lastErrorMessage = reason,
+            statusText = "Error en Cap. ${chapterIndex + 1}/${cur.queue.size}: $reason"
+        )
+    }
+
+    fun retryCurrentAutoPilotChapter() {
+        val cur = _mangaAutoPilotState.value
+        if (!cur.isActive) return
+        _mangaAutoPilotState.value = cur.copy(
+            isPaused = false,
+            step = MangaAutoPilotStep.NAVEGANDO,
+            lastErrorMessage = null,
+            retryTrigger = cur.retryTrigger + 1,
+            statusText = "Reintentando Cap. ${cur.currentIndex + 1}/${cur.queue.size}…"
+        )
+    }
+
+    fun finishAutoPilotToReview() {
+        val cur = _mangaAutoPilotState.value
+        val stagedCount = _uiState.value.stagedWebChapters.size
+        if (stagedCount == 0) {
+            showSnackbar("Aún no hay capítulos capturados para revisar.")
+            return
+        }
+        _mangaAutoPilotState.value = cur.copy(
+            isActive = false,
+            isPaused = false,
+            step = MangaAutoPilotStep.REVISION_FINAL,
+            lastErrorMessage = null,
+            statusText = "Revisión final lista ($stagedCount capítulo(s) capturados)."
+        )
+        _uiState.update {
+            it.copy(
+                showStagedMangaReviewDialog = true,
+                snackbarMessage = "Revisión final abierta con $stagedCount capítulo(s) capturados."
+            )
+        }
+        persistManualMangaStaging()
+    }
+
+    fun retryFailedAutoPilotChapters() {
+        val cur = _mangaAutoPilotState.value
+        val failed = cur.failedChapters
+        if (failed.isEmpty()) return
+        val retryLinks = failed.mapIndexed { idx, fc ->
+            fc.link.copy(index = idx + 1, selected = true, isLocked = false)
+        }
+        val firstUrl = retryLinks.first().url
+        val retryTaskId = "pilot_retry_${System.currentTimeMillis()}"
+        _mangaAutoPilotState.value = cur.copy(
+            isActive = true,
+            isVisualExpanded = true,
+            taskId = retryTaskId,
+            queue = retryLinks,
+            currentIndex = 0,
+            isPaused = false,
+            step = MangaAutoPilotStep.PREPARANDO_CAPITULOS,
+            failedChapters = emptyList(),
+            lastErrorMessage = null,
+            retryTrigger = 0,
+            statusText = "Reintentando ${retryLinks.size} capítulo(s) fallido(s)…"
+        )
+        _uiState.update { st ->
+            val updatedTabs = st.webTabs.map { tab ->
+                if (tab.id == st.activeWebTabId) tab.copy(url = firstUrl, scrollY = 0) else tab
+            }
+            st.copy(
+                currentTab = NavTab.WEB,
+                webTabs = updatedTabs,
+                webCurrentUrl = firstUrl,
+                pendingWebRestoreScrollY = 0,
+                showStagedMangaReviewDialog = false,
+                snackbarMessage = "Reintentando ${retryLinks.size} capítulo(s) fallido(s) en Web…"
+            )
+        }
+    }
+
     fun onAutoPilotChapterSkipped(taskId: String, chapterIndex: Int, reason: String) {
         val cur = _mangaAutoPilotState.value
         if (!cur.isActive || cur.taskId != taskId || cur.currentIndex != chapterIndex) return
+        val skippedLink = cur.queue.getOrNull(chapterIndex)
+        val updatedFailures = if (skippedLink != null && !reason.equals("Omitido manualmente", ignoreCase = true)) {
+            cur.failedChapters.filterNot { it.link.canonicalUrl == skippedLink.canonicalUrl } +
+                CrawlFailedChapter(link = skippedLink, reason = reason)
+        } else cur.failedChapters
         val nextIdx = chapterIndex + 1
         if (nextIdx >= cur.queue.size) {
-            _mangaAutoPilotState.value = MangaAutoPilotState()
             if (cur.targetType == CrawlTargetType.NOVEL) {
+                _mangaAutoPilotState.value = MangaAutoPilotState()
                 if (_uiState.value.stagedNovelChapters.isNotEmpty()) {
                     completeNovelLiveAutoPilot(cur)
                 } else {
@@ -4523,17 +4687,25 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 if (_uiState.value.stagedWebChapters.isNotEmpty()) {
+                    _mangaAutoPilotState.value = cur.copy(
+                        isActive = false,
+                        isPaused = false,
+                        step = MangaAutoPilotStep.REVISION_FINAL,
+                        failedChapters = updatedFailures,
+                        lastErrorMessage = null,
+                        statusText = "Revisión final lista (${_uiState.value.stagedWebChapters.size} capítulo(s) capturados)."
+                    )
                     _uiState.update {
                         it.copy(
                             showStagedMangaReviewDialog = true,
-                            snackbarMessage = "Descargando ${it.stagedWebChapters.size} capítulo(s) capturados…"
+                            snackbarMessage = "Revisión final lista (${it.stagedWebChapters.size} capítulo(s)). Revisa y guarda cuando quieras."
                         )
                     }
                     persistManualMangaStaging()
-                    finalizeStagedWebManga(openAfter = false)
                 } else {
+                    _mangaAutoPilotState.value = MangaAutoPilotState()
                     _uiState.update {
-                        it.copy(snackbarMessage = "No se detectaron imágenes para descargar ($reason).")
+                        it.copy(snackbarMessage = "No se detectaron imágenes para capturar ($reason).")
                     }
                 }
             }
@@ -4552,6 +4724,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             _mangaAutoPilotState.update {
                 it.copy(
                     currentIndex = nextIdx,
+                    isPaused = false,
+                    step = MangaAutoPilotStep.SIGUIENTE_CAPITULO,
+                    failedChapters = updatedFailures,
+                    lastErrorMessage = null,
                     statusText = "Omitido · pasando a Cap. ${nextIdx + 1}/${it.queue.size}…"
                 )
             }
@@ -4562,6 +4738,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _mangaAutoPilotState.update { st ->
             if (!st.isActive) st else st.copy(
                 isPaused = !st.isPaused,
+                step = if (!st.isPaused) st.step else MangaAutoPilotStep.NAVEGANDO,
+                lastErrorMessage = if (!st.isPaused) st.lastErrorMessage else null,
                 statusText = if (!st.isPaused) "Piloto pausado por el usuario" else "Reanudando Cap. ${st.currentIndex + 1}/${st.queue.size}…"
             )
         }
@@ -4570,7 +4748,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun skipCurrentAutoPilotChapter() {
         val st = _mangaAutoPilotState.value
         if (!st.isActive) return
-        onAutoPilotChapterSkipped(st.taskId, st.currentIndex, "Omitido manualmente")
+        onAutoPilotChapterSkipped(st.taskId, st.currentIndex, st.lastErrorMessage ?: "Omitido manualmente")
     }
 
     fun minimizeMangaAutoPilot() {
@@ -4580,9 +4758,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelMangaAutoPilot() {
         val st = _mangaAutoPilotState.value
         if (!st.isActive) return
+        val stagedCount = _uiState.value.stagedWebChapters.size
         _mangaAutoPilotState.value = MangaAutoPilotState()
         persistManualMangaStaging()
-        showSnackbar("Piloto automático detenido")
+        if (stagedCount > 0 && st.targetType == CrawlTargetType.MANGA) {
+            _uiState.update { it.copy(showStagedMangaReviewDialog = true) }
+            showSnackbar("Piloto detenido · $stagedCount capítulo(s) conservados en revisión.")
+        } else {
+            showSnackbar("Piloto automático detenido")
+        }
     }
 
     fun updateAutoMangaTitle(title: String) {
@@ -4635,6 +4819,35 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             st.copy(
                 orderedChapters = base.reversed(),
                 reverseOrder = !st.reverseOrder
+            )
+        }
+    }
+
+    fun selectFromCurrentAutoMangaChapter() {
+        _autoMangaDownloaderState.update { st ->
+            val curKey = st.currentChapterMatchedCanonicalUrl ?: return@update st
+            val chapters = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            val startIdx = chapters.indexOfFirst { it.canonicalUrl == curKey }
+            if (startIdx < 0) return@update st
+            val next = chapters.drop(startIdx).filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
+            st.copy(
+                selectedKeys = next,
+                rangeFrom = (startIdx + 1).toString(),
+                rangeTo = chapters.size.toString()
+            )
+        }
+    }
+
+    fun selectOnlyCurrentAutoMangaChapter() {
+        _autoMangaDownloaderState.update { st ->
+            val curKey = st.currentChapterMatchedCanonicalUrl ?: return@update st
+            val chapters = st.orderedChapters.ifEmpty { st.discoveredDraft?.chapters.orEmpty() }
+            val match = chapters.firstOrNull { it.canonicalUrl == curKey && !it.isLocked } ?: return@update st
+            val idx = chapters.indexOf(match)
+            st.copy(
+                selectedKeys = setOf(match.canonicalUrl),
+                rangeFrom = (idx + 1).toString(),
+                rangeTo = (idx + 1).toString()
             )
         }
     }
@@ -4777,16 +4990,28 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
+                val curCanon = WebSeriesCrawler.normalizeChapterUrl(cleanUrl).ifBlank { cleanUrl }
+                val matchedIdx = draft.chapters.indexOfFirst {
+                    it.canonicalUrl == curCanon ||
+                        WebSeriesCrawler.normalizeChapterUrl(it.url) == curCanon
+                }
+                val matchedKey = if (matchedIdx >= 0) draft.chapters[matchedIdx].canonicalUrl else null
+                val defaultSelected = if (matchedIdx >= 0) {
+                    draft.chapters.drop(matchedIdx).filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
+                } else {
+                    draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet()
+                }
                 _autoMangaDownloaderState.update { st ->
                     st.copy(
                         discoveredDraft = draft,
                         orderedChapters = draft.chapters,
                         title = draft.seriesTitle.ifBlank { "Manga Web" },
                         author = draft.author.ifBlank { draft.siteName },
-                        selectedKeys = draft.chapters.filter { !it.isLocked }.map { it.canonicalUrl }.toSet(),
+                        selectedKeys = defaultSelected,
+                        currentChapterMatchedCanonicalUrl = matchedKey,
                         chapterFilterQuery = "",
                         reverseOrder = false,
-                        rangeFrom = "1",
+                        rangeFrom = if (matchedIdx >= 0) (matchedIdx + 1).toString() else "1",
                         rangeTo = draft.chapters.size.toString(),
                         phase = AutoMangaPhase.SELECTING,
                         statusText = "",
@@ -5335,7 +5560,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     // Online & Web Page Video Downloader Actions
     fun openVideoUrlDownloader(initialUrl: String = "", folderId: String? = null) {
         val current = _videoDownloaderState.value
-        if (current.isDownloading || current.isResolving) {
+        if (current.isDownloading || current.isResolving || current.isPaused) {
             _videoDownloaderState.update { it.copy(isOpen = true) }
             return
         }
@@ -5354,7 +5579,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         folderId: String? = null
     ) {
         val current = _videoDownloaderState.value
-        if (current.isDownloading || current.isResolving) {
+        if (current.isDownloading || current.isResolving || current.isPaused) {
             _videoDownloaderState.update { it.copy(isOpen = true) }
             return
         }
@@ -5580,11 +5805,13 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         option: VideoQualityOption,
         customTitle: String,
         folderId: String?,
-        destination: ExternalDownloadDestination
+        destination: ExternalDownloadDestination,
+        resumeStageFilePath: String? = null
     ) {
         if (_videoDownloaderState.value.isDownloading) return
         videoDownloadJob?.cancel()
         videoDownloadCancelled = false
+        videoDownloadPaused = false
         val app = getApplication<Application>()
         val safeTitle = DeviceDownloadExporter.sanitizeFilename(
             customTitle.ifBlank { video.title }.ifBlank { "video_kuro" },
@@ -5597,18 +5824,35 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
         }
-        val initialStatus = if (option.isHls) {
+        val initialStatus = if (resumeStageFilePath != null) {
+            "Reanudando descarga…"
+        } else if (option.isHls) {
             "Descargando segmentos HLS en paralelo…"
         } else {
             "Descargando a máxima velocidad…"
         }
 
+        if (resumeStageFilePath == null) {
+            _videoDownloaderState.value.pausedStageFilePath?.let { oldPath ->
+                val oldFile = File(oldPath)
+                HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(oldFile)
+                runCatching { oldFile.delete() }
+            }
+        }
+
+        val currentDownloaded = if (resumeStageFilePath != null) _videoDownloaderState.value.downloadedBytes else 0L
         _videoDownloaderState.update {
             it.copy(
                 destination = destination,
                 isDownloading = true,
-                downloadedBytes = 0L,
-                totalBytes = option.fileSizeBytes,
+                isPaused = false,
+                pausedStageFilePath = resumeStageFilePath,
+                pausedVideo = video,
+                pausedOption = option,
+                pausedCustomTitle = customTitle,
+                pausedFolderId = folderId,
+                downloadedBytes = currentDownloaded,
+                totalBytes = if (option.fileSizeBytes > 0L) option.fileSizeBytes else it.totalBytes,
                 speedBytesPerSec = 0L,
                 activeConnections = initialConns,
                 downloadStatusText = initialStatus,
@@ -5625,7 +5869,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             context = app,
             title = notifTitle,
             status = initialStatus,
-            downloadedBytes = 0L,
+            downloadedBytes = currentDownloaded,
             totalBytes = option.fileSizeBytes,
             speedBps = 0L,
             connections = initialConns
@@ -5633,7 +5877,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
         videoDownloadJob = viewModelScope.launch {
             val stageDir = File(app.filesDir, "kuro_videos/staging").apply { mkdirs() }
-            val stageFile = File(stageDir, "dl_${System.currentTimeMillis()}.$ext")
+            val stageFile = if (!resumeStageFilePath.isNullOrBlank()) {
+                File(resumeStageFilePath)
+            } else {
+                File(stageDir, "dl_${System.currentTimeMillis()}.$ext")
+            }
+            currentVideoStageFile = stageFile
             var lastServiceNotifMs = System.currentTimeMillis()
             var lastUiEmitMs = 0L
 
@@ -5648,6 +5897,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             referer = option.referer.ifBlank { video.sourcePageUrl },
                             extraHeaders = option.headers,
                             isCancelled = { videoDownloadCancelled },
+                            isPaused = { videoDownloadPaused },
+                            allowResumeFromPart = true,
+                            validateMediaPayload = true,
                             onProgress = { snap ->
                                 val now = System.currentTimeMillis()
                                 val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
@@ -5685,6 +5937,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             referer = option.referer.ifBlank { video.sourcePageUrl },
                             extraHeaders = option.headers,
                             isCancelled = { videoDownloadCancelled },
+                            isPaused = { videoDownloadPaused },
+                            allowResumeFromPart = true,
+                            validateMediaPayload = true,
                             onProgress = { snap ->
                                 val now = System.currentTimeMillis()
                                 val isTerminal = snap.totalBytes > 0L && snap.downloadedBytes >= snap.totalBytes
@@ -5777,10 +6032,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             result.onSuccess { outcome ->
+                HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                currentVideoStageFile = null
                 refreshStorageStats()
                 _videoDownloaderState.update {
                     it.copy(
                         isDownloading = false,
+                        isPaused = false,
+                        pausedStageFilePath = null,
+                        pausedVideo = null,
+                        pausedOption = null,
                         downloadStatusText = "",
                         downloadError = null,
                         completedVideo = outcome.libraryItem,
@@ -5799,19 +6060,48 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showSnackbar(snackMsg)
             }.onFailure { err ->
-                runCatching { stageFile.delete() }
-                if (err is CancellationException || videoDownloadCancelled) {
+                if (err is DownloadPausedException || videoDownloadPaused) {
+                    _videoDownloaderState.update { st ->
+                        st.copy(
+                            isDownloading = false,
+                            isPaused = true,
+                            pausedStageFilePath = stageFile.absolutePath,
+                            pausedVideo = video,
+                            pausedOption = option,
+                            pausedCustomTitle = customTitle,
+                            pausedFolderId = folderId,
+                            downloadedBytes = (err as? DownloadPausedException)?.downloadedBytes?.takeIf { it > 0L } ?: st.downloadedBytes,
+                            speedBytesPerSec = 0L,
+                            downloadStatusText = "Descarga en pausa",
+                            downloadError = null
+                        )
+                    }
+                } else if (err is CancellationException || videoDownloadCancelled) {
+                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                    runCatching { stageFile.delete() }
+                    currentVideoStageFile = null
                     _videoDownloaderState.update {
                         it.copy(
                             isDownloading = false,
+                            isPaused = false,
+                            pausedStageFilePath = null,
+                            pausedVideo = null,
+                            pausedOption = null,
                             downloadStatusText = "",
                             downloadError = "Descarga cancelada."
                         )
                     }
                 } else {
+                    HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                    runCatching { stageFile.delete() }
+                    currentVideoStageFile = null
                     _videoDownloaderState.update {
                         it.copy(
                             isDownloading = false,
+                            isPaused = false,
+                            pausedStageFilePath = null,
+                            pausedVideo = null,
+                            pausedOption = null,
                             downloadStatusText = "",
                             downloadError = err.message ?: "Error al descargar el vídeo."
                         )
@@ -5821,12 +6111,55 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cancelVideoDownloaderJob() {
-        videoDownloadCancelled = true
-        videoDownloadJob?.cancel()
+    fun pauseVideoDownloaderJob() {
+        if (!_videoDownloaderState.value.isDownloading) return
+        videoDownloadPaused = true
         VideoDownloadForegroundService.stop(getApplication())
         _videoDownloaderState.update {
-            it.copy(isDownloading = false, downloadStatusText = "", downloadError = "Descarga cancelada.")
+            it.copy(downloadStatusText = "Pausando descarga…", speedBytesPerSec = 0L)
+        }
+    }
+
+    fun resumeVideoDownloaderJob() {
+        val st = _videoDownloaderState.value
+        if (st.isDownloading || !st.isPaused) return
+        val vid = st.pausedVideo ?: return
+        val opt = st.pausedOption ?: return
+        startVideoOptionDownload(
+            video = vid,
+            option = opt,
+            customTitle = st.pausedCustomTitle,
+            folderId = st.pausedFolderId,
+            destination = st.destination,
+            resumeStageFilePath = st.pausedStageFilePath
+        )
+    }
+
+    fun cancelVideoDownloaderJob() {
+        videoDownloadCancelled = true
+        videoDownloadPaused = false
+        videoDownloadJob?.cancel()
+        VideoDownloadForegroundService.stop(getApplication())
+        currentVideoStageFile?.let { f ->
+            HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(f)
+            runCatching { f.delete() }
+        }
+        _videoDownloaderState.value.pausedStageFilePath?.let { path ->
+            val f = File(path)
+            HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(f)
+            runCatching { f.delete() }
+        }
+        currentVideoStageFile = null
+        _videoDownloaderState.update {
+            it.copy(
+                isDownloading = false,
+                isPaused = false,
+                pausedStageFilePath = null,
+                pausedVideo = null,
+                pausedOption = null,
+                downloadStatusText = "",
+                downloadError = "Descarga cancelada."
+            )
         }
     }
 
