@@ -38,8 +38,18 @@ object WebPageImageScanner {
                 im.getAttribute('data-full-url') ||
                 im.getAttribute('data-original') ||
                 im.getAttribute('data-original-src') ||
+                im.getAttribute('data-orig-file') ||
+                im.getAttribute('data-hires') ||
+                im.getAttribute('data-hi-res') ||
+                im.getAttribute('data-raw-src') ||
                 im.getAttribute('data-src') ||
                 im.getAttribute('data-lazy-src') ||
+                im.getAttribute('data-lazy') ||
+                im.getAttribute('data-actualsrc') ||
+                im.getAttribute('data-image-src') ||
+                im.getAttribute('data-img-src') ||
+                im.getAttribute('data-src-webp') ||
+                im.getAttribute('data-wpfc-original-src') ||
                 im.getAttribute('data-url') ||
                 '';
               if (lazyCand && (!cur || cur.indexOf('data:image/gif') === 0 || /blank\.|placeholder|spinner|loading|loader/i.test(cur))) {
@@ -48,6 +58,16 @@ object WebPageImageScanner {
               var lazySrcset = im.getAttribute('data-srcset');
               if (lazySrcset && !im.getAttribute('srcset')) {
                 try { im.setAttribute('srcset', lazySrcset); } catch (e3) {}
+              }
+              var picParent = im.parentElement && im.parentElement.tagName === 'PICTURE' ? im.parentElement : null;
+              if (picParent) {
+                var picSources = picParent.querySelectorAll('source[data-srcset]');
+                for (var psi = 0; psi < picSources.length; psi++) {
+                  var ds = picSources[psi].getAttribute('data-srcset');
+                  if (ds && !picSources[psi].getAttribute('srcset')) {
+                    try { picSources[psi].setAttribute('srcset', ds); } catch (e3b) {}
+                  }
+                }
               }
               if (!im.complete || (im.naturalWidth || 0) === 0) {
                 pendingLazy++;
@@ -186,7 +206,7 @@ object WebPageImageScanner {
               return false;
             }
 
-            function pickBestFromSrcset(ss) {
+            function pickBestFromSrcset(ss, refWidth) {
               if (!ss) return { url: '', score: -1 };
               var rawParts = ('' + ss).split(',');
               var entries = [];
@@ -210,6 +230,7 @@ object WebPageImageScanner {
               }
               if (buf && buf.trim()) entries.push(buf.trim());
 
+              var baseDensityWidth = Math.max(refWidth || 0, 600);
               var bestUrl = '';
               var bestScore = -1;
               for (var i = 0; i < entries.length; i++) {
@@ -220,7 +241,7 @@ object WebPageImageScanner {
                   var desc = seg[1].toLowerCase();
                   var num = parseFloat(desc) || 0;
                   if (desc.indexOf('x') !== -1) {
-                    score = num * 1000;
+                    score = num * baseDensityWidth;
                   } else {
                     score = num;
                   }
@@ -233,8 +254,8 @@ object WebPageImageScanner {
               return { url: bestUrl, score: bestScore };
             }
 
-            function pickFromSrcset(ss) {
-              return pickBestFromSrcset(ss).url;
+            function pickFromSrcset(ss, refWidth) {
+              return pickBestFromSrcset(ss, refWidth).url;
             }
 
             function isDirectImageHref(h) {
@@ -337,21 +358,37 @@ object WebPageImageScanner {
                 var inNoise = isInsideNoiseContainer(el);
 
                 if (tag === 'IMG') {
-                  var picSource = '';
-                  var picBestScore = -1;
+                  var nw = el.naturalWidth || 0;
+                  var nh = el.naturalHeight || 0;
+                  var attrW = parseInt(el.getAttribute('width') || '0', 10) || 0;
+                  var attrH = parseInt(el.getAttribute('height') || '0', 10) || 0;
+                  var rw = Math.round(rect.width || 0);
+                  var rh = Math.round(rect.height || 0);
+                  var refWidth = Math.max(rw, attrW, nw);
+
+                  var picSourceObj = { url: '', score: -1 };
                   var picParent = el.parentElement && el.parentElement.tagName === 'PICTURE' ? el.parentElement : null;
                   if (picParent) {
                     var sources = picParent.querySelectorAll('source[srcset], source[data-srcset]');
                     for (var s = 0; s < sources.length; s++) {
-                      var pickedPic = pickBestFromSrcset(sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset'));
-                      if (pickedPic.url && pickedPic.score >= picBestScore) {
-                        picBestScore = pickedPic.score;
-                        picSource = pickedPic.url;
+                      var pickedPic = pickBestFromSrcset(sources[s].getAttribute('data-srcset') || sources[s].getAttribute('srcset'), refWidth);
+                      if (pickedPic.url && pickedPic.score >= picSourceObj.score) {
+                        picSourceObj = pickedPic;
                       }
                     }
                   }
-                  var dataSrcsetBest = pickFromSrcset(el.getAttribute('data-srcset'));
-                  var srcsetBest = pickFromSrcset(el.getAttribute('srcset'));
+                  var dataSrcsetObj = pickBestFromSrcset(el.getAttribute('data-srcset'), refWidth);
+                  var srcsetObj = pickBestFromSrcset(el.getAttribute('srcset'), refWidth);
+                  var bestSrcsetObj = { url: '', score: -1 };
+                  var srcsetPool = [picSourceObj, dataSrcsetObj, srcsetObj];
+                  for (var sri = 0; sri < srcsetPool.length; sri++) {
+                    var sr = srcsetPool[sri];
+                    var srUrl = cleanCandidate(sr.url);
+                    if (srUrl && sr.score >= bestSrcsetObj.score) {
+                      bestSrcsetObj = { url: srUrl, score: sr.score };
+                    }
+                  }
+
                   var explicitAttrHiRes =
                     cleanCandidate(el.getAttribute('data-full')) ||
                     cleanCandidate(el.getAttribute('data-full-url')) ||
@@ -383,17 +420,8 @@ object WebPageImageScanner {
                     cleanCandidate(el.getAttribute('data-unscaled')) ||
                     cleanCandidate(el.getAttribute('data-2x')) ||
                     '';
-                  var hiResCand =
-                    explicitAttrHiRes ||
-                    cleanCandidate(picSource) ||
-                    cleanCandidate(dataSrcsetBest) ||
-                    cleanCandidate(srcsetBest) ||
-                    '';
-                  var candidates = [
-                    explicitAttrHiRes,
-                    cleanCandidate(picSource),
-                    cleanCandidate(dataSrcsetBest),
-                    cleanCandidate(srcsetBest),
+
+                  var domDirectCandidates = [
                     el.getAttribute('data-src'),
                     el.getAttribute('data-lazy-src'),
                     el.getAttribute('data-lazy-url'),
@@ -414,14 +442,28 @@ object WebPageImageScanner {
                     el.currentSrc,
                     el.getAttribute('src')
                   ];
-                  var chosen = '';
-                  for (var c = 0; c < candidates.length; c++) {
-                    var cleaned = cleanCandidate(candidates[c]);
-                    if (cleaned) {
-                      chosen = cleaned;
+                  var domDirectSrc = '';
+                  for (var dc = 0; dc < domDirectCandidates.length; dc++) {
+                    var cleanedDom = cleanCandidate(domDirectCandidates[dc]);
+                    if (cleanedDom) {
+                      domDirectSrc = cleanedDom;
                       break;
                     }
                   }
+
+                  var useSrcsetOverDirect = false;
+                  if (bestSrcsetObj.url) {
+                    if (!domDirectSrc) {
+                      useSrcsetOverDirect = true;
+                    } else if (isLikelyThumbToken(domDirectSrc) && !isLikelyThumbToken(bestSrcsetObj.url)) {
+                      useSrcsetOverDirect = true;
+                    } else if (bestSrcsetObj.score > 0 && bestSrcsetObj.score >= Math.max(nw, rw, 1000) && !isLikelyThumbToken(bestSrcsetObj.url)) {
+                      useSrcsetOverDirect = true;
+                    }
+                  }
+
+                  var hiResCand = explicitAttrHiRes || (useSrcsetOverDirect ? bestSrcsetObj.url : '');
+                  var chosen = explicitAttrHiRes || (useSrcsetOverDirect ? bestSrcsetObj.url : domDirectSrc) || bestSrcsetObj.url;
                   var fallbackDomSrc = cleanCandidate(el.getAttribute('data-src') || el.currentSrc || el.getAttribute('src'));
                   var cleanHiRes = cleanCandidate(hiResCand);
                   if (cleanHiRes && chosen && isLikelyThumbToken(chosen) && !isLikelyThumbToken(cleanHiRes)) {
@@ -448,12 +490,6 @@ object WebPageImageScanner {
                       }
                     }
                   }
-                  var nw = el.naturalWidth || 0;
-                  var nh = el.naturalHeight || 0;
-                  var attrW = parseInt(el.getAttribute('width') || '0', 10) || 0;
-                  var attrH = parseInt(el.getAttribute('height') || '0', 10) || 0;
-                  var rw = Math.round(rect.width || 0);
-                  var rh = Math.round(rect.height || 0);
                   var w = nw > 0 ? nw : (rw > 0 ? rw : attrW);
                   var h = nh > 0 ? nh : (rh > 0 ? rh : attrH);
                   var finalUrl = chosen || highUrl || fallbackDomSrc;
@@ -687,12 +723,8 @@ object WebPageImageScanner {
                             WebMangaCreator.deriveFullResolutionCandidates(normHiRes, includeSpeculative = false)
                                 .forEach { cands.add(it) }
                             cands.add(normHiRes)
-                            WebMangaCreator.deriveFullResolutionCandidates(normHiRes, includeSpeculative = true)
-                                .forEach { cands.add(it) }
                         }
                         WebMangaCreator.deriveFullResolutionCandidates(normUrl, includeSpeculative = false)
-                            .forEach { cands.add(it) }
-                        WebMangaCreator.deriveFullResolutionCandidates(normUrl, includeSpeculative = true)
                             .forEach { cands.add(it) }
                     }
                     cands.add(normUrl)
@@ -1140,7 +1172,6 @@ object WebPageImageScanner {
                     val derivedHighRes = if (!isCanvas && !inNoise && !isTinyIcon && rawHighResUrl == null && !imgUrl.startsWith("file:", ignoreCase = true)) {
                         val normalizedImg = WebMangaCreator.normalizeFetchUrl(imgUrl, url)
                         WebMangaCreator.deriveFullResolutionCandidates(normalizedImg, includeSpeculative = false).firstOrNull()
-                            ?: WebMangaCreator.deriveFullResolutionCandidates(normalizedImg, includeSpeculative = true).firstOrNull()
                     } else null
                     val highResUrl = rawHighResUrl ?: derivedHighRes
                     val quality = assessImageQuality(

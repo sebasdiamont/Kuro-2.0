@@ -628,7 +628,7 @@ private fun MangaCardDropdown(
     ) {
         if (supportsEnhance) {
             DropdownMenuItem(
-                text = { Text("Mejorar calidad (HD)", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
+                text = { Text("Mejorar con IA", color = kuro.accent, fontWeight = FontWeight.SemiBold) },
                 leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent) },
                 onClick = { onEnhance?.invoke(manga); onDismiss() },
                 modifier = Modifier.testTag("menu_enhance_${manga.id}")

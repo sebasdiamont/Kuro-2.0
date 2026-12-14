@@ -4668,7 +4668,15 @@ private suspend fun scanWebViewImagesWithHydration(
         }
         delay(100L)
     } else if (pending > 0) {
-        delay(140L)
+        val decodeStart = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - decodeStart < 650L) {
+            delay(130L)
+            val remainingRaw = webView.evalJsForPilot(
+                "(function(){ var imgs=document.querySelectorAll('img'); var p=0; for(var i=0;i<imgs.length;i++){ var im=imgs[i]; var s=im.getAttribute('src')||''; if(s && (!im.complete || im.naturalWidth===0)) p++; } return String(p); })();"
+            )
+            val remaining = remainingRaw.trim('"', ' ').toIntOrNull() ?: 0
+            if (remaining == 0) break
+        }
     }
 
     val liveUrl = withContext(Dispatchers.Main) {

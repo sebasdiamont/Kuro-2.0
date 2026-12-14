@@ -339,7 +339,7 @@ fun MangaDetailsModal(
                             ) {
                                 Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Mejorar calidad HD (${offlineRecord.smallOnlyCount})", color = kuro.accent, maxLines = 1, softWrap = false)
+                                Text("Mejorar con IA (${offlineRecord.smallOnlyCount})", color = kuro.accent, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -422,7 +422,7 @@ fun MangaDetailsModal(
                 if (manga.format.isMangaFormat && onEnhanceQuality != null) {
                     QuickActionChip(
                         icon = Icons.Default.AutoAwesome,
-                        label = "Mejorar calidad",
+                        label = "Mejorar con IA",
                         active = (offlineRecord?.smallOnlyCount ?: 0) > 0,
                         onClick = onEnhanceQuality,
                         modifier = Modifier.testTag("details_enhance_button")

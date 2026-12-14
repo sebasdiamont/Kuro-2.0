@@ -1135,8 +1135,7 @@ object WebMangaCreator {
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-        val skipSpeculativeDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 8
-        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = !skipSpeculativeDerived)
+        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
 
         val nonSpeculativeSpecs = mutableListOf<CandidateSpec>()
         val speculativeSpecs = mutableListOf<CandidateSpec>()
@@ -1164,14 +1163,9 @@ object WebMangaCreator {
                 addSpec(it, referer, isUpgrade = true)
             }
             addSpec(baseHighResUrl, referer, isUpgrade = true)
-            if (!skipSpeculativeDerived) {
-                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = true).forEach {
-                    addSpec(it, referer, isUpgrade = true, isSpeculative = true)
-                }
-            }
         }
 
-        // 2. Full-res URLs derived directly from the base image URL (Next.js, Cloudflare, =s0, name=orig, WP unscaled, etc.)
+        // 2. Deterministic CDN unwrap candidates directly from the base image URL (Next.js, Cloudflare, =s0, name=orig, etc.)
         val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
         derivedBaseCandidates.forEach { derived ->
             addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
@@ -1265,11 +1259,8 @@ object WebMangaCreator {
                 bestPayload = candidatePayload
             }
             val remainingNonSpeculativeUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade && !it.isSpeculativeDerived }
-            // Stop early when we have confirmed high-res (>=1200px) OR no real non-speculative upgrades remain
-            if (!isThumb && ((maxDim >= 1200 && minDim >= 600) || (!remainingNonSpeculativeUpgrades && maxDim >= 800))) {
-                break
-            }
-            if (i >= baseIndex && !isThumb && maxDim >= 800 && !remainingNonSpeculativeUpgrades) {
+            // Never short-circuit before testing baseImageUrl unless we already verified an ultra-high-res original and no non-speculative upgrades remain
+            if (!isThumb && !remainingNonSpeculativeUpgrades && ((i >= baseIndex && maxDim >= 1000) || (maxDim >= 1800 && minDim >= 1000))) {
                 break
             }
         }
@@ -1440,18 +1431,27 @@ object WebMangaCreator {
                 }
             }
 
+            // Check for signed/tokenized URLs so query authentication parameters are NEVER stripped
+            val hasSignedAuthParam = q.isNotBlank() && q.split('&').any { param ->
+                val key = param.substringBefore('=').lowercase()
+                key in setOf(
+                    "sig", "signature", "token", "auth", "expires", "exp",
+                    "hmac", "policy", "key-pair-id", "hdnea", "st", "hash"
+                ) || key.startsWith("x-amz-") || key.startsWith("x-goog-")
+            }
+
             // 10. Google / Blogger / Googleusercontent size segments (/s400/, /w600-h800/, =s400, =w600-h800-rw)
             val googleSizeSeg = Regex("""/(?:s|w|h)\d{2,4}(?:-[a-z0-9_-]+)?/""", RegexOption.IGNORE_CASE)
-            if (googleSizeSeg.containsMatchIn(normalized) && !normalized.contains("/s0/")) {
+            if (!hasSignedAuthParam && googleSizeSeg.containsMatchIn(normalized) && !normalized.contains("/s0/")) {
                 out.add(googleSizeSeg.replace(normalized, "/s0/"))
             }
             val googleEqualsSuffix = Regex("""=(?:s|w|h)\d{2,4}(?:-[^/?&#]+)?(?=$|[?&#])""", RegexOption.IGNORE_CASE)
-            if (googleEqualsSuffix.containsMatchIn(normalized) && !normalized.contains("=s0")) {
+            if (!hasSignedAuthParam && googleEqualsSuffix.containsMatchIn(normalized) && !normalized.contains("=s0")) {
                 out.add(googleEqualsSuffix.replace(normalized, "=s0"))
             }
 
-            // 11. Strip small width/resize/thumb/quality query parameters (?w=300&resize=300%2C450...)
-            if (q.isNotBlank()) {
+            // 11. Strip small width/resize/thumb/quality query parameters (?w=300&resize=300%2C450...) only when URL is NOT cryptographically signed
+            if (q.isNotBlank() && !hasSignedAuthParam) {
                 val sizingRe = Regex(
                     """(?:^|&)(?:w|width|h|height|resize|fit|thumb|size|maxwidth|maxheight)=(\d{2,4})(?:&|%2c|,|$)""",
                     RegexOption.IGNORE_CASE

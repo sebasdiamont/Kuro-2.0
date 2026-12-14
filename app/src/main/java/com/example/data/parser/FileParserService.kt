@@ -237,23 +237,65 @@ class ReaderDocumentSession(
             return ReaderPageDecodeResult.Failed("El recurso guardado es HTML/SVG/JSON en lugar de una imagen real.")
         }
 
-        val maxDim = if (lowRam) 1600 else 2560
-        val maxPixels = if (lowRam) 8_000_000L else 18_000_000L
+        // Preserve original native fidelity for manga spreads and tall Webtoon strips;
+        // only clamp when dimensions exceed safe Android RecordingCanvas / GPU texture limits.
+        val maxWidthCap = if (lowRam) 2400 else 3840
+        val maxPixelsCap = if (lowRam) 14_000_000L else 28_000_000L
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decodedP = try {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width
+                    val h = info.size.height
+                    val totalPx = w.toLong() * h.toLong()
+                    if (w > maxWidthCap || totalPx > maxPixelsCap) {
+                        val widthRatio = if (w > maxWidthCap) w.toFloat() / maxWidthCap else 1f
+                        val areaRatio = if (totalPx > maxPixelsCap) {
+                            kotlin.math.sqrt(totalPx.toDouble() / maxPixelsCap.toDouble()).toFloat()
+                        } else 1f
+                        val ratio = maxOf(widthRatio, areaRatio).coerceAtLeast(1f)
+                        decoder.setTargetSize(
+                            (w / ratio).toInt().coerceAtLeast(1),
+                            (h / ratio).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } catch (_: OutOfMemoryError) {
+                runCatching {
+                    val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
+                    ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetSize(
+                            (info.size.width / 2).coerceAtLeast(1),
+                            (info.size.height / 2).coerceAtLeast(1)
+                        )
+                    }
+                }.getOrNull()
+            } catch (_: Throwable) {
+                null
+            }
+            if (decodedP != null) {
+                return ReaderPageDecodeResult.Loaded(decodedP)
+            }
+        }
+
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
 
         if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
             var inSampleSize = 1
             while (
-                boundsOpts.outWidth / inSampleSize > maxDim ||
+                boundsOpts.outWidth / inSampleSize > maxWidthCap ||
                 ((boundsOpts.outWidth.toLong() * boundsOpts.outHeight.toLong()) /
-                    (inSampleSize.toLong() * inSampleSize.toLong())) > maxPixels
+                    (inSampleSize.toLong() * inSampleSize.toLong())) > maxPixelsCap
             ) {
                 inSampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply {
                 this.inSampleSize = inSampleSize
-                inPreferredConfig = if (lowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val bmp = try {
                 BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
@@ -266,33 +308,6 @@ class ReaderDocumentSession(
             }
             if (bmp != null) {
                 return ReaderPageDecodeResult.Loaded(bmp)
-            }
-        }
-
-        // Fallback via Android P+ ImageDecoder (handles AVIF, HEIF, extended WebP, exotic profiles)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val decodedP = runCatching {
-                val source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes))
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val w = info.size.width
-                    val h = info.size.height
-                    val totalPx = w.toLong() * h.toLong()
-                    if (w > maxDim || totalPx > maxPixels) {
-                        val widthRatio = if (w > maxDim) w.toFloat() / maxDim else 1f
-                        val areaRatio = if (totalPx > maxPixels) {
-                            kotlin.math.sqrt(totalPx.toDouble() / maxPixels.toDouble()).toFloat()
-                        } else 1f
-                        val ratio = maxOf(widthRatio, areaRatio).coerceAtLeast(1f)
-                        decoder.setTargetSize(
-                            (w / ratio).toInt().coerceAtLeast(1),
-                            (h / ratio).toInt().coerceAtLeast(1)
-                        )
-                    }
-                }
-            }.getOrNull()
-            if (decodedP != null) {
-                return ReaderPageDecodeResult.Loaded(decodedP)
             }
         }
 

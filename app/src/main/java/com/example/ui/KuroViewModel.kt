@@ -109,7 +109,11 @@ import com.example.ui.editor.VideoEditorController
 import com.example.data.editor.EditorExportConfig
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
-import com.example.data.web.BiggerPicsConfig
+import com.example.data.ai.AiOutputScale
+import com.example.data.ai.AiTileQualityMode
+import com.example.data.ai.LocalAiModelInstallStatus
+import com.example.data.ai.LocalAiModelManager
+import com.example.data.ai.LocalAiModelSpec
 import com.example.data.web.MangaQualityEnhancerEngine
 import com.example.ui.modals.AutoMangaDownloaderUiState
 import com.example.ui.modals.AutoMangaPhase
@@ -301,6 +305,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private var enhancerScanJob: Job? = null
     private var enhancerPreviewJob: Job? = null
     private var enhancerRunJob: Job? = null
+    private var aiModelDownloadJob: Job? = null
     private var webMangaCreateJob: Job? = null
 
     val vaultConfigured: StateFlow<Boolean> = privateVaultManager.isConfigured
@@ -6299,26 +6304,167 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val resolvedId = mangaId?.takeIf { id -> visualItems.any { it.id == id } }
             ?: filteredMangas.value.firstOrNull { it.format.isMangaFormat }?.id
             ?: visualItems.firstOrNull()?.id
+        val preservedModelId = _enhancerState.value.selectedModelId
+        val preservedDlId = _enhancerState.value.downloadingModelId
         _uiState.update { it.copy(selectedDetailsMangaId = null) }
         _enhancerState.value = LibraryEnhancerUiState(
             isOpen = true,
-            selectedMangaId = resolvedId
+            selectedMangaId = resolvedId,
+            selectedModelId = preservedModelId,
+            downloadingModelId = preservedDlId,
+            modelStates = _enhancerState.value.modelStates
         )
+        refreshAiModelStates()
         if (resolvedId != null) {
             scanMangaForEnhancer(resolvedId)
         }
     }
 
+    fun refreshAiModelStates() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val inspected = LocalAiModelManager.inspectAllModels(getApplication())
+            _enhancerState.update { cur ->
+                val dlId = cur.downloadingModelId
+                val merged = if (dlId != null) {
+                    inspected.map { fresh ->
+                        val active = cur.modelStates.firstOrNull { it.spec.id == fresh.spec.id }
+                        if (fresh.spec.id == dlId && active != null && active.status == LocalAiModelInstallStatus.DOWNLOADING) {
+                            active
+                        } else {
+                            fresh
+                        }
+                    }
+                } else {
+                    inspected
+                }
+                cur.copy(modelStates = merged)
+            }
+        }
+    }
+
+    fun selectAiModel(modelId: String) {
+        if (_enhancerState.value.isProcessing) return
+        _enhancerState.update { cur ->
+            cur.copy(
+                selectedModelId = modelId,
+                previewError = null
+            )
+        }
+    }
+
+    fun downloadAiModel(spec: LocalAiModelSpec) {
+        if (_enhancerState.value.downloadingModelId != null) return
+        aiModelDownloadJob?.cancel()
+        _enhancerState.update { cur ->
+            val updatedStates = cur.modelStates.map { ms ->
+                if (ms.spec.id == spec.id) {
+                    ms.copy(
+                        status = LocalAiModelInstallStatus.DOWNLOADING,
+                        downloadedBytes = 0L,
+                        totalBytes = spec.expectedBytes,
+                        errorMessage = null
+                    )
+                } else ms
+            }
+            cur.copy(
+                selectedModelId = spec.id,
+                downloadingModelId = spec.id,
+                modelStates = updatedStates
+            )
+        }
+        aiModelDownloadJob = viewModelScope.launch {
+            runCatching {
+                LocalAiModelManager.downloadAndVerifyModel(
+                    context = getApplication(),
+                    spec = spec,
+                    onProgress = { done, total ->
+                        _enhancerState.update { cur ->
+                            cur.copy(
+                                modelStates = cur.modelStates.map { ms ->
+                                    if (ms.spec.id == spec.id) {
+                                        ms.copy(
+                                            status = LocalAiModelInstallStatus.DOWNLOADING,
+                                            downloadedBytes = done,
+                                            totalBytes = total.coerceAtLeast(1L),
+                                            errorMessage = null
+                                        )
+                                    } else ms
+                                }
+                            )
+                        }
+                    }
+                )
+            }.onSuccess { verifiedState ->
+                _enhancerState.update { cur ->
+                    cur.copy(
+                        downloadingModelId = null,
+                        modelStates = cur.modelStates.map { ms ->
+                            if (ms.spec.id == spec.id) verifiedState else ms
+                        }
+                    )
+                }
+                showSnackbar("Modelo ${spec.displayName} descargado y verificado localmente.")
+            }.onFailure { err ->
+                if (err is CancellationException) {
+                    _enhancerState.update { it.copy(downloadingModelId = null) }
+                    refreshAiModelStates()
+                    return@onFailure
+                }
+                _enhancerState.update { cur ->
+                    cur.copy(
+                        downloadingModelId = null,
+                        modelStates = cur.modelStates.map { ms ->
+                            if (ms.spec.id == spec.id) {
+                                ms.copy(
+                                    status = LocalAiModelInstallStatus.ERROR,
+                                    errorMessage = err.message ?: "Error al descargar modelo ONNX."
+                                )
+                            } else ms
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAiModelDownload() {
+        aiModelDownloadJob?.cancel()
+        aiModelDownloadJob = null
+        _enhancerState.update { it.copy(downloadingModelId = null) }
+        refreshAiModelStates()
+    }
+
+    fun deleteAiModel(spec: LocalAiModelSpec) {
+        if (_enhancerState.value.isProcessing || _enhancerState.value.downloadingModelId == spec.id) return
+        viewModelScope.launch {
+            val freshState = LocalAiModelManager.deleteModel(getApplication(), spec)
+            _enhancerState.update { cur ->
+                val clearPreview = cur.previewResult?.modelDisplayName == spec.displayName
+                cur.copy(
+                    modelStates = cur.modelStates.map { ms ->
+                        if (ms.spec.id == spec.id) freshState else ms
+                    },
+                    previewResult = if (clearPreview) null else cur.previewResult
+                )
+            }
+            showSnackbar("Modelo ${spec.displayName} eliminado del teléfono.")
+        }
+    }
+
     fun selectEnhancerManga(mangaId: String) {
         if (_enhancerState.value.isProcessing) return
-        _enhancerState.update {
+        _enhancerState.update { cur ->
             LibraryEnhancerUiState(
                 isOpen = true,
                 selectedMangaId = mangaId,
                 deviceSourceManga = null,
-                isDeviceSource = false
+                isDeviceSource = false,
+                selectedModelId = cur.selectedModelId,
+                modelStates = cur.modelStates,
+                downloadingModelId = cur.downloadingModelId
             )
         }
+        refreshAiModelStates()
         scanMangaForEnhancer(mangaId)
     }
 
@@ -6326,13 +6472,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         if (_enhancerState.value.isProcessing || uris.isEmpty()) return
         enhancerScanJob?.cancel()
         enhancerPreviewJob?.cancel()
-        _enhancerState.update {
+        _enhancerState.update { cur ->
             LibraryEnhancerUiState(
                 isOpen = true,
                 isDeviceSource = true,
-                isScanning = true
+                isScanning = true,
+                selectedModelId = cur.selectedModelId,
+                modelStates = cur.modelStates,
+                downloadingModelId = cur.downloadingModelId
             )
         }
+        refreshAiModelStates()
         viewModelScope.launch {
             runCatching {
                 MangaQualityEnhancerEngine.prepareDeviceImagesMangaItem(getApplication(), uris)
@@ -6372,6 +6522,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 scanError = null,
                 previewResult = null,
                 previewError = null,
+                previewProgressText = "",
                 processError = null,
                 completedResult = null
             )
@@ -6397,31 +6548,56 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestEnhancerPreview(manga: MangaItem, pageNumber: Int, config: BiggerPicsConfig) {
+    fun requestEnhancerPreview(
+        manga: MangaItem,
+        pageNumber: Int,
+        modelSpec: LocalAiModelSpec,
+        outputScale: AiOutputScale,
+        tileMode: AiTileQualityMode
+    ) {
         enhancerPreviewJob?.cancel()
         _enhancerState.update {
-            it.copy(isPreviewLoading = true, previewError = null)
+            it.copy(
+                isPreviewLoading = true,
+                previewProgressText = "Iniciando red neuronal…",
+                previewError = null
+            )
         }
         enhancerPreviewJob = viewModelScope.launch {
             runCatching {
-                MangaQualityEnhancerEngine.renderPreviewComparison(
+                MangaQualityEnhancerEngine.renderAiPreviewComparison(
                     context = getApplication(),
                     manga = manga,
                     pageNumber = pageNumber,
-                    config = config
+                    modelSpec = modelSpec,
+                    outputScale = outputScale,
+                    tileMode = tileMode,
+                    onTileProgress = { doneTiles, totalTiles, _ ->
+                        _enhancerState.update { cur ->
+                            if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
+                            else cur.copy(previewProgressText = "Bloque $doneTiles/$totalTiles")
+                        }
+                    }
                 )
             }.onSuccess { preview ->
                 _enhancerState.update { cur ->
                     if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
-                    else cur.copy(isPreviewLoading = false, previewResult = preview, previewError = null)
+                    else cur.copy(
+                        isPreviewLoading = false,
+                        previewProgressText = "",
+                        previewResult = preview,
+                        previewError = null
+                    )
                 }
+                refreshAiModelStates()
             }.onFailure { err ->
                 if (err is CancellationException) return@onFailure
                 _enhancerState.update { cur ->
                     if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
                     else cur.copy(
                         isPreviewLoading = false,
-                        previewError = err.message ?: "No se pudo generar la vista previa."
+                        previewProgressText = "",
+                        previewError = err.message ?: "No se pudo generar la vista previa con IA."
                     )
                 }
             }
@@ -6430,7 +6606,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startMangaEnhancement(
         manga: MangaItem,
-        config: BiggerPicsConfig,
+        modelSpec: LocalAiModelSpec,
+        outputScale: AiOutputScale,
+        tileMode: AiTileQualityMode,
         onlyLowQualityPages: Boolean,
         replaceExisting: Boolean
     ) {
@@ -6441,17 +6619,19 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 isProcessing = true,
                 progressDone = 0,
                 progressTotal = manga.pageCount.coerceAtLeast(1),
-                progressText = "Preparando mejora HD…",
+                progressText = "Preparando superresolución IA local…",
                 processError = null,
                 completedResult = null
             )
         }
         enhancerRunJob = viewModelScope.launch {
             runCatching {
-                MangaQualityEnhancerEngine.enhanceMangaArchive(
+                MangaQualityEnhancerEngine.enhanceMangaWithAi(
                     context = getApplication(),
                     manga = manga,
-                    config = config,
+                    modelSpec = modelSpec,
+                    outputScale = outputScale,
+                    tileMode = tileMode,
                     onlyLowQualityPages = onlyLowQualityPages,
                     replaceExisting = replaceExisting,
                     onProgress = { done, total, text ->
@@ -6486,6 +6666,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 refreshStorageStats()
+                refreshAiModelStates()
                 _enhancerState.update {
                     it.copy(
                         isProcessing = false,
@@ -6497,9 +6678,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 showSnackbar(
                     if (result.replacedOriginal) {
-                        "\"${savedManga.title}\" actualizado en HD (${result.enhancedPagesCount} pág. mejoradas)."
+                        "\"${savedManga.title}\" mejorado con IA (${result.enhancedPagesCount} pág.)."
                     } else {
-                        "Copia HD creada: \"${savedManga.title}\" (${result.enhancedPagesCount} pág. mejoradas)."
+                        "Copia IA creada: \"${savedManga.title}\" (${result.enhancedPagesCount} pág. mejoradas)."
                     }
                 )
             }.onFailure { err ->
@@ -6512,7 +6693,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 _enhancerState.update {
                     it.copy(
                         isProcessing = false,
-                        processError = err.message ?: "Error al mejorar la calidad del archivo."
+                        processError = err.message ?: "Error al ejecutar la mejora con IA local."
                     )
                 }
             }
@@ -6563,6 +6744,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         enhancerScanJob?.cancel()
         enhancerPreviewJob?.cancel()
         enhancerRunJob?.cancel()
+        aiModelDownloadJob?.cancel()
         _enhancerState.value = LibraryEnhancerUiState()
     }
 

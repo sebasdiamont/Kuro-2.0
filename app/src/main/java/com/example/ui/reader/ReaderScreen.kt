@@ -105,6 +105,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1533,6 +1534,7 @@ private fun ReaderPageSlot(
             bitmap = bitmap.asImageBitmap(),
             contentDescription = "Página $pageNumber",
             contentScale = if (isWebtoon) ContentScale.FillWidth else contentScale,
+            filterQuality = FilterQuality.High,
             colorFilter = colorFilter,
             modifier = Modifier
                 .fillMaxSize()

@@ -608,5 +608,37 @@ class MangaUrlAndManualStagingTest {
         assertTrue(copiedUri.startsWith("file://"))
         assertTrue(File(URI(copiedUri)).exists())
     }
+
+    @Test
+    fun deriveFullResolutionCandidates_protectsSignedUrlsAndScannerAvoidsSpeculativeDirectoryGuesses() {
+        val signedUrl = "https://cdn.example.com/media/page01.jpg?w=400&Expires=1799999999&Signature=AbCdEf12345"
+        val signedCandidates = WebMangaCreator.deriveFullResolutionCandidates(signedUrl, includeSpeculative = false)
+        assertTrue("Signed URL parameters must never be stripped", signedCandidates.isEmpty())
+
+        val json = """
+            {
+              "title": "Gallery",
+              "url": "https://scans.example.com/p/1",
+              "ua": "KuroUA",
+              "images": [
+                {
+                  "url": "https://scans.example.com/thumbs/page-01.jpg",
+                  "highResUrl": "",
+                  "viewerPageUrl": "",
+                  "w": 300,
+                  "h": 420,
+                  "alt": "Page 1",
+                  "canvas": false,
+                  "inNoise": false
+                }
+              ]
+            }
+        """.trimIndent()
+        val draft = WebPageImageScanner.parseScannedImagesJson(json, "https://scans.example.com/p/1", "Gallery", "")
+        assertNotNull(draft)
+        val item = draft!!.images.single()
+        assertNull("Unverified /original/ directory guess must not be invented", item.highResUrl)
+        assertTrue(item.isLowQuality)
+    }
 }
 

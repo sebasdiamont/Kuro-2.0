@@ -414,7 +414,7 @@ fun LibraryScreen(
                     Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Mejorar calidad de archivo (HD)",
+                        text = "Mejorar con IA",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = kuro.textPrimary,
