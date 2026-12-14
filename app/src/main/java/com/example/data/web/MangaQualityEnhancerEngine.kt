@@ -1,17 +1,22 @@
 package com.example.data.web
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.MangaChapter
 import com.example.data.model.MangaItem
+import com.example.data.model.ReadingDirection
 import com.example.data.model.ReadingStatus
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
@@ -65,7 +70,8 @@ data class EnhancementPreviewResult(
     val beforeHeight: Int,
     val afterWidth: Int,
     val afterHeight: Int,
-    val isLowQuality: Boolean
+    val isLowQuality: Boolean,
+    val engineLabel: String = "Real-ESRGAN IA Neural"
 )
 
 data class EnhancedMangaResult(
@@ -74,10 +80,22 @@ data class EnhancedMangaResult(
     val totalPages: Int,
     val enhancedPagesCount: Int,
     val preservedPagesCount: Int,
-    val outputFileSize: Long
+    val outputFileSize: Long,
+    val engineLabel: String = "Real-ESRGAN IA Neural"
+)
+
+data class DeviceImagesEnhancementResult(
+    val savedGalleryCount: Int,
+    val galleryLocationLabel: String,
+    val createdManga: MangaItem?,
+    val enhancedCount: Int,
+    val totalCount: Int,
+    val engineLabel: String = "Real-ESRGAN IA Neural"
 )
 
 object MangaQualityEnhancerEngine {
+
+    const val DEVICE_IMAGES_ID = "__device_images__"
 
     private sealed class PageSource {
         data class ZipEntrySource(val entryName: String, val byteSize: Long) : PageSource()
@@ -193,8 +211,8 @@ object MangaQualityEnhancerEngine {
             val src = handle.pages[clamped - 1]
             val (_, _, sizeBytes, _) = probeDimensions(context, handle, src, clamped)
 
-            // Keep preview fast and memory-safe even on large pages
-            val decodeMax = if (lowRam) 900 else 1200
+            // Keep preview responsive and memory-safe even on large pages
+            val decodeMax = if (lowRam) 720 else 960
             val srcBmp = decodePageBitmap(
                 context = context,
                 handle = handle,
@@ -205,12 +223,14 @@ object MangaQualityEnhancerEngine {
 
             val beforeW = srcBmp.width
             val beforeH = srcBmp.height
-            val afterBmp = enhanceBitmap(
+            val neuralOut = BiggerPicsNeuralEngine.enhanceBitmapNeural(
+                context = context,
                 src = srcBmp,
                 config = config,
                 maxDimension = if (lowRam) 2400 else 3200,
                 maxPixels = if (lowRam) 5_500_000L else 10_000_000L
             )
+            val afterBmp = neuralOut.bitmap
             EnhancementPreviewResult(
                 pageNumber = clamped,
                 beforeBitmap = srcBmp,
@@ -219,7 +239,8 @@ object MangaQualityEnhancerEngine {
                 beforeHeight = beforeH,
                 afterWidth = afterBmp.width,
                 afterHeight = afterBmp.height,
-                isLowQuality = BiggerPicsPixelCore.isLowQualityMetrics(beforeW, beforeH, sizeBytes)
+                isLowQuality = BiggerPicsPixelCore.isLowQualityMetrics(beforeW, beforeH, sizeBytes),
+                engineLabel = neuralOut.engineLabel
             )
         }
     }
@@ -267,6 +288,7 @@ object MangaQualityEnhancerEngine {
             var enhancedCount = 0
             var preservedCount = 0
             var firstPageBytes: ByteArray? = null
+            var lastEngineLabel = "Real-ESRGAN IA Neural (${config.scale.labelEs})"
 
             try {
                 ZipOutputStream(FileOutputStream(tempCbzFile).buffered(128 * 1024)).use { zos ->
@@ -294,7 +316,7 @@ object MangaQualityEnhancerEngine {
                         }
 
                         if (!written) {
-                            onProgress(idx, total, "Mejorando página $pageNum/$total (${config.scale.labelEs})…")
+                            onProgress(idx, total, "IA Neural · Página $pageNum/$total (${config.scale.labelEs})…")
                             val decoded = decodePageBitmap(
                                 context = context,
                                 handle = handle,
@@ -304,12 +326,18 @@ object MangaQualityEnhancerEngine {
                             ) ?: throw IllegalStateException("No se pudo decodificar la página $pageNum.")
 
                             val enhancedBmp = try {
-                                enhanceBitmap(
+                                val neuralOut = BiggerPicsNeuralEngine.enhanceBitmapNeural(
+                                    context = context,
                                     src = decoded,
                                     config = config,
                                     maxDimension = maxOutputDim,
                                     maxPixels = maxOutputPixels
-                                )
+                                ) { tileFrac ->
+                                    val tilePct = (tileFrac * 100f).toInt().coerceIn(0, 100)
+                                    onProgress(idx, total, "IA Neural · Página $pageNum/$total ($tilePct%)")
+                                }
+                                lastEngineLabel = neuralOut.engineLabel
+                                neuralOut.bitmap
                             } finally {
                                 if (!decoded.isRecycled) decoded.recycle()
                             }
@@ -368,7 +396,7 @@ object MangaQualityEnhancerEngine {
 
                 val newSize = finalCbzFile.length()
                 val newCoverPath = if (finalCoverFile.exists()) finalCoverFile.absolutePath else manga.coverPath
-                val updatedTags = (manga.tags.filterNot { it.equals("HD", ignoreCase = true) } + "HD")
+                val updatedTags = (manga.tags.filterNot { it.equals("HD", ignoreCase = true) || it.equals("IA", ignoreCase = true) } + "HD" + "IA")
                     .distinct()
 
                 val resultingManga = if (canReplace) {
@@ -391,7 +419,7 @@ object MangaQualityEnhancerEngine {
                         title = targetTitle,
                         originalFilename = finalCbzFile.name,
                         author = manga.author,
-                        description = "Versión mejorada en alta definición (${config.preset.labelEs} · ${config.scale.labelEs}) de \"${manga.title}\". $enhancedCount/$total páginas mejoradas.",
+                        description = "Versión mejorada con $lastEngineLabel (${config.preset.labelEs}) de \"${manga.title}\". $enhancedCount/$total páginas mejoradas.",
                         format = SupportedFormat.CBZ,
                         coverPath = newCoverPath,
                         pageCount = total,
@@ -429,7 +457,8 @@ object MangaQualityEnhancerEngine {
                     totalPages = total,
                     enhancedPagesCount = enhancedCount,
                     preservedPagesCount = preservedCount,
-                    outputFileSize = newSize
+                    outputFileSize = newSize,
+                    engineLabel = lastEngineLabel
                 )
             } catch (t: Throwable) {
                 runCatching { tempCbzFile.delete() }
@@ -437,6 +466,413 @@ object MangaQualityEnhancerEngine {
                 throw t
             }
         }
+    }
+
+    suspend fun scanDeviceImages(
+        context: Context,
+        uris: List<Uri>
+    ): FileQualityScanReport = withContext(Dispatchers.IO) {
+        openDeviceUrisHandle(context, uris).use { handle ->
+            val pagesInfo = mutableListOf<PageQualityInfo>()
+            var colorSamples = 0
+            var grayscaleSamples = 0
+
+            handle.pages.forEachIndexed { idx, src ->
+                currentCoroutineContext().ensureActive()
+                val pageNum = idx + 1
+                val (w, h, sizeBytes, label) = probeDimensions(context, handle, src, pageNum)
+                val isLow = BiggerPicsPixelCore.isLowQualityMetrics(w, h, sizeBytes)
+                pagesInfo.add(
+                    PageQualityInfo(
+                        pageNumber = pageNum,
+                        label = label,
+                        width = w,
+                        height = h,
+                        byteSize = sizeBytes,
+                        isLowQuality = isLow
+                    )
+                )
+                if (idx == 0 || idx == handle.pages.size / 2 || idx == handle.pages.lastIndex) {
+                    val sampleBmp = decodePageBitmap(
+                        context = context,
+                        handle = handle,
+                        src = src,
+                        maxDecodeDim = 320,
+                        pdfRenderScale = 1.0f
+                    )
+                    if (sampleBmp != null) {
+                        if (looksGrayscale(sampleBmp)) grayscaleSamples++ else colorSamples++
+                        sampleBmp.recycle()
+                    }
+                }
+            }
+
+            if (pagesInfo.isEmpty()) {
+                throw IllegalStateException("No se pudieron leer las imágenes seleccionadas del dispositivo.")
+            }
+
+            val validDims = pagesInfo.filter { it.width > 0 && it.height > 0 }
+            val avgW = if (validDims.isNotEmpty()) (validDims.sumOf { it.width.toLong() } / validDims.size).toInt() else 0
+            val avgH = if (validDims.isNotEmpty()) (validDims.sumOf { it.height.toLong() } / validDims.size).toInt() else 0
+            val minW = validDims.minOfOrNull { it.width } ?: 0
+            val minH = validDims.minOfOrNull { it.height } ?: 0
+            val lowPages = pagesInfo.count { it.isLowQuality }
+            val sampleLow = pagesInfo.firstOrNull { it.isLowQuality }?.pageNumber
+                ?: validDims.minByOrNull { it.width.toLong() * it.height.toLong() }?.pageNumber
+                ?: 1
+
+            val recommended = if (colorSamples >= grayscaleSamples) {
+                EnhancementPreset.PHOTO_DETAIL
+            } else {
+                EnhancementPreset.MANGA_LINEART
+            }
+
+            FileQualityScanReport(
+                mangaId = DEVICE_IMAGES_ID,
+                totalPages = pagesInfo.size,
+                lowQualityPages = lowPages,
+                avgWidth = avgW,
+                avgHeight = avgH,
+                minWidth = minW,
+                minHeight = minH,
+                pages = pagesInfo,
+                sampleLowResPage = sampleLow,
+                recommendedPreset = recommended
+            )
+        }
+    }
+
+    suspend fun renderDeviceImagesPreview(
+        context: Context,
+        uris: List<Uri>,
+        pageNumber: Int,
+        config: BiggerPicsConfig
+    ): EnhancementPreviewResult = withContext(Dispatchers.IO) {
+        val lowRam = FileParserService.isLowRamDevice(context)
+        openDeviceUrisHandle(context, uris).use { handle ->
+            val clamped = pageNumber.coerceIn(1, handle.pages.size.coerceAtLeast(1))
+            val src = handle.pages[clamped - 1]
+            val (_, _, sizeBytes, _) = probeDimensions(context, handle, src, clamped)
+
+            val decodeMax = if (lowRam) 720 else 960
+            val srcBmp = decodePageBitmap(
+                context = context,
+                handle = handle,
+                src = src,
+                maxDecodeDim = decodeMax,
+                pdfRenderScale = 1.0f
+            ) ?: throw IllegalStateException("No se pudo decodificar la imagen $clamped para vista previa.")
+
+            val beforeW = srcBmp.width
+            val beforeH = srcBmp.height
+            val neuralOut = BiggerPicsNeuralEngine.enhanceBitmapNeural(
+                context = context,
+                src = srcBmp,
+                config = config,
+                maxDimension = if (lowRam) 2400 else 3200,
+                maxPixels = if (lowRam) 5_500_000L else 10_000_000L
+            )
+            EnhancementPreviewResult(
+                pageNumber = clamped,
+                beforeBitmap = srcBmp,
+                afterBitmap = neuralOut.bitmap,
+                beforeWidth = beforeW,
+                beforeHeight = beforeH,
+                afterWidth = neuralOut.bitmap.width,
+                afterHeight = neuralOut.bitmap.height,
+                isLowQuality = BiggerPicsPixelCore.isLowQualityMetrics(beforeW, beforeH, sizeBytes),
+                engineLabel = neuralOut.engineLabel
+            )
+        }
+    }
+
+    suspend fun enhanceDeviceImages(
+        context: Context,
+        uris: List<Uri>,
+        title: String,
+        config: BiggerPicsConfig,
+        saveToGallery: Boolean,
+        saveToLibrary: Boolean,
+        onProgress: (done: Int, total: Int, statusText: String) -> Unit
+    ): DeviceImagesEnhancementResult = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) {
+            throw IllegalArgumentException("Selecciona al menos una imagen del dispositivo.")
+        }
+        if (!saveToGallery && !saveToLibrary) {
+            throw IllegalArgumentException("Activa al menos un destino de guardado (Galería o Biblioteca).")
+        }
+
+        val lowRam = FileParserService.isLowRamDevice(context)
+        val maxDecodeDim = if (lowRam) 1800 else 2400
+        val maxOutputDim = if (lowRam) 2880 else 3840
+        val maxOutputPixels = if (lowRam) 8_000_000L else 14_000_000L
+
+        openDeviceUrisHandle(context, uris).use { handle ->
+            val total = handle.pages.size
+            val cleanTitle = title.trim().ifBlank { "Imágenes IA HD" }
+            val safeBase = cleanTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(44).ifBlank { "kuro_ia_hd" }
+
+            val diskCheck = AdaptiveResourceManager.ensureFreeSpace(
+                context,
+                (total.toLong() * 1_200_000L).coerceAtLeast(8L * 1024L * 1024L)
+            )
+            if (!diskCheck.hasEnoughSpace) {
+                throw IOException("Espacio insuficiente para guardar las imágenes mejoradas.")
+            }
+
+            val filesDir = File(context.filesDir, "kuro_files").apply { mkdirs() }
+            val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+            val targetId = "manga_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val singleImageMode = total == 1
+            val finalCbzFile = File(filesDir, "${targetId}_${safeBase}.cbz")
+            val tempCbzFile = File(filesDir, "${finalCbzFile.name}.${System.nanoTime()}.tmp")
+            val finalCoverFile = File(coversDir, "${targetId}_cover.jpg")
+            var finalSingleImageFile: File? = null
+            var tempSingleImageFile: File? = null
+
+            var savedGalleryCount = 0
+            var enhancedCount = 0
+            var firstPageBytes: ByteArray? = null
+            var firstPageExt = "jpg"
+            var lastEngineLabel = "Real-ESRGAN IA Neural (${config.scale.labelEs})"
+
+            val zos: ZipOutputStream? = if (saveToLibrary && !singleImageMode) {
+                ZipOutputStream(FileOutputStream(tempCbzFile).buffered(128 * 1024))
+            } else {
+                null
+            }
+
+            try {
+                handle.pages.forEachIndexed { idx, src ->
+                    currentCoroutineContext().ensureActive()
+                    val num = idx + 1
+                    onProgress(idx, total, "IA Neural · Imagen $num/$total (${config.scale.labelEs})…")
+
+                    val decoded = decodePageBitmap(
+                        context = context,
+                        handle = handle,
+                        src = src,
+                        maxDecodeDim = maxDecodeDim,
+                        pdfRenderScale = 1.0f
+                    ) ?: throw IllegalStateException("No se pudo decodificar la imagen $num del dispositivo.")
+
+                    val enhancedBmp = try {
+                        val neuralOut = BiggerPicsNeuralEngine.enhanceBitmapNeural(
+                            context = context,
+                            src = decoded,
+                            config = config,
+                            maxDimension = maxOutputDim,
+                            maxPixels = maxOutputPixels
+                        ) { tileFrac ->
+                            val tilePct = (tileFrac * 100f).toInt().coerceIn(0, 100)
+                            onProgress(idx, total, "IA Neural · Imagen $num/$total ($tilePct%)")
+                        }
+                        lastEngineLabel = neuralOut.engineLabel
+                        neuralOut.bitmap
+                    } finally {
+                        if (!decoded.isRecycled) decoded.recycle()
+                    }
+
+                    val encoded = try {
+                        encodeBitmapForArchive(enhancedBmp)
+                    } finally {
+                        if (!enhancedBmp.isRecycled) enhancedBmp.recycle()
+                    }
+
+                    if (firstPageBytes == null) {
+                        firstPageBytes = encoded.bytes
+                        firstPageExt = encoded.ext
+                    }
+
+                    if (saveToGallery) {
+                        val rawName = when (src) {
+                            is PageSource.SafUriSource -> src.name.substringBeforeLast('.')
+                            else -> "imagen_$num"
+                        }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(36).ifBlank { "imagen_$num" }
+                        val exportName = "${rawName}_HD_${System.currentTimeMillis() % 100000}.${encoded.ext}"
+                        saveEnhancedImageToGallery(
+                            context = context,
+                            bytes = encoded.bytes,
+                            ext = encoded.ext,
+                            displayName = exportName
+                        )
+                        savedGalleryCount++
+                    }
+
+                    if (saveToLibrary) {
+                        if (singleImageMode) {
+                            val singleOut = File(filesDir, "${targetId}_${safeBase}.${encoded.ext}")
+                            val singleTmp = File(filesDir, "${singleOut.name}.${System.nanoTime()}.tmp")
+                            FileOutputStream(singleTmp).use { it.write(encoded.bytes) }
+                            finalSingleImageFile = singleOut
+                            tempSingleImageFile = singleTmp
+                        } else if (zos != null) {
+                            val entryName = String.format("p_%04d.%s", num, encoded.ext)
+                            putStoredZipEntry(zos, entryName, encoded.bytes)
+                        }
+                    }
+
+                    enhancedCount++
+                    onProgress(num, total, "Imagen $num/$total mejorada")
+                }
+
+                zos?.close()
+
+                var createdManga: MangaItem? = null
+                if (saveToLibrary) {
+                    firstPageBytes?.let { covBytes ->
+                        runCatching {
+                            covBytes.inputStream().use { FileParserService.saveBitmapStreamAsJpeg(it, finalCoverFile) }
+                        }
+                    }
+
+                    val outputFile: File
+                    val outputFormat: SupportedFormat
+                    if (singleImageMode) {
+                        val outF = finalSingleImageFile ?: File(filesDir, "${targetId}_${safeBase}.$firstPageExt")
+                        val tmpF = tempSingleImageFile
+                        if (tmpF != null && tmpF.exists()) {
+                            if (outF.exists()) outF.delete()
+                            if (!tmpF.renameTo(outF)) {
+                                tmpF.copyTo(outF, overwrite = true)
+                                tmpF.delete()
+                            }
+                        }
+                        outputFile = outF
+                        outputFormat = SupportedFormat.IMAGE
+                    } else {
+                        if (!tempCbzFile.exists() || tempCbzFile.length() <= 0L) {
+                            throw IOException("No se pudo generar el archivo CBZ.")
+                        }
+                        if (finalCbzFile.exists()) finalCbzFile.delete()
+                        if (!tempCbzFile.renameTo(finalCbzFile)) {
+                            tempCbzFile.copyTo(finalCbzFile, overwrite = true)
+                            tempCbzFile.delete()
+                        }
+                        outputFile = finalCbzFile
+                        outputFormat = SupportedFormat.CBZ
+                    }
+
+                    createdManga = MangaItem(
+                        id = targetId,
+                        title = cleanTitle,
+                        originalFilename = outputFile.name,
+                        author = "Dispositivo · IA",
+                        description = "Mejorado desde dispositivo con $lastEngineLabel (${config.preset.labelEs}). $enhancedCount imágenes.",
+                        format = outputFormat,
+                        coverPath = if (finalCoverFile.exists()) finalCoverFile.absolutePath else "",
+                        pageCount = total,
+                        currentPage = 1,
+                        addedDate = System.currentTimeMillis(),
+                        status = ReadingStatus.READING,
+                        collections = listOf("manga"),
+                        tags = listOf("HD", "IA"),
+                        readingDirection = if (total == 1) ReadingDirection.LTR else ReadingDirection.WEBTOON,
+                        fileSize = outputFile.length(),
+                        isFavorite = false,
+                        chapters = listOf(
+                            MangaChapter(
+                                id = "${targetId}_ch1",
+                                mangaId = targetId,
+                                title = cleanTitle,
+                                chapterNumber = 1,
+                                pageCount = total,
+                                currentPage = 1,
+                                isRead = false
+                            )
+                        ),
+                        storageType = StorageType.INTERNAL,
+                        isAvailable = true,
+                        fileUri = null,
+                        internalFilePath = outputFile.absolutePath,
+                        language = ""
+                    )
+                }
+
+                val galleryLoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    "Pictures/KuroHD"
+                } else {
+                    "Imágenes/KuroHD"
+                }
+
+                DeviceImagesEnhancementResult(
+                    savedGalleryCount = savedGalleryCount,
+                    galleryLocationLabel = galleryLoc,
+                    createdManga = createdManga,
+                    enhancedCount = enhancedCount,
+                    totalCount = total,
+                    engineLabel = lastEngineLabel
+                )
+            } catch (t: Throwable) {
+                runCatching { zos?.close() }
+                runCatching { tempCbzFile.delete() }
+                runCatching { tempSingleImageFile?.delete() }
+                runCatching { finalCoverFile.delete() }
+                throw t
+            }
+        }
+    }
+
+    private fun saveEnhancedImageToGallery(
+        context: Context,
+        bytes: ByteArray,
+        ext: String,
+        displayName: String
+    ) {
+        val mime = when (ext.lowercase()) {
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            else -> "image/jpeg"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mime)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/KuroHD")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("No se pudo guardar la imagen en la galería del dispositivo.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                } ?: throw IOException("No se pudo abrir flujo de escritura en galería.")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        } else {
+            val basePictures = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                ?: File(context.filesDir, "Pictures")
+            val dir = File(basePictures, "KuroHD").apply { mkdirs() }
+            val outFile = File(dir, displayName)
+            FileOutputStream(outFile).use { it.write(bytes) }
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(outFile.absolutePath),
+                    arrayOf(mime),
+                    null
+                )
+            }
+        }
+    }
+
+    private fun openDeviceUrisHandle(context: Context, uris: List<Uri>): ResolvedDocumentHandle {
+        if (uris.isEmpty()) {
+            throw IllegalArgumentException("Selecciona al menos una imagen del dispositivo.")
+        }
+        val sources = uris.mapIndexed { idx, uri ->
+            val (name, size) = FileParserService.queryUriDisplayNameAndSize(context, uri)
+            val safeName = name.ifBlank { "imagen_${idx + 1}.jpg" }
+            PageSource.SafUriSource(uri = uri, name = safeName, byteSize = size)
+        }
+        return ResolvedDocumentHandle(pages = sources)
     }
 
     private fun buildHdTitle(title: String): String {

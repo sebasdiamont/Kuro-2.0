@@ -111,10 +111,12 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import com.example.data.web.BiggerPicsConfig
 import com.example.data.web.MangaQualityEnhancerEngine
+import com.example.data.web.WebMangaCreator
 import com.example.ui.modals.AutoMangaDownloaderUiState
 import com.example.ui.modals.AutoMangaPhase
 import com.example.ui.modals.AutoNovelDownloaderUiState
 import com.example.ui.modals.AutoNovelPhase
+import com.example.ui.modals.EnhancerSourceMode
 import com.example.ui.modals.LibraryEnhancerUiState
 import com.example.ui.modals.VideoDownloaderEntryMode
 import com.example.ui.modals.VideoDownloaderUiState
@@ -125,6 +127,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -356,6 +359,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val tabHistory = ArrayDeque<NavTab>()
     private var translationJob: Job? = null
     private var autoCrawlJob: Job? = null
+    private var webCreateJob: Job? = null
+    @Volatile
+    private var webCreateCancelled: Boolean = false
     private var webTabPersistJob: Job? = null
     private var pendingUndoAction: (() -> Unit)? = null
 
@@ -1727,7 +1733,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         val total = validChapters.sumOf { ch -> ch.images.count { it.selected } }
         val firstCh = validChapters.first()
-        viewModelScope.launch {
+        webCreateCancelled = false
+        webCreateJob?.cancel()
+        webCreateJob = viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
             runCatching {
                 repository.createMultiChapterMangaFromWebWithReport(
@@ -1736,7 +1744,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     readingDirection = st.stagedMangaDirection ?: settings.value.defaultReadingDirection,
                     seriesId = st.stagedMangaSeriesId,
                     chapters = validChapters,
-                    onProgress = { done, tot -> _uiState.update { s -> s.copy(webCreateProgress = done to tot) } }
+                    onProgress = { done, tot -> _uiState.update { s -> s.copy(webCreateProgress = done to tot) } },
+                    isCancelled = { webCreateCancelled || !isActive }
                 )
             }.onSuccess { result ->
                 val created = result.manga
@@ -1813,14 +1822,33 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
+                val wasCancelled = err is CancellationException || webCreateCancelled
                 _uiState.update {
                     it.copy(
                         isCreatingWebManga = false,
                         webCreateProgress = null,
-                        snackbarMessage = err.message ?: "No se pudo crear el manga multi-capítulo"
+                        snackbarMessage = if (wasCancelled) {
+                            "Descarga cancelada."
+                        } else {
+                            err.message ?: "No se pudo crear el manga multi-capítulo"
+                        }
                     )
                 }
             }
+        }
+    }
+
+    fun cancelWebMangaCreation() {
+        webCreateCancelled = true
+        WebMangaCreator.cancelAllActiveDownloads()
+        webCreateJob?.cancel()
+        webCreateJob = null
+        _uiState.update {
+            it.copy(
+                isCreatingWebManga = false,
+                webCreateProgress = null,
+                snackbarMessage = "Descarga cancelada."
+            )
         }
     }
 
@@ -1869,7 +1897,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
         val totalImages = chaptersToBuild.sumOf { it.images.size }
         val firstCh = chaptersToBuild.first()
-        viewModelScope.launch {
+        webCreateCancelled = false
+        webCreateJob?.cancel()
+        webCreateJob = viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
             runCatching {
                 repository.createMultiChapterMangaFromWebWithReport(
@@ -1880,7 +1910,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     chapters = chaptersToBuild,
                     onProgress = { done, total ->
                         _uiState.update { cur -> cur.copy(webCreateProgress = done to total) }
-                    }
+                    },
+                    isCancelled = { webCreateCancelled || !isActive }
                 )
             }.onSuccess { result ->
                 val created = result.manga
@@ -1956,11 +1987,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
+                val wasCancelled = err is CancellationException || webCreateCancelled
                 _uiState.update {
                     it.copy(
                         isCreatingWebManga = false,
                         webCreateProgress = null,
-                        snackbarMessage = err.message ?: "No se pudo crear el manga desde la web"
+                        snackbarMessage = if (wasCancelled) {
+                            "Descarga cancelada."
+                        } else {
+                            err.message ?: "No se pudo crear el manga desde la web"
+                        }
                     )
                 }
             }
@@ -6264,9 +6300,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val resolvedId = mangaId?.takeIf { id -> visualItems.any { it.id == id } }
             ?: filteredMangas.value.firstOrNull { it.format.isMangaFormat }?.id
             ?: visualItems.firstOrNull()?.id
+        val initialMode = if (resolvedId != null) {
+            EnhancerSourceMode.LIBRARY_ARCHIVE
+        } else {
+            EnhancerSourceMode.DEVICE_IMAGES
+        }
         _uiState.update { it.copy(selectedDetailsMangaId = null) }
         _enhancerState.value = LibraryEnhancerUiState(
             isOpen = true,
+            sourceMode = initialMode,
             selectedMangaId = resolvedId
         )
         if (resolvedId != null) {
@@ -6274,15 +6316,134 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectEnhancerSourceMode(mode: EnhancerSourceMode) {
+        val cur = _enhancerState.value
+        if (cur.isProcessing || cur.sourceMode == mode) return
+        enhancerScanJob?.cancel()
+        enhancerPreviewJob?.cancel()
+
+        val visualItems = mangas.value.filter { it.format.isMangaFormat }
+        val fallbackId = cur.selectedMangaId?.takeIf { id -> visualItems.any { it.id == id } }
+            ?: visualItems.firstOrNull()?.id
+
+        _enhancerState.value = cur.copy(
+            sourceMode = mode,
+            selectedMangaId = fallbackId,
+            isScanning = false,
+            scanReport = null,
+            scanError = null,
+            isPreviewLoading = false,
+            previewResult = null,
+            previewError = null,
+            processError = null,
+            completedResult = null,
+            completedDeviceResult = null
+        )
+
+        if (mode == EnhancerSourceMode.LIBRARY_ARCHIVE && fallbackId != null) {
+            scanMangaForEnhancer(fallbackId)
+        } else if (mode == EnhancerSourceMode.DEVICE_IMAGES && cur.deviceImageUris.isNotEmpty()) {
+            scanDeviceImagesForEnhancer(cur.deviceImageUris)
+        }
+    }
+
     fun selectEnhancerManga(mangaId: String) {
-        if (_enhancerState.value.isProcessing) return
-        _enhancerState.update {
-            LibraryEnhancerUiState(
+        val cur = _enhancerState.value
+        if (cur.isProcessing) return
+        _enhancerState.value = cur.copy(
+            isOpen = true,
+            sourceMode = EnhancerSourceMode.LIBRARY_ARCHIVE,
+            selectedMangaId = mangaId,
+            scanReport = null,
+            scanError = null,
+            previewResult = null,
+            previewError = null,
+            processError = null,
+            completedResult = null,
+            completedDeviceResult = null
+        )
+        scanMangaForEnhancer(mangaId)
+    }
+
+    fun selectEnhancerDeviceImages(uris: List<Uri>) {
+        if (_enhancerState.value.isProcessing || uris.isEmpty()) return
+        enhancerScanJob?.cancel()
+        enhancerPreviewJob?.cancel()
+        val distinctUris = uris.distinct()
+        _enhancerState.update { cur ->
+            cur.copy(
                 isOpen = true,
-                selectedMangaId = mangaId
+                sourceMode = EnhancerSourceMode.DEVICE_IMAGES,
+                deviceImageUris = distinctUris,
+                deviceImageNames = distinctUris.mapIndexed { idx, _ -> "Imagen ${idx + 1}" },
+                isScanning = true,
+                scanReport = null,
+                scanError = null,
+                isPreviewLoading = false,
+                previewResult = null,
+                previewError = null,
+                processError = null,
+                completedResult = null,
+                completedDeviceResult = null
             )
         }
-        scanMangaForEnhancer(mangaId)
+        scanDeviceImagesForEnhancer(distinctUris)
+    }
+
+    private fun scanDeviceImagesForEnhancer(uris: List<Uri>) {
+        enhancerScanJob?.cancel()
+        enhancerPreviewJob?.cancel()
+        _enhancerState.update {
+            it.copy(
+                isScanning = true,
+                scanReport = null,
+                scanError = null,
+                previewResult = null,
+                previewError = null,
+                processError = null,
+                completedResult = null,
+                completedDeviceResult = null
+            )
+        }
+        enhancerScanJob = viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                val names = withContext(Dispatchers.IO) {
+                    uris.mapIndexed { idx, uri ->
+                        runCatching {
+                            FileParserService.queryUriDisplayNameAndSize(app, uri).first
+                        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Imagen ${idx + 1}"
+                    }
+                }
+                val report = MangaQualityEnhancerEngine.scanDeviceImages(app, uris)
+                names to report
+            }.onSuccess { (names, report) ->
+                _enhancerState.update { cur ->
+                    if (cur.sourceMode != EnhancerSourceMode.DEVICE_IMAGES || cur.deviceImageUris != uris) {
+                        cur
+                    } else {
+                        cur.copy(
+                            deviceImageNames = names,
+                            isScanning = false,
+                            scanReport = report,
+                            scanError = null
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _enhancerState.update { cur ->
+                    if (cur.sourceMode != EnhancerSourceMode.DEVICE_IMAGES || cur.deviceImageUris != uris) {
+                        cur
+                    } else {
+                        cur.copy(
+                            isScanning = false,
+                            scanError = err.message ?: "No se pudieron analizar las imágenes del dispositivo."
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private fun scanMangaForEnhancer(mangaId: String) {
@@ -6297,7 +6458,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 previewResult = null,
                 previewError = null,
                 processError = null,
-                completedResult = null
+                completedResult = null,
+                completedDeviceResult = null
             )
         }
         enhancerScanJob = viewModelScope.launch {
@@ -6336,16 +6498,132 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.onSuccess { preview ->
                 _enhancerState.update { cur ->
-                    if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
+                    if (!cur.isOpen || cur.sourceMode != EnhancerSourceMode.LIBRARY_ARCHIVE || cur.selectedMangaId != manga.id) cur
                     else cur.copy(isPreviewLoading = false, previewResult = preview, previewError = null)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) return@onFailure
                 _enhancerState.update { cur ->
-                    if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
+                    if (!cur.isOpen || cur.sourceMode != EnhancerSourceMode.LIBRARY_ARCHIVE || cur.selectedMangaId != manga.id) cur
                     else cur.copy(
                         isPreviewLoading = false,
                         previewError = err.message ?: "No se pudo generar la vista previa."
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestDeviceEnhancerPreview(uris: List<Uri>, pageNumber: Int, config: BiggerPicsConfig) {
+        if (uris.isEmpty()) return
+        enhancerPreviewJob?.cancel()
+        _enhancerState.update {
+            it.copy(isPreviewLoading = true, previewError = null)
+        }
+        enhancerPreviewJob = viewModelScope.launch {
+            runCatching {
+                MangaQualityEnhancerEngine.renderDeviceImagesPreview(
+                    context = getApplication(),
+                    uris = uris,
+                    pageNumber = pageNumber,
+                    config = config
+                )
+            }.onSuccess { preview ->
+                _enhancerState.update { cur ->
+                    if (!cur.isOpen || cur.sourceMode != EnhancerSourceMode.DEVICE_IMAGES || cur.deviceImageUris != uris) cur
+                    else cur.copy(isPreviewLoading = false, previewResult = preview, previewError = null)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _enhancerState.update { cur ->
+                    if (!cur.isOpen || cur.sourceMode != EnhancerSourceMode.DEVICE_IMAGES || cur.deviceImageUris != uris) cur
+                    else cur.copy(
+                        isPreviewLoading = false,
+                        previewError = err.message ?: "No se pudo generar la vista previa."
+                    )
+                }
+            }
+        }
+    }
+
+    fun startDeviceImagesEnhancement(
+        uris: List<Uri>,
+        title: String,
+        config: BiggerPicsConfig,
+        saveToGallery: Boolean,
+        saveToLibrary: Boolean
+    ) {
+        if (_enhancerState.value.isProcessing || uris.isEmpty()) return
+        enhancerRunJob?.cancel()
+        _enhancerState.update {
+            it.copy(
+                isProcessing = true,
+                progressDone = 0,
+                progressTotal = uris.size,
+                progressText = "Iniciando IA Real-ESRGAN…",
+                processError = null,
+                completedResult = null,
+                completedDeviceResult = null
+            )
+        }
+        enhancerRunJob = viewModelScope.launch {
+            runCatching {
+                MangaQualityEnhancerEngine.enhanceDeviceImages(
+                    context = getApplication(),
+                    uris = uris,
+                    title = title,
+                    config = config,
+                    saveToGallery = saveToGallery,
+                    saveToLibrary = saveToLibrary,
+                    onProgress = { done, total, text ->
+                        _enhancerState.update { cur ->
+                            cur.copy(
+                                progressDone = done,
+                                progressTotal = total,
+                                progressText = text
+                            )
+                        }
+                    }
+                )
+            }.onSuccess { result ->
+                val created = result.createdManga
+                if (created != null) {
+                    repository.saveManga(created)
+                    offlineStatusStore.recordComplete(
+                        mangaId = created.id,
+                        expectedUnits = created.pageCount,
+                        sourceUrl = "",
+                        originalResCount = created.pageCount,
+                        smallOnlyCount = 0
+                    )
+                    refreshStorageStats()
+                }
+                _enhancerState.update {
+                    it.copy(
+                        isProcessing = false,
+                        progressDone = result.totalCount,
+                        progressTotal = result.totalCount,
+                        progressText = "Completado",
+                        completedDeviceResult = result
+                    )
+                }
+                val snack = buildString {
+                    append("${result.enhancedCount} imagen(es) mejoradas con IA")
+                    if (result.savedGalleryCount > 0) append(" · Guardadas en ${result.galleryLocationLabel}")
+                    if (created != null) append(" · Añadido a biblioteca")
+                }
+                showSnackbar(snack)
+            }.onFailure { err ->
+                if (err is CancellationException) {
+                    _enhancerState.update {
+                        it.copy(isProcessing = false, progressText = "Cancelado")
+                    }
+                    return@onFailure
+                }
+                _enhancerState.update {
+                    it.copy(
+                        isProcessing = false,
+                        processError = err.message ?: "Error al mejorar las imágenes del dispositivo."
                     )
                 }
             }

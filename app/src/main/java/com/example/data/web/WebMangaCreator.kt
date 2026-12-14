@@ -65,16 +65,29 @@ object WebMangaCreator {
             .dispatcher(httpDispatcher)
             .connectionPool(ConnectionPool(48, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(24, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(12, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
     }
 
+    private val fastProbeClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(9, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
     private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
+    private val activeBatchCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+
+    fun cancelAllActiveDownloads() {
+        activeBatchCalls.forEach { call -> runCatching { call.cancel() } }
+    }
 
     data class DiskStagedImageResult(
         val file: File? = null,
@@ -231,7 +244,8 @@ object WebMangaCreator {
         seriesId: String?,
         chapters: List<com.example.data.model.StagedWebChapter>,
         onProgress: (completed: Int, total: Int) -> Unit,
-        onBytesProgress: (Long) -> Unit = {}
+        onBytesProgress: (Long) -> Unit = {},
+        isCancelled: () -> Boolean = { false }
     ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
         val normalizedChapters = chapters.mapNotNull { ch ->
             val sel = ch.images.filter { it.selected }
@@ -304,18 +318,35 @@ object WebMangaCreator {
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
 
         val tempStagingCbz = File(filesDir, "${cbzFile.name}.${System.nanoTime()}.tmp")
+        val viewerCache = ConcurrentHashMap<String, String>()
         try {
             val sem = Semaphore(concurrency)
             val allResults = coroutineScope {
+                val scopeContext = this.coroutineContext
+                val batchCancelled = {
+                    val cancelled = isCancelled() || !(scopeContext[kotlinx.coroutines.Job]?.isActive ?: true)
+                    if (cancelled) {
+                        cancelAllActiveDownloads()
+                    }
+                    cancelled
+                }
                 allTasks.map { task ->
                     async {
                         sem.withPermit {
+                            if (batchCancelled()) {
+                                throw kotlinx.coroutines.CancellationException("Descarga cancelada por el usuario")
+                            }
                             val out = fetchBestImageBytes(
                                 image = task.img,
                                 referer = task.stagedCh.pageUrl,
                                 userAgent = task.stagedCh.userAgent,
-                                cookies = task.stagedCh.cookies
+                                cookies = task.stagedCh.cookies,
+                                isCancelledOrPaused = batchCancelled,
+                                viewerCache = viewerCache
                             )
+                            if (batchCancelled()) {
+                                throw kotlinx.coroutines.CancellationException("Descarga cancelada por el usuario")
+                            }
                             val payload = out.payload
                             val done = processedCounter.incrementAndGet()
                             onProgress(done, totalToDownload)
@@ -1070,77 +1101,86 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        viewerCache: ConcurrentHashMap<String, String>? = null
     ): FetchAttemptResult {
+        if (isCancelledOrPaused()) {
+            throw kotlinx.coroutines.CancellationException("Descarga cancelada")
+        }
         val baseImageUrl = normalizeFetchUrl(image.url, referer)
         val baseHighResUrl = image.highResUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-        val skipSpeculativeDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 8
-        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = !skipSpeculativeDerived)
+        val skipSpeculativeDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
 
-        val orderedSpecs = mutableListOf<CandidateSpec>()
+        val primarySpecs = mutableListOf<CandidateSpec>()
+        val speculativeSpecs = mutableListOf<CandidateSpec>()
         val seenUrls = hashSetOf<String>()
-        fun addSpec(url: String?, reqReferer: String, isUpgrade: Boolean, isSpeculative: Boolean = false) {
+
+        fun addPrimary(url: String?, reqReferer: String, isUpgrade: Boolean) {
             val clean = url?.trim().orEmpty()
             if (clean.isBlank() || !seenUrls.add(clean)) return
-            orderedSpecs.add(
-                CandidateSpec(
-                    url = clean,
-                    referer = reqReferer,
-                    isUpgrade = isUpgrade,
-                    isSpeculativeDerived = isSpeculative
-                )
-            )
+            primarySpecs.add(CandidateSpec(url = clean, referer = reqReferer, isUpgrade = isUpgrade, isSpeculativeDerived = false))
         }
 
-        // 0. If the image was already directly extracted from the live WebView to a local file://, read it first!
+        fun addSpeculative(url: String?, reqReferer: String) {
+            val clean = url?.trim().orEmpty()
+            if (clean.isBlank() || !seenUrls.add(clean)) return
+            speculativeSpecs.add(CandidateSpec(url = clean, referer = reqReferer, isUpgrade = true, isSpeculativeDerived = true))
+        }
+
+        // 0. If the image was already directly extracted to a local file:// or data:image/, read it first!
         if (baseImageUrl.startsWith("file:", ignoreCase = true) || baseImageUrl.startsWith("data:image/", ignoreCase = true)) {
-            addSpec(baseImageUrl, referer, isUpgrade = true)
+            addPrimary(baseImageUrl, referer, isUpgrade = true)
         }
 
         // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
         if (!baseHighResUrl.isNullOrBlank()) {
             deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = false).forEach {
-                addSpec(it, referer, isUpgrade = true)
+                addPrimary(it, referer, isUpgrade = true)
             }
-            addSpec(baseHighResUrl, referer, isUpgrade = true)
-            if (!skipSpeculativeDerived) {
-                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = true).forEach {
-                    addSpec(it, referer, isUpgrade = true, isSpeculative = true)
-                }
-            }
+            addPrimary(baseHighResUrl, referer, isUpgrade = true)
         }
 
-        // 2. Full-res URLs derived directly from the base image URL (Next.js, Cloudflare, =s0, name=orig, WP unscaled, etc.)
-        derivedBaseCandidates.forEach { derived ->
-            val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
-            addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
+        // 2. Deterministic proxy/resize unwrap from base image URL (Next.js, Cloudflare, wsrv, =s0, WP -WxH)
+        deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false).forEach {
+            addPrimary(it, referer, isUpgrade = true)
         }
 
-        // 3. Viewer page target (when thumbnail wraps an <a> link to a gallery/post page)
-        if (!baseViewerUrl.isNullOrBlank()) {
-            val resolvedFromViewer = runCatching {
+        // 3. Viewer page target (only if explicit high-res URL wasn't already supplied)
+        if (!baseViewerUrl.isNullOrBlank() && baseHighResUrl.isNullOrBlank()) {
+            val cachedViewerImg = viewerCache?.get(baseViewerUrl)
+            val resolvedFromViewer = cachedViewerImg ?: runCatching {
                 resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies)
-            }.getOrNull()
-            if (!resolvedFromViewer.isNullOrBlank()) {
+            }.getOrNull().orEmpty().also { found ->
+                if (found.isNotBlank()) viewerCache?.putIfAbsent(baseViewerUrl, found)
+            }
+            if (resolvedFromViewer.isNotBlank()) {
                 val normViewerImg = normalizeFetchUrl(resolvedFromViewer, baseViewerUrl)
                 deriveFullResolutionCandidates(normViewerImg, includeSpeculative = false).forEach {
-                    addSpec(it, baseViewerUrl, isUpgrade = true)
+                    addPrimary(it, baseViewerUrl, isUpgrade = true)
                 }
-                addSpec(normViewerImg, baseViewerUrl, isUpgrade = true)
+                addPrimary(normViewerImg, baseViewerUrl, isUpgrade = true)
             }
         }
 
-        // 4. Always keep the base DOM image URL as final fallback (or primary if no upgrades exist)
-        val baseIndex = orderedSpecs.size
-        val candidatesToTest = if (orderedSpecs.size > 5) {
-            orderedSpecs.take(5) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)
-        } else {
-            addSpec(baseImageUrl, referer, isUpgrade = false)
-            orderedSpecs
-        }.distinctBy { it.url }
+        // 4. Base DOM URL always guaranteed in primary list (never dropped!)
+        addPrimary(baseImageUrl, referer, isUpgrade = false)
+
+        // 5. Speculative directory upgrades (only tested if primary fails OR yields a thumbnail)
+        if (!skipSpeculativeDerived) {
+            if (!baseHighResUrl.isNullOrBlank()) {
+                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = true).forEach {
+                    addSpeculative(it, referer)
+                }
+            }
+            deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = true).forEach {
+                addSpeculative(it, referer)
+            }
+        }
+
+        val candidatesToTest = primarySpecs + speculativeSpecs.take(2)
 
         var bestPayload: VerifiedImagePayload? = null
         var bestArea = -1L
@@ -1150,9 +1190,13 @@ object WebMangaCreator {
 
         for (i in candidatesToTest.indices) {
             if (isCancelledOrPaused()) {
-                return FetchAttemptResult(error = "Pausado")
+                throw kotlinx.coroutines.CancellationException("Descarga cancelada")
             }
             val spec = candidatesToTest[i]
+            // Skip speculative fallback tests completely once we already confirmed a real non-thumbnail image!
+            if (spec.isSpeculativeDerived && bestPayload != null && !bestPayload.isThumbnailWarning) {
+                break
+            }
             testedCount++
             val attempt = runCatching {
                 fetchImageBytesWithRetry(
@@ -1160,13 +1204,18 @@ object WebMangaCreator {
                     referer = spec.referer,
                     userAgent = userAgent,
                     cookies = cookies,
-                    isCancelledOrPaused = isCancelledOrPaused
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    fastProbe = spec.isSpeculativeDerived
                 )
             }
             val rawOutcome = attempt.getOrNull()
             if (rawOutcome == null) {
+                val ex = attempt.exceptionOrNull()
+                if (ex is kotlinx.coroutines.CancellationException || ex is InterruptedException) {
+                    throw kotlinx.coroutines.CancellationException("Descarga cancelada")
+                }
                 if (spec.isSpeculativeDerived) speculativeFailed = true
-                lastErr = attempt.exceptionOrNull()?.message ?: "Sin respuesta del servidor"
+                lastErr = ex?.message ?: "Sin respuesta del servidor"
                 continue
             }
             val (bytes, contentType, finalUrl) = rawOutcome
@@ -1183,7 +1232,6 @@ object WebMangaCreator {
             }
             val (finalBytes, finalExt, dims) = normalized
             val (w, h) = dims
-            // Skip obvious tracking pixels or tiny 1x1 beacons if other candidates exist
             if ((w <= 4 || h <= 4) && candidatesToTest.size > 1) {
                 lastErr = "Pixel de seguimiento (${w}x${h})"
                 continue
@@ -1191,7 +1239,7 @@ object WebMangaCreator {
             val area = w.toLong() * h.toLong()
             val maxDim = maxOf(w, h)
             val minDim = minOf(w, h)
-            val isThumb = maxDim < 550 || minDim < 320
+            val isThumb = maxDim < 550 || minDim < 300
             val candidatePayload = VerifiedImagePayload(
                 bytes = finalBytes,
                 ext = finalExt,
@@ -1205,12 +1253,10 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            val remainingUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade }
-            // Stop early only when we have a confirmed high-res image (>=1100px) OR no more upgrade candidates remain and this isn't a thumbnail
-            if (!isThumb && ((maxDim >= 1100 && minDim >= 500) || (!remainingUpgrades && (maxDim >= 750 || (w >= 540 && h >= 400))))) {
-                break
-            }
-            if (i >= baseIndex && !isThumb && maxDim >= 750) {
+            val remainingPrimaryUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade && !it.isSpeculativeDerived }
+            // Stop immediately as soon as we have a verified full-size image (>= 680px max, >= 380px min)
+            // unless another explicit primary upgrade candidate still remains untested.
+            if (!isThumb && ((maxDim >= 1000 && minDim >= 450) || !remainingPrimaryUpgrades)) {
                 break
             }
         }
@@ -1592,7 +1638,8 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        fastProbe: Boolean = false
     ): Triple<ByteArray, String, String>? {
         val refererCandidates = buildList {
             if (referer.isNotBlank()) add(referer)
@@ -1603,13 +1650,14 @@ object WebMangaCreator {
 
         var lastError: Throwable? = null
         var refererIdx = 0
+        val maxAttempts = if (fastProbe) 1 else 2
 
-        for (attempt in 0..2) {
+        for (attempt in 0 until maxAttempts) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val activeReferer = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = android.os.SystemClock.elapsedRealtime()
             val res = runCatching {
-                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused)
+                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused, fastProbe)
             }
             val elapsed = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
@@ -1625,7 +1673,7 @@ object WebMangaCreator {
             AdaptiveResourceManager.recordNetworkOutcome(elapsed, isRateLimited = isRateLimited, isSuccess = false)
 
             // If CDN rejected specific chapter Referer with 403/401, fall back to origin or empty Referer on next attempt
-            if ((statusCode == 403 || statusCode == 401) && refererIdx + 1 < refererCandidates.size) {
+            if (!fastProbe && (statusCode == 403 || statusCode == 401) && refererIdx + 1 < refererCandidates.size) {
                 refererIdx++
                 continue
             }
@@ -1640,11 +1688,11 @@ object WebMangaCreator {
                 lastError is java.net.ProtocolException ||
                 lastError is java.net.ConnectException
 
-            if (attempt < 2 && isTransient) {
+            if (!fastProbe && attempt + 1 < maxAttempts && isTransient) {
                 val backoffMs = if (isRateLimited) {
-                    (lastError as HttpRateLimitedException).retryAfterMs.coerceIn(500L, 5_000L)
+                    (lastError as HttpRateLimitedException).retryAfterMs.coerceIn(400L, 4_000L)
                 } else {
-                    450L * (attempt + 1)
+                    250L * (attempt + 1)
                 }
                 sleepInterruptibly(backoffMs, isCancelledOrPaused)
             } else if (!isTransient && statusCode != null) {
@@ -1660,7 +1708,8 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        fastProbe: Boolean = false
     ): Triple<ByteArray, String, String>? {
         val normalizedRaw = normalizeFetchUrl(rawUrl, referer)
         if (normalizedRaw.startsWith("data:image/", ignoreCase = true)) {
@@ -1696,6 +1745,7 @@ object WebMangaCreator {
             return Triple(localFile.readBytes(), mime, normalizedRaw)
         }
 
+        val clientToUse = if (fastProbe) fastProbeClient else httpClient
         var currentUrl = normalizedRaw
         var effectiveCookies = cookies
         var redirects = 0
@@ -1723,40 +1773,46 @@ object WebMangaCreator {
             if (originHeader.isNotBlank()) reqBuilder.header("Origin", originHeader)
             if (mergedReqCookies.isNotBlank()) reqBuilder.header("Cookie", mergedReqCookies)
 
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val code = resp.code
-                val setCookies = resp.headers("Set-Cookie")
-                if (setCookies.isNotEmpty()) {
-                    effectiveCookies = mergeCookies(effectiveCookies, setCookies)
-                }
-                if (code in 300..399) {
-                    val loc = resp.header("Location") ?: return null
-                    currentUrl = URL(url, loc).toString()
-                    redirects++
-                    return@use
-                }
-                if (code == 429 || code == 503) {
-                    val retryAfter = resp.header("Retry-After")?.trim()?.toLongOrNull() ?: 2L
-                    throw HttpRateLimitedException(retryAfter * 1000L, "Límite temporal del servidor (HTTP $code)")
-                }
-                if (code !in 200..299) {
-                    val reason = when (code) {
-                        403 -> "HTTP 403 Acceso denegado"
-                        404 -> "HTTP 404 Imagen no encontrada"
-                        410 -> "HTTP 410 Recurso expirado"
-                        else -> "HTTP $code"
+            val call = clientToUse.newCall(reqBuilder.build())
+            activeBatchCalls.add(call)
+            try {
+                call.execute().use { resp ->
+                    val code = resp.code
+                    val setCookies = resp.headers("Set-Cookie")
+                    if (setCookies.isNotEmpty()) {
+                        effectiveCookies = mergeCookies(effectiveCookies, setCookies)
                     }
-                    throw HttpStatusException(code, reason)
+                    if (code in 300..399) {
+                        val loc = resp.header("Location") ?: return null
+                        currentUrl = URL(url, loc).toString()
+                        redirects++
+                        return@use
+                    }
+                    if (code == 429 || code == 503) {
+                        val retryAfter = resp.header("Retry-After")?.trim()?.toLongOrNull() ?: 2L
+                        throw HttpRateLimitedException(retryAfter * 1000L, "Límite temporal del servidor (HTTP $code)")
+                    }
+                    if (code !in 200..299) {
+                        val reason = when (code) {
+                            403 -> "HTTP 403 Acceso denegado"
+                            404 -> "HTTP 404 Imagen no encontrada"
+                            410 -> "HTTP 410 Recurso expirado"
+                            else -> "HTTP $code"
+                        }
+                        throw HttpStatusException(code, reason)
+                    }
+                    val body = resp.body ?: return null
+                    val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+                    val expectedLen = body.contentLength().takeIf { it in 1024L..24_000_000L }?.toInt() ?: (256 * 1024)
+                    val bytes = readImageResponseBytes(
+                        inputStream = body.byteStream(),
+                        expectedLength = expectedLen,
+                        isCancelledOrPaused = isCancelledOrPaused
+                    )
+                    return Triple(bytes, contentType, currentUrl)
                 }
-                val body = resp.body ?: return null
-                val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
-                val expectedLen = body.contentLength().takeIf { it in 1024L..24_000_000L }?.toInt() ?: (256 * 1024)
-                val bytes = readImageResponseBytes(
-                    inputStream = body.byteStream(),
-                    expectedLength = expectedLen,
-                    isCancelledOrPaused = isCancelledOrPaused
-                )
-                return Triple(bytes, contentType, currentUrl)
+            } finally {
+                activeBatchCalls.remove(call)
             }
         }
         return null
