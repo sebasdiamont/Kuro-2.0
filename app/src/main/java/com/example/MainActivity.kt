@@ -1674,6 +1674,8 @@ fun KuroLibraryApp(
                 onDownloadAiModel = viewModel::downloadAiModel,
                 onCancelAiModelDownload = viewModel::cancelAiModelDownload,
                 onDeleteAiModel = viewModel::deleteAiModel,
+                onLoadOriginalPreview = viewModel::loadEnhancerOriginalPreview,
+                onClearPreview = viewModel::clearEnhancerPreview,
                 onRequestPreview = viewModel::requestEnhancerPreview,
                 onStartEnhance = viewModel::startMangaEnhancement,
                 onCancelEnhance = viewModel::cancelMangaEnhancement,
@@ -1681,6 +1683,7 @@ fun KuroLibraryApp(
                     viewModel.dismissLibraryEnhancer()
                     viewModel.openMangaReader(enhancedManga)
                 },
+                onExportPreviewBitmapToDevice = viewModel::exportSinglePreviewBitmapToDevice,
                 onExportEnhancedToDevice = viewModel::exportEnhancedResultToDevice,
                 onDismiss = viewModel::dismissLibraryEnhancer
             )

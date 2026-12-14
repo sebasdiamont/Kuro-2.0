@@ -303,6 +303,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val _enhancerState = MutableStateFlow(LibraryEnhancerUiState())
     val enhancerState: StateFlow<LibraryEnhancerUiState> = _enhancerState.asStateFlow()
     private var enhancerScanJob: Job? = null
+    private var enhancerOrigPreviewJob: Job? = null
     private var enhancerPreviewJob: Job? = null
     private var enhancerRunJob: Job? = null
     private var aiModelDownloadJob: Job? = null
@@ -6313,8 +6314,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun openLibraryEnhancer(mangaId: String? = null) {
         val visualItems = mangas.value.filter { it.format.isMangaFormat }
         val resolvedId = mangaId?.takeIf { id -> visualItems.any { it.id == id } }
-            ?: filteredMangas.value.firstOrNull { it.format.isMangaFormat }?.id
-            ?: visualItems.firstOrNull()?.id
         val preservedModelId = _enhancerState.value.selectedModelId
         val preservedDlId = _enhancerState.value.downloadingModelId
         _uiState.update { it.copy(selectedDetailsMangaId = null) }
@@ -6479,15 +6478,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         scanMangaForEnhancer(mangaId)
     }
 
-    fun loadDeviceImagesForEnhancer(uris: List<Uri>) {
+    fun loadDeviceImagesForEnhancer(uris: List<Uri>, append: Boolean = false) {
         if (_enhancerState.value.isProcessing || uris.isEmpty()) return
         enhancerScanJob?.cancel()
+        enhancerOrigPreviewJob?.cancel()
         enhancerPreviewJob?.cancel()
+        val existingDeviceManga = if (append && _enhancerState.value.isDeviceSource) {
+            _enhancerState.value.deviceSourceManga
+        } else null
         _enhancerState.update { cur ->
             LibraryEnhancerUiState(
                 isOpen = true,
                 isDeviceSource = true,
                 isScanning = true,
+                selectedMangaId = existingDeviceManga?.id,
+                deviceSourceManga = existingDeviceManga,
                 selectedModelId = cur.selectedModelId,
                 modelStates = cur.modelStates,
                 downloadingModelId = cur.downloadingModelId
@@ -6496,7 +6501,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         refreshAiModelStates()
         viewModelScope.launch {
             runCatching {
-                MangaQualityEnhancerEngine.prepareDeviceImagesMangaItem(getApplication(), uris)
+                MangaQualityEnhancerEngine.prepareDeviceImagesMangaItem(
+                    context = getApplication(),
+                    uris = uris,
+                    appendToExisting = existingDeviceManga
+                )
             }.onSuccess { deviceManga ->
                 _enhancerState.update { cur ->
                     if (!cur.isOpen) cur
@@ -6521,6 +6530,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun scanMangaForEnhancer(mangaId: String, overrideManga: MangaItem? = null) {
         enhancerScanJob?.cancel()
+        enhancerOrigPreviewJob?.cancel()
         enhancerPreviewJob?.cancel()
         val manga = overrideManga
             ?: _enhancerState.value.deviceSourceManga?.takeIf { it.id == mangaId }
@@ -6531,11 +6541,13 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 isScanning = true,
                 scanReport = null,
                 scanError = null,
+                originalPreviewBitmap = null,
                 previewResult = null,
                 previewError = null,
                 previewProgressText = "",
                 processError = null,
-                completedResult = null
+                completedResult = null,
+                exportedToDeviceLocation = null
             )
         }
         enhancerScanJob = viewModelScope.launch {
@@ -6556,6 +6568,31 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    fun loadEnhancerOriginalPreview(manga: MangaItem, pageNumber: Int) {
+        enhancerOrigPreviewJob?.cancel()
+        enhancerOrigPreviewJob = viewModelScope.launch {
+            val bmp = runCatching {
+                MangaQualityEnhancerEngine.loadOriginalPreviewBitmap(getApplication(), manga, pageNumber)
+            }.getOrNull()
+            _enhancerState.update { cur ->
+                if (!cur.isOpen || cur.selectedMangaId != manga.id) cur
+                else cur.copy(originalPreviewBitmap = bmp)
+            }
+        }
+    }
+
+    fun clearEnhancerPreview() {
+        enhancerPreviewJob?.cancel()
+        _enhancerState.update { cur ->
+            cur.copy(
+                isPreviewLoading = false,
+                previewProgressText = "",
+                previewResult = null,
+                previewError = null
+            )
         }
     }
 
@@ -6608,7 +6645,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     else cur.copy(
                         isPreviewLoading = false,
                         previewProgressText = "",
-                        previewError = err.message ?: "No se pudo generar la vista previa con IA."
+                        previewError = err.message ?: "No se pudo mejorar la imagen con IA."
                     )
                 }
             }
@@ -6719,17 +6756,47 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportEnhancedResultToDevice(manga: MangaItem) {
+    fun exportSinglePreviewBitmapToDevice(bitmap: android.graphics.Bitmap, baseTitle: String) {
         val state = _enhancerState.value
         if (state.isExportingToDevice) return
         _enhancerState.update { it.copy(isExportingToDevice = true) }
         viewModelScope.launch {
-            val exportIndividual = state.isDeviceSource || manga.pageCount <= 1
+            runCatching {
+                MangaQualityEnhancerEngine.exportBitmapToDownloads(
+                    context = getApplication(),
+                    bitmap = bitmap,
+                    baseTitle = baseTitle
+                )
+            }.onSuccess { res ->
+                _enhancerState.update {
+                    it.copy(
+                        isExportingToDevice = false,
+                        exportedToDeviceLocation = res.displayLocation
+                    )
+                }
+                showSnackbar("Guardado en ${res.displayLocation}")
+            }.onFailure { err ->
+                _enhancerState.update { it.copy(isExportingToDevice = false) }
+                showSnackbar(err.message ?: "No se pudo guardar en Descargas.")
+            }
+        }
+    }
+
+    fun exportEnhancedResultToDevice(
+        manga: MangaItem,
+        exportIndividual: Boolean = false,
+        archiveExt: String = "cbz"
+    ) {
+        val state = _enhancerState.value
+        if (state.isExportingToDevice) return
+        _enhancerState.update { it.copy(isExportingToDevice = true) }
+        viewModelScope.launch {
             runCatching {
                 MangaQualityEnhancerEngine.exportEnhancedPagesToDownloads(
                     context = getApplication(),
                     resultManga = manga,
-                    exportIndividualImages = exportIndividual
+                    exportIndividualImages = exportIndividual,
+                    archiveExt = archiveExt
                 )
             }.onSuccess { exported ->
                 val summaryLoc = if (exported.size == 1) {
@@ -6753,6 +6820,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissLibraryEnhancer() {
         enhancerScanJob?.cancel()
+        enhancerOrigPreviewJob?.cancel()
         enhancerPreviewJob?.cancel()
         enhancerRunJob?.cancel()
         aiModelDownloadJob?.cancel()

@@ -810,15 +810,34 @@ fun WebBrowserScreen(
             }
         }
 
+        fun injectAdGuardShield(targetWebView: WebView?, pageUrl: String?) {
+            if (!adGuardEnabledState) return
+            val currentHost = AdGuardDnsBlocker.extractHost(pageUrl).orEmpty()
+            if (currentHost.isNotBlank() &&
+                (currentHost == allowOnceHostState || AdGuardDnsBlocker.isSafeBypassHost(currentHost))
+            ) {
+                return
+            }
+            targetWebView?.evaluateJavascript(
+                AdGuardDnsBlocker.buildCosmeticAndPopupShieldJs(blockPopupsState),
+                null
+            )
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val reqUrl = request?.url?.toString().orEmpty()
-                if (blockPopupsState && AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) {
+                if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) {
                     view?.post { onIncrementBlocked() }
                     return true
                 }
                 val host = request?.url?.host?.lowercase().orEmpty()
-                if (adGuardEnabledState && host != allowOnceHostState && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)) {
+                val allowedOnce = host.isNotBlank() && host == allowOnceHostState
+                if (adGuardEnabledState && !allowedOnce && (
+                        AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                            AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
+                    )
+                ) {
                     view?.post {
                         onIncrementBlocked()
                         if (request?.isForMainFrame == true) {
@@ -840,7 +859,12 @@ fun WebBrowserScreen(
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val reqUrl = request?.url?.toString().orEmpty()
                 val host = request?.url?.host?.lowercase() ?: return null
-                if (adGuardEnabledState && host != allowOnceHostState && AdGuardDnsBlocker.isHostBlocked(host, true)) {
+                val allowedOnce = host == allowOnceHostState
+                if (adGuardEnabledState && !allowedOnce && (
+                        AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = true) ||
+                            AdGuardDnsBlocker.isAdRequestUrl(reqUrl, activeLoadedUrlState)
+                    )
+                ) {
                     pendingBlockedCount.incrementAndGet()
                     if (request.isForMainFrame) {
                         view?.post {
@@ -850,7 +874,13 @@ fun WebBrowserScreen(
                     if (blockedFlushScheduled.compareAndSet(false, true)) {
                         view?.postDelayed(flushBlockedRunnable, 250L)
                     }
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    val cleanPath = reqUrl.substringBefore('?').substringBefore('#').lowercase()
+                    val mime = when {
+                        cleanPath.endsWith(".js") || cleanPath.endsWith(".mjs") -> "application/javascript"
+                        request.isForMainFrame || cleanPath.endsWith(".html") || cleanPath.endsWith(".htm") -> "text/html"
+                        else -> "text/plain"
+                    }
+                    return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
                     val uaHeader = request.requestHeaders?.get("User-Agent").orEmpty()
@@ -893,11 +923,13 @@ fun WebBrowserScreen(
                 canGoBack = view?.canGoBack() == true
                 canGoForward = view?.canGoForward() == true
                 view?.evaluateJavascript(blobHookJs, null)
+                injectAdGuardShield(view, url)
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 view?.evaluateJavascript(blobHookJs, null)
+                injectAdGuardShield(view, url)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -907,6 +939,7 @@ fun WebBrowserScreen(
                 loadProgress = 100
                 view?.evaluateJavascript("window.__kuroPilotPageLoaded = true;", null)
                 view?.evaluateJavascript(blobHookJs, null)
+                injectAdGuardShield(view, url)
                 ioScope.launch(Dispatchers.IO) {
                     HiddenWebViewHost.flushCookies()
                 }
@@ -964,12 +997,19 @@ fun WebBrowserScreen(
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
-                // Only block automated background popups; allow user-initiated tabs & external downloads
+                // Block automated background popups immediately
                 if (blockPopupsState && !isUserGesture) {
                     onIncrementBlocked()
                     return false
                 }
+                val hitResult = view?.hitTestResult
+                val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                val hitExtra = hitResult?.extra.orEmpty()
+                val sourceUrl = activeLoadedUrlState
+                val sourceHost = AdGuardDnsBlocker.extractHost(sourceUrl).orEmpty()
+
                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                val popupBlocked = AtomicBoolean(false)
                 val popup = WebView(context).apply {
                     this.settings.javaScriptEnabled = true
                     this.settings.domStorageEnabled = true
@@ -995,8 +1035,20 @@ fun WebBrowserScreen(
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(pv: WebView?, req: WebResourceRequest?): Boolean {
                         val nextUrl = req?.url?.toString().orEmpty()
+                        if ((blockPopupsState || adGuardEnabledState) && AdGuardDnsBlocker.isMaliciousRedirectScheme(nextUrl)) {
+                            popupBlocked.set(true)
+                            onIncrementBlocked()
+                            disposePopup()
+                            return true
+                        }
                         val host = req?.url?.host?.lowercase().orEmpty()
-                        if (adGuardEnabledState && host != allowOnceHostState && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)) {
+                        val allowedOnce = host.isNotBlank() && host == allowOnceHostState
+                        if (adGuardEnabledState && !allowedOnce && (
+                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                                    AdGuardDnsBlocker.isAdRequestUrl(nextUrl, sourceUrl)
+                            )
+                        ) {
+                            popupBlocked.set(true)
                             onIncrementBlocked()
                             disposePopup()
                             return true
@@ -1010,6 +1062,26 @@ fun WebBrowserScreen(
                             return true
                         }
                         if (nextUrl.startsWith("http://", true) || nextUrl.startsWith("https://", true)) {
+                            if (blockPopupsState && !allowedOnce) {
+                                val isThirdParty = AdGuardDnsBlocker.isThirdPartyUrl(nextUrl, sourceUrl)
+                                val hitHost = AdGuardDnsBlocker.extractHost(hitExtra)
+                                val isAnchorMatch = (hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                                    hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                                    !hitHost.isNullOrBlank() &&
+                                    AdGuardDnsBlocker.registrableBaseDomain(hitHost) == AdGuardDnsBlocker.registrableBaseDomain(host)
+                                val isTrustedSourceOrDest = AdGuardDnsBlocker.isSearchEngineHost(sourceHost) ||
+                                    AdGuardDnsBlocker.isSafeBypassHost(host)
+                                if (isThirdParty && !isAnchorMatch && !isTrustedSourceOrDest) {
+                                    popupBlocked.set(true)
+                                    onIncrementBlocked()
+                                    disposePopup()
+                                    return true
+                                }
+                            }
+                            if (adGuardEnabledState && !allowedOnce && !AdGuardDnsBlocker.isSafeBypassHost(host)) {
+                                // Let popup's shouldInterceptRequest inspect via AdGuard DoH on IO thread before loading into main view
+                                return false
+                            }
                             view?.post { view.loadUrl(nextUrl) }
                             disposePopup()
                             return true
@@ -1017,10 +1089,52 @@ fun WebBrowserScreen(
                         return false
                     }
 
+                    override fun shouldInterceptRequest(pv: WebView?, req: WebResourceRequest?): WebResourceResponse? {
+                        val reqUrl = req?.url?.toString().orEmpty()
+                        val host = req?.url?.host?.lowercase() ?: return null
+                        val allowedOnce = host == allowOnceHostState
+                        if (adGuardEnabledState && !allowedOnce && (
+                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = true) ||
+                                    AdGuardDnsBlocker.isAdRequestUrl(reqUrl, sourceUrl)
+                            )
+                        ) {
+                            if (req.isForMainFrame) {
+                                popupBlocked.set(true)
+                                pv?.post {
+                                    onIncrementBlocked()
+                                    disposePopup()
+                                }
+                            }
+                            return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                        return null
+                    }
+
                     override fun onPageStarted(pv: WebView?, url: String?, favicon: Bitmap?) {
+                        if (popupBlocked.get()) {
+                            disposePopup()
+                            return
+                        }
                         val u = url.orEmpty()
                         if (u.startsWith("blob:", true) || u.startsWith("data:", true) || isDirectDownloadDocumentUrl(u)) {
                             queueExternalHttpDownload(u)
+                            disposePopup()
+                            return
+                        }
+                        val host = AdGuardDnsBlocker.extractHost(u).orEmpty()
+                        val allowedOnce = host.isNotBlank() && host == allowOnceHostState
+                        if (adGuardEnabledState && !allowedOnce && (
+                                AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false) ||
+                                    AdGuardDnsBlocker.isAdRequestUrl(u, sourceUrl)
+                            )
+                        ) {
+                            popupBlocked.set(true)
+                            onIncrementBlocked()
+                            disposePopup()
+                            return
+                        }
+                        if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+                            view?.post { view.loadUrl(u) }
                             disposePopup()
                         }
                     }

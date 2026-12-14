@@ -116,4 +116,53 @@ class WebUrlReliabilityTest {
         assertTrue(EnglishKuroStrings.slide2AdGuardTipBody.contains("AdGuard", ignoreCase = true))
         assertTrue(EnglishKuroStrings.slide2AdGuardTipBody.contains("URL", ignoreCase = true))
     }
+
+    @Test
+    fun adGuardDnsBlocker_blocksPopundersHeuristicsAndAdUrlsWhilePreservingSafeHosts() {
+        assertTrue(AdGuardDnsBlocker.matchesLocalAdBlocklist("cdn.adsterra.com"))
+        assertTrue(AdGuardDnsBlocker.matchesLocalAdBlocklist("track.highperformanceformat.com"))
+        assertTrue(AdGuardDnsBlocker.matchesLocalAdBlocklist("s1.monetag.com"))
+        assertTrue(AdGuardDnsBlocker.matchesLocalAdBlocklist("adserver.randomsite.xyz"))
+        assertTrue(AdGuardDnsBlocker.matchesLocalAdBlocklist("popunder12.example.net"))
+
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("mangadex.org"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("uploads.mangadex.org"))
+        assertFalse(AdGuardDnsBlocker.matchesLocalAdBlocklist("duckduckgo.com"))
+
+        assertTrue(
+            AdGuardDnsBlocker.isAdRequestUrl(
+                "https://cdn.example-manga.com/assets/popunder.js?v=2",
+                "https://example-manga.com/chapter-1"
+            )
+        )
+        assertTrue(
+            AdGuardDnsBlocker.isAdRequestUrl(
+                "https://other-cdn.net/ads/js/banner.js",
+                "https://example-manga.com/chapter-1"
+            )
+        )
+        assertFalse(
+            AdGuardDnsBlocker.isAdRequestUrl(
+                "https://uploads.mangadex.org/data/abc/1.png",
+                "https://mangadex.org/chapter/1"
+            )
+        )
+
+        assertTrue(
+            AdGuardDnsBlocker.isThirdPartyUrl(
+                "https://random-pop.xyz/offer",
+                "https://reader.mangasite.com/cap-10"
+            )
+        )
+        assertFalse(
+            AdGuardDnsBlocker.isThirdPartyUrl(
+                "https://cdn.mangasite.com/img/01.webp",
+                "https://reader.mangasite.com/cap-10"
+            )
+        )
+
+        val js = AdGuardDnsBlocker.buildCosmeticAndPopupShieldJs(blockPopups = true)
+        assertTrue(js.contains("__kuro_adguard_css"))
+        assertTrue(js.contains("__kuroPopupShieldInstalled"))
+    }
 }

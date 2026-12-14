@@ -228,6 +228,26 @@ object MangaQualityEnhancerEngine {
         val wasEnhanced: Boolean
     )
 
+    suspend fun loadOriginalPreviewBitmap(
+        context: Context,
+        manga: MangaItem,
+        pageNumber: Int
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (!manga.format.isMangaFormat) return@withContext null
+        openHandle(context, manga).use { handle ->
+            if (handle.pages.isEmpty()) return@use null
+            val clamped = pageNumber.coerceIn(1, handle.pages.size)
+            val src = handle.pages[clamped - 1]
+            decodePageBitmap(
+                context = context,
+                handle = handle,
+                src = src,
+                maxDecodeDim = 1080,
+                pdfRenderScale = 1.4f
+            )
+        }
+    }
+
     suspend fun renderAiPreviewComparison(
         context: Context,
         manga: MangaItem,
@@ -381,7 +401,7 @@ object MangaQualityEnhancerEngine {
                                                 index = idx,
                                                 pageNumber = pageNum,
                                                 bitmap = decoded,
-                                                preferLosslessPng = inferSourcePrefersLosslessPng(src)
+                                                preferLosslessPng = false
                                             )
                                         )
                                     } catch (sendErr: Throwable) {
@@ -616,17 +636,34 @@ object MangaQualityEnhancerEngine {
 
     suspend fun prepareDeviceImagesMangaItem(
         context: Context,
-        uris: List<Uri>
+        uris: List<Uri>,
+        appendToExisting: MangaItem? = null
     ): MangaItem = withContext(Dispatchers.IO) {
         if (uris.isEmpty()) {
             throw IllegalArgumentException("No se seleccionaron imágenes del dispositivo.")
         }
-        val batchId = "device_enhancer_${System.currentTimeMillis()}"
-        val destDir = File(context.cacheDir, batchId).apply { mkdirs() }
+        val reusingDir = appendToExisting?.let { existing ->
+            val path = existing.internalFilePath?.let { File(it) }
+            when {
+                path != null && path.isDirectory && path.name.startsWith("device_enhancer_") -> path
+                path != null && path.isFile && path.parentFile?.name?.startsWith("device_enhancer_") == true -> path.parentFile
+                else -> null
+            }
+        }
+        val batchId = reusingDir?.name ?: "device_enhancer_${System.currentTimeMillis()}"
+        val destDir = (reusingDir ?: File(context.cacheDir, batchId)).apply { mkdirs() }
         val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
-        val copiedFiles = mutableListOf<File>()
-        var firstDisplayName: String? = null
-        var totalBytes = 0L
+        val existingFiles = if (reusingDir != null) {
+            FileParserService.collectOrderedFolderImages(destDir)
+        } else {
+            emptyList()
+        }
+        val startIndex = existingFiles.size
+        val copiedFiles = existingFiles.toMutableList()
+        var firstDisplayName: String? = existingFiles.firstOrNull()?.nameWithoutExtension
+            ?.replace(Regex("^\\d{3}_"), "")
+            ?.takeIf { it.isNotBlank() }
+        var totalBytes = existingFiles.sumOf { it.length() }
 
         uris.forEachIndexed { idx, uri ->
             currentCoroutineContext().ensureActive()
@@ -639,11 +676,11 @@ object MangaQualityEnhancerEngine {
             val extFromName = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "bmp") }
             val ext = extFromName ?: DeviceDownloadExporter.inferExtensionFromMime(mime) ?: "jpg"
-            val outFile = File(destDir, String.format(Locale.US, "%03d_%s.%s", idx + 1, cleanBase, ext))
+            val outFile = File(destDir, String.format(Locale.US, "%03d_%s.%s", startIndex + idx + 1, cleanBase, ext))
 
             val ok = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { inp ->
-                    FileOutputStream(outFile).use { out -> inp.copyTo(out, 32 * 1024) }
+                    FileOutputStream(outFile).buffered(64 * 1024).use { out -> inp.copyTo(out, 64 * 1024) }
                 } ?: false
                 outFile.exists() && outFile.length() > 0L
             }.getOrDefault(false)
@@ -660,13 +697,15 @@ object MangaQualityEnhancerEngine {
         }
 
         if (copiedFiles.isEmpty()) {
-            runCatching { destDir.deleteRecursively() }
+            if (reusingDir == null) runCatching { destDir.deleteRecursively() }
             throw IllegalStateException("No se pudieron leer las imágenes seleccionadas del dispositivo.")
         }
 
         val coverFile = File(coversDir, "${batchId}_cover.jpg")
-        runCatching {
-            copiedFiles.first().inputStream().use { FileParserService.saveBitmapStreamAsJpeg(it, coverFile) }
+        if (!coverFile.exists() || reusingDir == null) {
+            runCatching {
+                copiedFiles.first().inputStream().use { FileParserService.saveBitmapStreamAsJpeg(it, coverFile) }
+            }
         }
 
         val cleanFirst = firstDisplayName?.takeIf { it.isNotBlank() } ?: "Imagen del dispositivo"
@@ -695,33 +734,100 @@ object MangaQualityEnhancerEngine {
         )
     }
 
+    suspend fun exportBitmapToDownloads(
+        context: Context,
+        bitmap: Bitmap,
+        baseTitle: String
+    ): DeviceExportResult = withContext(Dispatchers.IO) {
+        val cleanTitle = DeviceDownloadExporter.sanitizeFilename(
+            baseTitle.ifBlank { "Kuro_IA" },
+            fallback = "Kuro_IA"
+        ).take(80).ifBlank { "Kuro_IA" }
+        val encoded = encodeBitmapForArchive(bitmap, preferLosslessPng = false)
+        val filename = "${cleanTitle}.${encoded.ext}"
+        val mime = DeviceDownloadExporter.guessMimeType(filename)
+        DeviceDownloadExporter.saveBytesToDeviceDownloads(
+            context = context,
+            bytes = encoded.bytes,
+            desiredFilename = filename,
+            mimeType = mime
+        )
+    }
+
     suspend fun exportEnhancedPagesToDownloads(
         context: Context,
         resultManga: MangaItem,
-        exportIndividualImages: Boolean
+        exportIndividualImages: Boolean,
+        archiveExt: String = "cbz"
     ): List<DeviceExportResult> = withContext(Dispatchers.IO) {
         val cleanTitle = DeviceDownloadExporter.sanitizeFilename(
             resultManga.title.ifBlank { "Kuro_HD" },
             fallback = "Kuro_HD"
-        )
-        if (!exportIndividualImages && resultManga.pageCount > 1) {
-            val archiveFile = resultManga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                ?: throw IllegalStateException("No se encontró el archivo mejorado para exportar.")
-            val res = DeviceDownloadExporter.saveFileToDeviceDownloads(
+        ).take(80).ifBlank { "Kuro_HD" }
+        val normalizedArchiveExt = if (archiveExt.equals("zip", ignoreCase = true)) "zip" else "cbz"
+
+        if (!exportIndividualImages) {
+            val archiveFile = resultManga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            if (archiveFile != null && (resultManga.format == SupportedFormat.CBZ || resultManga.format == SupportedFormat.ZIP)) {
+                val mime = if (normalizedArchiveExt == "zip") "application/zip" else "application/vnd.comicbook+zip"
+                val res = DeviceDownloadExporter.saveStreamToDeviceDownloads(
+                    context = context,
+                    desiredFilename = "${cleanTitle}.${normalizedArchiveExt}",
+                    mimeType = mime
+                ) { out ->
+                    FileInputStream(archiveFile).buffered(256 * 1024).use { inp ->
+                        inp.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES)
+                    }
+                }
+                return@withContext listOf(res)
+            }
+
+            // Stream folder/image pages directly into a STORED CBZ/ZIP in Downloads (zero temp file)
+            val mime = if (normalizedArchiveExt == "zip") "application/zip" else "application/vnd.comicbook+zip"
+            val res = DeviceDownloadExporter.saveStreamToDeviceDownloads(
                 context = context,
-                sourceFile = archiveFile,
-                desiredFilename = "${cleanTitle}.cbz",
-                mimeType = "application/vnd.comicbook+zip"
-            )
+                desiredFilename = "${cleanTitle}.${normalizedArchiveExt}",
+                mimeType = mime
+            ) { out ->
+                ZipOutputStream(out).use { zos ->
+                    openHandle(context, resultManga).use { handle ->
+                        handle.pages.forEachIndexed { idx, src ->
+                            currentCoroutineContext().ensureActive()
+                            val raw = readRawBytesIfCopyable(context, handle, src) ?: return@forEachIndexed
+                            val ext = inferEntryExt(src, raw)
+                            val entryName = String.format(Locale.US, "p_%04d.%s", idx + 1, ext)
+                            putStoredZipEntry(zos, entryName, raw)
+                        }
+                    }
+                }
+            }
             return@withContext listOf(res)
         }
 
-        val tempDir = File(context.cacheDir, "enhancer_export_${System.nanoTime()}").apply { mkdirs() }
+        // Individual image export: stream each page directly into MediaStore Downloads without temp files
         val exported = mutableListOf<DeviceExportResult>()
-        try {
-            openHandle(context, resultManga).use { handle ->
-                handle.pages.forEachIndexed { idx, src ->
-                    currentCoroutineContext().ensureActive()
+        openHandle(context, resultManga).use { handle ->
+            handle.pages.forEachIndexed { idx, src ->
+                currentCoroutineContext().ensureActive()
+                if (src is PageSource.LocalFileSource && src.file.exists() && src.file.length() > 0L) {
+                    val ext = src.file.extension.lowercase(Locale.ROOT).takeIf {
+                        it in setOf("jpg", "jpeg", "png", "webp")
+                    } ?: "jpg"
+                    val filename = if (handle.pages.size == 1) {
+                        "${cleanTitle}.${ext}"
+                    } else {
+                        String.format(Locale.US, "%s_p%03d.%s", cleanTitle, idx + 1, ext)
+                    }
+                    val mime = DeviceDownloadExporter.guessMimeType(filename)
+                    exported.add(
+                        DeviceDownloadExporter.saveFileToDeviceDownloads(
+                            context = context,
+                            sourceFile = src.file,
+                            desiredFilename = filename,
+                            mimeType = mime
+                        )
+                    )
+                } else {
                     val raw = readRawBytesIfCopyable(context, handle, src) ?: return@forEachIndexed
                     val ext = inferEntryExt(src, raw)
                     val filename = if (handle.pages.size == 1) {
@@ -729,22 +835,17 @@ object MangaQualityEnhancerEngine {
                     } else {
                         String.format(Locale.US, "%s_p%03d.%s", cleanTitle, idx + 1, ext)
                     }
-                    val tmp = File(tempDir, filename)
-                    tmp.writeBytes(raw)
                     val mime = DeviceDownloadExporter.guessMimeType(filename)
                     exported.add(
-                        DeviceDownloadExporter.saveFileToDeviceDownloads(
+                        DeviceDownloadExporter.saveBytesToDeviceDownloads(
                             context = context,
-                            sourceFile = tmp,
+                            bytes = raw,
                             desiredFilename = filename,
                             mimeType = mime
                         )
                     )
-                    runCatching { tmp.delete() }
                 }
             }
-        } finally {
-            runCatching { tempDir.deleteRecursively() }
         }
         if (exported.isEmpty()) {
             throw IllegalStateException("No se pudo exportar ninguna imagen mejorada.")
@@ -1111,12 +1212,22 @@ object MangaQualityEnhancerEngine {
 
     private fun encodeBitmapForArchive(bitmap: Bitmap, preferLosslessPng: Boolean = false): EncodedImage {
         val baos = ByteArrayOutputStream(256 * 1024)
-        val usePng = preferLosslessPng || (bitmap.hasAlpha() && hasMeaningfulAlpha(bitmap))
-        if (usePng) {
+        val hasAlpha = bitmap.hasAlpha() && hasMeaningfulAlpha(bitmap)
+        if (hasAlpha) {
+            val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            bitmap.compress(webpFormat, 92, baos)
+            return EncodedImage(baos.toByteArray(), "webp")
+        }
+        if (preferLosslessPng) {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
             return EncodedImage(baos.toByteArray(), "png")
         }
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, baos)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 92, baos)
         return EncodedImage(baos.toByteArray(), "jpg")
     }
 

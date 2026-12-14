@@ -436,4 +436,79 @@ object DeviceDownloadExporter {
             out.flush()
         } ?: throw IOException("No se pudo escribir en la ubicación seleccionada.")
     }
+
+    suspend fun saveBytesToDeviceDownloads(
+        context: Context,
+        bytes: ByteArray,
+        desiredFilename: String,
+        mimeType: String? = null
+    ): DeviceExportResult = saveStreamToDeviceDownloads(
+        context = context,
+        desiredFilename = desiredFilename,
+        mimeType = mimeType
+    ) { out ->
+        if (bytes.isEmpty()) throw IOException("No hay datos válidos para guardar.")
+        out.write(bytes)
+    }
+
+    suspend fun saveStreamToDeviceDownloads(
+        context: Context,
+        desiredFilename: String,
+        mimeType: String? = null,
+        writer: (java.io.OutputStream) -> Unit
+    ): DeviceExportResult = withContext(Dispatchers.IO) {
+        val finalName = sanitizeFilename(desiredFilename)
+        val resolvedMime = guessMimeType(finalName, mimeType)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, finalName)
+                put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Kuro")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = resolver.insert(collection, values)
+                ?: throw IOException("Android no permitió crear el archivo en Descargas/Kuro.")
+            try {
+                resolver.openOutputStream(uri)?.use { rawOut ->
+                    val buffered = rawOut.buffered(256 * 1024)
+                    writer(buffered)
+                    buffered.flush()
+                } ?: throw IOException("No se pudo escribir en el destino de Descargas.")
+                val doneValues = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, doneValues, null, null)
+                DeviceExportResult(
+                    uri = uri,
+                    displayLocation = "Descargas/Kuro/$finalName",
+                    finalFilename = finalName
+                )
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        } else {
+            val dir = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+                "Kuro"
+            ).apply { mkdirs() }
+            var dest = File(dir, finalName)
+            if (dest.exists()) {
+                val base = finalName.substringBeforeLast('.')
+                val ext = finalName.substringAfterLast('.', "")
+                dest = if (ext.isNotEmpty()) File(dir, "${base}_${System.currentTimeMillis()}.$ext")
+                else File(dir, "${finalName}_${System.currentTimeMillis()}")
+            }
+            FileOutputStream(dest).buffered(256 * 1024).use { buffered ->
+                writer(buffered)
+                buffered.flush()
+            }
+            DeviceExportResult(
+                uri = Uri.fromFile(dest),
+                displayLocation = "Downloads/Kuro/${dest.name}",
+                finalFilename = dest.name
+            )
+        }
+    }
 }

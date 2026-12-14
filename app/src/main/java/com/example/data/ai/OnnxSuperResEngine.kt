@@ -20,7 +20,6 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.roundToInt
 
 data class OnnxModelCompatibilityReport(
     val inputName: String,
@@ -464,9 +463,9 @@ object OnnxSuperResEngine {
                 val wSum = accumWeight[i]
                 if (wSum > 0f) {
                     val scaleToByte = 255f / wSum
-                    val r = (accumR[i] * scaleToByte).roundToInt().coerceIn(0, 255)
-                    val g = (accumG[i] * scaleToByte).roundToInt().coerceIn(0, 255)
-                    val b = (accumB[i] * scaleToByte).roundToInt().coerceIn(0, 255)
+                    val r = (accumR[i] * scaleToByte + 0.5f).toInt().coerceIn(0, 255)
+                    val g = (accumG[i] * scaleToByte + 0.5f).toInt().coerceIn(0, 255)
+                    val b = (accumB[i] * scaleToByte + 0.5f).toInt().coerceIn(0, 255)
                     outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 } else {
                     outPixels[i] = 0xFF000000.toInt()

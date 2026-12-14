@@ -240,7 +240,7 @@ object AiRamBudgetManager {
             parallelSessionWorkers = parallelWorkers,
             pagePreloadAhead = pagePreloadAhead,
             pageEncodeConcurrency = pageEncodeConcurrency,
-            allowNnapi = effectiveBudgetMb >= 768,
+            allowNnapi = false,
             enableCpuMemArena = effectiveBudgetMb >= 1024,
             maxDecodeDimension = maxDecodeDim,
             maxOutputDimension = maxOutputDim,

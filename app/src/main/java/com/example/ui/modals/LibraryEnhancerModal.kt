@@ -1,5 +1,6 @@
 package com.example.ui.modals
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -39,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -126,6 +129,7 @@ data class LibraryEnhancerUiState(
     val isScanning: Boolean = false,
     val scanReport: FileQualityScanReport? = null,
     val scanError: String? = null,
+    val originalPreviewBitmap: Bitmap? = null,
     val isPreviewLoading: Boolean = false,
     val previewProgressText: String = "",
     val previewResult: EnhancementPreviewResult? = null,
@@ -152,11 +156,13 @@ fun LibraryEnhancerModal(
     state: LibraryEnhancerUiState,
     visualLibraryItems: List<MangaItem>,
     onSelectManga: (String) -> Unit,
-    onPickDeviceImages: (List<Uri>) -> Unit = {},
+    onPickDeviceImages: (uris: List<Uri>, append: Boolean) -> Unit = { _, _ -> },
     onSelectAiModel: (String) -> Unit = {},
     onDownloadAiModel: (LocalAiModelSpec) -> Unit = {},
     onCancelAiModelDownload: () -> Unit = {},
     onDeleteAiModel: (LocalAiModelSpec) -> Unit = {},
+    onLoadOriginalPreview: (manga: MangaItem, pageNumber: Int) -> Unit = { _, _ -> },
+    onClearPreview: () -> Unit = {},
     onRequestPreview: (
         manga: MangaItem,
         pageNumber: Int,
@@ -174,7 +180,8 @@ fun LibraryEnhancerModal(
     ) -> Unit,
     onCancelEnhance: () -> Unit,
     onOpenEnhancedManga: (MangaItem) -> Unit,
-    onExportEnhancedToDevice: (MangaItem) -> Unit = {},
+    onExportPreviewBitmapToDevice: (bitmap: Bitmap, baseTitle: String) -> Unit = { _, _ -> },
+    onExportEnhancedToDevice: (manga: MangaItem, exportIndividual: Boolean, archiveExt: String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -183,18 +190,23 @@ fun LibraryEnhancerModal(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            onPickDeviceImages(uris)
+            onPickDeviceImages(uris, false)
+        }
+    }
+    val appendDevicePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onPickDeviceImages(uris, true)
         }
     }
 
     val selectedManga = remember(visualLibraryItems, state.deviceSourceManga, state.selectedMangaId) {
         val dev = state.deviceSourceManga
-        if (dev != null && dev.id == state.selectedMangaId) {
-            dev
-        } else {
-            visualLibraryItems.firstOrNull { it.id == state.selectedMangaId }
-                ?: dev
-                ?: visualLibraryItems.firstOrNull()
+        when {
+            state.selectedMangaId == null -> null
+            dev != null && dev.id == state.selectedMangaId -> dev
+            else -> visualLibraryItems.firstOrNull { it.id == state.selectedMangaId }
         }
     }
 
@@ -219,9 +231,10 @@ fun LibraryEnhancerModal(
     var compareMode by remember { mutableStateOf(PreviewCompareMode.SPLIT) }
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
     var showFilePickerDialog by remember { mutableStateOf(false) }
+    var showExportChoiceDialog by remember { mutableStateOf(false) }
     var initializedFromScanId by remember { mutableStateOf<String?>(null) }
 
-    // Apply smart defaults when scan completes for the current manga
+    // Apply smart defaults when scan completes for the current manga (no AI auto-run)
     LaunchedEffect(state.scanReport) {
         val report = state.scanReport ?: return@LaunchedEffect
         val key = "${report.mangaId}:${report.totalPages}:${report.lowQualityPages}"
@@ -248,19 +261,20 @@ fun LibraryEnhancerModal(
         }
     }
 
-    // Re-render live preview with genuine local ONNX neural network whenever target/model/scale/tile changes
-    LaunchedEffect(
-        selectedManga?.id,
-        state.scanReport?.mangaId,
-        previewPage,
-        selectedModelSpec.id,
-        isSelectedModelReady,
-        outputScale,
-        tileMode
-    ) {
+    // Load ONLY the original image preview without running any AI automatically.
+    // Enhancement starts exclusively when the user taps "Mejorar imagen" or "Mejorar todas".
+    LaunchedEffect(selectedManga?.id, state.scanReport?.mangaId, previewPage) {
         val target = selectedManga ?: return@LaunchedEffect
-        if (state.scanReport?.mangaId == target.id && !state.isProcessing && isSelectedModelReady) {
-            onRequestPreview(target, previewPage, selectedModelSpec, outputScale, tileMode)
+        if (state.scanReport?.mangaId == target.id && !state.isProcessing) {
+            onClearPreview()
+            onLoadOriginalPreview(target, previewPage)
+        }
+    }
+
+    // Clear stale AI preview when user changes model, scale, or block mode so they can re-trigger manually
+    LaunchedEffect(selectedModelSpec.id, outputScale, tileMode) {
+        if (state.previewResult != null && !state.isPreviewLoading && !state.isProcessing) {
+            onClearPreview()
         }
     }
 
@@ -355,17 +369,32 @@ fun LibraryEnhancerModal(
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .testTag("enhancer_empty_pick_device_btn")
                             ) {
                                 Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Elegir imágenes del dispositivo", fontWeight = FontWeight.Bold)
+                                Text("Elegir imágenes del dispositivo (1 o más)", fontWeight = FontWeight.Bold)
+                            }
+                            if (visualLibraryItems.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = { showFilePickerDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("enhancer_empty_pick_library_btn")
+                                ) {
+                                    Icon(Icons.Default.SwapHoriz, null, tint = kuro.textPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Elegir archivo de la biblioteca", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
-                    return@Column
-                }
+                } else {
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -432,7 +461,7 @@ fun LibraryEnhancerModal(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                             )
                                         },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
@@ -440,12 +469,29 @@ fun LibraryEnhancerModal(
                                     ) {
                                         Icon(Icons.Default.PhotoLibrary, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Imágenes del dispositivo", color = kuro.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("Imágenes", color = kuro.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (state.isDeviceSource) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                appendDevicePhotoPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("enhancer_append_device_btn")
+                                        ) {
+                                            Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Agregar", color = kuro.accent, maxLines = 1, softWrap = false)
+                                        }
                                     }
                                     if (visualLibraryItems.isNotEmpty()) {
                                         OutlinedButton(
                                             onClick = { showFilePickerDialog = true },
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("enhancer_change_file_btn")
@@ -726,7 +772,63 @@ fun LibraryEnhancerModal(
                         }
                     }
 
-                    // Before / After Live AI Preview Card
+                    // Scale Factor & Tiling Mode BEFORE preview so user selects mode first
+                    Text("Ampliación de resolución (Modo)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AiOutputScale.entries.forEach { sc ->
+                            FilterChip(
+                                selected = outputScale == sc,
+                                enabled = !state.isProcessing && !state.isPreviewLoading,
+                                onClick = { outputScale = sc },
+                                label = { Text(sc.labelEs, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enhancer_scale_${sc.factor}x")
+                            )
+                        }
+                    }
+                    Text(outputScale.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+
+                    val activeAiProfile = remember(tileMode, state.isOpen) {
+                        AiRamBudgetManager.resolveProfile(context, tileMode)
+                    }
+                    Text("Procesamiento por bloques (gestión de RAM)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    Text(
+                        text = "RAM asignada: ${if (activeAiProfile.configuredRamMb <= 0) "Auto (${activeAiProfile.effectiveBudgetMb} MB)" else "${activeAiProfile.effectiveBudgetMb} MB"} · Bloques reales: ${activeAiProfile.tileSize} px · ${activeAiProfile.parallelSessionWorkers}× sesión",
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.accent
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AiTileQualityMode.entries.forEach { tm ->
+                            FilterChip(
+                                selected = tileMode == tm,
+                                enabled = !state.isProcessing && !state.isPreviewLoading,
+                                onClick = { tileMode = tm },
+                                label = { Text(tm.labelEs, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enhancer_tile_${tm.tileSize}")
+                            )
+                        }
+                    }
+                    Text(tileMode.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+
+                    // Image Preview + Explicit "Mejorar imagen" Button below the image
                     val totalPages = (state.scanReport?.totalPages ?: selectedManga.pageCount).coerceAtLeast(1)
                     Surface(
                         color = kuro.bgCard,
@@ -750,7 +852,7 @@ fun LibraryEnhancerModal(
                                 ) {
                                     Icon(Icons.Default.Compare, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                     Text(
-                                        text = "Comparativa real IA (Antes / Después)",
+                                        text = if (state.previewResult != null) "Comparativa IA (Antes / Después)" else "Vista previa de imagen",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = kuro.textPrimary
@@ -758,7 +860,7 @@ fun LibraryEnhancerModal(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
-                                        enabled = previewPage > 1 && !state.isProcessing,
+                                        enabled = previewPage > 1 && !state.isProcessing && !state.isPreviewLoading,
                                         onClick = { previewPage = (previewPage - 1).coerceAtLeast(1) },
                                         modifier = Modifier.size(48.dp)
                                     ) {
@@ -775,7 +877,7 @@ fun LibraryEnhancerModal(
                                         color = kuro.textPrimary
                                     )
                                     IconButton(
-                                        enabled = previewPage < totalPages && !state.isProcessing,
+                                        enabled = previewPage < totalPages && !state.isProcessing && !state.isPreviewLoading,
                                         onClick = { previewPage = (previewPage + 1).coerceAtMost(totalPages) },
                                         modifier = Modifier.size(48.dp)
                                     ) {
@@ -788,22 +890,24 @@ fun LibraryEnhancerModal(
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PreviewCompareMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = compareMode == mode,
-                                        onClick = { compareMode = mode },
-                                        label = { Text(mode.label, maxLines = 1, softWrap = false) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = kuro.accentSubtle,
-                                            selectedLabelColor = kuro.accent
-                                        ),
-                                        modifier = Modifier.heightIn(min = 48.dp)
-                                    )
+                            val preview = state.previewResult
+                            if (preview != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    PreviewCompareMode.entries.forEach { mode ->
+                                        FilterChip(
+                                            selected = compareMode == mode,
+                                            onClick = { compareMode = mode },
+                                            label = { Text(mode.label, maxLines = 1, softWrap = false) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = kuro.accentSubtle,
+                                                selectedLabelColor = kuro.accent
+                                            ),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        )
+                                    }
                                 }
                             }
 
-                            val preview = state.previewResult
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -814,33 +918,6 @@ fun LibraryEnhancerModal(
                                     .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
                             ) {
                                 when {
-                                    !isSelectedModelReady -> {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                            modifier = Modifier.padding(18.dp)
-                                        ) {
-                                            Icon(Icons.Default.Memory, null, tint = kuro.accent, modifier = Modifier.size(32.dp))
-                                            Text(
-                                                text = "Descarga \"${selectedModelSpec.displayName}\" (${selectedModelSpec.approximateSizeMb}) para generar la vista previa con IA local real.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = kuro.textSecondary
-                                            )
-                                            if (selectedModelState.status != LocalAiModelInstallStatus.DOWNLOADING) {
-                                                Button(
-                                                    enabled = state.downloadingModelId == null,
-                                                    onClick = { onDownloadAiModel(selectedModelSpec) },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    modifier = Modifier.heightIn(min = 48.dp)
-                                                ) {
-                                                    Icon(Icons.Default.Download, null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(6.dp))
-                                                    Text("Descargar modelo ahora")
-                                                }
-                                            }
-                                        }
-                                    }
                                     preview != null -> {
                                         BeforeAfterCompareCanvas(
                                             preview = preview,
@@ -849,39 +926,26 @@ fun LibraryEnhancerModal(
                                             onSplitChange = { splitFraction = it.coerceIn(0.05f, 0.95f) },
                                             accentColor = kuro.accent
                                         )
-                                        if (state.isPreviewLoading) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(8.dp)
-                                                    .clip(RoundedCornerShape(99.dp))
-                                                    .background(Color.Black.copy(alpha = 0.78f))
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
-                                                    if (state.previewProgressText.isNotBlank()) {
-                                                        Text(
-                                                            text = state.previewProgressText,
-                                                            fontFamily = KuroMonoFont,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = Color.White
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
                                     }
-                                    state.isPreviewLoading || state.isScanning -> {
+                                    state.originalPreviewBitmap != null -> {
+                                        val origImg = remember(state.originalPreviewBitmap) {
+                                            state.originalPreviewBitmap.asImageBitmap()
+                                        }
+                                        Image(
+                                            bitmap = origImg,
+                                            contentDescription = "Imagen original cargada",
+                                            contentScale = ContentScale.Fit,
+                                            filterQuality = FilterQuality.High,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        PreviewCornerTag("ORIGINAL", Alignment.TopStart, Modifier.align(Alignment.TopStart).padding(8.dp))
+                                    }
+                                    state.isScanning -> {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
                                             Spacer(Modifier.height(8.dp))
                                             Text(
-                                                text = state.previewProgressText.ifBlank { "Ejecutando red neuronal por bloques…" },
+                                                text = "Cargando imagen…",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = kuro.textSecondary
                                             )
@@ -890,10 +954,70 @@ fun LibraryEnhancerModal(
                                     state.previewError != null -> {
                                         Text(state.previewError, style = MaterialTheme.typography.bodySmall, color = kuro.danger, modifier = Modifier.padding(12.dp))
                                     }
+                                    else -> {
+                                        Text(
+                                            text = "Imagen lista. Elige un modelo y modo, luego pulsa «Mejorar imagen».",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary,
+                                            modifier = Modifier.padding(16.dp)
+                                        )
+                                    }
+                                }
+
+                                if (state.isPreviewLoading) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(Color.Black.copy(alpha = 0.80f))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = state.previewProgressText.ifBlank { "Mejorando…" },
+                                                fontFamily = KuroMonoFont,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
-                            if (compareMode == PreviewCompareMode.SPLIT && preview != null && isSelectedModelReady) {
+                            if (!isSelectedModelReady) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Descarga «${selectedModelSpec.displayName}» arriba para habilitar la IA.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.warning,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selectedModelState.status != LocalAiModelInstallStatus.DOWNLOADING) {
+                                        TextButton(
+                                            enabled = state.downloadingModelId == null,
+                                            onClick = { onDownloadAiModel(selectedModelSpec) }
+                                        ) {
+                                            Text("Descargar modelo", color = kuro.accent, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (state.previewError != null && preview == null) {
+                                Text(state.previewError, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
+                            }
+
+                            if (compareMode == PreviewCompareMode.SPLIT && preview != null) {
                                 Slider(
                                     value = splitFraction,
                                     onValueChange = { splitFraction = it },
@@ -902,7 +1026,7 @@ fun LibraryEnhancerModal(
                                 )
                             }
 
-                            if (preview != null && isSelectedModelReady) {
+                            if (preview != null) {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -931,65 +1055,69 @@ fun LibraryEnhancerModal(
                                     )
                                 }
                             }
-                        }
-                    }
 
-                    // Scale Factor
-                    Text("Ampliación de resolución", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AiOutputScale.entries.forEach { sc ->
-                            FilterChip(
-                                selected = outputScale == sc,
-                                enabled = !state.isProcessing,
-                                onClick = { outputScale = sc },
-                                label = { Text(sc.labelEs, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                ),
+                            // New explicit "Mejorar imagen" button right below the preview image
+                            Button(
+                                enabled = isSelectedModelReady && !state.isScanning && !state.isPreviewLoading && !state.isProcessing,
+                                onClick = {
+                                    onRequestPreview(
+                                        selectedManga,
+                                        previewPage,
+                                        selectedModelSpec,
+                                        outputScale,
+                                        tileMode
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .heightIn(min = 48.dp)
-                                    .testTag("enhancer_scale_${sc.factor}x")
-                            )
-                        }
-                    }
-                    Text(outputScale.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
+                                    .testTag("enhancer_enhance_preview_btn")
+                            ) {
+                                if (state.isPreviewLoading) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Mejorando imagen…", fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (preview == null) "Mejorar imagen" else "Volver a mejorar imagen",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
 
-                    // Tiling Block Size Mode
-                    val activeAiProfile = remember(tileMode, state.isOpen) {
-                        AiRamBudgetManager.resolveProfile(context, tileMode)
-                    }
-                    Text("Procesamiento por bloques (gestión de RAM)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
-                    Text(
-                        text = "RAM asignada: ${if (activeAiProfile.configuredRamMb <= 0) "Auto (${activeAiProfile.effectiveBudgetMb} MB)" else "${activeAiProfile.effectiveBudgetMb} MB"} · Bloques reales: ${activeAiProfile.tileSize} px · ${activeAiProfile.parallelSessionWorkers}× sesión",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.accent
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AiTileQualityMode.entries.forEach { tm ->
-                            FilterChip(
-                                selected = tileMode == tm,
-                                enabled = !state.isProcessing,
-                                onClick = { tileMode = tm },
-                                label = { Text(tm.labelEs, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("enhancer_tile_${tm.tileSize}")
-                            )
+                            if (preview != null && !state.isPreviewLoading) {
+                                OutlinedButton(
+                                    enabled = !state.isExportingToDevice,
+                                    onClick = {
+                                        val suffix = if (totalPages > 1) "_p${preview.pageNumber}" else ""
+                                        onExportPreviewBitmapToDevice(
+                                            preview.afterBitmap,
+                                            "${selectedManga.title}${suffix}_IA"
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("enhancer_download_preview_btn")
+                                ) {
+                                    if (state.isExportingToDevice) {
+                                        CircularProgressIndicator(color = kuro.accent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Descargando…", color = kuro.textPrimary)
+                                    } else {
+                                        Icon(Icons.Default.Download, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Descargar esta imagen", color = kuro.accent, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                     }
-                    Text(tileMode.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
 
                     // Scope & Preservation Options
                     Surface(
@@ -1186,7 +1314,13 @@ fun LibraryEnhancerModal(
                                 }
                                 OutlinedButton(
                                     enabled = !state.isExportingToDevice,
-                                    onClick = { onExportEnhancedToDevice(completed.updatedOrCreatedManga) },
+                                    onClick = {
+                                        if (completed.totalPages <= 1) {
+                                            onExportEnhancedToDevice(completed.updatedOrCreatedManga, true, "cbz")
+                                        } else {
+                                            showExportChoiceDialog = true
+                                        }
+                                    },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1205,10 +1339,10 @@ fun LibraryEnhancerModal(
                                         Icon(Icons.Default.Download, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = if (state.isDeviceSource || completed.totalPages == 1) {
-                                                "Guardar imagen(es) mejoradas en Descargas"
+                                            text = if (completed.totalPages <= 1) {
+                                                "Descargar imagen en Descargas"
                                             } else {
-                                                "Guardar copia mejorada en Descargas"
+                                                "Descargar (${completed.totalPages} imágenes · elegir formato)"
                                             },
                                             color = kuro.accent,
                                             fontWeight = FontWeight.Bold
@@ -1272,10 +1406,10 @@ fun LibraryEnhancerModal(
                             Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (isSelectedModelReady) {
-                                    "Mejorar con IA (${outputScale.labelEs})"
-                                } else {
-                                    "Descarga un modelo local para iniciar"
+                                text = when {
+                                    !isSelectedModelReady -> "Descarga un modelo local para iniciar"
+                                    totalPages > 1 -> "Mejorar todas ($totalPages imágenes · ${outputScale.labelEs})"
+                                    else -> "Guardar y mejorar con IA (${outputScale.labelEs})"
                                 },
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -1284,8 +1418,81 @@ fun LibraryEnhancerModal(
                         }
                     }
                 }
+                }
             }
         }
+    }
+
+    val completedForExport = state.completedResult
+    if (showExportChoiceDialog && completedForExport != null) {
+        AlertDialog(
+            onDismissRequest = { showExportChoiceDialog = false },
+            containerColor = kuro.bgCard,
+            title = {
+                Text("¿Cómo quieres descargar?", color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${completedForExport.totalPages} imágenes listas para guardar en Descargas/Kuro.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    Button(
+                        onClick = {
+                            showExportChoiceDialog = false
+                            onExportEnhancedToDevice(completedForExport.updatedOrCreatedManga, true, "cbz")
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("enhancer_export_individual_btn")
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("De una en una (${completedForExport.totalPages} fotos)", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showExportChoiceDialog = false
+                            onExportEnhancedToDevice(completedForExport.updatedOrCreatedManga, false, "zip")
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("enhancer_export_zip_btn")
+                    ) {
+                        Icon(Icons.Default.FolderZip, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("En un archivo (.zip)", color = kuro.accent, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showExportChoiceDialog = false
+                            onExportEnhancedToDevice(completedForExport.updatedOrCreatedManga, false, "cbz")
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("enhancer_export_cbz_btn")
+                    ) {
+                        Icon(Icons.Default.FolderZip, null, tint = kuro.textPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("En un archivo (.cbz)", color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExportChoiceDialog = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
     }
 
     if (showFilePickerDialog) {
