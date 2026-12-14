@@ -18,10 +18,14 @@ import com.example.data.model.WebCaptureBuildResult
 import com.example.data.parser.FileParserService
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -307,15 +311,68 @@ object WebMangaCreator {
         try {
             val sem = Semaphore(concurrency)
             val allResults = coroutineScope {
+                val parentJob = coroutineContext[Job]
+                val isCancelledCheck = { parentJob?.isActive == false }
                 allTasks.map { task ->
                     async {
                         sem.withPermit {
-                            val out = fetchBestImageBytes(
+                            coroutineContext.ensureActive()
+                            val cleanUa = HiddenWebViewHost.stripWebViewToken(task.stagedCh.userAgent)
+                            var out = fetchBestImageBytes(
                                 image = task.img,
                                 referer = task.stagedCh.pageUrl,
-                                userAgent = task.stagedCh.userAgent,
-                                cookies = task.stagedCh.cookies
+                                userAgent = cleanUa,
+                                cookies = task.stagedCh.cookies,
+                                isCancelledOrPaused = isCancelledCheck
                             )
+                            coroutineContext.ensureActive()
+                            if (out.payload == null && !task.img.isCanvasDataUri && !isCancelledCheck()) {
+                                val errLower = out.error?.lowercase().orEmpty()
+                                val shouldTryWebView = errLower.contains("403") ||
+                                    errLower.contains("401") ||
+                                    errLower.contains("429") ||
+                                    errLower.contains("503") ||
+                                    errLower.contains("html") ||
+                                    errLower.contains("blob") ||
+                                    errLower.contains("sin respuesta") ||
+                                    errLower.contains("denegado") ||
+                                    errLower.contains("cloudflare")
+                                if (shouldTryWebView) {
+                                    val fallbackCandidates = listOfNotNull(
+                                        task.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
+                                        task.img.url.trim().takeIf { it.isNotBlank() }
+                                    ).distinct()
+                                    for (candUrl in fallbackCandidates) {
+                                        coroutineContext.ensureActive()
+                                        if (candUrl.startsWith("data:", ignoreCase = true) || candUrl.startsWith("file:", ignoreCase = true)) continue
+                                        val fetched = runCatching {
+                                            WebSeriesCrawler.fetchImageViaWebViewCoalesced(
+                                                context = context,
+                                                imageUrl = candUrl,
+                                                pageReferer = task.stagedCh.pageUrl,
+                                                adGuardEnabled = true
+                                            )
+                                        }.getOrNull() ?: continue
+                                        val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, candUrl)
+                                        if (normalized != null) {
+                                            val (finalBytes, finalExt, dims) = normalized
+                                            out = FetchAttemptResult(
+                                                payload = VerifiedImagePayload(
+                                                    bytes = finalBytes,
+                                                    ext = finalExt,
+                                                    urlUsed = candUrl,
+                                                    width = dims.first,
+                                                    height = dims.second,
+                                                    isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
+                                                    candidatesTested = (out.payload?.candidatesTested ?: 1) + 1
+                                                )
+                                            )
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                            coroutineContext.ensureActive()
                             val payload = out.payload
                             val done = processedCounter.incrementAndGet()
                             onProgress(done, totalToDownload)
@@ -373,6 +430,7 @@ object WebMangaCreator {
                     }
                 }.awaitAll()
             }
+            coroutineContext.ensureActive()
 
             val resultsByChapter = allResults.groupBy { it.chIdx }
             val ioBuffer = ByteArray(128 * 1024)
@@ -1080,19 +1138,19 @@ object WebMangaCreator {
         val skipSpeculativeDerived = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 8
         val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = !skipSpeculativeDerived)
 
-        val orderedSpecs = mutableListOf<CandidateSpec>()
+        val nonSpeculativeSpecs = mutableListOf<CandidateSpec>()
+        val speculativeSpecs = mutableListOf<CandidateSpec>()
         val seenUrls = hashSetOf<String>()
         fun addSpec(url: String?, reqReferer: String, isUpgrade: Boolean, isSpeculative: Boolean = false) {
             val clean = url?.trim().orEmpty()
             if (clean.isBlank() || !seenUrls.add(clean)) return
-            orderedSpecs.add(
-                CandidateSpec(
-                    url = clean,
-                    referer = reqReferer,
-                    isUpgrade = isUpgrade,
-                    isSpeculativeDerived = isSpeculative
-                )
+            val spec = CandidateSpec(
+                url = clean,
+                referer = reqReferer,
+                isUpgrade = isUpgrade,
+                isSpeculativeDerived = isSpeculative
             )
+            if (isSpeculative) speculativeSpecs.add(spec) else nonSpeculativeSpecs.add(spec)
         }
 
         // 0. If the image was already directly extracted from the live WebView to a local file://, read it first!
@@ -1114,8 +1172,8 @@ object WebMangaCreator {
         }
 
         // 2. Full-res URLs derived directly from the base image URL (Next.js, Cloudflare, =s0, name=orig, WP unscaled, etc.)
+        val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
         derivedBaseCandidates.forEach { derived ->
-            val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
             addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
         }
 
@@ -1133,14 +1191,15 @@ object WebMangaCreator {
             }
         }
 
-        // 4. Always keep the base DOM image URL as final fallback (or primary if no upgrades exist)
-        val baseIndex = orderedSpecs.size
-        val candidatesToTest = if (orderedSpecs.size > 5) {
-            orderedSpecs.take(5) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)
+        // 4. Always keep all real/explicit non-speculative URLs + base DOM URL, then append speculative mutations
+        addSpec(baseImageUrl, referer, isUpgrade = false)
+        val combinedSpecs = (nonSpeculativeSpecs + speculativeSpecs).distinctBy { it.url }
+        val candidatesToTest = if (combinedSpecs.size > 8) {
+            (combinedSpecs.take(7) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
         } else {
-            addSpec(baseImageUrl, referer, isUpgrade = false)
-            orderedSpecs
-        }.distinctBy { it.url }
+            combinedSpecs
+        }
+        val baseIndex = candidatesToTest.indexOfFirst { it.url == baseImageUrl }.let { if (it >= 0) it else candidatesToTest.lastIndex }
 
         var bestPayload: VerifiedImagePayload? = null
         var bestArea = -1L
@@ -1205,12 +1264,12 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            val remainingUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade }
-            // Stop early only when we have a confirmed high-res image (>=1100px) OR no more upgrade candidates remain and this isn't a thumbnail
-            if (!isThumb && ((maxDim >= 1100 && minDim >= 500) || (!remainingUpgrades && (maxDim >= 750 || (w >= 540 && h >= 400))))) {
+            val remainingNonSpeculativeUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade && !it.isSpeculativeDerived }
+            // Stop early when we have confirmed high-res (>=1200px) OR no real non-speculative upgrades remain
+            if (!isThumb && ((maxDim >= 1200 && minDim >= 600) || (!remainingNonSpeculativeUpgrades && maxDim >= 800))) {
                 break
             }
-            if (i >= baseIndex && !isThumb && maxDim >= 750) {
+            if (i >= baseIndex && !isThumb && maxDim >= 800 && !remainingNonSpeculativeUpgrades) {
                 break
             }
         }
@@ -1699,7 +1758,7 @@ object WebMangaCreator {
         var currentUrl = normalizedRaw
         var effectiveCookies = cookies
         var redirects = 0
-        val originHeader = extractOriginReferer(referer).trimEnd('/')
+        val cleanUa = HiddenWebViewHost.stripWebViewToken(userAgent)
         while (redirects < 6) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val url = URL(currentUrl)
@@ -1718,9 +1777,8 @@ object WebMangaCreator {
                 hostCookies.isBlank() -> effectiveCookies
                 else -> "$effectiveCookies; $hostCookies"
             }
-            if (userAgent.isNotBlank()) reqBuilder.header("User-Agent", userAgent)
+            if (cleanUa.isNotBlank()) reqBuilder.header("User-Agent", cleanUa)
             if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
-            if (originHeader.isNotBlank()) reqBuilder.header("Origin", originHeader)
             if (mergedReqCookies.isNotBlank()) reqBuilder.header("Cookie", mergedReqCookies)
 
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->

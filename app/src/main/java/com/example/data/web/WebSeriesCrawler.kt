@@ -2467,7 +2467,11 @@ object WebSeriesCrawler {
 
         val draft = initialDraft?.copy(cookies = cookies)
         val capturedImages = draft?.images
-            ?.filter { it.selected }
+            ?.filter { img ->
+                img.selected ||
+                    (!img.highResUrl.isNullOrBlank() && !img.qualityReason.contains("fuera del visor", ignoreCase = true)) ||
+                    (img.width == 0 && img.height == 0 && !img.qualityReason.contains("fuera del visor", ignoreCase = true) && !img.qualityReason.contains("miniatura", ignoreCase = true))
+            }
             ?.ifEmpty { draft.images }
             ?.mapIndexed { idx, img ->
                 img.copy(
@@ -2975,7 +2979,14 @@ object WebSeriesCrawler {
                                         val fastPreview = runCatching {
                                             WebPageImageScanner.parseScannedImagesJson(fastRaw, targetUrl, "", "")
                                         }.getOrNull()
-                                        if (fastPreview != null && fastPreview.images.count { it.selected } >= 4 && !fastRaw.orEmpty().contains("loading=")) {
+                                        val fastRawText = fastRaw.orEmpty()
+                                        val hasUnhydratedZeroDims = fastPreview?.images?.any {
+                                            it.selected && it.width == 0 && it.height == 0 && !it.isCanvasDataUri
+                                        } == true
+                                        val hasLazyHints = fastRawText.contains("loading=", ignoreCase = true) ||
+                                            fastRawText.contains("data-src", ignoreCase = true) ||
+                                            hasUnhydratedZeroDims
+                                        if (fastPreview != null && fastPreview.images.count { it.selected } >= 4 && !hasLazyHints) {
                                             resolveBlobsAndFinish(fastRaw, buildErrorReason(false))
                                         } else {
                                             performProgressiveLazyScroll(

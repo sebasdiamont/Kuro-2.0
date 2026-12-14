@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import androidx.documentfile.provider.DocumentFile
 import com.example.data.model.MangaChapter
 import com.example.data.model.MangaItem
+import com.example.data.model.ReadingDirection
 import com.example.data.model.ReadingStatus
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
@@ -19,6 +20,9 @@ import com.example.data.parser.FileParserService
 import com.example.data.parser.UniversalFormatHelper
 import com.example.data.system.AdaptiveResourceManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -29,7 +33,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -264,70 +270,100 @@ object MangaQualityEnhancerEngine {
                 throw IOException("Espacio insuficiente para guardar la versión mejorada (${diskCheck.availableBytes / (1024 * 1024)} MB libres).")
             }
 
-            var enhancedCount = 0
-            var preservedCount = 0
+            val enhancedCount = AtomicInteger(0)
+            val preservedCount = AtomicInteger(0)
+            val completedCount = AtomicInteger(0)
             var firstPageBytes: ByteArray? = null
+
+            val batchSize = if (handle.pdfRenderer != null) 1
+            else if (lowRam) 2
+            else Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+            data class ProcessedPageResult(
+                val pageNum: Int,
+                val entryName: String,
+                val bytes: ByteArray
+            )
 
             try {
                 ZipOutputStream(FileOutputStream(tempCbzFile).buffered(128 * 1024)).use { zos ->
-                    handle.pages.forEachIndexed { idx, src ->
+                    val indexedPages = handle.pages.mapIndexed { idx, src -> idx to src }
+                    for (batch in indexedPages.chunked(batchSize)) {
                         currentCoroutineContext().ensureActive()
-                        val pageNum = idx + 1
-                        onProgress(idx, total, "Analizando página $pageNum/$total…")
-
-                        val (w, h, rawLen, _) = probeDimensions(context, handle, src, pageNum)
-                        val isLow = BiggerPicsPixelCore.isLowQualityMetrics(w, h, rawLen)
-
-                        val shouldEnhance = !onlyLowQualityPages || isLow || src is PageSource.PdfPageSource
-
-                        var written = false
-                        if (!shouldEnhance) {
-                            val rawBytes = readRawBytesIfCopyable(context, handle, src)
-                            if (rawBytes != null && rawBytes.isNotEmpty()) {
-                                val ext = inferEntryExt(src, rawBytes)
-                                val entryName = String.format("p_%04d.%s", pageNum, ext)
-                                putStoredZipEntry(zos, entryName, rawBytes)
-                                if (firstPageBytes == null) firstPageBytes = rawBytes
-                                preservedCount++
-                                written = true
+                        val batchFirstNum = batch.first().first + 1
+                        val batchLastNum = batch.last().first + 1
+                        onProgress(
+                            completedCount.get(),
+                            total,
+                            if (batch.size == 1) {
+                                "Procesando página $batchFirstNum/$total…"
+                            } else {
+                                "Procesando lote $batchFirstNum–$batchLastNum de $total (${config.scale.labelEs})…"
                             }
+                        )
+
+                        val batchResults: List<ProcessedPageResult> = coroutineScope {
+                            batch.map { (idx, src) ->
+                                async(Dispatchers.Default) {
+                                    currentCoroutineContext().ensureActive()
+                                    val pageNum = idx + 1
+                                    val (w, h, rawLen, _) = probeDimensions(context, handle, src, pageNum)
+                                    val isLow = BiggerPicsPixelCore.isLowQualityMetrics(w, h, rawLen)
+                                    val shouldEnhance = !onlyLowQualityPages || isLow || src is PageSource.PdfPageSource
+
+                                    if (!shouldEnhance) {
+                                        val rawBytes = readRawBytesIfCopyable(context, handle, src)
+                                        if (rawBytes != null && rawBytes.isNotEmpty()) {
+                                            val ext = inferEntryExt(src, rawBytes)
+                                            val entryName = String.format(Locale.US, "p_%04d.%s", pageNum, ext)
+                                            preservedCount.incrementAndGet()
+                                            val doneNow = completedCount.incrementAndGet()
+                                            onProgress(doneNow, total, "Página $doneNow/$total completada")
+                                            return@async ProcessedPageResult(pageNum, entryName, rawBytes)
+                                        }
+                                    }
+
+                                    val decoded = decodePageBitmap(
+                                        context = context,
+                                        handle = handle,
+                                        src = src,
+                                        maxDecodeDim = maxDecodeDim,
+                                        pdfRenderScale = if (config.scale == EnhancementScale.UPSCALE_4X) 2.2f else 1.8f
+                                    ) ?: throw IllegalStateException("No se pudo decodificar la página $pageNum.")
+
+                                    val enhancedBmp = try {
+                                        currentCoroutineContext().ensureActive()
+                                        enhanceBitmap(
+                                            src = decoded,
+                                            config = config,
+                                            maxDimension = maxOutputDim,
+                                            maxPixels = maxOutputPixels
+                                        )
+                                    } finally {
+                                        if (!decoded.isRecycled) decoded.recycle()
+                                    }
+
+                                    val encodedBytes = try {
+                                        encodeBitmapForArchive(enhancedBmp)
+                                    } finally {
+                                        if (!enhancedBmp.isRecycled) enhancedBmp.recycle()
+                                    }
+
+                                    val ext = if (encodedBytes.ext == "png") "png" else "jpg"
+                                    val entryName = String.format(Locale.US, "p_%04d.%s", pageNum, ext)
+                                    enhancedCount.incrementAndGet()
+                                    val doneNow = completedCount.incrementAndGet()
+                                    onProgress(doneNow, total, "Página $doneNow/$total mejorada")
+                                    ProcessedPageResult(pageNum, entryName, encodedBytes.bytes)
+                                }
+                            }.awaitAll()
                         }
 
-                        if (!written) {
-                            onProgress(idx, total, "Mejorando página $pageNum/$total (${config.scale.labelEs})…")
-                            val decoded = decodePageBitmap(
-                                context = context,
-                                handle = handle,
-                                src = src,
-                                maxDecodeDim = maxDecodeDim,
-                                pdfRenderScale = if (config.scale == EnhancementScale.UPSCALE_4X) 2.2f else 1.8f
-                            ) ?: throw IllegalStateException("No se pudo decodificar la página $pageNum.")
-
-                            val enhancedBmp = try {
-                                enhanceBitmap(
-                                    src = decoded,
-                                    config = config,
-                                    maxDimension = maxOutputDim,
-                                    maxPixels = maxOutputPixels
-                                )
-                            } finally {
-                                if (!decoded.isRecycled) decoded.recycle()
-                            }
-
-                            val encodedBytes = try {
-                                encodeBitmapForArchive(enhancedBmp)
-                            } finally {
-                                if (!enhancedBmp.isRecycled) enhancedBmp.recycle()
-                            }
-
-                            val ext = if (encodedBytes.ext == "png") "png" else "jpg"
-                            val entryName = String.format("p_%04d.%s", pageNum, ext)
-                            putStoredZipEntry(zos, entryName, encodedBytes.bytes)
-                            if (firstPageBytes == null) firstPageBytes = encodedBytes.bytes
-                            enhancedCount++
+                        for (res in batchResults.sortedBy { it.pageNum }) {
+                            currentCoroutineContext().ensureActive()
+                            putStoredZipEntry(zos, res.entryName, res.bytes)
+                            if (firstPageBytes == null) firstPageBytes = res.bytes
                         }
-
-                        onProgress(pageNum, total, "Página $pageNum/$total completada")
                     }
                 }
 
@@ -371,6 +407,8 @@ object MangaQualityEnhancerEngine {
                 val updatedTags = (manga.tags.filterNot { it.equals("HD", ignoreCase = true) } + "HD")
                     .distinct()
 
+                val finalEnhancedCount = enhancedCount.get()
+                val finalPreservedCount = preservedCount.get()
                 val resultingManga = if (canReplace) {
                     manga.copy(
                         originalFilename = finalCbzFile.name,
@@ -391,7 +429,7 @@ object MangaQualityEnhancerEngine {
                         title = targetTitle,
                         originalFilename = finalCbzFile.name,
                         author = manga.author,
-                        description = "Versión mejorada en alta definición (${config.preset.labelEs} · ${config.scale.labelEs}) de \"${manga.title}\". $enhancedCount/$total páginas mejoradas.",
+                        description = "Versión mejorada en alta definición (${config.preset.labelEs} · ${config.scale.labelEs}) de \"${manga.title}\". $finalEnhancedCount/$total páginas mejoradas.",
                         format = SupportedFormat.CBZ,
                         coverPath = newCoverPath,
                         pageCount = total,
@@ -427,8 +465,8 @@ object MangaQualityEnhancerEngine {
                     updatedOrCreatedManga = resultingManga,
                     replacedOriginal = canReplace,
                     totalPages = total,
-                    enhancedPagesCount = enhancedCount,
-                    preservedPagesCount = preservedCount,
+                    enhancedPagesCount = finalEnhancedCount,
+                    preservedPagesCount = finalPreservedCount,
                     outputFileSize = newSize
                 )
             } catch (t: Throwable) {
@@ -437,6 +475,144 @@ object MangaQualityEnhancerEngine {
                 throw t
             }
         }
+    }
+
+    suspend fun prepareDeviceImagesMangaItem(
+        context: Context,
+        uris: List<Uri>
+    ): MangaItem = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) {
+            throw IllegalArgumentException("No se seleccionaron imágenes del dispositivo.")
+        }
+        val batchId = "device_enhancer_${System.currentTimeMillis()}"
+        val destDir = File(context.cacheDir, batchId).apply { mkdirs() }
+        val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+        val copiedFiles = mutableListOf<File>()
+        var firstDisplayName: String? = null
+        var totalBytes = 0L
+
+        uris.forEachIndexed { idx, uri ->
+            currentCoroutineContext().ensureActive()
+            val (rawName, _) = FileParserService.queryUriDisplayNameAndSize(context, uri)
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            val cleanBase = rawName.substringBeforeLast('.', rawName)
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .take(40)
+                .ifBlank { "imagen" }
+            val extFromName = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "bmp") }
+            val ext = extFromName ?: DeviceDownloadExporter.inferExtensionFromMime(mime) ?: "jpg"
+            val outFile = File(destDir, String.format(Locale.US, "%03d_%s.%s", idx + 1, cleanBase, ext))
+
+            val ok = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    FileOutputStream(outFile).use { out -> inp.copyTo(out, 32 * 1024) }
+                } ?: false
+                outFile.exists() && outFile.length() > 0L
+            }.getOrDefault(false)
+
+            if (ok) {
+                copiedFiles.add(outFile)
+                totalBytes += outFile.length()
+                if (firstDisplayName == null) {
+                    firstDisplayName = rawName.substringBeforeLast('.', rawName).trim()
+                }
+            } else {
+                runCatching { outFile.delete() }
+            }
+        }
+
+        if (copiedFiles.isEmpty()) {
+            runCatching { destDir.deleteRecursively() }
+            throw IllegalStateException("No se pudieron leer las imágenes seleccionadas del dispositivo.")
+        }
+
+        val coverFile = File(coversDir, "${batchId}_cover.jpg")
+        runCatching {
+            copiedFiles.first().inputStream().use { FileParserService.saveBitmapStreamAsJpeg(it, coverFile) }
+        }
+
+        val cleanFirst = firstDisplayName?.takeIf { it.isNotBlank() } ?: "Imagen del dispositivo"
+        val title = if (copiedFiles.size == 1) cleanFirst else "$cleanFirst (+${copiedFiles.size - 1})"
+        val format = if (copiedFiles.size == 1) SupportedFormat.IMAGE else SupportedFormat.FOLDER
+
+        MangaItem(
+            id = batchId,
+            title = title,
+            originalFilename = if (copiedFiles.size == 1) copiedFiles.first().name else "$batchId.cbz",
+            author = "Dispositivo",
+            description = "${copiedFiles.size} imagen(es) seleccionada(s) desde el dispositivo para super-resolución HD.",
+            format = format,
+            coverPath = coverFile.takeIf { it.exists() }?.absolutePath.orEmpty(),
+            pageCount = copiedFiles.size,
+            currentPage = 1,
+            addedDate = System.currentTimeMillis(),
+            status = ReadingStatus.READING,
+            collections = listOf("manga"),
+            tags = listOf("Dispositivo", "Enhancer"),
+            readingDirection = ReadingDirection.LTR,
+            fileSize = totalBytes,
+            storageType = StorageType.INTERNAL,
+            internalFilePath = if (copiedFiles.size == 1) copiedFiles.first().absolutePath else destDir.absolutePath,
+            isAvailable = true
+        )
+    }
+
+    suspend fun exportEnhancedPagesToDownloads(
+        context: Context,
+        resultManga: MangaItem,
+        exportIndividualImages: Boolean
+    ): List<DeviceExportResult> = withContext(Dispatchers.IO) {
+        val cleanTitle = DeviceDownloadExporter.sanitizeFilename(
+            resultManga.title.ifBlank { "Kuro_HD" },
+            fallback = "Kuro_HD"
+        )
+        if (!exportIndividualImages && resultManga.pageCount > 1) {
+            val archiveFile = resultManga.internalFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                ?: throw IllegalStateException("No se encontró el archivo mejorado para exportar.")
+            val res = DeviceDownloadExporter.saveFileToDeviceDownloads(
+                context = context,
+                sourceFile = archiveFile,
+                desiredFilename = "${cleanTitle}.cbz",
+                mimeType = "application/vnd.comicbook+zip"
+            )
+            return@withContext listOf(res)
+        }
+
+        val tempDir = File(context.cacheDir, "enhancer_export_${System.nanoTime()}").apply { mkdirs() }
+        val exported = mutableListOf<DeviceExportResult>()
+        try {
+            openHandle(context, resultManga).use { handle ->
+                handle.pages.forEachIndexed { idx, src ->
+                    currentCoroutineContext().ensureActive()
+                    val raw = readRawBytesIfCopyable(context, handle, src) ?: return@forEachIndexed
+                    val ext = inferEntryExt(src, raw)
+                    val filename = if (handle.pages.size == 1) {
+                        "${cleanTitle}.${ext}"
+                    } else {
+                        String.format(Locale.US, "%s_p%03d.%s", cleanTitle, idx + 1, ext)
+                    }
+                    val tmp = File(tempDir, filename)
+                    tmp.writeBytes(raw)
+                    val mime = DeviceDownloadExporter.guessMimeType(filename)
+                    exported.add(
+                        DeviceDownloadExporter.saveFileToDeviceDownloads(
+                            context = context,
+                            sourceFile = tmp,
+                            desiredFilename = filename,
+                            mimeType = mime
+                        )
+                    )
+                    runCatching { tmp.delete() }
+                }
+            }
+        } finally {
+            runCatching { tempDir.deleteRecursively() }
+        }
+        if (exported.isEmpty()) {
+            throw IllegalStateException("No se pudo exportar ninguna imagen mejorada.")
+        }
+        exported
     }
 
     private fun buildHdTitle(title: String): String {
@@ -456,6 +632,19 @@ object MangaQualityEnhancerEngine {
             src.copy(Bitmap.Config.ARGB_8888, false)
         } else {
             src
+        }
+
+        val gpuResult = GlAnimeSuperResRenderer.enhanceBitmapGpu(
+            src = softwareSrc,
+            config = config,
+            maxDimension = maxDimension,
+            maxPixels = maxPixels
+        )
+        if (gpuResult != null) {
+            if (softwareSrc !== src && !softwareSrc.isRecycled) {
+                softwareSrc.recycle()
+            }
+            return gpuResult
         }
 
         val srcW = softwareSrc.width
@@ -628,11 +817,13 @@ object MangaQualityEnhancerEngine {
     ): PageProbe {
         if (src is PageSource.PdfPageSource) {
             val renderer = handle.pdfRenderer ?: return PageProbe(0, 0, 0L, "Pág. $pageNumber")
-            return runCatching {
-                renderer.openPage(src.pageIndex).use { page ->
-                    PageProbe(page.width, page.height, 0L, "PDF pág. $pageNumber")
-                }
-            }.getOrDefault(PageProbe(0, 0, 0L, "PDF pág. $pageNumber"))
+            return synchronized(renderer) {
+                runCatching {
+                    renderer.openPage(src.pageIndex).use { page ->
+                        PageProbe(page.width, page.height, 0L, "PDF pág. $pageNumber")
+                    }
+                }.getOrDefault(PageProbe(0, 0, 0L, "PDF pág. $pageNumber"))
+            }
         }
 
         val label = when (src) {
@@ -654,9 +845,13 @@ object MangaQualityEnhancerEngine {
             when (src) {
                 is PageSource.ZipEntrySource -> {
                     val zf = handle.zipFile
-                    val entry = zf?.getEntry(src.entryName)
-                    if (zf != null && entry != null) {
-                        zf.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, opts) }
+                    if (zf != null) {
+                        synchronized(zf) {
+                            val entry = zf.getEntry(src.entryName)
+                            if (entry != null) {
+                                zf.getInputStream(entry).use { BitmapFactory.decodeStream(it, null, opts) }
+                            }
+                        }
                     }
                 }
                 is PageSource.LocalFileSource -> {
@@ -686,8 +881,10 @@ object MangaQualityEnhancerEngine {
         return when (src) {
             is PageSource.ZipEntrySource -> {
                 val zf = handle.zipFile ?: return null
-                val entry = zf.getEntry(src.entryName) ?: return null
-                zf.getInputStream(entry).use { it.readBytes() }
+                synchronized(zf) {
+                    val entry = zf.getEntry(src.entryName) ?: return@synchronized null
+                    zf.getInputStream(entry).use { it.readBytes() }
+                }
             }
             is PageSource.LocalFileSource -> runCatching { src.file.readBytes() }.getOrNull()
             is PageSource.SafUriSource -> runCatching {

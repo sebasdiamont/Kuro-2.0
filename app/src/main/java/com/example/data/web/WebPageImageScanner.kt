@@ -1121,7 +1121,7 @@ object WebPageImageScanner {
             } ?: return null
             val title = obj.str("title", fallbackTitle).ifBlank { fallbackTitle }
             val url = obj.str("url", fallbackUrl).ifBlank { fallbackUrl }
-            val ua = obj.str("ua", "")
+            val ua = obj.str("ua", "").replace("; wv)", ")").replace("; wv", "").trim()
             val arr = obj["images"] as? JsonArray ?: return null
             val list = buildList {
                 for (i in 0 until arr.size) {

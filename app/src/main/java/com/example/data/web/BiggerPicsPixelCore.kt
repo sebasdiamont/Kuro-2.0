@@ -1,8 +1,9 @@
 package com.example.data.web
 
+import java.util.concurrent.Callable
+import java.util.concurrent.ForkJoinPool
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -217,51 +218,53 @@ object BiggerPicsPixelCore {
             1, 2, 1
         )
 
-        for (y in 0 until height) {
-            val y0 = max(0, y - 1)
-            val y2 = min(height - 1, y + 1)
-            val rowOffset = y * width
-            for (x in 0 until width) {
-                val idx = rowOffset + x
-                val c = pixels[idx]
-                val ca = (c ushr 24) and 0xFF
-                val cr = (c ushr 16) and 0xFF
-                val cg = (c ushr 8) and 0xFF
-                val cb = c and 0xFF
-                val cLuma = (cr * 77 + cg * 150 + cb * 29) ushr 8
+        runParallelRows(startY = 0, endY = height, totalPixels = width * height) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val y0 = max(0, y - 1)
+                val y2 = min(height - 1, y + 1)
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    val idx = rowOffset + x
+                    val c = pixels[idx]
+                    val ca = (c ushr 24) and 0xFF
+                    val cr = (c ushr 16) and 0xFF
+                    val cg = (c ushr 8) and 0xFF
+                    val cb = c and 0xFF
+                    val cLuma = (cr * 77 + cg * 150 + cb * 29) ushr 8
 
-                var sumR = 0
-                var sumG = 0
-                var sumB = 0
-                var sumW = 0
+                    var sumR = 0
+                    var sumG = 0
+                    var sumB = 0
+                    var sumW = 0
 
-                var k = 0
-                for (ny in y0..y2) {
-                    val nyOff = ny * width
-                    for (nx in max(0, x - 1)..min(width - 1, x + 1)) {
-                        val spW = spatialWeights[k++]
-                        val n = pixels[nyOff + nx]
-                        val nr = (n ushr 16) and 0xFF
-                        val ng = (n ushr 8) and 0xFF
-                        val nb = n and 0xFF
-                        val nLuma = (nr * 77 + ng * 150 + nb * 29) ushr 8
-                        val diff = abs(nLuma - cLuma).coerceIn(0, 255)
-                        val w = (spW * rangeLut[diff]) ushr 4
-                        if (w > 0) {
-                            sumR += nr * w
-                            sumG += ng * w
-                            sumB += nb * w
-                            sumW += w
+                    var k = 0
+                    for (ny in y0..y2) {
+                        val nyOff = ny * width
+                        for (nx in max(0, x - 1)..min(width - 1, x + 1)) {
+                            val spW = spatialWeights[k++]
+                            val n = pixels[nyOff + nx]
+                            val nr = (n ushr 16) and 0xFF
+                            val ng = (n ushr 8) and 0xFF
+                            val nb = n and 0xFF
+                            val nLuma = (nr * 77 + ng * 150 + nb * 29) ushr 8
+                            val diff = abs(nLuma - cLuma).coerceIn(0, 255)
+                            val w = (spW * rangeLut[diff]) ushr 4
+                            if (w > 0) {
+                                sumR += nr * w
+                                sumG += ng * w
+                                sumB += nb * w
+                                sumW += w
+                            }
                         }
                     }
-                }
-                if (sumW <= 0) {
-                    out[idx] = c
-                } else {
-                    val r = (sumR / sumW).coerceIn(0, 255)
-                    val g = (sumG / sumW).coerceIn(0, 255)
-                    val b = (sumB / sumW).coerceIn(0, 255)
-                    out[idx] = (ca shl 24) or (r shl 16) or (g shl 8) or b
+                    if (sumW <= 0) {
+                        out[idx] = c
+                    } else {
+                        val r = (sumR / sumW).coerceIn(0, 255)
+                        val g = (sumG / sumW).coerceIn(0, 255)
+                        val b = (sumB / sumW).coerceIn(0, 255)
+                        out[idx] = (ca shl 24) or (r shl 16) or (g shl 8) or b
+                    }
                 }
             }
         }
@@ -284,128 +287,132 @@ object BiggerPicsPixelCore {
         val xTaps = buildLanczos3Taps(srcW, dstW)
         val yTaps = buildLanczos3Taps(srcH, dstH)
 
-        // Horizontal pass: srcW x srcH -> dstW x srcH
+        // Horizontal pass: srcW x srcH -> dstW x srcH (parallelized across rows)
         val horiz = IntArray(dstW * srcH)
-        for (y in 0 until srcH) {
-            val srcRow = y * srcW
-            val dstRow = y * dstW
-            for (dx in 0 until dstW) {
-                val baseTap = dx * 6
-                var aSum = 0
-                var rSum = 0
-                var gSum = 0
-                var bSum = 0
-                var minR = 255
-                var maxR = 0
-                var minG = 255
-                var maxG = 0
-                var minB = 255
-                var maxB = 0
+        runParallelRows(startY = 0, endY = srcH, totalPixels = dstW * srcH) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val srcRow = y * srcW
+                val dstRow = y * dstW
+                for (dx in 0 until dstW) {
+                    val baseTap = dx * 6
+                    var aSum = 0
+                    var rSum = 0
+                    var gSum = 0
+                    var bSum = 0
+                    var minR = 255
+                    var maxR = 0
+                    var minG = 255
+                    var maxG = 0
+                    var minB = 255
+                    var maxB = 0
 
-                for (t in 0 until 6) {
-                    val sx = xTaps.indices[baseTap + t]
-                    val w = xTaps.weights[baseTap + t]
-                    val p = src[srcRow + sx]
-                    val pa = (p ushr 24) and 0xFF
-                    val pr = (p ushr 16) and 0xFF
-                    val pg = (p ushr 8) and 0xFF
-                    val pb = p and 0xFF
-                    if (t in 2..3) {
-                        if (pr < minR) minR = pr
-                        if (pr > maxR) maxR = pr
-                        if (pg < minG) minG = pg
-                        if (pg > maxG) maxG = pg
-                        if (pb < minB) minB = pb
-                        if (pb > maxB) maxB = pb
+                    for (t in 0 until 6) {
+                        val sx = xTaps.indices[baseTap + t]
+                        val w = xTaps.weights[baseTap + t]
+                        val p = src[srcRow + sx]
+                        val pa = (p ushr 24) and 0xFF
+                        val pr = (p ushr 16) and 0xFF
+                        val pg = (p ushr 8) and 0xFF
+                        val pb = p and 0xFF
+                        if (t in 2..3) {
+                            if (pr < minR) minR = pr
+                            if (pr > maxR) maxR = pr
+                            if (pg < minG) minG = pg
+                            if (pg > maxG) maxG = pg
+                            if (pb < minB) minB = pb
+                            if (pb > maxB) maxB = pb
+                        }
+                        aSum += pa * w
+                        rSum += pr * w
+                        gSum += pg * w
+                        bSum += pb * w
                     }
-                    aSum += pa * w
-                    rSum += pr * w
-                    gSum += pg * w
-                    bSum += pb * w
+                    val a = ((aSum + 512) shr 10).coerceIn(0, 255)
+                    // Anti-ringing clamp against immediate neighboring source extrema
+                    val r = ((rSum + 512) shr 10).coerceIn(minR, maxR).coerceIn(0, 255)
+                    val g = ((gSum + 512) shr 10).coerceIn(minG, maxG).coerceIn(0, 255)
+                    val b = ((bSum + 512) shr 10).coerceIn(minB, maxB).coerceIn(0, 255)
+                    horiz[dstRow + dx] = (a shl 24) or (r shl 16) or (g shl 8) or b
                 }
-                val a = ((aSum + 512) shr 10).coerceIn(0, 255)
-                // Anti-ringing clamp against immediate neighboring source extrema
-                val r = ((rSum + 512) shr 10).coerceIn(minR, maxR).coerceIn(0, 255)
-                val g = ((gSum + 512) shr 10).coerceIn(minG, maxG).coerceIn(0, 255)
-                val b = ((bSum + 512) shr 10).coerceIn(minB, maxB).coerceIn(0, 255)
-                horiz[dstRow + dx] = (a shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
 
-        // Vertical pass: dstW x srcH -> dstW x dstH
+        // Vertical pass: dstW x srcH -> dstW x dstH (parallelized across rows)
         val out = IntArray(dstW * dstH)
-        for (dy in 0 until dstH) {
-            val baseTap = dy * 6
-            val dstRow = dy * dstW
-            val sy0 = yTaps.indices[baseTap]
-            val sy1 = yTaps.indices[baseTap + 1]
-            val sy2 = yTaps.indices[baseTap + 2]
-            val sy3 = yTaps.indices[baseTap + 3]
-            val sy4 = yTaps.indices[baseTap + 4]
-            val sy5 = yTaps.indices[baseTap + 5]
-            val w0 = yTaps.weights[baseTap]
-            val w1 = yTaps.weights[baseTap + 1]
-            val w2 = yTaps.weights[baseTap + 2]
-            val w3 = yTaps.weights[baseTap + 3]
-            val w4 = yTaps.weights[baseTap + 4]
-            val w5 = yTaps.weights[baseTap + 5]
+        runParallelRows(startY = 0, endY = dstH, totalPixels = dstW * dstH) { yFrom, yTo ->
+            for (dy in yFrom until yTo) {
+                val baseTap = dy * 6
+                val dstRow = dy * dstW
+                val sy0 = yTaps.indices[baseTap]
+                val sy1 = yTaps.indices[baseTap + 1]
+                val sy2 = yTaps.indices[baseTap + 2]
+                val sy3 = yTaps.indices[baseTap + 3]
+                val sy4 = yTaps.indices[baseTap + 4]
+                val sy5 = yTaps.indices[baseTap + 5]
+                val w0 = yTaps.weights[baseTap]
+                val w1 = yTaps.weights[baseTap + 1]
+                val w2 = yTaps.weights[baseTap + 2]
+                val w3 = yTaps.weights[baseTap + 3]
+                val w4 = yTaps.weights[baseTap + 4]
+                val w5 = yTaps.weights[baseTap + 5]
 
-            val r0 = sy0 * dstW
-            val r1 = sy1 * dstW
-            val r2 = sy2 * dstW
-            val r3 = sy3 * dstW
-            val r4 = sy4 * dstW
-            val r5 = sy5 * dstW
+                val r0 = sy0 * dstW
+                val r1 = sy1 * dstW
+                val r2 = sy2 * dstW
+                val r3 = sy3 * dstW
+                val r4 = sy4 * dstW
+                val r5 = sy5 * dstW
 
-            for (dx in 0 until dstW) {
-                val p0 = horiz[r0 + dx]
-                val p1 = horiz[r1 + dx]
-                val p2 = horiz[r2 + dx]
-                val p3 = horiz[r3 + dx]
-                val p4 = horiz[r4 + dx]
-                val p5 = horiz[r5 + dx]
+                for (dx in 0 until dstW) {
+                    val p0 = horiz[r0 + dx]
+                    val p1 = horiz[r1 + dx]
+                    val p2 = horiz[r2 + dx]
+                    val p3 = horiz[r3 + dx]
+                    val p4 = horiz[r4 + dx]
+                    val p5 = horiz[r5 + dx]
 
-                val a = (((((p0 ushr 24) and 0xFF) * w0 +
-                    ((p1 ushr 24) and 0xFF) * w1 +
-                    ((p2 ushr 24) and 0xFF) * w2 +
-                    ((p3 ushr 24) and 0xFF) * w3 +
-                    ((p4 ushr 24) and 0xFF) * w4 +
-                    ((p5 ushr 24) and 0xFF) * w5) + 512) shr 10).coerceIn(0, 255)
+                    val a = (((((p0 ushr 24) and 0xFF) * w0 +
+                        ((p1 ushr 24) and 0xFF) * w1 +
+                        ((p2 ushr 24) and 0xFF) * w2 +
+                        ((p3 ushr 24) and 0xFF) * w3 +
+                        ((p4 ushr 24) and 0xFF) * w4 +
+                        ((p5 ushr 24) and 0xFF) * w5) + 512) shr 10).coerceIn(0, 255)
 
-                val p2r = (p2 ushr 16) and 0xFF
-                val p3r = (p3 ushr 16) and 0xFF
-                val r = (((((p0 ushr 16) and 0xFF) * w0 +
-                    ((p1 ushr 16) and 0xFF) * w1 +
-                    p2r * w2 +
-                    p3r * w3 +
-                    ((p4 ushr 16) and 0xFF) * w4 +
-                    ((p5 ushr 16) and 0xFF) * w5) + 512) shr 10)
-                    .coerceIn(min(p2r, p3r), max(p2r, p3r))
-                    .coerceIn(0, 255)
+                    val p2r = (p2 ushr 16) and 0xFF
+                    val p3r = (p3 ushr 16) and 0xFF
+                    val r = (((((p0 ushr 16) and 0xFF) * w0 +
+                        ((p1 ushr 16) and 0xFF) * w1 +
+                        p2r * w2 +
+                        p3r * w3 +
+                        ((p4 ushr 16) and 0xFF) * w4 +
+                        ((p5 ushr 16) and 0xFF) * w5) + 512) shr 10)
+                        .coerceIn(min(p2r, p3r), max(p2r, p3r))
+                        .coerceIn(0, 255)
 
-                val p2g = (p2 ushr 8) and 0xFF
-                val p3g = (p3 ushr 8) and 0xFF
-                val g = (((((p0 ushr 8) and 0xFF) * w0 +
-                    ((p1 ushr 8) and 0xFF) * w1 +
-                    p2g * w2 +
-                    p3g * w3 +
-                    ((p4 ushr 8) and 0xFF) * w4 +
-                    ((p5 ushr 8) and 0xFF) * w5) + 512) shr 10)
-                    .coerceIn(min(p2g, p3g), max(p2g, p3g))
-                    .coerceIn(0, 255)
+                    val p2g = (p2 ushr 8) and 0xFF
+                    val p3g = (p3 ushr 8) and 0xFF
+                    val g = (((((p0 ushr 8) and 0xFF) * w0 +
+                        ((p1 ushr 8) and 0xFF) * w1 +
+                        p2g * w2 +
+                        p3g * w3 +
+                        ((p4 ushr 8) and 0xFF) * w4 +
+                        ((p5 ushr 8) and 0xFF) * w5) + 512) shr 10)
+                        .coerceIn(min(p2g, p3g), max(p2g, p3g))
+                        .coerceIn(0, 255)
 
-                val p2b = p2 and 0xFF
-                val p3b = p3 and 0xFF
-                val b = (((((p0 and 0xFF) * w0 +
-                    (p1 and 0xFF) * w1 +
-                    p2b * w2 +
-                    p3b * w3 +
-                    (p4 and 0xFF) * w4 +
-                    (p5 and 0xFF) * w5) + 512) shr 10))
-                    .coerceIn(min(p2b, p3b), max(p2b, p3b))
-                    .coerceIn(0, 255)
+                    val p2b = p2 and 0xFF
+                    val p3b = p3 and 0xFF
+                    val b = (((((p0 and 0xFF) * w0 +
+                        (p1 and 0xFF) * w1 +
+                        p2b * w2 +
+                        p3b * w3 +
+                        (p4 and 0xFF) * w4 +
+                        (p5 and 0xFF) * w5) + 512) shr 10))
+                        .coerceIn(min(p2b, p3b), max(p2b, p3b))
+                        .coerceIn(0, 255)
 
-                out[dstRow + dx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                    out[dstRow + dx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
             }
         }
 
@@ -413,8 +420,10 @@ object BiggerPicsPixelCore {
     }
 
     /**
-     * Directional edge refinement: detects strong diagonal or axial contours on upscaled images
-     * and smoothly aligns stair-step transitions along the edge tangent without blurring corners.
+     * Anime4K-inspired Gradient-Push Edge Reconstruction + Tangential Refinement:
+     * 1) Computes Sobel edge magnitude per pixel and pushes blurry edge transitions toward
+     *    crisp stroke cores along the local gradient normal.
+     * 2) Aligns diagonal/axial stair-step contours along their cleanest tangent.
      */
     internal fun refineDiagonalEdges(
         pixels: IntArray,
@@ -423,78 +432,161 @@ object BiggerPicsPixelCore {
         preset: EnhancementPreset
     ): IntArray {
         if (width < 4 || height < 4) return pixels
-        val strengthPct = when (preset) {
-            EnhancementPreset.MANGA_LINEART -> 42
-            EnhancementPreset.WEBTOON_COLOR -> 34
-            EnhancementPreset.PHOTO_DETAIL -> 20
+        val total = width * height
+        val lumaBuf = IntArray(total)
+        val gradBuf = IntArray(total)
+        runParallelRows(startY = 0, endY = height, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                for (x in 0 until width) {
+                    lumaBuf[row + x] = luma(pixels[row + x])
+                }
+            }
+        }
+        runParallelRows(startY = 1, endY = height - 1, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                val prev = row - width
+                val next = row + width
+                for (x in 1 until width - 1) {
+                    val tl = lumaBuf[prev + x - 1]
+                    val t = lumaBuf[prev + x]
+                    val tr = lumaBuf[prev + x + 1]
+                    val l = lumaBuf[row + x - 1]
+                    val r = lumaBuf[row + x + 1]
+                    val bl = lumaBuf[next + x - 1]
+                    val b = lumaBuf[next + x]
+                    val br = lumaBuf[next + x + 1]
+                    val gx = (tr + 2 * r + br) - (tl + 2 * l + bl)
+                    val gy = (bl + 2 * b + br) - (tl + 2 * t + tr)
+                    gradBuf[row + x] = (abs(gx) + abs(gy)) shr 2
+                }
+            }
+        }
+
+        val pushPct = when (preset) {
+            EnhancementPreset.MANGA_LINEART -> 52
+            EnhancementPreset.WEBTOON_COLOR -> 42
+            EnhancementPreset.PHOTO_DETAIL -> 24
+        }
+        val tangentPct = when (preset) {
+            EnhancementPreset.MANGA_LINEART -> 40
+            EnhancementPreset.WEBTOON_COLOR -> 32
+            EnhancementPreset.PHOTO_DETAIL -> 18
         }
         val out = pixels.copyOf()
-        for (y in 1 until height - 1) {
-            val row = y * width
-            val prevRow = row - width
-            val nextRow = row + width
-            for (x in 1 until width - 1) {
-                val c = pixels[row + x]
-                val nw = pixels[prevRow + x - 1]
-                val n = pixels[prevRow + x]
-                val ne = pixels[prevRow + x + 1]
-                val w = pixels[row + x - 1]
-                val e = pixels[row + x + 1]
-                val sw = pixels[nextRow + x - 1]
-                val s = pixels[nextRow + x]
-                val se = pixels[nextRow + x + 1]
+        runParallelRows(startY = 1, endY = height - 1, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                val prevRow = row - width
+                val nextRow = row + width
+                for (x in 1 until width - 1) {
+                    val cIdx = row + x
+                    var cur = pixels[cIdx]
+                    val gC = gradBuf[cIdx]
 
-                val lC = luma(c)
-                val lNW = luma(nw)
-                val lN = luma(n)
-                val lNE = luma(ne)
-                val lW = luma(w)
-                val lE = luma(e)
-                val lSW = luma(sw)
-                val lS = luma(s)
-                val lSE = luma(se)
+                    // Anime4K Gradient-Push: warp pixel toward sharper gradient peak across opposite side
+                    val gTL = gradBuf[prevRow + x - 1]
+                    val gT = gradBuf[prevRow + x]
+                    val gTR = gradBuf[prevRow + x + 1]
+                    val gL = gradBuf[row + x - 1]
+                    val gR = gradBuf[row + x + 1]
+                    val gBL = gradBuf[nextRow + x - 1]
+                    val gB = gradBuf[nextRow + x]
+                    val gBR = gradBuf[nextRow + x + 1]
 
-                val minN = min(min(lNW, lNE), min(lSW, lSE)).coerceAtMost(min(min(lN, lS), min(lW, lE)))
-                val maxN = max(max(lNW, lNE), max(lSW, lSE)).coerceAtLeast(max(max(lN, lS), max(lW, lE)))
-                val contrast = maxN - minN
-                if (contrast < 28) continue
+                    var bestGrad = gC
+                    var pushTarget = cur
+                    if (minOf(gTL, gT, gTR) > maxOf(gBL, gB, gBR)) {
+                        val candIdx = when (maxOf(gTL, gT, gTR)) {
+                            gT -> prevRow + x
+                            gTL -> prevRow + x - 1
+                            else -> prevRow + x + 1
+                        }
+                        if (gradBuf[candIdx] > bestGrad) { bestGrad = gradBuf[candIdx]; pushTarget = pixels[candIdx] }
+                    }
+                    if (minOf(gBL, gB, gBR) > maxOf(gTL, gT, gTR)) {
+                        val candIdx = when (maxOf(gBL, gB, gBR)) {
+                            gB -> nextRow + x
+                            gBL -> nextRow + x - 1
+                            else -> nextRow + x + 1
+                        }
+                        if (gradBuf[candIdx] > bestGrad) { bestGrad = gradBuf[candIdx]; pushTarget = pixels[candIdx] }
+                    }
+                    if (minOf(gTL, gL, gBL) > maxOf(gTR, gR, gBR)) {
+                        val candIdx = when (maxOf(gTL, gL, gBL)) {
+                            gL -> row + x - 1
+                            gTL -> prevRow + x - 1
+                            else -> nextRow + x - 1
+                        }
+                        if (gradBuf[candIdx] > bestGrad) { bestGrad = gradBuf[candIdx]; pushTarget = pixels[candIdx] }
+                    }
+                    if (minOf(gTR, gR, gBR) > maxOf(gTL, gL, gBL)) {
+                        val candIdx = when (maxOf(gTR, gR, gBR)) {
+                            gR -> row + x + 1
+                            gTR -> prevRow + x + 1
+                            else -> nextRow + x + 1
+                        }
+                        if (gradBuf[candIdx] > bestGrad) { bestGrad = gradBuf[candIdx]; pushTarget = pixels[candIdx] }
+                    }
 
-                // Compare opposite gradients across 4 axes to pick the cleanest tangent pair
-                val dH = abs(lW - lE)
-                val dV = abs(lN - lS)
-                val dDiag1 = abs(lNW - lSE)
-                val dDiag2 = abs(lNE - lSW)
+                    if (bestGrad > gC && bestGrad > 24) {
+                        val wPush = ((bestGrad * pushPct) / 140).coerceIn(0, pushPct)
+                        if (wPush > 0) {
+                            val keep = 100 - wPush
+                            val ca = (cur ushr 24) and 0xFF
+                            val nr = ((((cur ushr 16) and 0xFF) * keep + ((pushTarget ushr 16) and 0xFF) * wPush) / 100).coerceIn(0, 255)
+                            val ng = ((((cur ushr 8) and 0xFF) * keep + ((pushTarget ushr 8) and 0xFF) * wPush) / 100).coerceIn(0, 255)
+                            val nb = (((cur and 0xFF) * keep + (pushTarget and 0xFF) * wPush) / 100).coerceIn(0, 255)
+                            cur = (ca shl 24) or (nr shl 16) or (ng shl 8) or nb
+                        }
+                    }
 
-                val minGrad = min(min(dH, dV), min(dDiag1, dDiag2))
-                val maxGrad = max(max(dH, dV), max(dDiag1, dDiag2))
-                // Only smooth along clear directional edges (avoid corners/screentone dots)
-                if (maxGrad < minGrad * 2 + 16) continue
+                    // Directional tangential anti-stair-step refinement
+                    val lNW = lumaBuf[prevRow + x - 1]
+                    val lN = lumaBuf[prevRow + x]
+                    val lNE = lumaBuf[prevRow + x + 1]
+                    val lW = lumaBuf[row + x - 1]
+                    val lE = lumaBuf[row + x + 1]
+                    val lSW = lumaBuf[nextRow + x - 1]
+                    val lS = lumaBuf[nextRow + x]
+                    val lSE = lumaBuf[nextRow + x + 1]
 
-                val (pA, pB, lA, lB) = when (minGrad) {
-                    dDiag1 -> QuadPixel(nw, se, lNW, lSE)
-                    dDiag2 -> QuadPixel(ne, sw, lNE, lSW)
-                    dH -> QuadPixel(w, e, lW, lE)
-                    else -> QuadPixel(n, s, lN, lS)
+                    val minN = min(min(lNW, lNE), min(lSW, lSE)).coerceAtMost(min(min(lN, lS), min(lW, lE)))
+                    val maxN = max(max(lNW, lNE), max(lSW, lSE)).coerceAtLeast(max(max(lN, lS), max(lW, lE)))
+                    if (maxN - minN >= 28) {
+                        val dH = abs(lW - lE)
+                        val dV = abs(lN - lS)
+                        val dDiag1 = abs(lNW - lSE)
+                        val dDiag2 = abs(lNE - lSW)
+                        val minGrad = min(min(dH, dV), min(dDiag1, dDiag2))
+                        val maxGrad = max(max(dH, dV), max(dDiag1, dDiag2))
+                        if (maxGrad >= minGrad * 2 + 16) {
+                            val (pA, pB, lA, lB) = when (minGrad) {
+                                dDiag1 -> QuadPixel(pixels[prevRow + x - 1], pixels[nextRow + x + 1], lNW, lSE)
+                                dDiag2 -> QuadPixel(pixels[prevRow + x + 1], pixels[nextRow + x - 1], lNE, lSW)
+                                dH -> QuadPixel(pixels[row + x - 1], pixels[row + x + 1], lW, lE)
+                                else -> QuadPixel(pixels[prevRow + x], pixels[nextRow + x], lN, lS)
+                            }
+                            val avgTangent = (lA + lB) shr 1
+                            if (abs(lumaBuf[cIdx] - avgTangent) >= 6) {
+                                val ca = (cur ushr 24) and 0xFF
+                                val cr = (cur ushr 16) and 0xFF
+                                val cg = (cur ushr 8) and 0xFF
+                                val cb = cur and 0xFF
+                                val tr = (((pA ushr 16) and 0xFF) + ((pB ushr 16) and 0xFF)) shr 1
+                                val tg = (((pA ushr 8) and 0xFF) + ((pB ushr 8) and 0xFF)) shr 1
+                                val tb = ((pA and 0xFF) + (pB and 0xFF)) shr 1
+                                val keepPct = 100 - tangentPct
+                                val nr = ((cr * keepPct + tr * tangentPct) / 100).coerceIn(0, 255)
+                                val ng = ((cg * keepPct + tg * tangentPct) / 100).coerceIn(0, 255)
+                                val nb = ((cb * keepPct + tb * tangentPct) / 100).coerceIn(0, 255)
+                                cur = (ca shl 24) or (nr shl 16) or (ng shl 8) or nb
+                            }
+                        }
+                    }
+                    out[cIdx] = cur
                 }
-
-                // Only interpolate if center sits slightly off the tangent line
-                val avgTangent = (lA + lB) shr 1
-                if (abs(lC - avgTangent) < 6) continue
-
-                val ca = (c ushr 24) and 0xFF
-                val cr = (c ushr 16) and 0xFF
-                val cg = (c ushr 8) and 0xFF
-                val cb = c and 0xFF
-
-                val tr = (((pA ushr 16) and 0xFF) + ((pB ushr 16) and 0xFF)) shr 1
-                val tg = (((pA ushr 8) and 0xFF) + ((pB ushr 8) and 0xFF)) shr 1
-                val tb = ((pA and 0xFF) + (pB and 0xFF)) shr 1
-
-                val keepPct = 100 - strengthPct
-                val nr = ((cr * keepPct + tr * strengthPct) / 100).coerceIn(0, 255)
-                val ng = ((cg * keepPct + tg * strengthPct) / 100).coerceIn(0, 255)
-                val nb = ((cb * keepPct + tb * strengthPct) / 100).coerceIn(0, 255)
-                out[row + x] = (ca shl 24) or (nr shl 16) or (ng shl 8) or nb
             }
         }
         return out
@@ -514,33 +606,42 @@ object BiggerPicsPixelCore {
         if (width < 3 || height < 3) return pixels.copyOf()
         val total = width * height
         val lumaArr = IntArray(total)
-        for (i in 0 until total) {
-            lumaArr[i] = luma(pixels[i])
+        runParallelRows(startY = 0, endY = height, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                for (x in 0 until width) {
+                    lumaArr[row + x] = luma(pixels[row + x])
+                }
+            }
         }
 
         // Separable 3-tap Gaussian blur [1, 2, 1] / 4 on luminance only
         val blurH = IntArray(total)
-        for (y in 0 until height) {
-            val row = y * width
-            blurH[row] = (lumaArr[row] * 3 + lumaArr[row + 1]) shr 2
-            for (x in 1 until width - 1) {
-                val idx = row + x
-                blurH[idx] = (lumaArr[idx - 1] + (lumaArr[idx] shl 1) + lumaArr[idx + 1]) shr 2
+        runParallelRows(startY = 0, endY = height, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                blurH[row] = (lumaArr[row] * 3 + lumaArr[row + 1]) shr 2
+                for (x in 1 until width - 1) {
+                    val idx = row + x
+                    blurH[idx] = (lumaArr[idx - 1] + (lumaArr[idx] shl 1) + lumaArr[idx + 1]) shr 2
+                }
+                val last = row + width - 1
+                blurH[last] = (lumaArr[last - 1] + lumaArr[last] * 3) shr 2
             }
-            val last = row + width - 1
-            blurH[last] = (lumaArr[last - 1] + lumaArr[last] * 3) shr 2
         }
 
         val blurV = IntArray(total)
         for (x in 0 until width) {
             blurV[x] = (blurH[x] * 3 + blurH[x + width]) shr 2
         }
-        for (y in 1 until height - 1) {
-            val row = y * width
-            val prev = row - width
-            val next = row + width
-            for (x in 0 until width) {
-                blurV[row + x] = (blurH[prev + x] + (blurH[row + x] shl 1) + blurH[next + x]) shr 2
+        runParallelRows(startY = 1, endY = height - 1, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                val prev = row - width
+                val next = row + width
+                for (x in 0 until width) {
+                    blurV[row + x] = (blurH[prev + x] + (blurH[row + x] shl 1) + blurH[next + x]) shr 2
+                }
             }
         }
         val lastRow = (height - 1) * width
@@ -561,51 +662,80 @@ object BiggerPicsPixelCore {
         }
 
         val out = IntArray(total)
-        for (i in 0 until total) {
-            val c = pixels[i]
-            val a = (c ushr 24) and 0xFF
-            var r = (c ushr 16) and 0xFF
-            var g = (c ushr 8) and 0xFF
-            var b = c and 0xFF
+        runParallelRows(startY = 0, endY = height, totalPixels = total) { yFrom, yTo ->
+            for (y in yFrom until yTo) {
+                val row = y * width
+                for (x in 0 until width) {
+                    val i = row + x
+                    val c = pixels[i]
+                    val a = (c ushr 24) and 0xFF
+                    var r = (c ushr 16) and 0xFF
+                    var g = (c ushr 8) and 0xFF
+                    var b = c and 0xFF
 
-            val yVal = lumaArr[i]
-            val diff = yVal - blurV[i]
-            val absDiff = abs(diff)
+                    val yVal = lumaArr[i]
+                    val diff = yVal - blurV[i]
+                    val absDiff = abs(diff)
 
-            if (absDiff > coringThreshold) {
-                // Softly attenuate extreme spikes to prevent harsh digital overshoot
-                val weight = if (absDiff > 42) baseAmount * 0.65f else baseAmount
-                val delta = ((diff - if (diff > 0) coringThreshold else -coringThreshold) * weight).roundToInt()
-                    .coerceIn(-48, 48)
-                r = (r + delta).coerceIn(0, 255)
-                g = (g + delta).coerceIn(0, 255)
-                b = (b + delta).coerceIn(0, 255)
-            }
-
-            if (preset == EnhancementPreset.MANGA_LINEART) {
-                // Gently clean dirty scan paper >242 and deepen faded ink <28 while preserving greyscale tones
-                val lumNow = (r * 77 + g * 150 + b * 29) ushr 8
-                val maxCh = max(r, max(g, b))
-                val minCh = min(r, min(g, b))
-                val isNearGray = (maxCh - minCh) <= 18
-                if (isNearGray) {
-                    if (lumNow >= 243) {
-                        val lift = ((lumNow - 242) * 2).coerceAtMost(255 - lumNow)
-                        r = (r + lift).coerceAtMost(255)
-                        g = (g + lift).coerceAtMost(255)
-                        b = (b + lift).coerceAtMost(255)
-                    } else if (lumNow <= 32) {
-                        val sink = ((33 - lumNow) / 3).coerceAtMost(lumNow)
-                        r = (r - sink).coerceAtLeast(0)
-                        g = (g - sink).coerceAtLeast(0)
-                        b = (b - sink).coerceAtLeast(0)
+                    if (absDiff > coringThreshold) {
+                        val weight = if (absDiff > 42) baseAmount * 0.65f else baseAmount
+                        val delta = ((diff - if (diff > 0) coringThreshold else -coringThreshold) * weight).roundToInt()
+                            .coerceIn(-48, 48)
+                        r = (r + delta).coerceIn(0, 255)
+                        g = (g + delta).coerceIn(0, 255)
+                        b = (b + delta).coerceIn(0, 255)
                     }
+
+                    if (preset == EnhancementPreset.MANGA_LINEART) {
+                        val lumNow = (r * 77 + g * 150 + b * 29) ushr 8
+                        val maxCh = max(r, max(g, b))
+                        val minCh = min(r, min(g, b))
+                        val isNearGray = (maxCh - minCh) <= 18
+                        if (isNearGray) {
+                            if (lumNow >= 243) {
+                                val lift = ((lumNow - 242) * 2).coerceAtMost(255 - lumNow)
+                                r = (r + lift).coerceAtMost(255)
+                                g = (g + lift).coerceAtMost(255)
+                                b = (b + lift).coerceAtMost(255)
+                            } else if (lumNow <= 32) {
+                                val sink = ((33 - lumNow) / 3).coerceAtMost(lumNow)
+                                r = (r - sink).coerceAtLeast(0)
+                                g = (g - sink).coerceAtLeast(0)
+                                b = (b - sink).coerceAtLeast(0)
+                            }
+                        }
+                    }
+
+                    out[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
                 }
             }
-
-            out[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
         }
         return out
+    }
+
+    private fun runParallelRows(
+        startY: Int,
+        endY: Int,
+        totalPixels: Int,
+        block: (yFrom: Int, yTo: Int) -> Unit
+    ) {
+        val count = endY - startY
+        if (count <= 0) return
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, 6)
+        if (workers <= 1 || totalPixels < 90_000 || count < workers * 4) {
+            block(startY, endY)
+            return
+        }
+        val chunk = (count + workers - 1) / workers
+        val tasks = mutableListOf<Callable<Unit>>()
+        var y = startY
+        while (y < endY) {
+            val from = y
+            val to = min(endY, y + chunk)
+            tasks.add(Callable { block(from, to) })
+            y = to
+        }
+        ForkJoinPool.commonPool().invokeAll(tasks)
     }
 
     private data class QuadPixel(

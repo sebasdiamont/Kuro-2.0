@@ -610,6 +610,7 @@ fun WebBrowserScreen(
     var canGoForward by remember(activeWebTabId) { mutableStateOf(webView.canGoForward()) }
     var isScanning by remember { mutableStateOf(false) }
     var extractionProgressText by remember { mutableStateOf<String?>(null) }
+    var activeCaptureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showCaptureMenu by remember { mutableStateOf(false) }
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
     var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
@@ -1957,9 +1958,25 @@ fun WebBrowserScreen(
                             }
                             .shadow(10.dp, RoundedCornerShape(20.dp))
                             .clip(RoundedCornerShape(20.dp))
-                            .background(Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary)))
+                            .background(
+                                if (isScanning) {
+                                    Brush.linearGradient(listOf(kuro.danger, kuro.accent))
+                                } else {
+                                    Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
+                                }
+                            )
                             .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
-                            .clickable(enabled = !isScanning) { showCaptureMenu = true }
+                            .clickable {
+                                if (isScanning) {
+                                    activeCaptureJob?.cancel()
+                                    activeCaptureJob = null
+                                    isScanning = false
+                                    extractionProgressText = null
+                                    onShowMessage("Escaneo cancelado")
+                                } else {
+                                    showCaptureMenu = true
+                                }
+                            }
                             .heightIn(min = 48.dp)
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("web_floating_capture_button")
@@ -1989,6 +2006,14 @@ fun WebBrowserScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
+                            if (isScanning) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Cancelar escaneo",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
 
@@ -2053,32 +2078,50 @@ fun WebBrowserScreen(
                             onClick = {
                                 showCaptureMenu = false
                                 isScanning = true
-                                extractionProgressText = "Analizando imágenes…"
+                                extractionProgressText = "Escaneando imágenes…"
                                 val capturedPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
                                 val capturedPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
                                 val useAutoScroll = settings.webCaptureAutoScrollEnabled
-                                ioScope.launch {
-                                    val draft = scanWebViewImagesWithHydration(
-                                        webView = webView,
-                                        webHolder = webHolder,
-                                        fallbackUrl = capturedPageUrl,
-                                        fallbackTitle = capturedPageTitle,
-                                        autoScrollEnabled = useAutoScroll,
-                                        onProgress = { done, total ->
-                                            extractionProgressText = if (total > 0) {
-                                                "Extrayendo $done/$total…"
+                                activeCaptureJob?.cancel()
+                                activeCaptureJob = ioScope.launch {
+                                    try {
+                                        val draft = scanWebViewImagesWithHydration(
+                                            webView = webView,
+                                            webHolder = webHolder,
+                                            fallbackUrl = capturedPageUrl,
+                                            fallbackTitle = capturedPageTitle,
+                                            autoScrollEnabled = useAutoScroll,
+                                            onProgress = { done, total ->
+                                                extractionProgressText = if (total > 0) {
+                                                    "Resolviendo $done/$total…"
+                                                } else {
+                                                    "Escaneando…"
+                                                }
+                                            }
+                                        )
+                                        withContext(Dispatchers.Main) {
+                                            isScanning = false
+                                            extractionProgressText = null
+                                            activeCaptureJob = null
+                                            if (draft == null || draft.images.isEmpty()) {
+                                                onShowMessage(s.captureNoImages)
                                             } else {
-                                                "Extrayendo…"
+                                                onImagesCaptured(draft)
                                             }
                                         }
-                                    )
-                                    withContext(Dispatchers.Main) {
-                                        isScanning = false
-                                        extractionProgressText = null
-                                        if (draft == null || draft.images.isEmpty()) {
-                                            onShowMessage(s.captureNoImages)
-                                        } else {
-                                            onImagesCaptured(draft)
+                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                        withContext(Dispatchers.Main) {
+                                            isScanning = false
+                                            extractionProgressText = null
+                                            activeCaptureJob = null
+                                        }
+                                        throw ce
+                                    } catch (e: Throwable) {
+                                        withContext(Dispatchers.Main) {
+                                            isScanning = false
+                                            extractionProgressText = null
+                                            activeCaptureJob = null
+                                            onShowMessage(e.message ?: s.captureNoImages)
                                         }
                                     }
                                 }
@@ -4642,32 +4685,13 @@ private suspend fun scanWebViewImagesWithHydration(
     val unwrapped = unwrapScannedJsonPayload(rawJson)
     if (unwrapped.isBlank() || unwrapped == "null") return null
 
-    val enrichedPayload = WebPageImageScanner.buildEnrichedExtractorInputJson(unwrapped, liveUrl)
-    val extractedJson = try {
-        withTimeoutOrNull(45_000L) {
-            suspendCancellableCoroutine<String> { cont ->
-                webHolder.onManualExtractionProgress = { done, total ->
-                    onProgress(done, total)
-                }
-                webHolder.onManualBlobImagesResolved = { updatedJson ->
-                    webHolder.onManualBlobImagesResolved = null
-                    webHolder.onManualExtractionProgress = null
-                    if (cont.isActive) cont.resume(updatedJson)
-                }
-                cont.invokeOnCancellation {
-                    webHolder.onManualBlobImagesResolved = null
-                    webHolder.onManualExtractionProgress = null
-                }
-                val script = WebPageImageScanner.buildDirectImageExtractorJs(enrichedPayload, "__kuroManualBlobBridge")
-                webView.post {
-                    webView.evaluateJavascript(script, null)
-                }
-            }
-        }
-    } finally {
-        webHolder.onManualBlobImagesResolved = null
-        webHolder.onManualExtractionProgress = null
+    // Only convert blob: URLs via WebView bridge (instant skip for normal HTTP/HTTPS manga pages);
+    // actual parallel high-res image downloading + WebView fallback happens cleanly in WebMangaCreator.
+    val finalJson = if (unwrapped.contains("blob:", ignoreCase = true)) {
+        onProgress(0, 1)
+        resolveBlobImagesIfNeeded(webView, webHolder, unwrapped)
+    } else {
+        unwrapped
     }
-    val finalJson = extractedJson?.takeIf { it.isNotBlank() } ?: unwrapped
     return WebPageImageScanner.parseScannedImagesJson(finalJson, liveUrl, liveTitle, cookies)
 }

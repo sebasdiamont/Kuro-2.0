@@ -1,5 +1,9 @@
 package com.example.ui.modals
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -41,8 +45,10 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -106,6 +112,8 @@ import kotlin.math.roundToInt
 data class LibraryEnhancerUiState(
     val isOpen: Boolean = false,
     val selectedMangaId: String? = null,
+    val deviceSourceManga: MangaItem? = null,
+    val isDeviceSource: Boolean = false,
     val isScanning: Boolean = false,
     val scanReport: FileQualityScanReport? = null,
     val scanError: String? = null,
@@ -117,7 +125,9 @@ data class LibraryEnhancerUiState(
     val progressTotal: Int = 0,
     val progressText: String = "",
     val processError: String? = null,
-    val completedResult: EnhancedMangaResult? = null
+    val completedResult: EnhancedMangaResult? = null,
+    val isExportingToDevice: Boolean = false,
+    val exportedToDeviceLocation: String? = null
 )
 
 private enum class PreviewCompareMode(val label: String) {
@@ -132,6 +142,7 @@ fun LibraryEnhancerModal(
     state: LibraryEnhancerUiState,
     visualLibraryItems: List<MangaItem>,
     onSelectManga: (String) -> Unit,
+    onPickDeviceImages: (List<Uri>) -> Unit = {},
     onRequestPreview: (manga: MangaItem, pageNumber: Int, config: BiggerPicsConfig) -> Unit,
     onStartEnhance: (
         manga: MangaItem,
@@ -141,12 +152,27 @@ fun LibraryEnhancerModal(
     ) -> Unit,
     onCancelEnhance: () -> Unit,
     onOpenEnhancedManga: (MangaItem) -> Unit,
+    onExportEnhancedToDevice: (MangaItem) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    val selectedManga = remember(visualLibraryItems, state.selectedMangaId) {
-        visualLibraryItems.firstOrNull { it.id == state.selectedMangaId }
-            ?: visualLibraryItems.firstOrNull()
+    val devicePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onPickDeviceImages(uris)
+        }
+    }
+
+    val selectedManga = remember(visualLibraryItems, state.deviceSourceManga, state.selectedMangaId) {
+        val dev = state.deviceSourceManga
+        if (dev != null && dev.id == state.selectedMangaId) {
+            dev
+        } else {
+            visualLibraryItems.firstOrNull { it.id == state.selectedMangaId }
+                ?: dev
+                ?: visualLibraryItems.firstOrNull()
+        }
     }
 
     var preset by remember(selectedManga?.id) {
@@ -154,7 +180,7 @@ fun LibraryEnhancerModal(
     }
     var scale by remember(selectedManga?.id) { mutableStateOf(EnhancementScale.UPSCALE_2X) }
     var denoise by remember(selectedManga?.id) { mutableStateOf(DenoiseStrength.MEDIUM) }
-    var onlyLowQuality by remember(selectedManga?.id) { mutableStateOf(true) }
+    var onlyLowQuality by remember(selectedManga?.id) { mutableStateOf(!state.isDeviceSource) }
     var replaceExisting by remember(selectedManga?.id) { mutableStateOf(false) }
     var previewPage by remember(selectedManga?.id) { mutableIntStateOf(1) }
     var compareMode by remember { mutableStateOf(PreviewCompareMode.SPLIT) }
@@ -170,7 +196,7 @@ fun LibraryEnhancerModal(
             initializedFromScanId = key
             preset = report.recommendedPreset
             previewPage = report.sampleLowResPage.coerceIn(1, report.totalPages.coerceAtLeast(1))
-            onlyLowQuality = report.lowQualityPages in 1 until report.totalPages
+            onlyLowQuality = !state.isDeviceSource && (report.lowQualityPages in 1 until report.totalPages)
             if (report.minWidth in 1..480) {
                 scale = EnhancementScale.UPSCALE_4X
             } else {
@@ -243,7 +269,7 @@ fun LibraryEnhancerModal(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Super-resolución y restauración estilo bigger.pics",
+                            text = "Super-resolución GPU + Edge-Push · Fotos y Manga",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary,
                             maxLines = 1,
@@ -265,16 +291,34 @@ fun LibraryEnhancerModal(
                             Icon(Icons.Default.HighQuality, null, tint = kuro.textMuted, modifier = Modifier.size(48.dp))
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "No hay mangas, cómics o PDFs en tu biblioteca",
+                                text = "Mejora imágenes de tu dispositivo o biblioteca",
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Importa o captura un archivo de imágenes para analizar su resolución y mejorarlo en HD.",
+                                text = "Elige una o varias fotos desde tu galería o importa un manga/cómic para restaurar trazos y nitidez en HD.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
+                            Spacer(Modifier.height(16.dp))
+                            Button(
+                                onClick = {
+                                    devicePhotoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("enhancer_empty_pick_device_btn")
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Elegir imágenes del dispositivo", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                     return@Column
@@ -287,7 +331,7 @@ fun LibraryEnhancerModal(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    // Selected File Card + Switch File
+                    // Selected File Card + Switch File / Pick Device Images
                     Surface(
                         color = kuro.bgCard,
                         shape = RoundedCornerShape(16.dp),
@@ -295,50 +339,79 @@ fun LibraryEnhancerModal(
                             .fillMaxWidth()
                             .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.padding(12.dp)
                         ) {
-                            MangaCoverImage(
-                                coverPath = selectedManga.coverPath,
-                                title = selectedManga.title,
-                                modifier = Modifier
-                                    .width(52.dp)
-                                    .height(74.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = selectedManga.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                val sizeMb = if (selectedManga.fileSize > 0L) {
-                                    String.format(Locale.US, "%.1f MB", selectedManga.fileSize / (1024f * 1024f))
-                                } else "Local"
-                                Text(
-                                    text = "${selectedManga.format.displayLabel} · ${selectedManga.pageCount} pág. · $sizeMb",
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textMuted
-                                )
-                            }
-                            if (visualLibraryItems.size > 1 && !state.isProcessing) {
-                                OutlinedButton(
-                                    onClick = { showFilePickerDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                MangaCoverImage(
+                                    coverPath = selectedManga.coverPath,
+                                    title = selectedManga.title,
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("enhancer_change_file_btn")
+                                        .width(52.dp)
+                                        .height(74.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = selectedManga.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    val sizeMb = if (selectedManga.fileSize > 0L) {
+                                        String.format(Locale.US, "%.1f MB", selectedManga.fileSize / (1024f * 1024f))
+                                    } else "Local"
+                                    val originTag = if (state.isDeviceSource) "Galería · " else ""
+                                    Text(
+                                        text = "$originTag${selectedManga.format.displayLabel} · ${selectedManga.pageCount} pág. · $sizeMb",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textMuted
+                                    )
+                                }
+                            }
+                            if (!state.isProcessing) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Default.SwapHoriz, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Cambiar", color = kuro.accent, maxLines = 1, softWrap = false)
+                                    OutlinedButton(
+                                        onClick = {
+                                            devicePhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("enhancer_pick_device_btn")
+                                    ) {
+                                        Icon(Icons.Default.PhotoLibrary, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Imágenes del dispositivo", color = kuro.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (visualLibraryItems.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = { showFilePickerDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("enhancer_change_file_btn")
+                                        ) {
+                                            Icon(Icons.Default.SwapHoriz, null, tint = kuro.textPrimary, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Biblioteca", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -678,7 +751,7 @@ fun LibraryEnhancerModal(
                                 )
                             }
 
-                            if (selectedManga.storageType == StorageType.INTERNAL) {
+                            if (selectedManga.storageType == StorageType.INTERNAL && !state.isDeviceSource) {
                                 HorizontalDivider(color = kuro.border, thickness = 0.5.dp)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -706,7 +779,11 @@ fun LibraryEnhancerModal(
                                 }
                             } else {
                                 Text(
-                                    text = "Se guardará una copia HD interna en Kuro Library sin alterar el archivo original externo.",
+                                    text = if (state.isDeviceSource) {
+                                        "Se generará la versión HD para abrir en Kuro o guardar directamente en Descargas/Kuro."
+                                    } else {
+                                        "Se guardará una copia HD interna en Kuro Library sin alterar el archivo original externo."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textMuted
                                 )
@@ -821,6 +898,45 @@ fun LibraryEnhancerModal(
                                     Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Abrir en lector", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    enabled = !state.isExportingToDevice,
+                                    onClick = { onExportEnhancedToDevice(completed.updatedOrCreatedManga) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("enhancer_export_device_btn")
+                                ) {
+                                    if (state.isExportingToDevice) {
+                                        CircularProgressIndicator(
+                                            color = kuro.accent,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Guardando en Descargas…", color = kuro.textPrimary)
+                                    } else {
+                                        Icon(Icons.Default.Download, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (state.isDeviceSource || completed.totalPages == 1) {
+                                                "Guardar imagen(es) en Descargas"
+                                            } else {
+                                                "Guardar archivo HD en Descargas"
+                                            },
+                                            color = kuro.accent,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (!state.exportedToDeviceLocation.isNullOrBlank()) {
+                                    Text(
+                                        text = "Guardado en ${state.exportedToDeviceLocation}",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.success
+                                    )
                                 }
                             }
                         }

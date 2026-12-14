@@ -301,6 +301,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private var enhancerScanJob: Job? = null
     private var enhancerPreviewJob: Job? = null
     private var enhancerRunJob: Job? = null
+    private var webMangaCreateJob: Job? = null
 
     val vaultConfigured: StateFlow<Boolean> = privateVaultManager.isConfigured
     val vaultUnlocked: StateFlow<Boolean> = privateVaultManager.isUnlocked
@@ -1727,7 +1728,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         val total = validChapters.sumOf { ch -> ch.images.count { it.selected } }
         val firstCh = validChapters.first()
-        viewModelScope.launch {
+        webMangaCreateJob?.cancel()
+        webMangaCreateJob = viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
             runCatching {
                 repository.createMultiChapterMangaFromWebWithReport(
@@ -1813,6 +1815,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
+                if (err is CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            webCreateProgress = null,
+                            snackbarMessage = "Descarga cancelada"
+                        )
+                    }
+                    return@onFailure
+                }
                 _uiState.update {
                     it.copy(
                         isCreatingWebManga = false,
@@ -1869,7 +1881,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
         val totalImages = chaptersToBuild.sumOf { it.images.size }
         val firstCh = chaptersToBuild.first()
-        viewModelScope.launch {
+        webMangaCreateJob?.cancel()
+        webMangaCreateJob = viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
             runCatching {
                 repository.createMultiChapterMangaFromWebWithReport(
@@ -1956,6 +1969,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
             }.onFailure { err ->
+                if (err is CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            webCreateProgress = null,
+                            snackbarMessage = "Descarga cancelada"
+                        )
+                    }
+                    return@onFailure
+                }
                 _uiState.update {
                     it.copy(
                         isCreatingWebManga = false,
@@ -1964,6 +1987,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    fun cancelWebMangaCreation() {
+        webMangaCreateJob?.cancel()
+        webMangaCreateJob = null
+        _uiState.update {
+            it.copy(
+                isCreatingWebManga = false,
+                webCreateProgress = null,
+                snackbarMessage = "Descarga cancelada"
+            )
         }
     }
 
@@ -6279,16 +6314,57 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _enhancerState.update {
             LibraryEnhancerUiState(
                 isOpen = true,
-                selectedMangaId = mangaId
+                selectedMangaId = mangaId,
+                deviceSourceManga = null,
+                isDeviceSource = false
             )
         }
         scanMangaForEnhancer(mangaId)
     }
 
-    private fun scanMangaForEnhancer(mangaId: String) {
+    fun loadDeviceImagesForEnhancer(uris: List<Uri>) {
+        if (_enhancerState.value.isProcessing || uris.isEmpty()) return
         enhancerScanJob?.cancel()
         enhancerPreviewJob?.cancel()
-        val manga = mangas.value.firstOrNull { it.id == mangaId } ?: return
+        _enhancerState.update {
+            LibraryEnhancerUiState(
+                isOpen = true,
+                isDeviceSource = true,
+                isScanning = true
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                MangaQualityEnhancerEngine.prepareDeviceImagesMangaItem(getApplication(), uris)
+            }.onSuccess { deviceManga ->
+                _enhancerState.update { cur ->
+                    if (!cur.isOpen) cur
+                    else cur.copy(
+                        selectedMangaId = deviceManga.id,
+                        deviceSourceManga = deviceManga,
+                        isDeviceSource = true
+                    )
+                }
+                scanMangaForEnhancer(deviceManga.id, overrideManga = deviceManga)
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _enhancerState.update { cur ->
+                    cur.copy(
+                        isScanning = false,
+                        scanError = err.message ?: "No se pudieron cargar las imágenes del dispositivo."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scanMangaForEnhancer(mangaId: String, overrideManga: MangaItem? = null) {
+        enhancerScanJob?.cancel()
+        enhancerPreviewJob?.cancel()
+        val manga = overrideManga
+            ?: _enhancerState.value.deviceSourceManga?.takeIf { it.id == mangaId }
+            ?: mangas.value.firstOrNull { it.id == mangaId }
+            ?: return
         _enhancerState.update {
             it.copy(
                 isScanning = true,
@@ -6448,6 +6524,38 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         enhancerRunJob = null
         _enhancerState.update {
             it.copy(isProcessing = false, progressText = "")
+        }
+    }
+
+    fun exportEnhancedResultToDevice(manga: MangaItem) {
+        val state = _enhancerState.value
+        if (state.isExportingToDevice) return
+        _enhancerState.update { it.copy(isExportingToDevice = true) }
+        viewModelScope.launch {
+            val exportIndividual = state.isDeviceSource || manga.pageCount <= 1
+            runCatching {
+                MangaQualityEnhancerEngine.exportEnhancedPagesToDownloads(
+                    context = getApplication(),
+                    resultManga = manga,
+                    exportIndividualImages = exportIndividual
+                )
+            }.onSuccess { exported ->
+                val summaryLoc = if (exported.size == 1) {
+                    exported.first().displayLocation
+                } else {
+                    "Descargas/Kuro (${exported.size} archivos)"
+                }
+                _enhancerState.update {
+                    it.copy(
+                        isExportingToDevice = false,
+                        exportedToDeviceLocation = summaryLoc
+                    )
+                }
+                showSnackbar("Guardado en $summaryLoc")
+            }.onFailure { err ->
+                _enhancerState.update { it.copy(isExportingToDevice = false) }
+                showSnackbar(err.message ?: "No se pudo guardar en Descargas.")
+            }
         }
     }
 
