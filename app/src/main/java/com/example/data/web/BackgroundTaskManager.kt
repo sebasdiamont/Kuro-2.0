@@ -134,7 +134,8 @@ data class SerializedWebImage(
     val selected: Boolean = true,
     val highResUrl: String? = null,
     val viewerPageUrl: String? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val candidateUrls: List<String> = emptyList()
 ) {
     fun toDomain() = ExtractedWebImage(
         id = id,
@@ -146,7 +147,8 @@ data class SerializedWebImage(
         selected = selected,
         highResUrl = highResUrl,
         viewerPageUrl = viewerPageUrl,
-        lastError = lastError
+        lastError = lastError,
+        candidateUrls = candidateUrls
     )
 
     companion object {
@@ -160,7 +162,8 @@ data class SerializedWebImage(
             selected = img.selected,
             highResUrl = img.highResUrl,
             viewerPageUrl = img.viewerPageUrl,
-            lastError = img.lastError
+            lastError = img.lastError,
+            candidateUrls = img.candidateUrls
         )
     }
 }
@@ -2682,6 +2685,19 @@ class BackgroundTaskManager(
                                     val recordedFile = recorded?.filePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
                                     val diskFile = recordedFile ?: findExistingChapterImageFile(chDir, imgIdx)
                                     if (diskFile != null) {
+                                        val measuredBounds = if (recorded == null) {
+                                            runCatching {
+                                                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                                android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath, opts)
+                                                if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+                                            }.getOrNull() ?: runCatching {
+                                                WebMangaCreator.parseRasterHeaderDimensions(diskFile.readBytes())
+                                            }.getOrNull()
+                                        } else null
+                                        val finalW = recorded?.width ?: measuredBounds?.first ?: img.width
+                                        val finalH = recorded?.height ?: measuredBounds?.second ?: img.height
+                                        val finalThumbWarn = recorded?.isThumbnailWarning
+                                            ?: (finalW > 0 && finalH > 0 && (maxOf(finalW, finalH) < 550 || minOf(finalW, finalH) < 320))
                                         if (recordedFile == null) {
                                             downloadedPagesMap[pageKey] = SerializedDownloadedMangaPage(
                                                 chapterIdx = idx,
@@ -2690,10 +2706,10 @@ class BackgroundTaskManager(
                                                 filePath = diskFile.absolutePath,
                                                 ext = diskFile.extension.ifBlank { "jpg" },
                                                 urlUsed = img.highResUrl ?: img.url,
-                                                width = img.width,
-                                                height = img.height,
+                                                width = finalW,
+                                                height = finalH,
                                                 byteSize = diskFile.length(),
-                                                isThumbnailWarning = false,
+                                                isThumbnailWarning = finalThumbWarn,
                                                 candidatesTested = 1
                                             )
                                         }
@@ -2703,10 +2719,10 @@ class BackgroundTaskManager(
                                             localPath = diskFile.absolutePath,
                                             sourceUrl = img.highResUrl ?: img.url,
                                             byteSize = diskFile.length(),
-                                            width = recorded?.width ?: img.width,
-                                            height = recorded?.height ?: img.height,
+                                            width = finalW,
+                                            height = finalH,
                                             completed = true,
-                                            isThumbnailWarning = recorded?.isThumbnailWarning ?: false
+                                            isThumbnailWarning = finalThumbWarn
                                         )
                                     } else {
                                         ChapterImageDownloadDetail(
@@ -2835,9 +2851,115 @@ class BackgroundTaskManager(
                                                 error = err.message?.takeIf { it.isNotBlank() } ?: "Error de escritura o red"
                                             )
                                         }
-                                        if (httpRes.file != null && httpRes.file.exists() && httpRes.file.length() > 0L) {
+                                        val hasExistingFile = httpRes.file != null && httpRes.file.exists() && httpRes.file.length() > 0L
+                                        if (hasExistingFile && (!httpRes.isThumbnailWarning || item.image.viewerPageUrl.isNullOrBlank())) {
                                             return httpRes
                                         }
+
+                                        if (!item.image.viewerPageUrl.isNullOrBlank() &&
+                                            !item.image.isCanvasDataUri &&
+                                            !isChapterPausedOrCancelled(item.chapterIdx) &&
+                                            isTokenActive(taskId)
+                                        ) {
+                                            val viewerUrl = item.image.viewerPageUrl.trim()
+                                            val resolvedViewer = runCatching {
+                                                WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                                    context = context,
+                                                    viewerUrl = viewerUrl,
+                                                    pageReferer = item.referer,
+                                                    adGuardEnabled = adGuardEnabled
+                                                )
+                                            }.getOrNull()
+                                            if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
+                                                val upgradedImg = item.image.copy(
+                                                    url = resolvedViewer.imageUrl,
+                                                    highResUrl = resolvedViewer.imageUrl,
+                                                    candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + item.image.candidateUrls).distinct(),
+                                                    viewerPageUrl = null
+                                                )
+                                                val upgradeBaseFile = if (hasExistingFile) {
+                                                    File(pageBaseFile.parentFile, "${pageBaseFile.name}_wvorig")
+                                                } else {
+                                                    pageBaseFile
+                                                }
+                                                var upgradedRes = runCatching {
+                                                    WebMangaCreator.downloadImageToDiskStaged(
+                                                        image = upgradedImg,
+                                                        baseFileWithoutExt = upgradeBaseFile,
+                                                        referer = viewerUrl,
+                                                        userAgent = item.userAgent,
+                                                        cookies = resolvedViewer.cookies.ifBlank { item.cookies },
+                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                    )
+                                                }.getOrElse { err ->
+                                                    if (err is CancellationException) throw err
+                                                    WebMangaCreator.DiskStagedImageResult(error = err.message)
+                                                }
+                                                if (upgradedRes.file == null && !isChapterPausedOrCancelled(item.chapterIdx) && isTokenActive(taskId)) {
+                                                    val viewerCands = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates).distinct().take(3)
+                                                    for (vCand in viewerCands) {
+                                                        if (vCand.startsWith("data:", ignoreCase = true)) continue
+                                                        val fetched = runCatching {
+                                                            WebSeriesCrawler.fetchImageViaWebViewCoalesced(
+                                                                context = context,
+                                                                imageUrl = vCand,
+                                                                pageReferer = viewerUrl,
+                                                                adGuardEnabled = adGuardEnabled
+                                                            )
+                                                        }.getOrNull() ?: continue
+                                                        val saved = runCatching {
+                                                            WebMangaCreator.saveRawImageBytesToDiskStaged(
+                                                                bytes = fetched.bytes,
+                                                                contentType = fetched.mimeType,
+                                                                urlUsed = vCand,
+                                                                baseFileWithoutExt = upgradeBaseFile,
+                                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                            )
+                                                        }.getOrNull()
+                                                        if (saved?.file != null && saved.file.exists() && saved.file.length() > 0L) {
+                                                            upgradedRes = saved
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                                val upFile = upgradedRes.file
+                                                if (upFile != null && upFile.exists() && upFile.length() > 0L) {
+                                                    val oldArea = if (hasExistingFile) httpRes.width.toLong() * httpRes.height.toLong() else -1L
+                                                    val newArea = upgradedRes.width.toLong() * upgradedRes.height.toLong()
+                                                    if (!hasExistingFile || newArea > oldArea) {
+                                                        val finalTarget = if (hasExistingFile) {
+                                                            File(pageBaseFile.parentFile, "${pageBaseFile.name}.${upgradedRes.ext}")
+                                                        } else {
+                                                            upFile
+                                                        }
+                                                        if (hasExistingFile) {
+                                                            httpRes.file?.let { oldF ->
+                                                                if (oldF.absolutePath != finalTarget.absolutePath) {
+                                                                    runCatching { oldF.delete() }
+                                                                }
+                                                            }
+                                                            if (upFile.absolutePath != finalTarget.absolutePath) {
+                                                                runCatching {
+                                                                    if (finalTarget.exists()) finalTarget.delete()
+                                                                    if (!upFile.renameTo(finalTarget)) {
+                                                                        upFile.copyTo(finalTarget, overwrite = true)
+                                                                        upFile.delete()
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        return upgradedRes.copy(file = finalTarget)
+                                                    } else {
+                                                        runCatching { upFile.delete() }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (hasExistingFile) {
+                                            return httpRes
+                                        }
+
                                         val errLower = httpRes.error?.lowercase().orEmpty()
                                         val shouldTryWebViewFallback = !item.image.isCanvasDataUri && (
                                             errLower.contains("403") ||
@@ -2851,17 +2973,19 @@ class BackgroundTaskManager(
                                                 errLower.contains("cloudflare")
                                             )
                                         if (shouldTryWebViewFallback && !isChapterPausedOrCancelled(item.chapterIdx) && isTokenActive(taskId)) {
-                                            val fallbackCandidates = listOfNotNull(
+                                            val fallbackCandidates = (listOfNotNull(
                                                 item.image.highResUrl?.trim()?.takeIf { it.isNotBlank() },
                                                 item.image.url.trim().takeIf { it.isNotBlank() }
-                                            ).distinct()
+                                            ) + item.image.candidateUrls.map { it.trim() }.filter { it.isNotBlank() }).distinct().take(5)
+                                            val webViewReferer = item.image.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
+                                                ?: item.referer
                                             for (candUrl in fallbackCandidates) {
                                                 if (candUrl.startsWith("data:", ignoreCase = true)) continue
                                                 val fetched = runCatching {
                                                     WebSeriesCrawler.fetchImageViaWebViewCoalesced(
                                                         context = context,
                                                         imageUrl = candUrl,
-                                                        pageReferer = item.referer,
+                                                        pageReferer = webViewReferer,
                                                         adGuardEnabled = adGuardEnabled
                                                     )
                                                 }.getOrNull() ?: continue

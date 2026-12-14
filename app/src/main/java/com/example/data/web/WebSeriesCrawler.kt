@@ -25,6 +25,10 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -46,7 +50,9 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.sync.withPermit
 import kotlin.coroutines.resume
@@ -486,11 +492,14 @@ object WebSeriesCrawler {
                 var href2 = absUrl(anc.getAttribute('href'));
                 if (!href2 || candSeen[href2] || sameUrlNoSlash(href2, curUrl)) continue;
                 if (href2.indexOf(curOrigin) !== 0) continue;
+                if (anc.closest && anc.closest('#thumbnail-container, #thumbs, .thumbs, .thumb-container, .gallerythumb, .gallerythumbs, #related-container, #related, #more-like-this, .similar-galleries')) continue;
                 var label = (anc.innerText || anc.textContent || '').replace(/\s+/g, ' ').trim();
-                if (!label || label.length > 100) continue;
                 var hPath = '';
                 try { hPath = new URL(href2).pathname; } catch (ep) {}
+                if (/^\/(?:g|d|gallery|doujin)\/(?:[^\/]+\/)?\d+\/\d+\/?$/i.test(hPath)) continue;
+                if (!label || label.length > 100) continue;
                 if (junkPathRe.test(hPath)) continue;
+                if (anc.querySelector('img') && /^(?:\d+|page\s*\d*)$/i.test(label)) continue;
                 var isChildSlug = curPath.length > 1 && hPath.indexOf(curPath + '/') === 0 && numTailRe.test(hPath);
                 if (chapPattern.test(href2) || isChildSlug || /^(cap|ch|ep|#|capitulo|chapter|parte|tomo|\d+)/i.test(label)) {
                   candSeen[href2] = true;
@@ -578,10 +587,17 @@ object WebSeriesCrawler {
                   readerImgs++;
                 }
               }
-              var hasReaderMediaScript = /(ts_reader\.run|chapterImages|chapter_data|pageList|imageList|"images"\s*:\s*\[)/i.test(document.documentElement ? document.documentElement.innerHTML : '');
+              var galleryThumbs = 0;
+              var thumbEls = document.querySelectorAll('#thumbnail-container a img, .gallerythumb img, .gallerythumbs img, .thumb-container a img, .thumbs a img');
+              for (var gt = 0; gt < thumbEls.length; gt++) {
+                var tEl = thumbEls[gt];
+                if (tEl.closest && tEl.closest('#related-container, #related, #more-like-this, .similar-galleries')) continue;
+                galleryThumbs++;
+              }
+              var hasReaderMediaScript = /(ts_reader\.run|chapterImages|chapter_data|pageList|imageList|_gallery|window\.gallery|"images"\s*:\s*\[|"pages"\s*:\s*\[)/i.test(document.documentElement ? document.documentElement.innerHTML : '');
               var readerContainer = document.querySelector('.reading-content, #readerarea, .container-chapter-reader, .chapter-content, .entry-content, .story-text, article, .userstuff, #chp_raw');
               var bodyWords = ((readerContainer ? (readerContainer.innerText || '') : (document.body ? document.body.innerText : '')) || '').trim().split(/\s+/).filter(Boolean).length;
-              if (readerImgs >= 2 || hasReaderMediaScript) {
+              if (readerImgs >= 2 || galleryThumbs >= 2 || hasReaderMediaScript) {
                 suggestedType = 'MANGA';
                 items.push({
                   title: (title || 'Capítulo 1').slice(0, 120),
@@ -1559,11 +1575,25 @@ object WebSeriesCrawler {
         if (links.size < 2) {
             val origin = extractOrigin(baseUrl)
             val chapPattern = Regex("""(chapter|capitulo|cap[-_/]?|ch[-_/]?|ep[-_/]?|episode|parte|part|tomo|vol|reader|read|leer|ver)""", RegexOption.IGNORE_CASE)
+            val galleryViewerHrefRe = Regex("""/(?:g|d|gallery|doujin)/(?:[^/]+/)?\d+/\d+/?$""", RegexOption.IGNORE_CASE)
             val clustered = mutableListOf<Pair<String, String>>()
-            anchorRe.findAll(html).forEach { m ->
+            val clusterHtml = buildString {
+                var stripped = html
+                listOf("thumbnail-container", "gallerythumbs", "related-container", "more-like-this", "similar-galleries").forEach { marker ->
+                    extractBalancedBlockByMarker(stripped, listOf(marker))?.let { blk ->
+                        stripped = stripped.replace(blk, " ")
+                    }
+                }
+                append(stripped)
+            }
+            anchorRe.findAll(clusterHtml).forEach { m ->
                 val abs = resolveAbsUrl(baseUrl, m.groupValues[2]) ?: return@forEach
                 if (origin.isNotBlank() && !abs.startsWith(origin, ignoreCase = true)) return@forEach
-                val label = stripHtmlText(m.groupValues[4])
+                val absPath = runCatching { URI(abs).path.orEmpty() }.getOrDefault("")
+                if (galleryViewerHrefRe.containsMatchIn(absPath)) return@forEach
+                val inner = m.groupValues[4]
+                val label = stripHtmlText(inner)
+                if (inner.contains("<img", ignoreCase = true) && Regex("""^(?:\d+|page\s*\d*)$""", RegexOption.IGNORE_CASE).matches(label.trim())) return@forEach
                 if (label.length in 1..100 && (chapPattern.containsMatchIn(abs) || Regex("""^(cap|ch|ep|#|capitulo|chapter|parte|tomo|\d+)""", RegexOption.IGNORE_CASE).containsMatchIn(label))) {
                     clustered.add(label to abs)
                 }
@@ -1599,7 +1629,12 @@ object WebSeriesCrawler {
             html.contains("ts_reader", ignoreCase = true) ||
             html.contains("chapterlist", ignoreCase = true) ||
             html.contains("reading-content", ignoreCase = true) ||
-            Regex("""manga|comic|webtoon|manhwa|manhua|scan|lectormanga|asura|tmo|olympus|leercapitulo""", RegexOption.IGNORE_CASE).containsMatchIn("$host $baseUrl")
+            html.contains("thumbnail-container", ignoreCase = true) ||
+            html.contains("gallerythumb", ignoreCase = true) ||
+            html.contains("_gallery", ignoreCase = true) ||
+            html.contains("image-container", ignoreCase = true) ||
+            Regex("""/(?:g|d)/\d+/?""", RegexOption.IGNORE_CASE).containsMatchIn(baseUrl) ||
+            Regex("""manga|comic|webtoon|manhwa|manhua|scan|lectormanga|asura|tmo|olympus|leercapitulo|hentai|doujin""", RegexOption.IGNORE_CASE).containsMatchIn("$host $baseUrl")
 
         var suggestedType = if (hasMangaSignals) CrawlTargetType.MANGA else CrawlTargetType.NOVEL
         var warning: String? = null
@@ -1608,7 +1643,13 @@ object WebSeriesCrawler {
         if (links.isEmpty()) {
             val mangaImgs = parseThemesiaReaderScriptImages(html, baseUrl)
                 .ifEmpty { parseGenericHtmlMangaImages(html, baseUrl) }
-            if (mangaImgs.size >= 2) {
+            val galleryViewerMatches = Regex("""href=["']([^"']*/(?:g|d|gallery|doujin)/(?:[^/"']+/)?\d+/\d+/?)["']""", RegexOption.IGNORE_CASE)
+                .findAll(html).map { it.groupValues[1] }.distinct().take(4).count()
+            val galleryThumbBlock = extractBalancedBlockByMarker(html, listOf("thumbnail-container", "gallerythumbs", "thumb-container"))
+            val galleryBlockImgs = galleryThumbBlock?.let {
+                Regex("""<img\b""", RegexOption.IGNORE_CASE).findAll(it).take(4).count()
+            } ?: 0
+            if (mangaImgs.size >= 2 || galleryViewerMatches >= 2 || galleryBlockImgs >= 2) {
                 suggestedType = CrawlTargetType.MANGA
                 links.add(
                     DiscoveredChapterLink(
@@ -1980,7 +2021,7 @@ object WebSeriesCrawler {
         return if (pMatches.size >= 4) pMatches.joinToString("\n") else null
     }
 
-    private fun extractBalancedBlockByMarker(html: String, markers: List<String>): String? {
+    internal fun extractBalancedBlockByMarker(html: String, markers: List<String>): String? {
         for (marker in markers) {
             val idx = html.indexOf(marker, ignoreCase = true)
             if (idx < 0) continue
@@ -2347,31 +2388,100 @@ object WebSeriesCrawler {
         val out = mutableListOf<ExtractedWebImage>()
         val seen = linkedSetOf<String>()
 
-        fun addImgUrl(rawUrl: String?) {
+        fun addImgUrl(rawUrl: String?, extraCandidates: List<String> = emptyList()) {
             val clean = rawUrl?.trim()?.replace("\\/", "/") ?: return
             if (clean.isBlank() || clean.startsWith("data:image/svg", true)) return
             val abs = if (clean.startsWith("data:image/", true)) clean else resolveAbsUrl(baseUrl, clean) ?: return
             if (!abs.startsWith("data:image/", true) && junkRe.containsMatchIn(abs.substringAfterLast('/'))) return
+            val normExtras = extraCandidates.mapNotNull { cand ->
+                val c = cand.trim().replace("\\/", "/")
+                if (c.isBlank() || c.startsWith("data:image/svg", true)) null
+                else if (c.startsWith("data:image/", true)) c
+                else resolveAbsUrl(baseUrl, c)
+            }.distinct()
             if (seen.add(abs)) {
-                out.add(ExtractedWebImage(id = "himg_${out.size}", url = abs, highResUrl = abs, selected = true))
+                out.add(
+                    ExtractedWebImage(
+                        id = "himg_${out.size}",
+                        url = abs,
+                        highResUrl = abs,
+                        selected = true,
+                        candidateUrls = (listOf(abs) + normExtras).distinct()
+                    )
+                )
             }
         }
 
+        val pictureRe = Regex("""<picture\b[^>]*>([\s\S]*?)</picture>""", RegexOption.IGNORE_CASE)
+        val srcsetAttrRe = Regex("""\b(?:data-srcset|srcset)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
         val imgTagRe = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
-        val attrPriority = listOf("data-full-url", "data-original", "data-hires", "data-lazy-src", "data-src", "data-cfsrc", "data-wpfc-original-src", "src")
+        val attrPriority = listOf(
+            "data-full-url", "data-full", "data-orig-file", "data-original-src",
+            "data-original", "data-hires", "data-hi-res", "data-raw-src",
+            "data-lazy-src", "data-src", "data-cfsrc", "data-wpfc-original-src", "src"
+        )
+
+        // Check <picture> blocks first so <source srcset / data-srcset> high-res wins over fallback <img>
+        val processedImgBlocks = hashSetOf<String>()
+        for (pm in pictureRe.findAll(scopedHtml)) {
+            val inner = pm.groupValues[1]
+            var bestPicUrl: String? = null
+            var bestPicScore = -1
+            val picCandidates = mutableListOf<String>()
+            for (sm in srcsetAttrRe.findAll(inner)) {
+                val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], baseUrl)
+                if (picked != null) {
+                    picCandidates.add(picked.first)
+                    if (picked.second >= bestPicScore) {
+                        bestPicScore = picked.second
+                        bestPicUrl = picked.first
+                    }
+                }
+            }
+            val innerImg = imgTagRe.find(inner)
+            if (innerImg != null) processedImgBlocks.add(innerImg.value)
+            if (!bestPicUrl.isNullOrBlank()) {
+                addImgUrl(bestPicUrl, picCandidates)
+            }
+        }
+
         for (m in imgTagRe.findAll(scopedHtml)) {
+            if (m.value in processedImgBlocks) continue
             val attrs = m.groupValues[1]
-            var picked: String? = null
+            val cands = mutableListOf<String>()
+            var explicitHiRes: String? = null
+            for (attr in listOf("data-full-url", "data-full", "data-orig-file", "data-original-src", "data-original", "data-hires", "data-hi-res", "data-raw-src")) {
+                val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
+                val cand = am?.groupValues?.getOrNull(1)?.trim()
+                if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
+                    if (explicitHiRes == null) explicitHiRes = cand
+                    cands.add(cand)
+                }
+            }
+            var srcsetBest: Pair<String, Int>? = null
+            for (sm in srcsetAttrRe.findAll(attrs)) {
+                val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], baseUrl)
+                if (picked != null) {
+                    cands.add(picked.first)
+                    if (srcsetBest == null || picked.second >= srcsetBest.second) {
+                        srcsetBest = picked
+                    }
+                }
+            }
+            var fallbackAttr: String? = null
             for (attr in attrPriority) {
                 val am = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)
                 val cand = am?.groupValues?.getOrNull(1)?.trim()
                 if (!cand.isNullOrBlank() && !cand.startsWith("data:image/svg", true) && !cand.contains("blank.", true)) {
-                    picked = cand
-                    break
+                    if (fallbackAttr == null) fallbackAttr = cand
+                    cands.add(cand)
                 }
             }
+            val picked = explicitHiRes
+                ?: srcsetBest?.first?.takeIf { !WebPageImageScanner.isLikelyThumbnailUrl(it) || fallbackAttr == null || WebPageImageScanner.isLikelyThumbnailUrl(fallbackAttr) }
+                ?: fallbackAttr
             if (picked != null && (imgExtRe.containsMatchIn(picked) || picked.contains("image", true) || picked.contains("wp-content/uploads", true) || picked.startsWith("data:image/", true))) {
-                addImgUrl(picked)
+                addImgUrl(picked, cands)
             }
         }
 
@@ -2462,10 +2572,56 @@ object WebSeriesCrawler {
             cookies = ""
         )
         val resolvedPageUrl = initialDraft?.pageUrl?.ifBlank { chapterLink.url } ?: chapterLink.url
-        val cookies = HiddenWebViewHost.getCookiesForUrl(resolvedPageUrl)
+        var cookies = HiddenWebViewHost.getCookiesForUrl(resolvedPageUrl)
             .ifBlank { HiddenWebViewHost.getCookiesForUrl(chapterLink.url) }
 
-        val draft = initialDraft?.copy(cookies = cookies)
+        var draft = initialDraft?.copy(cookies = cookies)
+        val viewerTargets = draft?.images.orEmpty()
+            .filter { img ->
+                !img.viewerPageUrl.isNullOrBlank() &&
+                    !img.qualityReason.contains("ruido", ignoreCase = true) &&
+                    !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
+                    (img.highResUrl.isNullOrBlank() ||
+                        WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
+                        maxOf(img.width, img.height) < 480)
+            }
+            .mapNotNull { it.viewerPageUrl?.trim()?.takeIf { u -> u.isNotBlank() } }
+            .distinct()
+
+        if (draft != null && viewerTargets.isNotEmpty()) {
+            onStatus?.invoke("Extrayendo originales (${viewerTargets.size} páginas)…")
+            val resolvedMap = resolveViewerPagesViaHiddenWebViewInternal(
+                context = context,
+                viewerUrls = viewerTargets,
+                pageReferer = resolvedPageUrl,
+                adGuardEnabled = adGuardEnabled,
+                acquirePermit = false,
+                trySameOriginFetchFirst = true,
+                onProgress = { done, total ->
+                    onStatus?.invoke("Extrayendo originales ($done/$total)…")
+                }
+            )
+            if (resolvedMap.isNotEmpty()) {
+                val mapped = resolvedMap.mapValues { (vp, res) ->
+                    WebPageImageScanner.ViewerLinkResolution(
+                        viewerPageUrl = vp,
+                        imageUrl = res.imageUrl,
+                        width = res.width,
+                        height = res.height,
+                        candidates = res.candidates,
+                        needsWebViewOpen = false
+                    )
+                }
+                draft = WebPageImageScanner.applyViewerLinkResolutionsToDraft(draft, mapped)
+                val freshCookie = resolvedMap.values.firstOrNull { it.cookies.isNotBlank() }?.cookies
+                    ?: HiddenWebViewHost.getCookiesForUrl(resolvedPageUrl)
+                if (freshCookie.isNotBlank()) {
+                    cookies = freshCookie
+                    draft = draft.copy(cookies = cookies)
+                }
+            }
+        }
+
         val capturedImages = draft?.images
             ?.filter { img ->
                 img.selected ||
@@ -2706,9 +2862,9 @@ object WebSeriesCrawler {
                             var docEl = document.documentElement;
                             var body = document.body;
                             var maxH = Math.max(body ? body.scrollHeight : 0, docEl ? docEl.scrollHeight : 0, 1920);
+                            var totalSteps = Math.max(8, Math.min(20, Math.ceil(maxH / 1600)));
                             var targetY = 0;
                             if (passIdx === 0) {
-                              var totalSteps = Math.max(10, Math.min(28, Math.ceil(maxH / 1600)));
                               targetY = stepIdx === 0 ? 0 : Math.min(maxH, Math.round((maxH / totalSteps) * stepIdx));
                             } else {
                               var upSteps = 6;
@@ -2719,6 +2875,7 @@ object WebSeriesCrawler {
                             try { window.dispatchEvent(new Event('scroll')); } catch (e1) {}
                             try { document.dispatchEvent(new Event('scroll')); } catch (e2) {}
                             try { window.dispatchEvent(new Event('resize')); } catch (e3) {}
+                            try { window.dispatchEvent(new Event('lazyload')); } catch (e3b) {}
                             try {
                               if (window.requestAnimationFrame) {
                                 window.requestAnimationFrame(function() {});
@@ -2729,7 +2886,7 @@ object WebSeriesCrawler {
                               var s = scrollers[i];
                               if (s.scrollHeight > s.clientHeight + 250 && s.clientHeight > 300) {
                                 s.scrollTop = passIdx === 0
-                                  ? Math.min(s.scrollHeight, Math.round((s.scrollHeight / Math.max(10, Math.min(28, Math.ceil(maxH / 1600)))) * stepIdx))
+                                  ? Math.min(s.scrollHeight, Math.round((s.scrollHeight / totalSteps) * stepIdx))
                                   : Math.round(s.scrollHeight * Math.max(0, 1 - (stepIdx / 6)));
                               }
                             }
@@ -2742,11 +2899,12 @@ object WebSeriesCrawler {
                             return JSON.stringify({
                               y: Math.round(window.scrollY || window.pageYOffset || targetY),
                               maxH: Math.round(maxH),
+                              totalSteps: totalSteps,
                               count: imgs.length,
                               loaded: loadedCount
                             });
                           } catch (e) {
-                            return JSON.stringify({ y: 0, maxH: 1920, count: 0, loaded: 0 });
+                            return JSON.stringify({ y: 0, maxH: 1920, totalSteps: 10, count: 0, loaded: 0 });
                           }
                         })
                     """.trimIndent()
@@ -2865,15 +3023,39 @@ object WebSeriesCrawler {
                                 extraScanRetried = true
                                 onStatus?.invoke("Activando carga rápida de imágenes…")
                                 webView.evaluateJavascript("$scrollStepJs(0, 3);", null)
+                                webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS, null)
                                 webView.postDelayed({
                                     if (!destroyed && !hasCompletedExtraction) {
                                         runFinalExtraction(challengeStuck = false)
                                     }
-                                }, 450L)
+                                }, 500L)
                                 return@evaluateJavascript
                             }
                             val err = buildErrorReason(challengeStuck)
                             resolveBlobsAndFinish(value, err)
+                        }
+                    }
+
+                    fun waitForLazyDecodeAndExtract(activeGen: Int, pollAttempt: Int) {
+                        if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return
+                        webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS) { _ ->
+                            if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                            webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_PROBE_JS) { probeRaw ->
+                                if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                                val probeObj = runCatching {
+                                    val tok = JSONTokener(probeRaw ?: "").nextValue()
+                                    JSONObject(if (tok is String) tok else (probeRaw ?: "{}"))
+                                }.getOrNull()
+                                val pending = probeObj?.optInt("pending", 0) ?: 0
+                                val unhydrated = probeObj?.optInt("unhydratedLazy", 0) ?: 0
+                                if ((pending == 0 && unhydrated == 0) || pollAttempt >= 8) {
+                                    runFinalExtraction(challengeStuck = false)
+                                } else {
+                                    webView.postDelayed({
+                                        waitForLazyDecodeAndExtract(activeGen, pollAttempt + 1)
+                                    }, 140L)
+                                }
+                            }
                         }
                     }
 
@@ -2886,6 +3068,9 @@ object WebSeriesCrawler {
                         unchangedAtBottomCount: Int
                     ) {
                         if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return
+                        if (passIdx == 0 && stepIdx == 0) {
+                            webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS, null)
+                        }
                         webView.evaluateJavascript("$scrollStepJs($passIdx, $stepIdx);") { rawState ->
                             if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
                             val obj = runCatching {
@@ -2895,6 +3080,7 @@ object WebSeriesCrawler {
                             }.getOrNull()
                             val curY = obj?.optInt("y", 0) ?: 0
                             val maxH = obj?.optInt("maxH", 1920) ?: 1920
+                            val totalSteps = obj?.optInt("totalSteps", 12)?.coerceIn(6, 20) ?: 12
                             val imgCount = obj?.optInt("count", lastImgCount) ?: lastImgCount
                             val loadedCount = obj?.optInt("loaded", lastLoadedCount) ?: lastLoadedCount
 
@@ -2905,15 +3091,14 @@ object WebSeriesCrawler {
                                     unchangedAtBottomCount + 1
                                 } else 0
 
-                                if ((reachedBottom && stableCount >= 1) || stepIdx >= 6) {
-                                    // Turbo pass complete: quick bounce back to top + extract immediately
+                                if ((reachedBottom && stableCount >= 1) || stepIdx >= totalSteps) {
                                     webView.evaluateJavascript(
                                         "try{window.scrollTo(0,0);window.requestAnimationFrame&&window.requestAnimationFrame(function(){});}catch(e){}",
                                         null
                                     )
                                     webView.postDelayed({
-                                        if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                                    }, 160L)
+                                        if (activeGen == generation) waitForLazyDecodeAndExtract(activeGen, 0)
+                                    }, 180L)
                                 } else {
                                     webView.postDelayed({
                                         performProgressiveLazyScroll(
@@ -2924,7 +3109,7 @@ object WebSeriesCrawler {
                                             lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
                                             unchangedAtBottomCount = stableCount
                                         )
-                                    }, 75L)
+                                    }, 85L)
                                 }
                             } else {
                                 if (stepIdx >= 2 || curY <= 20) {
@@ -2933,8 +3118,8 @@ object WebSeriesCrawler {
                                         null
                                     )
                                     webView.postDelayed({
-                                        if (activeGen == generation) runFinalExtraction(challengeStuck = false)
-                                    }, 140L)
+                                        if (activeGen == generation) waitForLazyDecodeAndExtract(activeGen, 0)
+                                    }, 150L)
                                 } else {
                                     webView.postDelayed({
                                         performProgressiveLazyScroll(
@@ -2945,7 +3130,7 @@ object WebSeriesCrawler {
                                             lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
                                             unchangedAtBottomCount = 0
                                         )
-                                    }, 75L)
+                                    }, 85L)
                                 }
                             }
                         }
@@ -2973,30 +3158,54 @@ object WebSeriesCrawler {
                             }
                             if (isReady || attempt >= 32) {
                                 if (allowImagesAndLazyScroll) {
-                                    // Fast pre-scan: if all valid images are already in DOM, skip lazy-scroll delay completely
-                                    webView.evaluateJavascript(script) { fastRaw ->
+                                    // Always hydrate lazy attributes & inspect actual DOM readiness before skipping scroll
+                                    webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS) { _ ->
                                         if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
-                                        val fastPreview = runCatching {
-                                            WebPageImageScanner.parseScannedImagesJson(fastRaw, targetUrl, "", "")
-                                        }.getOrNull()
-                                        val fastRawText = fastRaw.orEmpty()
-                                        val hasUnhydratedZeroDims = fastPreview?.images?.any {
-                                            it.selected && it.width == 0 && it.height == 0 && !it.isCanvasDataUri
-                                        } == true
-                                        val hasLazyHints = fastRawText.contains("loading=", ignoreCase = true) ||
-                                            fastRawText.contains("data-src", ignoreCase = true) ||
-                                            hasUnhydratedZeroDims
-                                        if (fastPreview != null && fastPreview.images.count { it.selected } >= 4 && !hasLazyHints) {
-                                            resolveBlobsAndFinish(fastRaw, buildErrorReason(false))
-                                        } else {
-                                            performProgressiveLazyScroll(
-                                                activeGen = activeGen,
-                                                passIdx = 0,
-                                                stepIdx = 0,
-                                                lastImgCount = 0,
-                                                lastLoadedCount = 0,
-                                                unchangedAtBottomCount = 0
-                                            )
+                                        webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_PROBE_JS) { lazyProbeRaw ->
+                                            if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                                            val lazyProbe = runCatching {
+                                                val tok = JSONTokener(lazyProbeRaw ?: "").nextValue()
+                                                JSONObject(if (tok is String) tok else (lazyProbeRaw ?: "{}"))
+                                            }.getOrNull()
+                                            val pendingDom = lazyProbe?.optInt("pending", 1) ?: 1
+                                            val unhydratedDom = lazyProbe?.optInt("unhydratedLazy", 1) ?: 1
+                                            val smallLoadedDom = lazyProbe?.optInt("smallLoaded", 1) ?: 1
+
+                                            if (pendingDom == 0 && unhydratedDom == 0 && smallLoadedDom == 0) {
+                                                webView.evaluateJavascript(script) { fastRaw ->
+                                                    if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                                                    val fastPreview = runCatching {
+                                                        WebPageImageScanner.parseScannedImagesJson(fastRaw, targetUrl, "", "")
+                                                    }.getOrNull()
+                                                    val hasSmallOrUnresolved = fastPreview?.images?.any {
+                                                        it.selected && !it.isCanvasDataUri && (
+                                                            (it.width == 0 && it.height == 0) ||
+                                                                (it.width in 1..320 && it.highResUrl.isNullOrBlank())
+                                                            )
+                                                    } == true
+                                                    if (fastPreview != null && fastPreview.images.count { it.selected } >= 4 && !hasSmallOrUnresolved) {
+                                                        resolveBlobsAndFinish(fastRaw, buildErrorReason(false))
+                                                    } else {
+                                                        performProgressiveLazyScroll(
+                                                            activeGen = activeGen,
+                                                            passIdx = 0,
+                                                            stepIdx = 0,
+                                                            lastImgCount = 0,
+                                                            lastLoadedCount = 0,
+                                                            unchangedAtBottomCount = 0
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                performProgressiveLazyScroll(
+                                                    activeGen = activeGen,
+                                                    passIdx = 0,
+                                                    stepIdx = 0,
+                                                    lastImgCount = 0,
+                                                    lastLoadedCount = 0,
+                                                    unchangedAtBottomCount = 0
+                                                )
+                                            }
                                         }
                                     }
                                 } else {
@@ -3404,6 +3613,509 @@ object WebSeriesCrawler {
             }
         } ?: run {
             requests.forEach { it.deferred.complete(null) }
+        }
+    }
+
+    data class ResolvedViewerImage(
+        val viewerUrl: String,
+        val imageUrl: String,
+        val width: Int = 0,
+        val height: Int = 0,
+        val candidates: List<String> = emptyList(),
+        val cookies: String = ""
+    )
+
+    private data class PendingViewerResolveRequest(
+        val viewerUrl: String,
+        val deferred: CompletableDeferred<ResolvedViewerImage?>
+    )
+
+    private val coalescedViewerQueues = ConcurrentHashMap<String, MutableList<PendingViewerResolveRequest>>()
+    private val coalescedViewerLeaderFlags = ConcurrentHashMap<String, AtomicBoolean>()
+
+    /**
+     * Agrupa llamadas concurrentes a enlaces individuales de visor del mismo sitio/capítulo
+     * y los resuelve de forma invisible con WebViews reales en paralelo limitado.
+     */
+    suspend fun resolveViewerPageViaHiddenWebViewCoalesced(
+        context: Context,
+        viewerUrl: String,
+        pageReferer: String,
+        adGuardEnabled: Boolean
+    ): ResolvedViewerImage? {
+        val cleanUrl = viewerUrl.trim()
+        if (cleanUrl.isBlank()) return null
+        val hostKey = runCatching { URI(cleanUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+            .ifBlank { normalizeChapterUrl(pageReferer).ifBlank { cleanUrl } }
+        val deferred = CompletableDeferred<ResolvedViewerImage?>()
+        val queue = coalescedViewerQueues.computeIfAbsent(hostKey) {
+            java.util.Collections.synchronizedList(mutableListOf())
+        }
+        queue.add(PendingViewerResolveRequest(cleanUrl, deferred))
+
+        val isLeader = coalescedViewerLeaderFlags.computeIfAbsent(hostKey) { AtomicBoolean(false) }
+            .compareAndSet(false, true)
+
+        if (isLeader) {
+            try {
+                delay(220L)
+                val batch: List<PendingViewerResolveRequest> = synchronized(queue) {
+                    val copy = queue.toList()
+                    queue.clear()
+                    coalescedViewerLeaderFlags.remove(hostKey)
+                    copy
+                }
+                if (batch.isNotEmpty()) {
+                    try {
+                        val uniqueUrls = batch.map { it.viewerUrl }.distinct()
+                        val resolvedMap = resolveViewerPagesViaHiddenWebViewInternal(
+                            context = context,
+                            viewerUrls = uniqueUrls,
+                            pageReferer = pageReferer.ifBlank { uniqueUrls.first() },
+                            adGuardEnabled = adGuardEnabled,
+                            acquirePermit = true,
+                            trySameOriginFetchFirst = uniqueUrls.size >= 3 && pageReferer.isNotBlank()
+                        )
+                        val normMap = resolvedMap.entries.associate { (k, v) ->
+                            normalizeChapterUrl(k).ifBlank { k } to v
+                        }
+                        batch.forEach { req ->
+                            val hit = resolvedMap[req.viewerUrl]
+                                ?: normMap[normalizeChapterUrl(req.viewerUrl).ifBlank { req.viewerUrl }]
+                            req.deferred.complete(hit)
+                        }
+                    } catch (_: Throwable) {
+                        batch.forEach { it.deferred.complete(null) }
+                    }
+                }
+            } finally {
+                coalescedViewerLeaderFlags.remove(hostKey)
+                deferred.complete(null)
+            }
+        }
+
+        return withTimeoutOrNull(OFFSCREEN_SCRIPT_TIMEOUT_MS * 2L) {
+            deferred.await()
+        }
+    }
+
+    /**
+     * Abre de forma invisible una lista de enlaces de visor en un pool reutilizable de WebViews reales
+     * (hasta 3 en paralelo) para extraer la imagen original de máxima resolución.
+     */
+    suspend fun resolveViewerPagesViaHiddenWebView(
+        context: Context,
+        viewerUrls: List<String>,
+        pageReferer: String,
+        adGuardEnabled: Boolean,
+        trySameOriginFetchFirst: Boolean = false,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): Map<String, ResolvedViewerImage> = resolveViewerPagesViaHiddenWebViewInternal(
+        context = context,
+        viewerUrls = viewerUrls,
+        pageReferer = pageReferer,
+        adGuardEnabled = adGuardEnabled,
+        acquirePermit = true,
+        trySameOriginFetchFirst = trySameOriginFetchFirst,
+        onProgress = onProgress
+    )
+
+    private suspend fun resolveViewerPagesViaHiddenWebViewInternal(
+        context: Context,
+        viewerUrls: List<String>,
+        pageReferer: String,
+        adGuardEnabled: Boolean,
+        acquirePermit: Boolean,
+        trySameOriginFetchFirst: Boolean = false,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): Map<String, ResolvedViewerImage> {
+        val uniqueUrls = viewerUrls.map { it.trim() }
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .distinct()
+        if (uniqueUrls.isEmpty()) return emptyMap()
+
+        suspend fun execute(): Map<String, ResolvedViewerImage> {
+            val results = ConcurrentHashMap<String, ResolvedViewerImage>()
+            val doneCounter = AtomicInteger(0)
+            val total = uniqueUrls.size
+            var pendingUrls = uniqueUrls
+
+            if (trySameOriginFetchFirst && pageReferer.startsWith("http", true)) {
+                val fastResolved = tryResolveViewerBatchViaWarmWebView(
+                    context = context,
+                    viewerUrls = uniqueUrls,
+                    pageReferer = pageReferer,
+                    adGuardEnabled = adGuardEnabled
+                )
+                val stillNeedOpen = mutableListOf<String>()
+                for (u in uniqueUrls) {
+                    val item = fastResolved[u]
+                    if (item != null && !item.needsWebViewOpen && item.imageUrl.isNotBlank()) {
+                        results[u] = ResolvedViewerImage(
+                            viewerUrl = u,
+                            imageUrl = item.imageUrl,
+                            width = item.width,
+                            height = item.height,
+                            candidates = item.candidates,
+                            cookies = HiddenWebViewHost.getCookiesForUrl(u)
+                        )
+                        onProgress(doneCounter.incrementAndGet(), total)
+                    } else {
+                        stillNeedOpen.add(u)
+                    }
+                }
+                pendingUrls = stillNeedOpen
+            }
+
+            if (pendingUrls.isEmpty()) {
+                return results.toMap()
+            }
+
+            val queue = ConcurrentLinkedQueue(pendingUrls)
+            val poolSize = pendingUrls.size.coerceIn(1, 3)
+            coroutineScope {
+                (0 until poolSize).map {
+                    async {
+                        val attached = withContext(Dispatchers.Main) {
+                            HiddenWebViewHost.flushCookies()
+                            HiddenWebViewHost.createAndAttachWebView(
+                                context = context,
+                                allowImages = true
+                            )
+                        }
+                        try {
+                            while (true) {
+                                val nextUrl = queue.poll() ?: break
+                                val resolved = runCatching {
+                                    resolveSingleViewerUrlOnWebView(
+                                        attached = attached,
+                                        targetUrl = nextUrl,
+                                        adGuardEnabled = adGuardEnabled
+                                    )
+                                }.getOrNull()
+                                if (resolved != null && resolved.imageUrl.isNotBlank()) {
+                                    results[nextUrl] = resolved
+                                }
+                                onProgress(doneCounter.incrementAndGet(), total)
+                            }
+                        } finally {
+                            withContext(Dispatchers.Main + NonCancellable) {
+                                HiddenWebViewHost.flushCookies()
+                                attached.cleanup()
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            return results.toMap()
+        }
+
+        return if (acquirePermit) {
+            withOffscreenWebViewPermit { execute() }
+        } else {
+            execute()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    private suspend fun tryResolveViewerBatchViaWarmWebView(
+        context: Context,
+        viewerUrls: List<String>,
+        pageReferer: String,
+        adGuardEnabled: Boolean
+    ): Map<String, WebPageImageScanner.ViewerLinkResolution> {
+        return withTimeoutOrNull(40_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    HiddenWebViewHost.flushCookies()
+                    val attached = HiddenWebViewHost.createAndAttachWebView(
+                        context = context,
+                        allowImages = true
+                    )
+                    val webView = attached.webView
+                    var finished = false
+                    var generation = 0
+                    var batchStarted = false
+                    var pendingRunnable: Runnable? = null
+
+                    fun finish(rawJson: String?) {
+                        if (finished) return
+                        finished = true
+                        pendingRunnable?.let { webView.removeCallbacks(it) }
+                        pendingRunnable = null
+                        HiddenWebViewHost.flushCookies()
+                        attached.cleanup()
+                        val list = WebPageImageScanner.parseViewerLinksResolutionJson(rawJson, pageReferer)
+                        val map = list.associateBy { it.viewerPageUrl }
+                        if (cont.isActive) cont.resume(map)
+                    }
+
+                    cont.invokeOnCancellation {
+                        webView.post {
+                            if (!finished) {
+                                finished = true
+                                pendingRunnable?.let { webView.removeCallbacks(it) }
+                                attached.cleanup()
+                            }
+                        }
+                    }
+
+                    val chunkBuf = StringBuilder()
+                    webView.addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun resolveDone(updatedJson: String) {
+                                webView.post { finish(updatedJson) }
+                            }
+
+                            @JavascriptInterface
+                            fun resolveStart(transferId: String) {
+                                chunkBuf.setLength(0)
+                            }
+
+                            @JavascriptInterface
+                            fun resolveChunk(transferId: String, chunk: String) {
+                                chunkBuf.append(chunk)
+                            }
+
+                            @JavascriptInterface
+                            fun resolveEnd(transferId: String) {
+                                val full = chunkBuf.toString()
+                                chunkBuf.setLength(0)
+                                webView.post { finish(full) }
+                            }
+
+                            @JavascriptInterface
+                            fun reportProgress(done: Int, total: Int) {}
+                        },
+                        "__kuroViewerBatchBridge"
+                    )
+
+                    fun startBatchScript() {
+                        if (batchStarted || finished) return
+                        batchStarted = true
+                        val urlsJson = JSONArray().apply { viewerUrls.forEach { put(it) } }.toString()
+                        val js = WebPageImageScanner.buildViewerLinksBatchResolverJs(urlsJson, "__kuroViewerBatchBridge")
+                        webView.evaluateJavascript(js, null)
+                    }
+
+                    fun pollChallenge(activeGen: Int, attempt: Int) {
+                        if (finished || batchStarted || activeGen != generation) return
+                        val probe = """
+                            (function(){
+                              var t = document.body ? (document.body.innerText || '').toLowerCase() : '';
+                              var h = document.documentElement ? (document.documentElement.innerHTML || '').slice(0,4000).toLowerCase() : '';
+                              var isCf = t.indexOf('just a moment')!==-1 || t.indexOf('checking your browser')!==-1 || h.indexOf('cf-browser-verification')!==-1 || h.indexOf('challenge-platform')!==-1;
+                              if (isCf) return 'CHALLENGE';
+                              return document.readyState === 'complete' ? 'READY' : 'WAIT';
+                            })();
+                        """.trimIndent()
+                        webView.evaluateJavascript(probe) { st ->
+                            if (finished || batchStarted || activeGen != generation) return@evaluateJavascript
+                            when {
+                                st?.contains("CHALLENGE") == true && attempt < 45 -> {
+                                    val r = Runnable { pollChallenge(activeGen, attempt + 1) }
+                                    pendingRunnable = r
+                                    webView.postDelayed(r, 450L)
+                                }
+                                st?.contains("CHALLENGE") == true -> finish(null)
+                                st?.contains("READY") == true || attempt >= 18 -> startBatchScript()
+                                else -> {
+                                    val r = Runnable { pollChallenge(activeGen, attempt + 1) }
+                                    pendingRunnable = r
+                                    webView.postDelayed(r, 180L)
+                                }
+                            }
+                        }
+                    }
+
+                    webView.webChromeClient = WebChromeClient()
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
+                            val host = request?.url?.host?.lowercase().orEmpty()
+                            return adGuardEnabled && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)
+                        }
+
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            if (!adGuardEnabled) return null
+                            val host = request?.url?.host?.lowercase() ?: return null
+                            return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            } else null
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (finished || batchStarted) return
+                            generation++
+                            val activeGen = generation
+                            pendingRunnable?.let { view?.removeCallbacks(it) }
+                            val r = Runnable { pollChallenge(activeGen, 0) }
+                            pendingRunnable = r
+                            view?.postDelayed(r, 180L)
+                        }
+
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true && !batchStarted && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
+                                finish(null)
+                            }
+                        }
+                    }
+                    webView.loadUrl(pageReferer)
+                }
+            }
+        } ?: emptyMap()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun resolveSingleViewerUrlOnWebView(
+        attached: HiddenWebViewHost.AttachedHiddenWebView,
+        targetUrl: String,
+        adGuardEnabled: Boolean
+    ): ResolvedViewerImage? {
+        return withTimeoutOrNull(45_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
+                    val webView = attached.webView
+                    var settled = false
+                    var generation = 0
+                    var pendingRunnable: Runnable? = null
+
+                    fun finish(res: ResolvedViewerImage?) {
+                        if (settled) return
+                        settled = true
+                        pendingRunnable?.let { webView.removeCallbacks(it) }
+                        pendingRunnable = null
+                        HiddenWebViewHost.flushCookies()
+                        if (cont.isActive) cont.resume(res)
+                    }
+
+                    cont.invokeOnCancellation {
+                        settled = true
+                        pendingRunnable?.let { webView.removeCallbacks(it) }
+                        pendingRunnable = null
+                        webView.post { runCatching { webView.stopLoading() } }
+                    }
+
+                    fun evaluateViewer(activeGen: Int, attempt: Int) {
+                        if (settled || activeGen != generation) return
+                        webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS) { _ ->
+                            if (settled || activeGen != generation) return@evaluateJavascript
+                            webView.evaluateJavascript(WebPageImageScanner.VIEWER_PAGE_ORIGINAL_IMAGE_JS) { raw ->
+                                if (settled || activeGen != generation) return@evaluateJavascript
+                                val jsonObj = runCatching {
+                                    val tok = JSONTokener(raw ?: "").nextValue()
+                                    JSONObject(if (tok is String) tok else (raw ?: "{}"))
+                                }.getOrNull()
+                                val imgUrl = jsonObj?.optString("imageUrl", "")?.trim().orEmpty()
+                                    .takeIf { it.isNotBlank() }
+                                    ?.let { WebMangaCreator.normalizeFetchUrl(it, targetUrl) }
+                                    .orEmpty()
+                                val w = jsonObj?.optInt("w", 0) ?: 0
+                                val h = jsonObj?.optInt("h", 0) ?: 0
+                                val inPrimary = jsonObj?.optBoolean("inPrimary", false) ?: false
+                                val mainPending = jsonObj?.optBoolean("mainPending", false) ?: false
+                                val isChallenge = jsonObj?.optBoolean("isChallenge", false) ?: false
+                                val ready = jsonObj?.optBoolean("ready", false) ?: false
+                                val candsArr = jsonObj?.optJSONArray("candidates")
+                                val cands = buildList {
+                                    if (candsArr != null) {
+                                        for (i in 0 until candsArr.length()) {
+                                            val c = candsArr.optString(i).trim()
+                                            if (c.isNotBlank()) add(WebMangaCreator.normalizeFetchUrl(c, targetUrl))
+                                        }
+                                    }
+                                }.distinct()
+
+                                if (isChallenge) {
+                                    if (attempt >= 85) {
+                                        finish(null)
+                                    } else {
+                                        val nextR = Runnable { evaluateViewer(activeGen, attempt + 1) }
+                                        pendingRunnable = nextR
+                                        webView.postDelayed(nextR, 450L)
+                                    }
+                                    return@evaluateJavascript
+                                }
+
+                                val hasGoodImage = imgUrl.isNotBlank() &&
+                                    !WebPageImageScanner.isLikelyThumbnailUrl(imgUrl) &&
+                                    (inPrimary || maxOf(w, h) >= 350)
+                                if ((mainPending || !ready) && attempt < 18 && !(hasGoodImage && maxOf(w, h) >= 480)) {
+                                    val nextR = Runnable { evaluateViewer(activeGen, attempt + 1) }
+                                    pendingRunnable = nextR
+                                    webView.postDelayed(nextR, 170L)
+                                    return@evaluateJavascript
+                                }
+
+                                if (imgUrl.isNotBlank()) {
+                                    finish(
+                                        ResolvedViewerImage(
+                                            viewerUrl = targetUrl,
+                                            imageUrl = imgUrl,
+                                            width = w,
+                                            height = h,
+                                            candidates = (listOf(imgUrl) + cands).distinct().take(8),
+                                            cookies = HiddenWebViewHost.getCookiesForUrl(targetUrl)
+                                        )
+                                    )
+                                } else if (attempt < 10) {
+                                    val nextR = Runnable { evaluateViewer(activeGen, attempt + 1) }
+                                    pendingRunnable = nextR
+                                    webView.postDelayed(nextR, 200L)
+                                } else {
+                                    finish(null)
+                                }
+                            }
+                        }
+                    }
+
+                    webView.webChromeClient = WebChromeClient()
+                    webView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val reqUrl = request?.url?.toString().orEmpty()
+                            if (AdGuardDnsBlocker.isMaliciousRedirectScheme(reqUrl)) return true
+                            val host = request?.url?.host?.lowercase().orEmpty()
+                            return adGuardEnabled && AdGuardDnsBlocker.matchesLocalAdBlocklist(host)
+                        }
+
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            if (!adGuardEnabled) return null
+                            val host = request?.url?.host?.lowercase() ?: return null
+                            return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            } else null
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (settled) return
+                            generation++
+                            val activeGen = generation
+                            pendingRunnable?.let { view?.removeCallbacks(it) }
+                            val r = Runnable { evaluateViewer(activeGen, 0) }
+                            pendingRunnable = r
+                            view?.postDelayed(r, 110L)
+                        }
+
+                        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                            if (request?.isForMainFrame == true && errorResponse != null) {
+                                val code = errorResponse.statusCode
+                                if (code in 400..499 && code != 403 && code != 429) {
+                                    finish(null)
+                                }
+                            }
+                        }
+
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true && error?.errorCode != WebViewClient.ERROR_UNKNOWN) {
+                                finish(null)
+                            }
+                        }
+                    }
+                    webView.loadUrl(targetUrl)
+                }
+            }
         }
     }
 

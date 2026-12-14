@@ -326,6 +326,79 @@ object WebMangaCreator {
                                 isCancelledOrPaused = isCancelledCheck
                             )
                             coroutineContext.ensureActive()
+                            if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
+                                !task.img.viewerPageUrl.isNullOrBlank() &&
+                                (out.payload == null || out.payload.isThumbnailWarning)
+                            ) {
+                                val viewerUrl = task.img.viewerPageUrl.trim()
+                                val resolvedViewer = runCatching {
+                                    WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                        context = context,
+                                        viewerUrl = viewerUrl,
+                                        pageReferer = task.stagedCh.pageUrl,
+                                        adGuardEnabled = true
+                                    )
+                                }.getOrNull()
+                                if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
+                                    val upgradedImg = task.img.copy(
+                                        url = resolvedViewer.imageUrl,
+                                        highResUrl = resolvedViewer.imageUrl,
+                                        candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + task.img.candidateUrls).distinct(),
+                                        viewerPageUrl = null
+                                    )
+                                    val viewerCookies = resolvedViewer.cookies.ifBlank { task.stagedCh.cookies }
+                                    var resolvedOut = fetchBestImageBytes(
+                                        image = upgradedImg,
+                                        referer = viewerUrl,
+                                        userAgent = cleanUa,
+                                        cookies = viewerCookies,
+                                        isCancelledOrPaused = isCancelledCheck
+                                    )
+                                    if (resolvedOut.payload == null && !isCancelledCheck()) {
+                                        val viewerCands = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates).distinct().take(3)
+                                        for (vCand in viewerCands) {
+                                            coroutineContext.ensureActive()
+                                            val fetched = runCatching {
+                                                WebSeriesCrawler.fetchImageViaWebViewCoalesced(
+                                                    context = context,
+                                                    imageUrl = vCand,
+                                                    pageReferer = viewerUrl,
+                                                    adGuardEnabled = true
+                                                )
+                                            }.getOrNull() ?: continue
+                                            val normalized = validateAndNormalizeImage(fetched.bytes, fetched.mimeType, vCand)
+                                            if (normalized != null) {
+                                                val (finalBytes, finalExt, dims) = normalized
+                                                resolvedOut = FetchAttemptResult(
+                                                    payload = VerifiedImagePayload(
+                                                        bytes = finalBytes,
+                                                        ext = finalExt,
+                                                        urlUsed = vCand,
+                                                        width = dims.first,
+                                                        height = dims.second,
+                                                        isThumbnailWarning = maxOf(dims.first, dims.second) < 550 || minOf(dims.first, dims.second) < 320,
+                                                        candidatesTested = (out.payload?.candidatesTested ?: 1) + 1
+                                                    )
+                                                )
+                                                break
+                                            }
+                                        }
+                                    }
+                                    val candidatePayload = resolvedOut.payload
+                                    if (candidatePayload != null) {
+                                        val oldArea = out.payload?.let { it.width.toLong() * it.height.toLong() } ?: -1L
+                                        val newArea = candidatePayload.width.toLong() * candidatePayload.height.toLong()
+                                        if (out.payload == null || newArea > oldArea) {
+                                            out = FetchAttemptResult(
+                                                payload = candidatePayload.copy(
+                                                    candidatesTested = maxOf(candidatePayload.candidatesTested, (out.payload?.candidatesTested ?: 0) + 1)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            coroutineContext.ensureActive()
                             if (out.payload == null && !task.img.isCanvasDataUri && !isCancelledCheck()) {
                                 val errLower = out.error?.lowercase().orEmpty()
                                 val shouldTryWebView = errLower.contains("403") ||
@@ -338,10 +411,12 @@ object WebMangaCreator {
                                     errLower.contains("denegado") ||
                                     errLower.contains("cloudflare")
                                 if (shouldTryWebView) {
-                                    val fallbackCandidates = listOfNotNull(
+                                    val fallbackCandidates = (listOfNotNull(
                                         task.img.highResUrl?.trim()?.takeIf { it.isNotBlank() },
                                         task.img.url.trim().takeIf { it.isNotBlank() }
-                                    ).distinct()
+                                    ) + task.img.candidateUrls.map { it.trim() }.filter { it.isNotBlank() }).distinct().take(5)
+                                    val webViewReferer = task.img.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
+                                        ?: task.stagedCh.pageUrl
                                     for (candUrl in fallbackCandidates) {
                                         coroutineContext.ensureActive()
                                         if (candUrl.startsWith("data:", ignoreCase = true) || candUrl.startsWith("file:", ignoreCase = true)) continue
@@ -349,7 +424,7 @@ object WebMangaCreator {
                                             WebSeriesCrawler.fetchImageViaWebViewCoalesced(
                                                 context = context,
                                                 imageUrl = candUrl,
-                                                pageReferer = task.stagedCh.pageUrl,
+                                                pageReferer = webViewReferer,
                                                 adGuardEnabled = true
                                             )
                                         }.getOrNull() ?: continue
@@ -459,10 +534,15 @@ object WebMangaCreator {
                                     format = res.ext.uppercase(),
                                     isThumbnailWarning = res.isThumbnailWarning,
                                     candidatesTested = res.candidatesTested,
-                                    note = if (res.isThumbnailWarning) {
-                                        "Solo disponible en baja resolución (${res.width}x${res.height})"
-                                    } else {
-                                        "${res.width}x${res.height} px · ${res.byteSize / 1024} KB"
+                                    note = buildString {
+                                        if (res.isThumbnailWarning) {
+                                            append("Solo disponible en baja resolución (${res.width}x${res.height} px · ${res.byteSize / 1024} KB)")
+                                        } else {
+                                            append("${res.width}x${res.height} px · ${res.byteSize / 1024} KB")
+                                        }
+                                        if (res.img.width >= 600 && res.width > 0 && res.width < res.img.width / 2) {
+                                            append(" · Aviso: origen DOM declaraba ${res.img.width}x${res.img.height} px")
+                                        }
                                     }
                                 )
                             )
@@ -609,7 +689,42 @@ object WebMangaCreator {
 
         imagesToRetry.forEachIndexed { idx, img ->
             onProgress(idx + 1, imagesToRetry.size)
-            val outcome = fetchBestImageBytes(img, referer, userAgent, cookies)
+            var outcome = fetchBestImageBytes(img, referer, userAgent, cookies)
+            if (!img.isCanvasDataUri && !img.viewerPageUrl.isNullOrBlank() &&
+                (outcome.payload == null || outcome.payload?.isThumbnailWarning == true)
+            ) {
+                val viewerUrl = img.viewerPageUrl.trim()
+                val resolvedViewer = runCatching {
+                    WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                        context = context,
+                        viewerUrl = viewerUrl,
+                        pageReferer = referer,
+                        adGuardEnabled = true
+                    )
+                }.getOrNull()
+                if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
+                    val upgradedImg = img.copy(
+                        url = resolvedViewer.imageUrl,
+                        highResUrl = resolvedViewer.imageUrl,
+                        candidateUrls = (listOf(resolvedViewer.imageUrl) + resolvedViewer.candidates + img.candidateUrls).distinct(),
+                        viewerPageUrl = null
+                    )
+                    val resolvedOut = fetchBestImageBytes(
+                        image = upgradedImg,
+                        referer = viewerUrl,
+                        userAgent = userAgent,
+                        cookies = resolvedViewer.cookies.ifBlank { cookies }
+                    )
+                    val candPayload = resolvedOut.payload
+                    if (candPayload != null) {
+                        val oldArea = outcome.payload?.let { it.width.toLong() * it.height.toLong() } ?: -1L
+                        val newArea = candPayload.width.toLong() * candPayload.height.toLong()
+                        if (outcome.payload == null || newArea > oldArea) {
+                            outcome = resolvedOut
+                        }
+                    }
+                }
+            }
             val data = outcome.payload
             if (data != null && data.bytes.isNotEmpty()) {
                 recovered.add(data)
@@ -1006,7 +1121,7 @@ object WebMangaCreator {
                                 isThumbnailWarning = page.isThumbnailWarning,
                                 candidatesTested = page.candidatesTested,
                                 note = if (page.isThumbnailWarning) {
-                                    "Solo disponible en baja resolución (${page.width}x${page.height})"
+                                    "Solo disponible en baja resolución (${page.width}x${page.height} px · ${page.byteSize / 1024} KB)"
                                 } else {
                                     "${page.width}x${page.height} px · ${page.byteSize / 1024} KB"
                                 }
@@ -1165,6 +1280,20 @@ object WebMangaCreator {
             addSpec(baseHighResUrl, referer, isUpgrade = true)
         }
 
+        // 1b. All distinct inspected DOM/srcset/picture/container candidates in priority order
+        image.candidateUrls.forEach { rawCand ->
+            val normCand = normalizeFetchUrl(rawCand, referer)
+            if (normCand.isNotBlank() && !normCand.equals(baseImageUrl, ignoreCase = true)) {
+                val candIsThumb = WebPageImageScanner.isLikelyThumbnailUrl(normCand)
+                if (!candIsThumb) {
+                    deriveFullResolutionCandidates(normCand, includeSpeculative = false).forEach {
+                        addSpec(it, referer, isUpgrade = true)
+                    }
+                }
+                addSpec(normCand, referer, isUpgrade = !candIsThumb)
+            }
+        }
+
         // 2. Deterministic CDN unwrap candidates directly from the base image URL (Next.js, Cloudflare, =s0, name=orig, etc.)
         val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
         derivedBaseCandidates.forEach { derived ->
@@ -1188,8 +1317,8 @@ object WebMangaCreator {
         // 4. Always keep all real/explicit non-speculative URLs + base DOM URL, then append speculative mutations
         addSpec(baseImageUrl, referer, isUpgrade = false)
         val combinedSpecs = (nonSpeculativeSpecs + speculativeSpecs).distinctBy { it.url }
-        val candidatesToTest = if (combinedSpecs.size > 8) {
-            (combinedSpecs.take(7) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
+        val candidatesToTest = if (combinedSpecs.size > 14) {
+            (combinedSpecs.take(13) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
         } else {
             combinedSpecs
         }
@@ -1244,7 +1373,8 @@ object WebMangaCreator {
             val area = w.toLong() * h.toLong()
             val maxDim = maxOf(w, h)
             val minDim = minOf(w, h)
-            val isThumb = maxDim < 550 || minDim < 320
+            val isDomDowngrade = image.width >= 600 && w < (image.width / 2)
+            val isThumb = maxDim < 550 || minDim < 320 || isDomDowngrade
             val candidatePayload = VerifiedImagePayload(
                 bytes = finalBytes,
                 ext = finalExt,
@@ -1259,13 +1389,18 @@ object WebMangaCreator {
                 bestPayload = candidatePayload
             }
             val remainingNonSpeculativeUpgrades = candidatesToTest.drop(i + 1).any { it.isUpgrade && !it.isSpeculativeDerived }
-            // Never short-circuit before testing baseImageUrl unless we already verified an ultra-high-res original and no non-speculative upgrades remain
+            // Never short-circuit before testing non-speculative upgrade candidates or base fallback if current result is small
             if (!isThumb && !remainingNonSpeculativeUpgrades && ((i >= baseIndex && maxDim >= 1000) || (maxDim >= 1800 && minDim >= 1000))) {
                 break
             }
         }
 
         return if (bestPayload != null) {
+            KuroDiagnostics.record(
+                operation = "image_capture_dims",
+                stage = if (bestPayload.isThumbnailWarning) "LOW_RES_WARNING" else "ORIGINAL_VERIFIED",
+                message = "DOM=${image.width}x${image.height} -> Descargado=${bestPayload.width}x${bestPayload.height} (${bestPayload.bytes.size / 1024} KB, cand=$testedCount, src=${KuroDiagnostics.sanitizeUrl(bestPayload.urlUsed)})"
+            )
             FetchAttemptResult(payload = bestPayload.copy(candidatesTested = testedCount))
         } else {
             FetchAttemptResult(error = lastErr ?: "No se pudo descargar ni decodificar la imagen")
@@ -1453,7 +1588,7 @@ object WebMangaCreator {
             // 11. Strip small width/resize/thumb/quality query parameters (?w=300&resize=300%2C450...) only when URL is NOT cryptographically signed
             if (q.isNotBlank() && !hasSignedAuthParam) {
                 val sizingRe = Regex(
-                    """(?:^|&)(?:w|width|h|height|resize|fit|thumb|size|maxwidth|maxheight)=(\d{2,4})(?:&|%2c|,|$)""",
+                    """(?:^|&)(?:w|width|h|height|resize|fit|thumb|size|sz|maxw|maxwidth|maxheight)=(\d{2,4})(?:&|%2c|,|x|$)""",
                     RegexOption.IGNORE_CASE
                 )
                 val hasSmallSizing = sizingRe.findAll(q).any {
@@ -1510,7 +1645,6 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String
     ): String? {
-        val url = URL(viewerUrl)
         val reqBuilder = Request.Builder()
             .url(viewerUrl)
             .get()
@@ -1526,12 +1660,25 @@ object WebMangaCreator {
             val finalUrlStr = resp.request.url.toString()
             if (ct.startsWith("image/")) return finalUrlStr
             resp.body?.charStream()?.buffered()?.use { r ->
-                val buf = CharArray(250_000)
+                val buf = CharArray(300_000)
                 val read = r.read(buf)
                 if (read > 0) String(buf, 0, read) else ""
             }.orEmpty()
         }
         if (html.isBlank()) return null
+        return extractBestViewerImageUrlFromHtml(html, viewerUrl)
+    }
+
+    internal fun extractBestViewerImageUrlFromHtml(html: String, viewerUrl: String): String? {
+        val url = runCatching { URL(viewerUrl) }.getOrNull() ?: return null
+        val coverUrlRe = Regex("""/cover\.(?:jpe?g|png|webp|avif)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+        val junkImgRe = Regex("""(avatar|icon|logo|favicon|sprite|blank|spinner|loader)""", RegexOption.IGNORE_CASE)
+        fun resolveUrl(raw: String?): String? {
+            val clean = raw?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("data:image/svg", true) } ?: return null
+            return runCatching { URL(url, clean).toString() }.getOrNull()
+        }
+        fun isThumbOrCover(u: String): Boolean =
+            WebPageImageScanner.isLikelyThumbnailUrl(u) || coverUrlRe.containsMatchIn(u)
 
         // 1. Explicit download / original / full-resolution links on the viewer page
         val explicitDlMatch = Regex(
@@ -1542,58 +1689,137 @@ object WebMangaCreator {
                 """<a[^>]+href=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["'][^>]*>(?:[^<]*(?:original|full|download|descargar|raw|hd)[^<]*)</a>""",
                 RegexOption.IGNORE_CASE
             ).find(html)?.groupValues?.getOrNull(1)
-        if (!explicitDlMatch.isNullOrBlank()) {
-            return runCatching { URL(url, explicitDlMatch).toString() }.getOrNull()
+        resolveUrl(explicitDlMatch)?.takeIf { !isThumbOrCover(it) }?.let { return it }
+
+        val attrPriority = listOf(
+            "data-full-url", "data-full", "data-orig-file", "data-original-src",
+            "data-original", "data-hires", "data-hi-res", "data-raw", "data-zoom-image",
+            "data-large-file", "data-large", "data-src", "src"
+        )
+        val pictureRe = Regex("""<picture\b[^>]*>([\s\S]*?)</picture>""", RegexOption.IGNORE_CASE)
+        val srcsetRe = Regex("""\b(?:data-srcset|srcset)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val imgTagRe = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
+
+        // 1b. Primary viewer container block (#image-container, .image-container, #viewer, #reader, #main-image)
+        val primaryViewerBlock = WebSeriesCrawler.extractBalancedBlockByMarker(
+            html,
+            listOf(
+                "id=\"image-container\"", "id='image-container'",
+                "class=\"image-container\"", "class='image-container'",
+                "id=\"viewer\"", "id=\"reader\"", "id=\"main-image\"",
+                "reading-content", "readerarea"
+            )
+        )
+        if (!primaryViewerBlock.isNullOrBlank()) {
+            for (pm in pictureRe.findAll(primaryViewerBlock)) {
+                for (sm in srcsetRe.findAll(pm.groupValues[1])) {
+                    val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], viewerUrl) ?: continue
+                    if (!junkImgRe.containsMatchIn(picked.first) && !isThumbOrCover(picked.first)) {
+                        return picked.first
+                    }
+                }
+            }
+            for (im in imgTagRe.findAll(primaryViewerBlock)) {
+                val attrs = im.groupValues[1]
+                val ss = srcsetRe.find(attrs)?.groupValues?.getOrNull(1)?.let {
+                    WebPageImageScanner.pickHighestResolutionFromSrcset(it, viewerUrl)
+                }
+                if (ss != null && !junkImgRe.containsMatchIn(ss.first) && !isThumbOrCover(ss.first)) {
+                    return ss.first
+                }
+                for (attr in attrPriority) {
+                    val candRaw = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1) ?: continue
+                    val abs = resolveUrl(candRaw) ?: continue
+                    if (!junkImgRe.containsMatchIn(abs) && !isThumbOrCover(abs)) {
+                        return abs
+                    }
+                }
+            }
         }
 
-        // 2. Direct image hrefs (non-thumbnail)
+        // Strip chrome + related/thumb blocks before generic anchor/img scanning
+        var cleanedHtml = html
+            .replace(Regex("""<(?:header|nav|footer|aside)\b[\s\S]*?</(?:header|nav|footer|aside)>""", RegexOption.IGNORE_CASE), " ")
+        listOf("related-container", "more-like-this", "similar-galleries", "thumbnail-container", "gallerythumbs").forEach { marker ->
+            WebSeriesCrawler.extractBalancedBlockByMarker(cleanedHtml, listOf(marker))?.let { blk ->
+                cleanedHtml = cleanedHtml.replace(blk, " ")
+            }
+        }
+
+        // 2. Direct non-thumbnail/non-cover image hrefs in main viewer body
         val dlMatch = Regex(
             """<a[^>]+href=["']([^"']+\.(?:jpe?g|png|webp|avif)(?:\?[^"']*)?)["']""",
             RegexOption.IGNORE_CASE
-        ).findAll(html)
-            .map { it.groupValues[1] }
-            .firstOrNull { !Regex("""(thumb|avatar|icon|logo|small|mini|preview)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-        if (!dlMatch.isNullOrBlank()) {
-            return runCatching { URL(url, dlMatch).toString() }.getOrNull()
-        }
+        ).findAll(cleanedHtml)
+            .mapNotNull { resolveUrl(it.groupValues[1]) }
+            .firstOrNull { !isThumbOrCover(it) && !junkImgRe.containsMatchIn(it) && !it.contains("banner", ignoreCase = true) }
+        if (dlMatch != null) return dlMatch
 
-        // 3. High-res attributes on main viewer <img>
-        val attrMatch = Regex(
-            """<img[^>]+(?:data-full-url|data-full|data-orig-file|data-original-src|data-original|data-hires|data-raw|data-zoom-image|data-large|data-src)=["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        ).findAll(html)
-            .map { it.groupValues[1] }
-            .firstOrNull { cand ->
-                !cand.startsWith("data:image/svg", true) &&
-                    !Regex("""(avatar|icon|logo|favicon|sprite|blank|spinner|loader)""", RegexOption.IGNORE_CASE).containsMatchIn(cand)
+        // 3. Inspect <picture><source srcset|data-srcset> and scored <img> tags across cleaned HTML
+        var bestCandidate: String? = null
+        var bestScore = Int.MIN_VALUE
+
+        for (pm in pictureRe.findAll(cleanedHtml)) {
+            for (sm in srcsetRe.findAll(pm.groupValues[1])) {
+                val picked = WebPageImageScanner.pickHighestResolutionFromSrcset(sm.groupValues[1], viewerUrl) ?: continue
+                val abs = picked.first
+                if (junkImgRe.containsMatchIn(abs)) continue
+                val score = picked.second + 1200 + (if (isThumbOrCover(abs)) -2500 else 0)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCandidate = abs
+                }
             }
-        if (!attrMatch.isNullOrBlank()) {
-            return runCatching { URL(url, attrMatch).toString() }.getOrNull()
         }
 
-        // 4. Main viewer <img id="image|main-image|img|...">
-        val mainImgMatch = Regex(
-            """<img[^>]+id=["'][^"']*(?:image|main-img|main_image|full-image|wallpaper|photo)[^"']*["'][^>]+src=["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-            ?: Regex(
-                """<img[^>]+src=["']([^"']+)["'][^>]+id=["'][^"']*(?:image|main-img|main_image|full-image|wallpaper|photo)[^"']*["']""",
-                RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.getOrNull(1)
-        if (!mainImgMatch.isNullOrBlank() && !mainImgMatch.startsWith("data:image/svg", true)) {
-            return runCatching { URL(url, mainImgMatch).toString() }.getOrNull()
+        val mainIdOrClassRe = Regex("""\b(?:id|class)=["'][^"']*(?:image|main-img|main_image|full-image|wallpaper|photo|reader|viewer|page)[^"']*["']""", RegexOption.IGNORE_CASE)
+        val noiseAttrRe = Regex("""\b(?:id|class)=["'][^"']*(?:thumb|avatar|icon|logo|related|recommend|sidebar|promo|banner)[^"']*["']""", RegexOption.IGNORE_CASE)
+        for (im in imgTagRe.findAll(cleanedHtml)) {
+            val attrs = im.groupValues[1]
+            if (noiseAttrRe.containsMatchIn(attrs)) continue
+            val isMainTarget = mainIdOrClassRe.containsMatchIn(attrs)
+            val attrW = Regex("""\bwidth=["']?(\d{2,4})""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val attrH = Regex("""\bheight=["']?(\d{2,4})""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+            val imgSrcset = srcsetRe.find(attrs)?.groupValues?.getOrNull(1)?.let {
+                WebPageImageScanner.pickHighestResolutionFromSrcset(it, viewerUrl)
+            }
+            if (imgSrcset != null && !junkImgRe.containsMatchIn(imgSrcset.first)) {
+                val score = imgSrcset.second + (if (isMainTarget) 2000 else 600) + (if (isThumbOrCover(imgSrcset.first)) -2500 else 0)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCandidate = imgSrcset.first
+                }
+            }
+
+            for ((idx, attr) in attrPriority.withIndex()) {
+                val candRaw = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(attrs)?.groupValues?.getOrNull(1) ?: continue
+                val abs = resolveUrl(candRaw) ?: continue
+                if (junkImgRe.containsMatchIn(abs)) continue
+                val explicitBonus = (attrPriority.size - idx) * 120
+                val dimScore = if (attrW > 0 && attrH > 0) maxOf(attrW, attrH) else 0
+                val mainBonus = if (isMainTarget) 2000 else 0
+                val thumbPenalty = if (isThumbOrCover(abs) || (attrW in 1..300 && attrH in 1..380)) -2500 else 0
+                val score = explicitBonus + dimScore + mainBonus + thumbPenalty
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCandidate = abs
+                }
+                break
+            }
+        }
+        if (bestCandidate != null && bestScore > -1000) {
+            return bestCandidate
         }
 
-        // 5. <link rel="image_src">
+        // 4. <link rel="image_src">
         val linkImg = Regex(
             """<link[^>]+rel=["']image_src["'][^>]+href=["']([^"']+)["']""",
             RegexOption.IGNORE_CASE
         ).find(html)?.groupValues?.getOrNull(1)
-        if (!linkImg.isNullOrBlank()) {
-            return runCatching { URL(url, linkImg).toString() }.getOrNull()
-        }
+        resolveUrl(linkImg)?.takeIf { !isThumbOrCover(it) }?.let { return it }
 
-        // 6. Last resort: og:image / twitter:image (often social preview, so only use if nothing better existed)
+        // 5. Last resort: og:image / twitter:image (social preview)
         val ogMatch = Regex(
             """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
             RegexOption.IGNORE_CASE
@@ -1602,11 +1828,9 @@ object WebMangaCreator {
                 """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
                 RegexOption.IGNORE_CASE
             ).find(html)?.groupValues?.getOrNull(1)
-        if (!ogMatch.isNullOrBlank()) {
-            return runCatching { URL(url, ogMatch).toString() }.getOrNull()
-        }
+        resolveUrl(ogMatch)?.let { return it }
 
-        return null
+        return bestCandidate
     }
 
     private class HttpRateLimitedException(val retryAfterMs: Long, msg: String) : IOException(msg)
@@ -1666,11 +1890,11 @@ object WebMangaCreator {
         for (attempt in 0..2) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
             val activeReferer = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
-            val t0 = android.os.SystemClock.elapsedRealtime()
+            val t0 = System.nanoTime() / 1_000_000L
             val res = runCatching {
                 fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused)
             }
-            val elapsed = (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
+            val elapsed = ((System.nanoTime() / 1_000_000L) - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
             if (value != null && value.first.isNotEmpty()) {
                 AdaptiveResourceManager.recordNetworkOutcome(elapsed, isRateLimited = false, isSuccess = true)
@@ -1873,10 +2097,13 @@ object WebMangaCreator {
         }
 
         val realExt = detectImageExtension(bytes, contentType, url) ?: return null
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        if (opts.outWidth > 0 && opts.outHeight > 0) {
-            return Triple(bytes, realExt, opts.outWidth to opts.outHeight)
+        val bitmapBounds = runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+        }.getOrNull()
+        if (bitmapBounds != null) {
+            return Triple(bytes, realExt, bitmapBounds)
         }
 
         // Validate AVIF, HEIC, extended WebP via Android P+ ImageDecoder WITHOUT recompressing bytes
@@ -1898,6 +2125,88 @@ object WebMangaCreator {
             }.getOrNull()
             if (verifiedDims != null) {
                 return Triple(bytes, realExt, verifiedDims)
+            }
+        }
+
+        val headerBounds = parseRasterHeaderDimensions(bytes)
+        if (headerBounds != null) {
+            return Triple(bytes, realExt, headerBounds)
+        }
+        return null
+    }
+
+    internal fun parseRasterHeaderDimensions(bytes: ByteArray): Pair<Int, Int>? {
+        fun u16Be(off: Int): Int = ((bytes[off].toInt() and 0xFF) shl 8) or (bytes[off + 1].toInt() and 0xFF)
+        fun u16Le(off: Int): Int = (bytes[off].toInt() and 0xFF) or ((bytes[off + 1].toInt() and 0xFF) shl 8)
+        fun u32Be(off: Int): Int = ((bytes[off].toInt() and 0xFF) shl 24) or
+            ((bytes[off + 1].toInt() and 0xFF) shl 16) or
+            ((bytes[off + 2].toInt() and 0xFF) shl 8) or
+            (bytes[off + 3].toInt() and 0xFF)
+
+        // PNG IHDR
+        if (bytes.size >= 24 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() &&
+            bytes[12] == 0x49.toByte() && bytes[13] == 0x48.toByte() &&
+            bytes[14] == 0x44.toByte() && bytes[15] == 0x52.toByte()
+        ) {
+            val w = u32Be(16)
+            val h = u32Be(20)
+            if (w > 0 && h > 0) return w to h
+        }
+
+        // GIF87a / GIF89a
+        if (bytes.size >= 10 && bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte()) {
+            val w = u16Le(6)
+            val h = u16Le(8)
+            if (w > 0 && h > 0) return w to h
+        }
+
+        // JPEG SOFn marker
+        if (bytes.size >= 12 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) {
+            var pos = 2
+            while (pos + 4 < bytes.size) {
+                while (pos < bytes.size && bytes[pos] != 0xFF.toByte()) pos++
+                while (pos < bytes.size && bytes[pos] == 0xFF.toByte()) pos++
+                if (pos >= bytes.size) break
+                val marker = bytes[pos].toInt() and 0xFF
+                pos++
+                if (marker == 0xD8 || marker == 0xD9 || marker == 0x01 || (marker in 0xD0..0xD7)) continue
+                if (pos + 2 > bytes.size) break
+                val segLen = u16Be(pos)
+                if (segLen < 2 || pos + segLen > bytes.size) break
+                if (marker in listOf(0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) && segLen >= 7) {
+                    val h = u16Be(pos + 3)
+                    val w = u16Be(pos + 5)
+                    if (w > 0 && h > 0) return w to h
+                }
+                pos += segLen
+            }
+        }
+
+        // WebP (VP8X / VP8 / VP8L)
+        if (bytes.size >= 30 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        ) {
+            val chunk = String(bytes, 12, 4, Charsets.US_ASCII)
+            if (chunk == "VP8X" && bytes.size >= 30) {
+                val w = 1 + ((bytes[24].toInt() and 0xFF) or ((bytes[25].toInt() and 0xFF) shl 8) or ((bytes[26].toInt() and 0xFF) shl 16))
+                val h = 1 + ((bytes[27].toInt() and 0xFF) or ((bytes[28].toInt() and 0xFF) shl 8) or ((bytes[29].toInt() and 0xFF) shl 16))
+                if (w > 0 && h > 0) return w to h
+            } else if (chunk == "VP8 " && bytes.size >= 30) {
+                val w = u16Le(26) and 0x3FFF
+                val h = u16Le(28) and 0x3FFF
+                if (w > 0 && h > 0) return w to h
+            } else if (chunk == "VP8L" && bytes.size >= 25) {
+                val b0 = bytes[21].toInt() and 0xFF
+                val b1 = bytes[22].toInt() and 0xFF
+                val b2 = bytes[23].toInt() and 0xFF
+                val b3 = bytes[24].toInt() and 0xFF
+                val bits = b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24)
+                val w = (bits and 0x3FFF) + 1
+                val h = ((bits ushr 14) and 0x3FFF) + 1
+                if (w > 0 && h > 0) return w to h
             }
         }
         return null

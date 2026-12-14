@@ -24,8 +24,21 @@ object WebPageImageScanner {
     val PAGE_LAZY_HYDRATION_JS: String = """
         (function() {
           try {
+            function isTinyOrThumbUrl(u) {
+              if (!u) return true;
+              var low = ('' + u).toLowerCase();
+              if (low.indexOf('data:image/gif') === 0 && low.length < 320) return true;
+              if (low.indexOf('data:image/svg') === 0) return true;
+              if (/blank\.|placeholder|transparent\.|spinner|loading|loader/i.test(low)) return true;
+              if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|tiny|low|sample)(\/|-|_|\.)/i.test(low)) return true;
+              if (/[\/_-]\d{2,3}x\d{2,3}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
+              if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-4]\d\d)(?:[&x,%]|$)/i.test(low)) return true;
+              return false;
+            }
             var imgs = document.querySelectorAll('img');
             var pendingLazy = 0;
+            var unhydratedLazy = 0;
+            var smallLoaded = 0;
             for (var i = 0; i < imgs.length; i++) {
               var im = imgs[i];
               try {
@@ -33,6 +46,7 @@ object WebPageImageScanner {
                 im.decoding = 'sync';
               } catch (e1) {}
               var cur = im.currentSrc || im.getAttribute('src') || '';
+              var parentFig = im.closest ? im.closest('figure, .page-break, .wp-manga-chapter-img, [data-full], [data-original], [data-src]') : null;
               var lazyCand =
                 im.getAttribute('data-full') ||
                 im.getAttribute('data-full-url') ||
@@ -44,6 +58,7 @@ object WebPageImageScanner {
                 im.getAttribute('data-raw-src') ||
                 im.getAttribute('data-src') ||
                 im.getAttribute('data-lazy-src') ||
+                im.getAttribute('data-lazy-url') ||
                 im.getAttribute('data-lazy') ||
                 im.getAttribute('data-actualsrc') ||
                 im.getAttribute('data-image-src') ||
@@ -51,31 +66,55 @@ object WebPageImageScanner {
                 im.getAttribute('data-src-webp') ||
                 im.getAttribute('data-wpfc-original-src') ||
                 im.getAttribute('data-url') ||
+                (parentFig && parentFig !== im ? (
+                  parentFig.getAttribute('data-full') ||
+                  parentFig.getAttribute('data-original') ||
+                  parentFig.getAttribute('data-src') || ''
+                ) : '') ||
                 '';
-              if (lazyCand && (!cur || cur.indexOf('data:image/gif') === 0 || /blank\.|placeholder|spinner|loading|loader/i.test(cur))) {
-                try { im.setAttribute('src', lazyCand); } catch (e2) {}
+              var nw = im.naturalWidth || 0;
+              var isSmallOrThumbCur = isTinyOrThumbUrl(cur) || (im.complete && nw > 0 && nw <= 280);
+              if (lazyCand && lazyCand !== cur && (!cur || (isSmallOrThumbCur && !isTinyOrThumbUrl(lazyCand)))) {
+                try {
+                  if (!im.dataset.kuroPrevSrc && cur) im.dataset.kuroPrevSrc = cur;
+                  im.setAttribute('src', lazyCand);
+                  unhydratedLazy++;
+                } catch (e2) {}
               }
-              var lazySrcset = im.getAttribute('data-srcset');
-              if (lazySrcset && !im.getAttribute('srcset')) {
-                try { im.setAttribute('srcset', lazySrcset); } catch (e3) {}
+              var lazySrcset = im.getAttribute('data-srcset') || im.getAttribute('data-lazy-srcset');
+              var curSrcset = im.getAttribute('srcset') || '';
+              if (lazySrcset && (!curSrcset || curSrcset !== lazySrcset)) {
+                try {
+                  im.setAttribute('srcset', lazySrcset);
+                  unhydratedLazy++;
+                } catch (e3) {}
               }
               var picParent = im.parentElement && im.parentElement.tagName === 'PICTURE' ? im.parentElement : null;
               if (picParent) {
                 var picSources = picParent.querySelectorAll('source[data-srcset]');
                 for (var psi = 0; psi < picSources.length; psi++) {
                   var ds = picSources[psi].getAttribute('data-srcset');
-                  if (ds && !picSources[psi].getAttribute('srcset')) {
-                    try { picSources[psi].setAttribute('srcset', ds); } catch (e3b) {}
+                  var cs = picSources[psi].getAttribute('srcset') || '';
+                  if (ds && (!cs || cs !== ds)) {
+                    try {
+                      picSources[psi].setAttribute('srcset', ds);
+                      unhydratedLazy++;
+                    } catch (e3b) {}
                   }
                 }
               }
-              if (!im.complete || (im.naturalWidth || 0) === 0) {
+              var activeSrc = im.currentSrc || im.getAttribute('src') || '';
+              var nowNw = im.naturalWidth || 0;
+              if (!im.complete || nowNw === 0) {
                 pendingLazy++;
+              } else if (nowNw > 0 && nowNw <= 280 && (lazyCand || lazySrcset || isTinyOrThumbUrl(activeSrc))) {
+                smallLoaded++;
               }
             }
             try { window.dispatchEvent(new Event('scroll')); } catch (e4) {}
             try { document.dispatchEvent(new Event('scroll')); } catch (e5) {}
             try { window.dispatchEvent(new Event('resize')); } catch (e6) {}
+            try { window.dispatchEvent(new Event('lazyload')); } catch (e7) {}
             var docEl = document.documentElement;
             var body = document.body;
             var maxH = Math.max(body ? body.scrollHeight : 0, docEl ? docEl.scrollHeight : 0, 0);
@@ -84,10 +123,63 @@ object WebPageImageScanner {
               origY: Math.round(window.scrollY || window.pageYOffset || 0),
               maxH: Math.round(maxH),
               vh: Math.round(window.innerHeight || 800),
-              pending: pendingLazy
+              pending: pendingLazy,
+              unhydratedLazy: unhydratedLazy,
+              smallLoaded: smallLoaded,
+              totalImgs: imgs.length
             });
           } catch (e) {
-            return JSON.stringify({ origX: 0, origY: 0, maxH: 0, vh: 800, pending: 0 });
+            return JSON.stringify({ origX: 0, origY: 0, maxH: 0, vh: 800, pending: 0, unhydratedLazy: 0, smallLoaded: 0, totalImgs: 0 });
+          }
+        })();
+    """.trimIndent()
+
+    val PAGE_LAZY_PROBE_JS: String = """
+        (function() {
+          try {
+            var imgs = document.querySelectorAll('img');
+            var pending = 0;
+            var unhydratedLazy = 0;
+            var smallLoaded = 0;
+            var readyLarge = 0;
+            for (var i = 0; i < imgs.length; i++) {
+              var im = imgs[i];
+              var r = im.getBoundingClientRect ? im.getBoundingClientRect() : { width: 0, height: 0 };
+              var cur = im.currentSrc || im.getAttribute('src') || '';
+              var lazyCand =
+                im.getAttribute('data-full') ||
+                im.getAttribute('data-original') ||
+                im.getAttribute('data-src') ||
+                im.getAttribute('data-lazy-src') ||
+                im.getAttribute('data-lazy') ||
+                im.getAttribute('data-srcset') ||
+                '';
+              var nw = im.naturalWidth || 0;
+              var nh = im.naturalHeight || 0;
+              var inBox = r.width >= 80 || r.height >= 80 || !!lazyCand;
+              if (im.getAttribute('loading') === 'lazy' && (!im.complete || nw === 0)) {
+                unhydratedLazy++;
+              }
+              if (lazyCand && lazyCand !== cur && (!cur || cur.indexOf('data:image/') === 0 || nw <= 280)) {
+                unhydratedLazy++;
+              }
+              if (inBox && (!im.complete || nw === 0)) {
+                pending++;
+              } else if (nw > 0 && nw <= 280 && (r.width >= 160 || r.height >= 160 || !!lazyCand || !!im.getAttribute('srcset'))) {
+                smallLoaded++;
+              } else if (nw >= 350 || nh >= 350) {
+                readyLarge++;
+              }
+            }
+            return JSON.stringify({
+              pending: pending,
+              unhydratedLazy: unhydratedLazy,
+              smallLoaded: smallLoaded,
+              readyLarge: readyLarge,
+              totalImgs: imgs.length
+            });
+          } catch (e) {
+            return JSON.stringify({ pending: 0, unhydratedLazy: 0, smallLoaded: 0, readyLarge: 0, totalImgs: 0 });
           }
         })();
     """.trimIndent()
@@ -192,15 +284,38 @@ object WebPageImageScanner {
               return s;
             }
 
+            function extractUrlWidthHint(u) {
+              if (!u) return 0;
+              var low = ('' + u).toLowerCase();
+              var mQuery = low.match(/[?&](?:w|width|maxw|maxwidth|size|sz)=(\d{2,4})(?:&|$)/);
+              if (mQuery && mQuery[1]) return parseInt(mQuery[1], 10) || 0;
+              var mCf = low.match(/\/cdn-cgi\/image\/(?:[^/]*?,)?(?:w|width)=(\d{2,4})/);
+              if (mCf && mCf[1]) return parseInt(mCf[1], 10) || 0;
+              var mDim = low.match(/[\/_-](\d{2,4})x(\d{2,4})(?:\.|\/|\?|$)/);
+              if (mDim && mDim[1]) return parseInt(mDim[1], 10) || 0;
+              var mGoogle = low.match(/(?:\/|=)(?:s|w)(\d{2,4})(?:-[^/?&#]+)?(?:$|[?&#/])/);
+              if (mGoogle && mGoogle[1]) {
+                var gv = parseInt(mGoogle[1], 10) || 0;
+                return gv === 0 ? 4000 : gv;
+              }
+              return 0;
+            }
+
             function isLikelyThumbToken(u) {
               if (!u) return false;
               var low = ('' + u).toLowerCase();
               if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|tiny|low|sample)(\/|-|_|\.)/i.test(low)) return true;
-              if (/-\d{2,3}x\d{2,3}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
-              if (/[?&](w|width|h|height|size|resize)=([1-5]\d\d)(?:&|%2c|,|$)/i.test(low)) return true;
-              if (/\/[sw](?:1\d\d|2\d\d|3\d\d|4\d\d|5\d\d)(?:-[^\/]+)?\//i.test(low)) return true;
+              if (/\/\d+t\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
+              if (/[\/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
+              if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-5]\d\d)(?:&|%2c|x|,|$)/i.test(low)) return true;
+              if (/\/(?:[sw]|w_|width_)([1-5]\d\d)(?:-[^\/]+)?\//i.test(low)) return true;
               if (/=(?:s|w|h)(?:1\d\d|2\d\d|3\d\d|4\d\d|5\d\d)(?:-[^?&#]+)?(?:$|[?&#])/i.test(low)) return true;
-              if (low.indexOf('/_next/image') !== -1 || low.indexOf('/cdn-cgi/image/') !== -1) return true;
+              if (low.indexOf('/_next/image') !== -1 || low.indexOf('/cdn-cgi/image/') !== -1) {
+                var proxyW = extractUrlWidthHint(low);
+                if (proxyW > 0 && proxyW < 600) return true;
+                if (proxyW >= 600) return false;
+                return true;
+              }
               if (/([?&]name=(?:small|medium|240x240|360x360|thumb)|:(?:small|medium|thumb)$)/i.test(low)) return true;
               if (/\/images\/thumb\/|\/scale-to-width-down\/|preview\.redd\.it\/|encrypted-tbn\d*\.gstatic\.com/i.test(low)) return true;
               return false;
@@ -219,7 +334,7 @@ object WebPageImageScanner {
                   var trimmedPart = part.trim();
                   var bufTrimmed = buf.trim();
                   var bufHasDesc = /\s+[0-9]+(?:\.[0-9]+)?[wx]$/i.test(bufTrimmed);
-                  var nextIsUrl = /^(https?:\/\/|\/\/|data:image\/)/i.test(trimmedPart);
+                  var nextIsUrl = /^(https?:\/\/|\/\/|\/|data:image\/)/i.test(trimmedPart);
                   if (bufHasDesc || nextIsUrl) {
                     entries.push(bufTrimmed);
                     buf = part;
@@ -235,20 +350,22 @@ object WebPageImageScanner {
               var bestScore = -1;
               for (var i = 0; i < entries.length; i++) {
                 var seg = entries[i].trim().split(/\s+/);
-                if (!seg[0]) continue;
-                var score = 0;
+                var candUrl = cleanCandidate(seg[0]);
+                if (!candUrl) continue;
+                var score = extractUrlWidthHint(candUrl);
                 if (seg[1]) {
                   var desc = seg[1].toLowerCase();
                   var num = parseFloat(desc) || 0;
                   if (desc.indexOf('x') !== -1) {
-                    score = num * baseDensityWidth;
-                  } else {
+                    score = Math.max(score, num * baseDensityWidth);
+                  } else if (num > 0) {
                     score = num;
                   }
                 }
+                if (isLikelyThumbToken(candUrl) && score <= 0) score = 200;
                 if (score >= bestScore) {
                   bestScore = score;
-                  bestUrl = seg[0];
+                  bestUrl = candUrl;
                 }
               }
               return { url: bestUrl, score: bestScore };
@@ -284,9 +401,9 @@ object WebPageImageScanner {
               try {
                 return !!el.closest(
                   'header, nav, footer, aside, #sidebar, .sidebar, #comments, .comments, ' +
-                  '.comment-list, .related, .related-posts, .recommended, .recommendations, ' +
-                  '.similar, .chapter-list, .manga-list, .widget, .ad, .ads, ' +
-                  '[class*="sidebar"], [class*="related"], [class*="recommend"], [class*="comment"]'
+                  '.comment-list, .related, .related-posts, #related-container, #related, #more-like-this, .similar-galleries, ' +
+                  '.recommended, .recommendations, .similar, .chapter-list, .manga-list, .widget, .ad, .ads, ' +
+                  '[id*="related"], [id*="recommend"], [class*="sidebar"], [class*="related"], [class*="recommend"], [class*="comment"], [class*="more-like"]'
                 );
               } catch (e) {
                 return false;
@@ -309,11 +426,26 @@ object WebPageImageScanner {
               return false;
             }
 
-            function addItem(url, highResUrl, viewerPageUrl, w, h, rw, rh, alt, top, left, isCanvas, inNoise, el, baseHref) {
+            function addItem(url, highResUrl, viewerPageUrl, w, h, rw, rh, alt, top, left, isCanvas, inNoise, el, baseHref, extraCandidates) {
               var u = absUrl(cleanCandidate(url), baseHref);
               if (!u || isNoiseImage(u, w, h, el)) return;
               var hr = absUrl(cleanCandidate(highResUrl), baseHref);
               var vp = absUrl(viewerPageUrl, baseHref);
+              var normCands = [];
+              var candSeen = {};
+              function pushCand(c) {
+                var ac = absUrl(cleanCandidate(c), baseHref);
+                if (ac && !isNoiseImage(ac, w, h, null) && !candSeen[ac]) {
+                  candSeen[ac] = true;
+                  normCands.push(ac);
+                }
+              }
+              if (hr) pushCand(hr);
+              if (extraCandidates && extraCandidates.length) {
+                for (var ci = 0; ci < extraCandidates.length; ci++) pushCand(extraCandidates[ci]);
+              }
+              pushCand(u);
+
               if (seen[u]) {
                 var existing = seen[u];
                 if (!existing.highResUrl && hr && hr !== u) existing.highResUrl = hr;
@@ -323,6 +455,13 @@ object WebPageImageScanner {
                 if (rw > existing.rw) existing.rw = Math.round(rw);
                 if (rh > existing.rh) existing.rh = Math.round(rh);
                 if (!existing.inNoise && inNoise) existing.inNoise = true;
+                if (normCands.length) {
+                  var exCands = existing.candidates || [];
+                  for (var ei = 0; ei < normCands.length; ei++) {
+                    if (exCands.indexOf(normCands[ei]) === -1) exCands.push(normCands[ei]);
+                  }
+                  existing.candidates = exCands.slice(0, 8);
+                }
                 return;
               }
               var entry = {
@@ -338,7 +477,8 @@ object WebPageImageScanner {
                 left: Math.round(left || 0),
                 domOrder: orderSeq++,
                 canvas: !!isCanvas,
-                inNoise: !!inNoise
+                inNoise: !!inNoise,
+                candidates: normCands.slice(0, 8)
               };
               seen[u] = entry;
               results.push(entry);
@@ -389,6 +529,20 @@ object WebPageImageScanner {
                     }
                   }
 
+                  var parentContainer = el.closest ? el.closest('figure, a, .page-break, .wp-manga-chapter-img') : el.parentElement;
+                  var containerHiRes = (parentContainer && parentContainer !== el) ? (
+                    cleanCandidate(parentContainer.getAttribute('data-full')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-full-url')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-original')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-original-src')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-hires')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-zoom-image')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-zoom')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-src-hd')) ||
+                    cleanCandidate(parentContainer.getAttribute('data-src')) ||
+                    ''
+                  ) : '';
+
                   var explicitAttrHiRes =
                     cleanCandidate(el.getAttribute('data-full')) ||
                     cleanCandidate(el.getAttribute('data-full-url')) ||
@@ -419,9 +573,10 @@ object WebPageImageScanner {
                     cleanCandidate(el.getAttribute('data-real-src')) ||
                     cleanCandidate(el.getAttribute('data-unscaled')) ||
                     cleanCandidate(el.getAttribute('data-2x')) ||
+                    containerHiRes ||
                     '';
 
-                  var domDirectCandidates = [
+                  var domLazyCandidates = [
                     el.getAttribute('data-src'),
                     el.getAttribute('data-lazy-src'),
                     el.getAttribute('data-lazy-url'),
@@ -438,49 +593,64 @@ object WebPageImageScanner {
                     el.getAttribute('data-echo'),
                     el.getAttribute('data-cfsrc'),
                     el.getAttribute('data-wpfc-original-src'),
-                    el.getAttribute('data-fallback-src'),
-                    el.currentSrc,
-                    el.getAttribute('src')
+                    el.getAttribute('data-fallback-src')
                   ];
-                  var domDirectSrc = '';
-                  for (var dc = 0; dc < domDirectCandidates.length; dc++) {
-                    var cleanedDom = cleanCandidate(domDirectCandidates[dc]);
-                    if (cleanedDom) {
-                      domDirectSrc = cleanedDom;
+                  var domLazySrc = '';
+                  for (var lc = 0; lc < domLazyCandidates.length; lc++) {
+                    var cl = cleanCandidate(domLazyCandidates[lc]);
+                    if (cl) {
+                      domLazySrc = cl;
                       break;
                     }
                   }
+                  var curRenderedSrc = cleanCandidate(el.currentSrc);
+                  var rawAttrSrc = cleanCandidate(el.getAttribute('src'));
+                  var domDirectSrc = '';
+                  if (curRenderedSrc && !isLikelyThumbToken(curRenderedSrc) && (nw >= 450 || !domLazySrc || isLikelyThumbToken(domLazySrc))) {
+                    domDirectSrc = curRenderedSrc;
+                  } else if (domLazySrc && (!curRenderedSrc || isLikelyThumbToken(curRenderedSrc) || !isLikelyThumbToken(domLazySrc))) {
+                    domDirectSrc = domLazySrc;
+                  } else {
+                    domDirectSrc = curRenderedSrc || domLazySrc || rawAttrSrc;
+                  }
 
+                  var directHint = extractUrlWidthHint(domDirectSrc);
                   var useSrcsetOverDirect = false;
                   if (bestSrcsetObj.url) {
                     if (!domDirectSrc) {
                       useSrcsetOverDirect = true;
                     } else if (isLikelyThumbToken(domDirectSrc) && !isLikelyThumbToken(bestSrcsetObj.url)) {
                       useSrcsetOverDirect = true;
-                    } else if (bestSrcsetObj.score > 0 && bestSrcsetObj.score >= Math.max(nw, rw, 1000) && !isLikelyThumbToken(bestSrcsetObj.url)) {
+                    } else if (nw > 0 && nw <= 340 && (bestSrcsetObj.score > nw || !isLikelyThumbToken(bestSrcsetObj.url))) {
+                      useSrcsetOverDirect = true;
+                    } else if (bestSrcsetObj.score > 0 && bestSrcsetObj.score > Math.max(nw, rw, directHint, 0) && !isLikelyThumbToken(bestSrcsetObj.url)) {
                       useSrcsetOverDirect = true;
                     }
                   }
 
-                  var hiResCand = explicitAttrHiRes || (useSrcsetOverDirect ? bestSrcsetObj.url : '');
+                  var hiResCand = explicitAttrHiRes || (useSrcsetOverDirect ? bestSrcsetObj.url : '') ||
+                    (bestSrcsetObj.url && bestSrcsetObj.url !== domDirectSrc && !isLikelyThumbToken(bestSrcsetObj.url) ? bestSrcsetObj.url : '');
                   var chosen = explicitAttrHiRes || (useSrcsetOverDirect ? bestSrcsetObj.url : domDirectSrc) || bestSrcsetObj.url;
-                  var fallbackDomSrc = cleanCandidate(el.getAttribute('data-src') || el.currentSrc || el.getAttribute('src'));
+                  var fallbackDomSrc = cleanCandidate(domLazySrc || curRenderedSrc || rawAttrSrc);
                   var cleanHiRes = cleanCandidate(hiResCand);
-                  if (cleanHiRes && chosen && isLikelyThumbToken(chosen) && !isLikelyThumbToken(cleanHiRes)) {
+                  if (cleanHiRes && chosen && (isLikelyThumbToken(chosen) || (nw > 0 && nw <= 320)) && !isLikelyThumbToken(cleanHiRes)) {
                     chosen = cleanHiRes;
                   }
                   var anchor = el.closest ? el.closest('a[href]') : null;
                   var aHref = anchor ? absUrl(anchor.getAttribute('href'), baseHref) : '';
                   var viewerUrl = '';
                   var highUrl = absUrl(cleanHiRes, baseHref);
+                  var directHrefCand = '';
                   if (aHref) {
                     var wrappedDirect = extractWrappedDirectImg(aHref);
                     if (wrappedDirect) {
+                      directHrefCand = wrappedDirect;
                       highUrl = wrappedDirect;
-                      if (!chosen || isLikelyThumbToken(chosen)) chosen = wrappedDirect;
+                      if (!chosen || isLikelyThumbToken(chosen) || (nw > 0 && nw <= 360)) chosen = wrappedDirect;
                     } else if (isDirectImageHref(aHref)) {
+                      directHrefCand = aHref;
                       highUrl = aHref;
-                      if (chosen && isLikelyThumbToken(chosen) && !isLikelyThumbToken(aHref)) {
+                      if (chosen && (isLikelyThumbToken(chosen) || (nw > 0 && nw <= 360)) && !isLikelyThumbToken(aHref)) {
                         chosen = aHref;
                       }
                     } else if (aHref !== window.location.href && !/\/(login|register|signup|search|tag|tags|category|user|profile|author|comments?)\b/i.test(aHref)) {
@@ -494,7 +664,15 @@ object WebPageImageScanner {
                   var h = nh > 0 ? nh : (rh > 0 ? rh : attrH);
                   var finalUrl = chosen || highUrl || fallbackDomSrc;
                   if (finalUrl) {
-                    addItem(finalUrl, highUrl, viewerUrl, w, h, rw, rh, el.alt || el.title || '', top, left, false, inNoise, el, baseHref);
+                    var allDomCands = [
+                      explicitAttrHiRes,
+                      directHrefCand,
+                      bestSrcsetObj.url,
+                      curRenderedSrc,
+                      domLazySrc,
+                      rawAttrSrc
+                    ];
+                    addItem(finalUrl, highUrl, viewerUrl, w, h, rw, rh, el.alt || el.title || '', top, left, false, inNoise, el, baseHref, allDomCands);
                   }
                   continue;
                 }
@@ -539,7 +717,7 @@ object WebPageImageScanner {
                     var nim = nsImgs[nii];
                     var nsCand = cleanCandidate(nim.getAttribute('data-full')) ||
                       cleanCandidate(nim.getAttribute('data-original')) ||
-                      cleanCandidate(pickFromSrcset(nim.getAttribute('srcset'))) ||
+                      cleanCandidate(pickFromSrcset(nim.getAttribute('data-srcset') || nim.getAttribute('srcset'))) ||
                       cleanCandidate(nim.getAttribute('data-src')) ||
                       cleanCandidate(nim.getAttribute('src'));
                     if (nsCand) {
@@ -554,19 +732,27 @@ object WebPageImageScanner {
               var domPageLikeCount = 0;
               for (var rIdx = 0; rIdx < results.length; rIdx++) {
                 var it = results[rIdx];
-                if (it.canvas || it.w >= 460 || it.h >= 560 || (it.w === 0 && it.h === 0)) domPageLikeCount++;
+                if (it.canvas || it.w >= 460 || it.h >= 560) domPageLikeCount++;
               }
 
               var scripts = doc.querySelectorAll('script');
-              var rawJsonUrlRe = /https?:(?:\\\/\\\/|\/\/)[^\s"'<>]+\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?[^\s"'<>]*)?/gi;
+              var rawJsonUrlRe = /(?:https?:)?(?:\\\/\\\/|\/\/)[^\s"'<>]+\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?[^\s"'<>]*)?/gi;
+              var relJsonPathRe = /["'](\/(?!\/)[^\s"'<>]+\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?[^\s"'<>]*)?)["']/gi;
               var readerScriptKeyRe = /(ts_reader|chapterImages|chapter_data|pageList|imageList|image_list|img_list|slides|chapter_pages|__NEXT_DATA__|"images"\s*:|"pages"\s*:|"high_res"\s*:)/i;
               for (var si = 0; si < scripts.length && results.length < 260; si++) {
                 var txt = scripts[si].textContent || '';
                 if (txt.length < 30 || txt.length > 500000) continue;
-                if (domPageLikeCount >= 4 && !readerScriptKeyRe.test(txt)) continue;
+                var hasReaderKey = readerScriptKeyRe.test(txt);
+                if (domPageLikeCount >= 4 && !hasReaderKey) continue;
                 var normalizedTxt = txt.replace(/\\u002F/gi, '/').replace(/\\\//g, '/');
-                var matched = normalizedTxt.match(rawJsonUrlRe);
-                if (matched && matched.length >= 2) {
+                var matched = normalizedTxt.match(rawJsonUrlRe) || [];
+                if (hasReaderKey && matched.length < 2) {
+                  var rm;
+                  while ((rm = relJsonPathRe.exec(normalizedTxt)) !== null && matched.length < 260) {
+                    if (rm[1]) matched.push(rm[1]);
+                  }
+                }
+                if (matched.length >= 2) {
                   for (var mi = 0; mi < matched.length && results.length < 260; mi++) {
                     var candUrl = matched[mi].replace(/\\+$/, '');
                     if (!isNoiseImage(candUrl, 800, 1200, null) && !isLikelyThumbToken(candUrl) && !/cover|avatar|banner|poster/i.test(candUrl)) {
@@ -618,9 +804,76 @@ object WebPageImageScanner {
     """.trimIndent()
 
     private val THUMBNAIL_URL_REGEX = Regex(
-        """([/_-](?:thumbs?|thumbnails?|small|mini|preview|tiny|low|avatar|icon|badge)(?:[/_.-]|$)|-\d{2,3}x\d{2,3}\.(?:jpe?g|png|webp|avif|gif)|[?&](?:w|width|h|height|size|resize)=(?:[1-4]\d\d)(?:&|%2c|,|$)|/[sw](?:[1-4]\d\d)(?:-[^/]+)?/|=(?:s|w|h)(?:[1-4]\d\d)(?:-[^/?&#]+)?(?:$|[?&#])|/_next/image\?|/cdn-cgi/image/|/images/thumb/|/scale-to-width-down/)""",
+        """([/_-](?:thumbs?|thumbnails?|small|mini|preview|tiny|low|avatar|icon|badge)(?:[/_.-]|$)|/\d+t\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)|[/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(?:jpe?g|png|webp|avif|gif)|[?&](?:w|width|h|height|size|resize|sz|maxw|maxwidth)=(?:[1-5]\d\d)(?:&|%2c|x|,|$)|/(?:[sw]|w_|width_)(?:[1-5]\d\d)(?:-[^/]+)?/|=(?:s|w|h)(?:[1-5]\d\d)(?:-[^/?&#]+)?(?:$|[?&#])|/images/thumb/|/scale-to-width-down/|preview\.redd\.it/)""",
         RegexOption.IGNORE_CASE
     )
+    private val PROXY_RESIZE_WIDTH_REGEX = Regex(
+        """(?:[?&](?:w|width)=|/cdn-cgi/image/(?:[^/]*?,)?(?:w|width)=)(\d{2,4})""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun isLikelyThumbnailUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val low = url.lowercase()
+        if (THUMBNAIL_URL_REGEX.containsMatchIn(low)) return true
+        if (low.contains("/_next/image") || low.contains("/cdn-cgi/image/")) {
+            val w = PROXY_RESIZE_WIDTH_REGEX.find(low)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            return w == null || w < 600
+        }
+        return false
+    }
+
+    /**
+     * Parses `srcset` / `data-srcset` cleanly in Kotlin, selecting the genuinely highest-resolution URL.
+     */
+    internal fun pickHighestResolutionFromSrcset(srcsetRaw: String, baseUrl: String = ""): Pair<String, Int>? {
+        if (srcsetRaw.isBlank()) return null
+        val parts = srcsetRaw.split(',')
+        val entries = mutableListOf<String>()
+        var buf = ""
+        for (part in parts) {
+            if (buf.isEmpty()) {
+                buf = part
+            } else {
+                val trimmedPart = part.trim()
+                val bufTrimmed = buf.trim()
+                val bufHasDesc = Regex("""\s+[0-9]+(?:\.[0-9]+)?[wx]$""", RegexOption.IGNORE_CASE).containsMatchIn(bufTrimmed)
+                val nextIsUrl = Regex("""^(https?://|//|/|data:image/)""", RegexOption.IGNORE_CASE).containsMatchIn(trimmedPart)
+                if (bufHasDesc || nextIsUrl) {
+                    entries.add(bufTrimmed)
+                    buf = part
+                } else {
+                    buf = "$buf,$part"
+                }
+            }
+        }
+        if (buf.trim().isNotEmpty()) entries.add(buf.trim())
+
+        var bestUrl: String? = null
+        var bestScore = -1
+        for (entry in entries) {
+            val seg = entry.trim().split(Regex("""\s+"""))
+            val rawUrl = seg.getOrNull(0)?.trim().orEmpty()
+            if (rawUrl.isBlank() || rawUrl.startsWith("data:image/svg", ignoreCase = true)) continue
+            val abs = if (baseUrl.isNotBlank()) WebMangaCreator.normalizeFetchUrl(rawUrl, baseUrl) else rawUrl
+            var score = PROXY_RESIZE_WIDTH_REGEX.find(abs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val desc = seg.getOrNull(1)?.lowercase().orEmpty()
+            if (desc.isNotBlank()) {
+                val num = desc.removeSuffix("w").removeSuffix("x").toFloatOrNull() ?: 0f
+                if (desc.endsWith("x")) {
+                    score = maxOf(score, (num * 800f).toInt())
+                } else if (num > 0f) {
+                    score = num.toInt()
+                }
+            }
+            if (isLikelyThumbnailUrl(abs) && score <= 0) score = 200
+            if (score >= bestScore) {
+                bestScore = score
+                bestUrl = abs
+            }
+        }
+        return bestUrl?.let { it to bestScore }
+    }
 
     internal data class ImageQualityAssessment(
         val isLowQuality: Boolean,
@@ -640,7 +893,7 @@ object WebPageImageScanner {
         if (isCanvas) return ImageQualityAssessment(false, "")
         val hasDirectHighRes = !highResUrl.isNullOrBlank()
         val hasHighResUpgrade = hasDirectHighRes || !viewerPageUrl.isNullOrBlank()
-        val hasThumbUrl = THUMBNAIL_URL_REGEX.containsMatchIn(url)
+        val hasThumbUrl = isLikelyThumbnailUrl(url)
         val hasKnownDims = width > 0 && height > 0
         if (inNoiseContainer) {
             return ImageQualityAssessment(
@@ -654,7 +907,7 @@ object WebPageImageScanner {
         if (hasKnownDims) {
             val maxDim = maxOf(width, height)
             val minDim = minOf(width, height)
-            val isTinyIcon = width <= 140 && height <= 140
+            val isTinyIcon = width <= 96 && height <= 96
             if ((width < 320 && height < 420) || maxDim < 360 || (minDim < 180 && maxDim < 750)) {
                 if (hasDirectHighRes || (hasHighResUpgrade && !isTinyIcon)) {
                     return ImageQualityAssessment(false, "")
@@ -724,6 +977,16 @@ object WebPageImageScanner {
                                 .forEach { cands.add(it) }
                             cands.add(normHiRes)
                         }
+                        val scannedCands = item["candidates"] as? JsonArray
+                        if (scannedCands != null) {
+                            for (ci in 0 until scannedCands.size) {
+                                val rawC = (scannedCands[ci] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                                if (rawC.isNotBlank()) {
+                                    val normC = WebMangaCreator.normalizeFetchUrl(rawC, pageUrl)
+                                    cands.add(normC)
+                                }
+                            }
+                        }
                         WebMangaCreator.deriveFullResolutionCandidates(normUrl, includeSpeculative = false)
                             .forEach { cands.add(it) }
                     }
@@ -741,7 +1004,7 @@ object WebPageImageScanner {
                         put("canvas", isCanvas)
                         put("inNoise", inNoise)
                         put("candidates", buildJsonArray {
-                            cands.take(6).forEach { add(it) }
+                            cands.take(10).forEach { add(it) }
                         })
                     })
                 }
@@ -1135,6 +1398,499 @@ object WebPageImageScanner {
         """.trimIndent()
     }
 
+    /**
+     * Extractor JS ejecutado en una página individual de visor (ej. /g/<id>/1/, /d/<id>/1/)
+     * para obtener la URL de la imagen original de mayor resolución y sus dimensiones reales.
+     */
+    val VIEWER_PAGE_ORIGINAL_IMAGE_JS: String = """
+        (function() {
+          try {
+            var baseHref = window.location.href || '';
+            function absUrl(v) {
+              if (!v) return '';
+              v = ('' + v).trim();
+              if (!v || v.indexOf('javascript:') === 0 || v.indexOf('data:image/svg') === 0) return '';
+              try { return new URL(v, baseHref).href; } catch (e) { return v; }
+            }
+            function isThumbOrCover(u) {
+              if (!u) return true;
+              var low = ('' + u).toLowerCase();
+              if (low.indexOf('data:image/gif') === 0 && low.length < 320) return true;
+              if (low.indexOf('data:image/svg') === 0) return true;
+              if (/blank\.|placeholder|transparent\.|spinner|loading|loader/i.test(low)) return true;
+              if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|tiny|low|sample|avatar|icon|logo|favicon|badge)(\/|-|_|\.)/i.test(low)) return true;
+              if (/\/\d+t\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
+              if (/\/cover\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(low)) return true;
+              if (/[\/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
+              if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-5]\d\d)(?:&|%2c|x|,|$)/i.test(low)) return true;
+              return false;
+            }
+            function pickBestSrcset(ss) {
+              if (!ss) return '';
+              var parts = ('' + ss).split(',');
+              var best = '';
+              var bestScore = -1;
+              for (var i = 0; i < parts.length; i++) {
+                var seg = parts[i].trim().split(/\s+/);
+                var u = absUrl(seg[0]);
+                if (!u || isThumbOrCover(u)) continue;
+                var sc = 0;
+                if (seg[1]) {
+                  var d = seg[1].toLowerCase();
+                  var num = parseFloat(d) || 0;
+                  sc = d.indexOf('x') !== -1 ? num * 800 : num;
+                }
+                if (sc >= bestScore) { bestScore = sc; best = u; }
+              }
+              return best;
+            }
+
+            var candidates = [];
+            var seenCand = {};
+            function addCand(u) {
+              var au = absUrl(u);
+              if (au && !seenCand[au] && !/\/(favicon|logo|avatar|spinner|blank)\b/i.test(au)) {
+                seenCand[au] = true;
+                candidates.push(au);
+              }
+            }
+
+            // 1. Explicit original / download link
+            var dlAnchors = document.querySelectorAll('a[download], a[id*="download" i], a[id*="original" i], a[class*="download" i], a[class*="original" i], a[href]');
+            for (var ai = 0; ai < dlAnchors.length; ai++) {
+              var a = dlAnchors[ai];
+              var href = absUrl(a.getAttribute('href'));
+              if (!href || isThumbOrCover(href)) continue;
+              var isExplicit = a.hasAttribute('download') || /download|original|full|raw|hd/i.test((a.id || '') + ' ' + (a.className || '') + ' ' + (a.textContent || ''));
+              if (isExplicit && (/\.(jpe?g|png|webp|avif|bmp|gif)(\?|$)/i.test(href) || /\/(download|original|raw|full)\b/i.test(href))) {
+                addCand(href);
+              }
+            }
+
+            // 2. Score all images & <picture> sources, prioritizing #image-container / reader containers & real naturalWidth
+            var scored = [];
+            var imgs = document.querySelectorAll('img');
+            for (var ii = 0; ii < imgs.length; ii++) {
+              var im = imgs[ii];
+              var nw = im.naturalWidth || 0;
+              var nh = im.naturalHeight || 0;
+              var rect = im.getBoundingClientRect ? im.getBoundingClientRect() : { width: 0, height: 0 };
+              var attrW = parseInt(im.getAttribute('width') || '0', 10) || 0;
+              var attrH = parseInt(im.getAttribute('height') || '0', 10) || 0;
+
+              var picSrc = '';
+              if (im.parentElement && im.parentElement.tagName === 'PICTURE') {
+                var srcs = im.parentElement.querySelectorAll('source[data-srcset], source[srcset]');
+                for (var si = 0; si < srcs.length; si++) {
+                  var ps = pickBestSrcset(srcs[si].getAttribute('data-srcset') || srcs[si].getAttribute('srcset'));
+                  if (ps) picSrc = ps;
+                }
+              }
+
+              var imgSrc =
+                absUrl(im.getAttribute('data-full-url')) ||
+                absUrl(im.getAttribute('data-full')) ||
+                absUrl(im.getAttribute('data-orig-file')) ||
+                absUrl(im.getAttribute('data-original-src')) ||
+                absUrl(im.getAttribute('data-original')) ||
+                absUrl(im.getAttribute('data-hires')) ||
+                absUrl(im.getAttribute('data-hi-res')) ||
+                absUrl(im.getAttribute('data-raw-src')) ||
+                picSrc ||
+                pickBestSrcset(im.getAttribute('data-srcset') || im.getAttribute('srcset')) ||
+                absUrl(im.getAttribute('data-src')) ||
+                absUrl(im.currentSrc) ||
+                absUrl(im.getAttribute('src'));
+
+              if (!imgSrc) continue;
+              if (nw > 0 && nw <= 64 && nh > 0 && nh <= 64) continue;
+              if (/\/(favicon|apple-touch-icon|spinner|loading|loader|blank)\b/i.test(imgSrc)) continue;
+
+              var inPrimaryContainer = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, main'));
+              var isPrimaryTag = /^(image|main-img|main-image|viewer-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img|fit-horizontal|fit-vertical)\b/i.test(im.className || '');
+              var inNoiseOrStrip = !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
+
+              var effW = nw > 0 ? nw : (attrW > 0 ? attrW : Math.round(rect.width || 0));
+              var effH = nh > 0 ? nh : (attrH > 0 ? attrH : Math.round(rect.height || 0));
+              var area = effW * effH;
+              var score = area;
+              if (inPrimaryContainer) score += 4000000;
+              if (isPrimaryTag) score += 2500000;
+              if (inNoiseOrStrip) score -= 8000000;
+              if (isThumbOrCover(imgSrc)) score -= 5000000;
+              if (effW >= 500 || effH >= 500) score += 1000000;
+              if (!im.complete && nw === 0 && !inNoiseOrStrip && !isThumbOrCover(imgSrc)) score += 10000;
+
+              scored.push({
+                url: imgSrc,
+                w: nw > 0 ? nw : attrW,
+                h: nh > 0 ? nh : attrH,
+                rw: Math.round(rect.width || 0),
+                rh: Math.round(rect.height || 0),
+                complete: !!im.complete,
+                inPrimary: inPrimaryContainer || isPrimaryTag,
+                score: score
+              });
+            }
+
+            scored.sort(function(a, b) { return b.score - a.score; });
+            for (var k = 0; k < scored.length && k < 6; k++) addCand(scored[k].url);
+
+            var top = scored.length > 0 ? scored[0] : null;
+            var bodyTxt = document.body ? (document.body.innerText || '').toLowerCase() : '';
+            var isChallenge = (
+              bodyTxt.indexOf('just a moment') !== -1 ||
+              bodyTxt.indexOf('checking your browser') !== -1 ||
+              bodyTxt.indexOf('verify you are human') !== -1 ||
+              !!document.querySelector('#challenge-running, #challenge-form, .cf-turnstile, iframe[src*="challenges.cloudflare.com"]')
+            );
+            var ready = document.readyState === 'complete';
+            var mainPending = !!(top && top.inPrimary && !top.complete && top.w === 0);
+
+            return JSON.stringify({
+              imageUrl: top ? top.url : (candidates[0] || ''),
+              w: top ? top.w : 0,
+              h: top ? top.h : 0,
+              rw: top ? top.rw : 0,
+              rh: top ? top.rh : 0,
+              inPrimary: top ? top.inPrimary : false,
+              mainPending: mainPending,
+              isChallenge: isChallenge,
+              ready: ready,
+              candidates: candidates.slice(0, 6)
+            });
+          } catch (e) {
+            return JSON.stringify({ imageUrl: '', w: 0, h: 0, rw: 0, rh: 0, inPrimary: false, mainPending: false, isChallenge: false, ready: false, candidates: [] });
+          }
+        })();
+    """.trimIndent()
+
+    /**
+     * Resuelve de forma invisible una lista de enlaces de visor (`viewerPageUrl`) desde dentro del WebView activo
+     * usando `fetch(..., { credentials: 'include' })` + análisis DOM + verificación de dimensiones reales (`Image`),
+     * marcando como `needsWebViewOpen: true` cualquier enlace protegido por Cloudflare, JS-SPA o que necesite abrirse en WebView oculto.
+     */
+    fun buildViewerLinksBatchResolverJs(
+        viewerUrlsJson: String,
+        bridgeName: String = "__kuroManualBlobBridge"
+    ): String {
+        val quotedBridge = Json.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(bridgeName))
+        return """
+        (async function(viewerUrls) {
+          var br = window[$quotedBridge];
+          function sendFinal(outStr) {
+            try {
+              if (!br) return;
+              if (outStr.length > 180000 && br.resolveStart && br.resolveChunk && br.resolveEnd) {
+                var tid = 'vr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+                br.resolveStart(tid);
+                var chunkSize = 180000;
+                for (var pos = 0; pos < outStr.length; pos += chunkSize) {
+                  br.resolveChunk(tid, outStr.slice(pos, pos + chunkSize));
+                }
+                br.resolveEnd(tid);
+              } else if (br.resolveDone) {
+                br.resolveDone(outStr);
+              }
+            } catch (eSend) {
+              if (br && br.resolveDone) {
+                try { br.resolveDone('{"results":[]}'); } catch (e2) {}
+              }
+            }
+          }
+          function isThumbOrCover(u) {
+            if (!u) return true;
+            var low = ('' + u).toLowerCase();
+            if (low.indexOf('data:image/svg') === 0 || (low.indexOf('data:image/gif') === 0 && low.length < 320)) return true;
+            if (/blank\.|placeholder|transparent\.|spinner|loading|loader/i.test(low)) return true;
+            if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|tiny|low|sample|avatar|icon|logo|favicon|badge)(\/|-|_|\.)/i.test(low)) return true;
+            if (/\/\d+t\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
+            if (/\/cover\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(low)) return true;
+            if (/[\/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
+            if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-5]\d\d)(?:&|%2c|x|,|$)/i.test(low)) return true;
+            return false;
+          }
+          function probeImageElement(url) {
+            return new Promise(function(resolve) {
+              try {
+                var im = new Image();
+                var done = false;
+                var timer = setTimeout(function() {
+                  if (!done) { done = true; resolve({ ok: false, w: 0, h: 0 }); }
+                }, 4500);
+                im.referrerPolicy = 'no-referrer-when-downgrade';
+                im.onload = function() {
+                  if (!done) {
+                    done = true; clearTimeout(timer);
+                    resolve({ ok: (im.naturalWidth || 0) > 0, w: im.naturalWidth || 0, h: im.naturalHeight || 0 });
+                  }
+                };
+                im.onerror = function() {
+                  if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, w: 0, h: 0 }); }
+                };
+                im.src = url;
+              } catch (e) {
+                resolve({ ok: false, w: 0, h: 0 });
+              }
+            });
+          }
+          function extractBestFromDoc(doc, baseHref) {
+            function abs(v) {
+              if (!v) return '';
+              v = ('' + v).trim();
+              if (!v || v.indexOf('javascript:') === 0 || v.indexOf('data:image/svg') === 0) return '';
+              try { return new URL(v, baseHref).href; } catch (e) { return v; }
+            }
+            var cands = [];
+            var seenC = {};
+            function pushC(u) {
+              var au = abs(u);
+              if (au && !seenC[au] && !/\/(favicon|logo|avatar|spinner|blank)\b/i.test(au)) {
+                seenC[au] = true;
+                cands.push(au);
+              }
+            }
+            var dl = doc.querySelector('a[download], a[id*="download" i], a[id*="original" i], a[class*="download" i], a[class*="original" i]');
+            if (dl && dl.getAttribute('href')) {
+              var dh = abs(dl.getAttribute('href'));
+              if (dh && !isThumbOrCover(dh) && (/\.(jpe?g|png|webp|avif|gif|bmp)/i.test(dh) || /\/(download|original|raw|full)\b/i.test(dh))) {
+                pushC(dh);
+              }
+            }
+            var scored = [];
+            var imgs = doc.querySelectorAll('img');
+            for (var i = 0; i < imgs.length; i++) {
+              var im = imgs[i];
+              var s = abs(im.getAttribute('data-full-url')) ||
+                abs(im.getAttribute('data-full')) ||
+                abs(im.getAttribute('data-orig-file')) ||
+                abs(im.getAttribute('data-original-src')) ||
+                abs(im.getAttribute('data-original')) ||
+                abs(im.getAttribute('data-hires')) ||
+                abs(im.getAttribute('data-src')) ||
+                abs(im.getAttribute('src'));
+              if (!s) continue;
+              var inPrimary = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, main'));
+              var isPrimaryTag = /^(image|main-img|main-image|viewer-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img)\b/i.test(im.className || '');
+              var inNoise = !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
+              var iw = parseInt(im.getAttribute('width') || '0', 10) || 0;
+              var ih = parseInt(im.getAttribute('height') || '0', 10) || 0;
+              var sc = (iw * ih) + (inPrimary ? 4000000 : 0) + (isPrimaryTag ? 2500000 : 0) - (inNoise ? 8000000 : 0) - (isThumbOrCover(s) ? 5000000 : 0);
+              scored.push({ url: s, w: iw, h: ih, score: sc, inPrimary: inPrimary || isPrimaryTag });
+            }
+            scored.sort(function(a, b) { return b.score - a.score; });
+            for (var k = 0; k < scored.length && k < 5; k++) pushC(scored[k].url);
+            return {
+              best: scored.length > 0 ? scored[0] : null,
+              candidates: cands
+            };
+          }
+          try {
+            var list = viewerUrls || [];
+            var total = list.length;
+            var done = 0;
+            var cursor = 0;
+            var out = new Array(total);
+            async function resolveOne(idx) {
+              var vUrl = list[idx];
+              var resObj = { viewerPageUrl: vUrl, imageUrl: '', w: 0, h: 0, candidates: [], needsWebViewOpen: true };
+              try {
+                var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+                var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 7000) : null;
+                var resp = await fetch(vUrl, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
+                if (timer) clearTimeout(timer);
+                if (resp && resp.ok) {
+                  var ct = (resp.headers.get('content-type') || '').toLowerCase();
+                  if (ct.indexOf('image/') === 0) {
+                    var directUrl = resp.url || vUrl;
+                    var pDirect = await probeImageElement(directUrl);
+                    resObj = {
+                      viewerPageUrl: vUrl,
+                      imageUrl: directUrl,
+                      w: pDirect.w,
+                      h: pDirect.h,
+                      candidates: [directUrl],
+                      needsWebViewOpen: isThumbOrCover(directUrl) || (pDirect.ok && pDirect.w < 420)
+                    };
+                  } else {
+                    var html = await resp.text();
+                    var lowHtml = (html || '').slice(0, 4000).toLowerCase();
+                    var isCf = lowHtml.indexOf('cf-browser-verification') !== -1 || lowHtml.indexOf('challenge-platform') !== -1 || lowHtml.indexOf('just a moment') !== -1;
+                    if (!isCf && html && html.length > 80) {
+                      var doc = new DOMParser().parseFromString(html, 'text/html');
+                      var ext = extractBestFromDoc(doc, resp.url || vUrl);
+                      var topCand = ext.best ? ext.best.url : (ext.candidates[0] || '');
+                      if (topCand && !isThumbOrCover(topCand)) {
+                        var probed = await probeImageElement(topCand);
+                        var finalW = probed.w > 0 ? probed.w : (ext.best ? ext.best.w : 0);
+                        var finalH = probed.h > 0 ? probed.h : (ext.best ? ext.best.h : 0);
+                        var verifiedBig = finalW >= 420 || finalH >= 420;
+                        var trustedPrimary = !!(ext.best && ext.best.inPrimary && !probed.ok);
+                        resObj = {
+                          viewerPageUrl: vUrl,
+                          imageUrl: topCand,
+                          w: finalW,
+                          h: finalH,
+                          candidates: ext.candidates,
+                          needsWebViewOpen: !(verifiedBig || trustedPrimary)
+                        };
+                      }
+                    }
+                  }
+                }
+              } catch (eOne) {}
+              out[idx] = resObj;
+              done++;
+              if (br && br.reportProgress) {
+                try { br.reportProgress(done, total); } catch (ep) {}
+              }
+            }
+            async function worker() {
+              while (true) {
+                var pos = cursor++;
+                if (pos >= total) break;
+                await resolveOne(pos);
+              }
+            }
+            var workers = [];
+            var poolSize = Math.min(5, Math.max(1, total));
+            for (var wi = 0; wi < poolSize; wi++) workers.push(worker());
+            await Promise.all(workers);
+            sendFinal(JSON.stringify({ results: out }));
+          } catch (err) {
+            sendFinal(JSON.stringify({ results: [] }));
+          }
+        })($viewerUrlsJson);
+        """.trimIndent()
+    }
+
+    internal data class ViewerLinkResolution(
+        val viewerPageUrl: String,
+        val imageUrl: String = "",
+        val width: Int = 0,
+        val height: Int = 0,
+        val candidates: List<String> = emptyList(),
+        val needsWebViewOpen: Boolean = true
+    )
+
+    internal fun parseViewerLinksResolutionJson(raw: String?, baseUrl: String): List<ViewerLinkResolution> {
+        if (raw.isNullOrBlank() || raw == "null") return emptyList()
+        return runCatching {
+            val topElement = scannerJson.parseToJsonElement(raw)
+            val obj = when (topElement) {
+                is JsonObject -> topElement
+                is JsonPrimitive -> if (topElement.isString) {
+                    scannerJson.parseToJsonElement(topElement.content) as? JsonObject
+                } else null
+                else -> null
+            } ?: return emptyList()
+            val arr = obj["results"] as? JsonArray ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.size) {
+                    val item = arr[i] as? JsonObject ?: continue
+                    val vp = item.str("viewerPageUrl").trim()
+                    if (vp.isBlank()) continue
+                    val imgUrl = item.str("imageUrl").trim()
+                        .takeIf { it.isNotBlank() }
+                        ?.let { WebMangaCreator.normalizeFetchUrl(it, vp) }
+                        .orEmpty()
+                    val cands = buildList {
+                        val cArr = item["candidates"] as? JsonArray
+                        if (cArr != null) {
+                            for (ci in 0 until cArr.size) {
+                                val c = (cArr[ci] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                                if (c.isNotBlank()) add(WebMangaCreator.normalizeFetchUrl(c, vp))
+                            }
+                        }
+                    }.distinct()
+                    add(
+                        ViewerLinkResolution(
+                            viewerPageUrl = WebMangaCreator.normalizeFetchUrl(vp, baseUrl),
+                            imageUrl = imgUrl,
+                            width = item.intVal("w", 0),
+                            height = item.intVal("h", 0),
+                            candidates = cands,
+                            needsWebViewOpen = item.boolVal("needsWebViewOpen", imgUrl.isBlank())
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Merges resolved high-res viewer-link results back into [draft], upgrading thumbnail URLs/dimensions
+     * and deduplicating gallery cover entries that point to the exact same viewer page or high-res image as page 1.
+     */
+    internal fun applyViewerLinkResolutionsToDraft(
+        draft: WebCaptureDraft,
+        resolvedByViewerUrl: Map<String, ViewerLinkResolution>
+    ): WebCaptureDraft {
+        if (resolvedByViewerUrl.isEmpty()) return draft
+        val normalizedMap = resolvedByViewerUrl.entries.associate { (k, v) ->
+            WebSeriesCrawler.normalizeChapterUrl(k).ifBlank { k } to v
+        }
+        val coverHintRe = Regex("""(?:^|\b|/)(?:cover|thumb)(?:\.(?:jpe?g|png|webp|avif)|\b)""", RegexOption.IGNORE_CASE)
+        val isCoverByIndex = draft.images.map { orig ->
+            coverHintRe.containsMatchIn("${orig.id} ${orig.url} ${orig.alt}")
+        }
+        val updated = draft.images.map { img ->
+            val vp = img.viewerPageUrl?.trim().orEmpty()
+            if (vp.isBlank()) return@map img
+            val key = WebSeriesCrawler.normalizeChapterUrl(vp).ifBlank { vp }
+            val res = normalizedMap[key] ?: resolvedByViewerUrl[vp] ?: return@map img
+            val resolvedUrl = res.imageUrl.trim()
+            if (resolvedUrl.isBlank()) return@map img
+            val newW = if (res.width > 0) maxOf(img.width, res.width) else img.width
+            val newH = if (res.height > 0) maxOf(img.height, res.height) else img.height
+            val mergedCands = (listOf(resolvedUrl) + res.candidates + img.candidateUrls)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(10)
+            val quality = assessImageQuality(
+                url = resolvedUrl,
+                width = newW,
+                height = newH,
+                isCanvas = img.isCanvasDataUri,
+                highResUrl = resolvedUrl,
+                viewerPageUrl = vp,
+                inNoiseContainer = false,
+                isDirectExtracted = newW >= 420 || newH >= 420
+            )
+            img.copy(
+                url = if (isLikelyThumbnailUrl(img.url) || coverHintRe.containsMatchIn(img.url) || img.width in 1..420) resolvedUrl else img.url,
+                width = newW,
+                height = newH,
+                highResUrl = resolvedUrl,
+                candidateUrls = mergedCands,
+                selected = !quality.isLowQuality,
+                isLowQuality = quality.isLowQuality,
+                qualityReason = quality.reason
+            )
+        }
+
+        // Deduplicate gallery #cover item if a thumbnail item resolves to the exact same viewer page / highResUrl
+        val resolvedHighUrls = updated.mapIndexedNotNull { idx, img ->
+            if (!isCoverByIndex[idx] && !img.highResUrl.isNullOrBlank()) img.highResUrl else null
+        }.toHashSet()
+        val nonCoverViewerKeys = updated.mapIndexedNotNull { idx, img ->
+            val vp = img.viewerPageUrl?.trim().orEmpty()
+            if (!isCoverByIndex[idx] && vp.isNotBlank()) WebSeriesCrawler.normalizeChapterUrl(vp).ifBlank { vp } else null
+        }.toHashSet()
+
+        val deduped = updated.filterIndexed { idx, img ->
+            if (!isCoverByIndex[idx]) return@filterIndexed true
+            val vp = img.viewerPageUrl?.trim().orEmpty()
+            val vpKey = if (vp.isNotBlank()) WebSeriesCrawler.normalizeChapterUrl(vp).ifBlank { vp } else ""
+            val isDuplicateOfPage = (vpKey.isNotBlank() && vpKey in nonCoverViewerKeys) ||
+                (!img.highResUrl.isNullOrBlank() && img.highResUrl in resolvedHighUrls)
+            !isDuplicateOfPage
+        }
+
+        return draft.copy(images = deduped)
+    }
+
     fun parseScannedImagesJson(
         raw: String?,
         fallbackUrl: String,
@@ -1168,12 +1924,23 @@ object WebPageImageScanner {
                         imgUrl.startsWith("file:", ignoreCase = true)
                     val rawHighResUrl = item.str("highResUrl", "").takeIf { it.isNotBlank() }
                     val viewerPageUrl = item.str("viewerPageUrl", "").takeIf { it.isNotBlank() }
+                    val parsedCandidates = buildList {
+                        val cArr = item["candidates"] as? JsonArray
+                        if (cArr != null) {
+                            for (ci in 0 until cArr.size) {
+                                val c = (cArr[ci] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                                if (c.isNotBlank()) add(WebMangaCreator.normalizeFetchUrl(c, url))
+                            }
+                        }
+                    }.distinct()
                     val isTinyIcon = w in 1..140 && h in 1..140
                     val derivedHighRes = if (!isCanvas && !inNoise && !isTinyIcon && rawHighResUrl == null && !imgUrl.startsWith("file:", ignoreCase = true)) {
                         val normalizedImg = WebMangaCreator.normalizeFetchUrl(imgUrl, url)
                         WebMangaCreator.deriveFullResolutionCandidates(normalizedImg, includeSpeculative = false).firstOrNull()
                     } else null
-                    val highResUrl = rawHighResUrl ?: derivedHighRes
+                    val highResUrl = rawHighResUrl
+                        ?: parsedCandidates.firstOrNull { !it.equals(imgUrl, ignoreCase = true) && !isLikelyThumbnailUrl(it) }
+                        ?: derivedHighRes
                     val quality = assessImageQuality(
                         url = imgUrl,
                         width = w,
@@ -1196,7 +1963,8 @@ object WebPageImageScanner {
                             highResUrl = highResUrl,
                             viewerPageUrl = viewerPageUrl,
                             isLowQuality = quality.isLowQuality,
-                            qualityReason = quality.reason
+                            qualityReason = quality.reason,
+                            candidateUrls = parsedCandidates
                         )
                     )
                 }

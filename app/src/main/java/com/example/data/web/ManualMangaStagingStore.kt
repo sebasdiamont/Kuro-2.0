@@ -26,7 +26,8 @@ data class SerializedStagedWebImage(
     val viewerPageUrl: String? = null,
     val lastError: String? = null,
     val isLowQuality: Boolean = false,
-    val qualityReason: String = ""
+    val qualityReason: String = "",
+    val candidateUrls: List<String> = emptyList()
 )
 
 @Serializable
@@ -119,7 +120,8 @@ class ManualMangaStagingStore internal constructor(
                         viewerPageUrl = img.viewerPageUrl,
                         lastError = img.lastError,
                         isLowQuality = img.isLowQuality,
-                        qualityReason = img.qualityReason
+                        qualityReason = img.qualityReason,
+                        candidateUrls = img.candidateUrls
                     )
                 }
                 SerializedStagedWebChapter(
@@ -179,7 +181,8 @@ class ManualMangaStagingStore internal constructor(
                             viewerPageUrl = img.viewerPageUrl,
                             lastError = img.lastError,
                             isLowQuality = img.isLowQuality,
-                            qualityReason = img.qualityReason
+                            qualityReason = img.qualityReason,
+                            candidateUrls = img.candidateUrls
                         )
                     }
                     if (imgs.isEmpty()) return@mapIndexedNotNull null
