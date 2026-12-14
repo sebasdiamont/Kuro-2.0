@@ -118,7 +118,6 @@ fun WebCaptureReviewModal(
         images: List<ExtractedWebImage>,
         openAfter: Boolean
     ) -> Unit,
-    onCancelCreate: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -175,12 +174,13 @@ fun WebCaptureReviewModal(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         IconButton(
-                            onClick = { if (isCreating) onCancelCreate() else onDismiss() },
+                            enabled = !isCreating,
+                            onClick = onDismiss,
                             modifier = Modifier
                                 .defaultMinSize(48.dp, 48.dp)
                                 .testTag("capture_close_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
                         Column {
                             Text(
@@ -681,96 +681,77 @@ fun WebCaptureReviewModal(
                             Spacer(modifier = Modifier.height(8.dp))
                         }
 
-                        if (isCreating) {
-                            OutlinedButton(
-                                onClick = onCancelCreate,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("capture_cancel_download_btn")
-                            ) {
-                                Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (s.isEnglish) "Cancel download" else "Cancelar descarga",
-                                    color = kuro.danger,
-                                    fontWeight = FontWeight.Bold
+                        OutlinedButton(
+                            enabled = !isCreating && selectedCount > 0,
+                            onClick = {
+                                onConfirmAndAddChapter(
+                                    title,
+                                    author,
+                                    direction,
+                                    selectedSeriesId,
+                                    chapterTitle,
+                                    images
                                 )
-                            }
-                        } else {
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("capture_add_chapter_plus_button")
+                        ) {
+                            Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Confirm Ch. $nextChapterNumber ($selectedCount) & + Add chapter"
+                                } else {
+                                    "Confirmar Cap. $nextChapterNumber ($selectedCount) y + Añadir capítulo"
+                                },
+                                color = kuro.accent,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        val totalPagesToBuild = stagedChapters.sumOf { ch -> ch.images.count { it.selected } } + selectedCount
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             OutlinedButton(
-                                enabled = selectedCount > 0,
+                                enabled = canCreate,
                                 onClick = {
-                                    onConfirmAndAddChapter(
-                                        title,
-                                        author,
-                                        direction,
-                                        selectedSeriesId,
-                                        chapterTitle,
-                                        images
-                                    )
+                                    onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, false)
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("capture_add_chapter_plus_button")
+                                    .testTag("capture_create_only_button")
                             ) {
-                                Icon(Icons.Default.Add, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (s.isEnglish) {
-                                        "Confirm Ch. $nextChapterNumber ($selectedCount) & + Add chapter"
-                                    } else {
-                                        "Confirmar Cap. $nextChapterNumber ($selectedCount) y + Añadir capítulo"
-                                    },
-                                    color = kuro.accent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text("${s.captureCreateBtn} ($totalPagesToBuild)", color = kuro.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            val totalPagesToBuild = stagedChapters.sumOf { ch -> ch.images.count { it.selected } } + selectedCount
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            Button(
+                                enabled = canCreate,
+                                onClick = {
+                                    onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, true)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("capture_create_and_read_button")
                             ) {
-                                OutlinedButton(
-                                    enabled = canCreate,
-                                    onClick = {
-                                        onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, false)
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("capture_create_only_button")
-                                ) {
-                                    Icon(Icons.Default.Save, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("${s.captureCreateBtn} ($totalPagesToBuild)", color = kuro.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                }
-
-                                Button(
-                                    enabled = canCreate,
-                                    onClick = {
-                                        onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, true)
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("capture_create_and_read_button")
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(s.captureCreateAndReadBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                }
+                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(s.captureCreateAndReadBtn, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -942,7 +923,6 @@ fun WebCaptureFinalizeDialog(
         seriesId: String?,
         openAfter: Boolean
     ) -> Unit,
-    onCancelCreate: () -> Unit = {},
     onDiscardAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -985,10 +965,11 @@ fun WebCaptureFinalizeDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         IconButton(
-                            onClick = { if (isCreating) onCancelCreate() else onDismiss() },
+                            enabled = !isCreating,
+                            onClick = onDismiss,
                             modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textPrimary)
                         }
                         Column {
                             Text(
@@ -1266,49 +1247,34 @@ fun WebCaptureFinalizeDialog(
                             )
                         }
 
-                        if (isCreating) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             OutlinedButton(
-                                onClick = onCancelCreate,
+                                enabled = canBuild,
+                                onClick = { onBuildNow(title, author, direction, selectedSeriesId, false) },
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1f)
                                     .heightIn(min = 48.dp)
-                                    .testTag("finalize_cancel_download_btn")
+                                    .testTag("finalize_build_save_btn")
                             ) {
-                                Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Cancelar descarga", color = kuro.danger, fontWeight = FontWeight.Bold)
+                                Text("Construir ($totalPages)", color = kuro.textPrimary, maxLines = 1, softWrap = false)
                             }
-                        } else {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                            Button(
+                                enabled = canBuild,
+                                onClick = { onBuildNow(title, author, direction, selectedSeriesId, true) },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("finalize_build_and_read_btn")
                             ) {
-                                OutlinedButton(
-                                    enabled = canBuild,
-                                    onClick = { onBuildNow(title, author, direction, selectedSeriesId, false) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("finalize_build_save_btn")
-                                ) {
-                                    Text("Construir ($totalPages)", color = kuro.textPrimary, maxLines = 1, softWrap = false)
-                                }
-                                Button(
-                                    enabled = canBuild,
-                                    onClick = { onBuildNow(title, author, direction, selectedSeriesId, true) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1.3f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("finalize_build_and_read_btn")
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Construir y leer", maxLines = 1, softWrap = false)
-                                }
+                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Construir y leer", maxLines = 1, softWrap = false)
                             }
                         }
                     }

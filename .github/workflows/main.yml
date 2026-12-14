@@ -1,0 +1,178 @@
+name: Build Kuro Library APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+      - ".github/workflows/**"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP
+        shell: bash
+        run: |
+          set -e
+          mkdir app-source
+
+          ZIP_FILE=$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::No se encontró el ZIP del proyecto."
+            exit 1
+          fi
+
+          unzip -q "$ZIP_FILE" -d app-source
+
+          PACKAGE_FILE=$(find app-source -name package.json -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$PACKAGE_FILE" ]; then
+            echo "::error::No se encontró package.json."
+            exit 1
+          fi
+
+          APP_DIR="$(dirname "$PACKAGE_FILE")"
+          echo "APP_DIR=$GITHUB_WORKSPACE/$APP_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          
+      - name: Remove invalid EPUB typings dependency
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          node -e "const fs=require('fs'); const p=require('./package.json'); if(p.devDependencies) delete p.devDependencies['@types/epubjs']; if(p.dependencies) delete p.dependencies['@types/epubjs']; fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n')"
+
+      - name: Install project dependencies
+        working-directory: ${{ env.APP_DIR }}
+        run: npm install --legacy-peer-deps
+
+      - name: Build web application
+        working-directory: ${{ env.APP_DIR }}
+        run: npm run build
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configure Capacitor
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          set -e
+          npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+          npx cap init "Kuro Library" "com.sebasdiamont.kurolibrary" --web-dir=dist
+          npx cap add android
+          npx cap sync android
+
+      - name: Configure Android release signing
+        working-directory: ${{ env.APP_DIR }}/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        shell: bash
+        run: |
+          set -e
+
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || \
+             [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || \
+             [ -z "$ANDROID_KEY_ALIAS" ] || \
+             [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Falta uno o más secretos de firma."
+            exit 1
+          fi
+
+          if [ "$ANDROID_KEY_PASSWORD" != "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Para este almacén PKCS12, configure ambas contraseñas con el mismo valor."
+            exit 1
+          fi
+
+          mkdir -p app
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/kurolibrary-release.jks
+
+          if [ ! -s app/kurolibrary-release.jks ]; then
+            echo "::error::El archivo de firma está vacío."
+            exit 1
+          fi
+
+          echo "Comprobando el almacén y el alias..."
+          keytool -list \
+            -keystore app/kurolibrary-release.jks \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" \
+            >/dev/null
+
+          echo "Almacén y alias comprobados."
+
+          export VERSION_CODE=$((BUILD_NUMBER + 1))
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          gradle = Path("app/build.gradle")
+          source = gradle.read_text()
+          version_code = os.environ["VERSION_CODE"]
+
+          if not re.search(r'versionCode\s+\d+', source):
+              raise SystemExit(
+                  "No se encontró versionCode en app/build.gradle."
+              )
+
+          source = re.sub(
+              r'versionCode\s+\d+',
+              f'versionCode {version_code}',
+              source,
+              count=1
+          )
+
+          signing = """
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("kurolibrary-release.jks")
+                      storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                      keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          """
+
+          gradle.write_text(source + "\n" + signing + "\n")
+          PY
+
+      - name: Build signed release APK
+        working-directory: ${{ env.APP_DIR }}/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kuro-Library-APK
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
