@@ -391,13 +391,15 @@ object WebSeriesCrawler {
                 }
               } catch (eWn) {}
               if (items.length === 0) {
-                var wnLinks = document.querySelectorAll('.volume-item a[href*="/book/"], .content-list a[href*="/book/"], .j_catalog_list a[href*="/book/"], a[href*="/book/"]');
-                for (var n = 0; n < wnLinks.length; n++) {
-                  var wa = wnLinks[n];
-                  var wh2 = absUrl(wa.getAttribute('href'));
-                  if (!wh2) continue;
-                  var segs = new URL(wh2).pathname.split('/').filter(Boolean);
-                  if (segs.length >= 3 && segs[0] === 'book' && segs[2] !== 'catalog') {
+                var wnBidFallback = (curUrl.match(/\/book\/(?:[^/?#]+_)?(\d+)/i) || [])[1] || '';
+                if (wnBidFallback) {
+                  var wnChRe = new RegExp('/book/(?:[^/?#]+_)?' + wnBidFallback + '/(?:[^/?#]+_)?(\\d+)(?:[/?#]|$)', 'i');
+                  var wnLinks = document.querySelectorAll('a[href*="/book/"]');
+                  for (var n = 0; n < wnLinks.length; n++) {
+                    var wa = wnLinks[n];
+                    if (wa.closest && wa.closest('[class*="recommend" i], [data-report-l1*="recommend" i], [class*="similar" i]')) continue;
+                    var wh2 = absUrl(wa.getAttribute('href'));
+                    if (!wh2 || !wnChRe.test(wh2)) continue;
                     var wLocked = !!wa.querySelector('svg[class*="lock"], .icon-lock, .g_lock, ._lock') || /vip|lock|coin/i.test(wa.className + ' ' + (wa.parentElement ? wa.parentElement.className : ''));
                     addChapter(wa.innerText || wa.textContent || ('Capítulo ' + (items.length + 1)), wh2, wLocked, wLocked ? 'Capítulo VIP / bloqueado' : '');
                   }
@@ -406,7 +408,7 @@ object WebSeriesCrawler {
             }
 
             // 4. Dedicated Manga / Webtoon DOM chapter containers + <select> + smart clustering
-            if (items.length < 2) {
+            if (host.indexOf('webnovel.com') === -1 && items.length < 2) {
               var bigImgs = 0;
               var readerImgsHint = 0;
               var allImgs = document.querySelectorAll('img');
@@ -444,7 +446,7 @@ object WebSeriesCrawler {
             }
 
             // 4b. Check <select> chapter dropdowns
-            if (items.length < 2) {
+            if (host.indexOf('webnovel.com') === -1 && items.length < 2) {
               var selects = document.querySelectorAll('select');
               for (var s = 0; s < selects.length; s++) {
                 var selEl = selects[s];
@@ -470,7 +472,7 @@ object WebSeriesCrawler {
             }
 
             // 4c. Cluster same-origin <a> links that look like chapter lists or numeric child routes
-            if (items.length < 2) {
+            if (host.indexOf('webnovel.com') === -1 && items.length < 2) {
               var curOrigin = window.location.origin;
               var anchors = document.querySelectorAll('a[href]');
               var chapPattern = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|reader|read|leer|ver)/i;
@@ -506,7 +508,7 @@ object WebSeriesCrawler {
             }
 
             // 4d. Embedded script JSON fallback for SPAs if DOM yielded < 2 chapters
-            if (items.length < 2) {
+            if (host.indexOf('webnovel.com') === -1 && items.length < 2) {
               var scripts = document.querySelectorAll('script');
               var chapJsonRe = /https?:(?:\\\/\\\/|\/\/)[^\s"'<>]+\/(?:chapter|capitulo|cap|ch|read|leer)[^\s"'<>]*/gi;
               for (var si = 0; si < scripts.length && items.length < 2; si++) {

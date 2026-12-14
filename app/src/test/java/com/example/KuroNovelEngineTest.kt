@@ -475,5 +475,64 @@ class KuroNovelEngineTest {
         assertTrue(ch.htmlBody.contains("hidden archway ahead"))
         assertFalse(ch.htmlBody.contains("dummyConfig"))
     }
+
+    @Test
+    fun webNovelDiscovery_neverScrapesRecommendedBooksAndSupportsInlineCatalog() {
+        val recommendedOnlyHtml = """
+            <html><body>
+              <h1>Shadow Slave</h1>
+              <a href="/book/shadow-slave_22196546/catalog">Table of Contents</a>
+              <section class="you-may-also-like">
+                <a href="/book/other-chronicles_999111">1. Other Chronicles</a>
+                <a href="/book/epic-sword_888222">2. Epic Sword Part 1</a>
+                <a href="/book/another-novel_777333/12345">Chapter 1: Wrong Book</a>
+              </section>
+            </body></html>
+        """.trimIndent()
+
+        // Must NEVER return recommended books or /catalog from parseWebNovelBookHtml or parseGenericNovelHtml
+        assertNull(KuroNovelParsers.parseWebNovelBookHtml(recommendedOnlyHtml, "https://www.webnovel.com/book/shadow-slave_22196546"))
+        assertNull(KuroNovelParsers.parseGenericNovelHtml(recommendedOnlyHtml, "https://www.webnovel.com/book/shadow-slave_22196546"))
+
+        // Browser Eye Kotlin safety net must filter out any non-bookId / recommended book URLs
+        val mixedEyeJson = """
+            {
+              "url": "https://www.webnovel.com/book/shadow-slave_22196546/catalog",
+              "siteName": "WebNovel",
+              "title": "Shadow Slave",
+              "author": "Guiltythree",
+              "summary": "",
+              "coverUrl": "",
+              "isChallenge": false,
+              "catalogSubUrl": "",
+              "nextPageUrl": "",
+              "items": [
+                {"title": "Recommended Book", "url": "https://www.webnovel.com/book/other-chronicles_999111", "locked": false, "lockReason": ""},
+                {"title": "Wrong Book Ch 1", "url": "https://www.webnovel.com/book/another-novel_777333/12345", "locked": false, "lockReason": ""},
+                {"title": "Catalog Link", "url": "https://www.webnovel.com/book/shadow-slave_22196546/catalog", "locked": false, "lockReason": ""},
+                {"title": "Chapter 1: Nightmare Begins", "url": "https://www.webnovel.com/book/shadow-slave_22196546/nightmare-begins_1001", "locked": false, "lockReason": ""},
+                {"title": "Chapter 2: First Trial", "url": "https://www.webnovel.com/book/shadow-slave_22196546/first-trial_1002", "locked": false, "lockReason": ""}
+              ]
+            }
+        """.trimIndent()
+        val filtered = KuroBrowserEye.parseEyeScanJson(mixedEyeJson, "https://www.webnovel.com/book/shadow-slave_22196546")
+        assertNotNull(filtered.draft)
+        assertEquals(2, filtered.draft!!.chapters.size)
+        assertTrue(filtered.draft!!.chapters.all { it.url.contains("22196546") && !it.url.endsWith("/catalog") })
+
+        // Inline g_data hydration script on WebNovel catalog page must parse volumeItems cleanly
+        val inlineGDataHtml = """
+            <html><body>
+              <script>
+                window.g_data = {"bookInfo":{"bookName":"Shadow Slave","authorName":"Guiltythree"},"volumeItems":[{"volumeId":1,"chapterItems":[{"chapterId":"1001","chapterName":"1 Nightmare Begins","vipStatus":0,"isAuth":1},{"chapterId":"1002","chapterName":"2 First Trial","vipStatus":0,"isAuth":1}]}]};
+              </script>
+            </body></html>
+        """.trimIndent()
+        val inlineDraft = KuroNovelParsers.parseWebNovelBookHtml(inlineGDataHtml, "https://www.webnovel.com/book/shadow-slave_22196546/catalog")
+        assertNotNull(inlineDraft)
+        assertEquals(2, inlineDraft!!.chapters.size)
+        assertEquals("https://www.webnovel.com/book/shadow-slave_22196546/1001", inlineDraft.chapters[0].url)
+    }
 }
+
 

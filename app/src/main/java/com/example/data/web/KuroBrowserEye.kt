@@ -284,51 +284,175 @@ object KuroBrowserEye {
             }
             if (!coverUrl) coverUrl = absUrl(metaOf('og:image'));
 
+            function collectAnchorsDeep(root, out) {
+              if (!root) return;
+              var as = root.querySelectorAll('a[href]');
+              for (var i = 0; i < as.length; i++) out.push(as[i]);
+              var all = root.querySelectorAll('*');
+              for (var j = 0; j < all.length && j < 4000; j++) {
+                if (all[j].shadowRoot) collectAnchorsDeep(all[j].shadowRoot, out);
+              }
+            }
+
+            var isWebNovelHost = host.indexOf('webnovel.com') !== -1;
+
             // A. Platform-specific authenticated in-browser APIs (inherits cf_clearance + TLS + cookies!)
-            if (host.indexOf('webnovel.com') !== -1) {
+            if (isWebNovelHost) {
               siteName = 'WebNovel';
-              var bMatch = curUrl.match(/\/book\/(?:([^/?#]+)_)?(\d+)/i);
+              var canonHref = '';
+              var canonEl = document.querySelector('link[rel="canonical"]');
+              if (canonEl) canonHref = canonEl.getAttribute('href') || '';
+              var urlPool = curUrl + ' ' + metaOf('og:url') + ' ' + canonHref;
+              var bMatch = urlPool.match(/\/book\/(?:([^/?#\s]+)_)?(\d+)/i);
               var bookSlug = bMatch && bMatch[1] ? bMatch[1] : '';
               var bookId = bMatch && bMatch[2] ? bMatch[2] : '';
-              if (bookId) {
-                var csrf = getCookieVal('_csrfToken');
-                if (!csrf) {
-                  var mCsrf = (document.documentElement.innerHTML || '').match(/csrfToken["']?\s*[:=]\s*["']([^"']+)["']/);
-                  if (mCsrf) csrf = mCsrf[1];
+
+              function pushWnNode(node, bId, bSlug) {
+                if (!node || !bId) return 0;
+                var addedHere = 0;
+                if (node.bookInfo) {
+                  if (node.bookInfo.bookName) title = node.bookInfo.bookName;
+                  if (node.bookInfo.authorName) author = node.bookInfo.authorName;
+                  if (node.bookInfo.description) summary = node.bookInfo.description;
                 }
-                if (csrf) {
-                  try {
-                    for (var pIdx = 0; pIdx < 20; pIdx++) {
-                      var apiUrl = '/go/pcm/chapter/get-chapter-list?_csrfToken=' + encodeURIComponent(csrf) + '&bookId=' + encodeURIComponent(bookId) + '&pageIndex=' + pIdx;
-                      var res = await fetch(apiUrl, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-                      if (!res || !res.ok) break;
-                      var j = await res.json();
-                      var d = j && (j.data || j);
-                      if (d && d.bookInfo) {
-                        if (d.bookInfo.bookName) title = d.bookInfo.bookName;
-                        if (d.bookInfo.authorName) author = d.bookInfo.authorName;
-                        if (d.bookInfo.description) summary = d.bookInfo.description;
-                      }
-                      var vols = (d && d.volumeItems && d.volumeItems.length) ? d.volumeItems : (d && d.chapterItems ? [{ chapterItems: d.chapterItems }] : []);
-                      var addedPage = 0;
-                      for (var vi = 0; vi < vols.length; vi++) {
-                        var chs = (vols[vi] && vols[vi].chapterItems) || [];
-                        for (var ci = 0; ci < chs.length; ci++) {
-                          var c = chs[ci];
-                          var cid = c.chapterId || c.id;
-                          if (!cid) continue;
-                          var lk = ((c.chapterLevel || 0) > 0 || (c.vipStatus || 0) > 0) && c.isAuth !== 1;
-                          var slugPart = bookSlug ? (bookSlug + '_' + bookId) : bookId;
-                          var before = items.length;
-                          addChapter(c.chapterName || ('Chapter ' + (items.length + 1)), 'https://www.webnovel.com/book/' + slugPart + '/' + cid, lk, lk ? 'Capítulo VIP en WebNovel' : '');
-                          if (items.length > before) addedPage++;
+                var catObj = node.catalog || node;
+                var vols = (catObj && catObj.volumeItems && catObj.volumeItems.length)
+                  ? catObj.volumeItems
+                  : (catObj && catObj.chapterItems ? [{ chapterItems: catObj.chapterItems }] : []);
+                var slugPart = bSlug ? (bSlug + '_' + bId) : bId;
+                for (var vi = 0; vi < vols.length; vi++) {
+                  var chs = (vols[vi] && vols[vi].chapterItems) || [];
+                  for (var ci = 0; ci < chs.length; ci++) {
+                    var c = chs[ci];
+                    var cid = c && (c.chapterId || c.id);
+                    if (!cid) continue;
+                    var lk = ((c.chapterLevel || 0) > 0 || (c.vipStatus || 0) > 0) && c.isAuth !== 1;
+                    var before = items.length;
+                    addChapter(c.chapterName || c.name || ('Chapter ' + (items.length + 1)), 'https://www.webnovel.com/book/' + slugPart + '/' + cid, lk, lk ? 'Capítulo VIP en WebNovel' : '');
+                    if (items.length > before) addedHere++;
+                  }
+                }
+                return addedHere;
+              }
+
+              function findAndPushWnJson(root, bId, bSlug, depth) {
+                if (!root || typeof root !== 'object' || depth > 5) return 0;
+                var total = 0;
+                if (root.volumeItems || root.chapterItems || root.bookInfo) {
+                  total += pushWnNode(root, bId, bSlug);
+                }
+                if (total > 0) return total;
+                var keys = Object.keys(root);
+                for (var ki = 0; ki < keys.length && ki < 40; ki++) {
+                  var v = root[keys[ki]];
+                  if (v && typeof v === 'object') {
+                    total += findAndPushWnJson(v, bId, bSlug, depth + 1);
+                    if (total > 0) return total;
+                  }
+                }
+                return total;
+              }
+
+              if (bookId) {
+                // 1. Check live Next.js / g_data hydration on current DOM
+                try {
+                  var nextScript = document.getElementById('__NEXT_DATA__');
+                  if (nextScript && nextScript.textContent) {
+                    findAndPushWnJson(JSON.parse(nextScript.textContent), bookId, bookSlug, 0);
+                  }
+                  if (items.length < 2 && window.__NEXT_DATA__) {
+                    findAndPushWnJson(window.__NEXT_DATA__, bookId, bookSlug, 0);
+                  }
+                  if (items.length < 2 && window.g_data) {
+                    findAndPushWnJson(window.g_data, bookId, bookSlug, 0);
+                  }
+                } catch (eWnHyd) {}
+
+                // 2. Check intercepted XHR/fetch payloads captured while WebNovel SPA loaded
+                if (items.length < 2 && window.__kuroCapturedPayloads && window.__kuroCapturedPayloads.length > 0) {
+                  for (var wk = 0; wk < window.__kuroCapturedPayloads.length; wk++) {
+                    try {
+                      var wCap = JSON.parse(window.__kuroCapturedPayloads[wk].body);
+                      findAndPushWnJson(wCap, bookId, bookSlug, 0);
+                    } catch (eWnCap) {}
+                  }
+                }
+
+                // 3. Authenticated PCM chapter-list API fetch
+                if (items.length < 2) {
+                  var csrf = getCookieVal('_csrfToken') || getCookieVal('csrfToken') || metaOf('csrf-token');
+                  if (!csrf) {
+                    var mCsrf = (document.documentElement.innerHTML || '').match(/(?:_csrfToken|csrfToken)["']?\s*[:=]\s*["']([a-zA-Z0-9_-]{8,})["']/);
+                    if (mCsrf) csrf = mCsrf[1];
+                  }
+                  var slugPartApi = bookSlug ? (bookSlug + '_' + bookId) : bookId;
+                  // If CSRF is missing and we're on /book/..., fetch /catalog first so WebNovel sets _csrfToken cookie or exposes SSR chapters
+                  if (!csrf && curPath.indexOf('/catalog') === -1) {
+                    try {
+                      var catRes = await fetch('/book/' + slugPartApi + '/catalog', { credentials: 'include' });
+                      if (catRes && catRes.ok) {
+                        var catTxt = await catRes.text();
+                        csrf = getCookieVal('_csrfToken') || getCookieVal('csrfToken');
+                        if (!csrf) {
+                          var mCsrf2 = catTxt.match(/(?:_csrfToken|csrfToken)["']?\s*[:=]\s*["']([a-zA-Z0-9_-]{8,})["']/);
+                          if (mCsrf2) csrf = mCsrf2[1];
+                        }
+                        var ndCatMatch = catTxt.match(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+                        if (ndCatMatch && ndCatMatch[1]) {
+                          findAndPushWnJson(JSON.parse(ndCatMatch[1]), bookId, bookSlug, 0);
                         }
                       }
-                      if (addedPage === 0 || (d && d.volumeItems && d.volumeItems.length > 0 && pIdx === 0)) break;
+                    } catch (eCatFetch) {}
+                  }
+                  if (items.length < 2) {
+                    var wnEndpoints = ['chapter/get-chapter-list', 'book/get-chapter-list'];
+                    for (var ei = 0; ei < wnEndpoints.length && items.length < 2; ei++) {
+                      try {
+                        for (var pIdx = 0; pIdx < 30; pIdx++) {
+                          var apiUrl = '/go/pcm/' + wnEndpoints[ei] + '?_csrfToken=' + encodeURIComponent(csrf || '') + '&bookId=' + encodeURIComponent(bookId) + '&pageIndex=' + pIdx;
+                          var res = await fetch(apiUrl, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' } });
+                          if (!res || !res.ok) break;
+                          var j = await res.json();
+                          var d = j && (j.data || j);
+                          var addedPage = pushWnNode(d, bookId, bookSlug);
+                          if (addedPage === 0 || (d && d.volumeItems && d.volumeItems.length > 0 && pIdx === 0)) break;
+                        }
+                      } catch (eWnApi) {}
                     }
-                  } catch (eWnApi) {}
+                  }
                 }
-                if (items.length === 0) {
+
+                // 4. Strictly book-scoped DOM + Shadow DOM chapter links (NEVER scrapes recommended books!)
+                if (items.length < 2) {
+                  var wnAllAnchors = [];
+                  collectAnchorsDeep(document, wnAllAnchors);
+                  var wnChapterRe = new RegExp('/book/(?:[^/?#]+_)?' + bookId + '/(?:[^/?#]+_)?(\\d+)(?:[/?#]|$)', 'i');
+                  for (var wai = 0; wai < wnAllAnchors.length; wai++) {
+                    var waEl = wnAllAnchors[wai];
+                    if (waEl.closest && waEl.closest('[class*="recommend" i], [data-report-l1*="recommend" i], [class*="similar" i], [class*="also" i]')) continue;
+                    var wHref = absUrl(waEl.getAttribute('href'));
+                    if (!wHref || !wnChapterRe.test(wHref)) continue;
+                    var wLbl = (waEl.innerText || waEl.textContent || '').replace(/\s+/g, ' ').trim();
+                    var wLk = !!waEl.querySelector('[class*="lock"], svg[class*="lock"], .g_lock, ._lock') || /lock|vip|premium|coin/i.test((waEl.className || '') + ' ' + (waEl.parentElement ? waEl.parentElement.className : ''));
+                    addChapter(wLbl || ('Chapter ' + (items.length + 1)), wHref, wLk, wLk ? 'Capítulo VIP en WebNovel' : '');
+                  }
+                  if (items.length < 2) {
+                    var cidEls = document.querySelectorAll('[data-cid], [data-chapter-id]');
+                    var slugCid = bookSlug ? (bookSlug + '_' + bookId) : bookId;
+                    for (var cdi = 0; cdi < cidEls.length; cdi++) {
+                      var cEl = cidEls[cdi];
+                      if (cEl.closest && cEl.closest('[class*="recommend" i], [data-report-l1*="recommend" i], [class*="similar" i]')) continue;
+                      var cidVal = (cEl.getAttribute('data-cid') || cEl.getAttribute('data-chapter-id') || '').trim();
+                      if (!/^\d{5,}$/.test(cidVal)) continue;
+                      var cLbl = (cEl.innerText || cEl.textContent || '').replace(/\s+/g, ' ').trim();
+                      var cLk = !!cEl.querySelector('[class*="lock"], svg[class*="lock"], .g_lock, ._lock') || /lock|vip|premium|coin/i.test(cEl.className || '');
+                      addChapter(cLbl || ('Chapter ' + (items.length + 1)), 'https://www.webnovel.com/book/' + slugCid + '/' + cidVal, cLk, cLk ? 'Capítulo VIP en WebNovel' : '');
+                    }
+                  }
+                }
+
+                // 5. Handoff to /catalog when on book summary page with <= 1 chapter link (e.g. just "Read Chapter 1")
+                if (items.length <= 1) {
                   var slugPartCat = bookSlug ? (bookSlug + '_' + bookId) : bookId;
                   if (curPath.indexOf('/catalog') === -1) {
                     catalogSubUrl = 'https://www.webnovel.com/book/' + slugPartCat + '/catalog';
@@ -393,8 +517,8 @@ object KuroBrowserEye {
               }
             }
 
-            // B. Check intercepted XHR/fetch payloads captured while page rendered
-            if (items.length < 2 && window.__kuroCapturedPayloads && window.__kuroCapturedPayloads.length > 0) {
+            // B. Check intercepted XHR/fetch payloads captured while page rendered (non-WebNovel)
+            if (!isWebNovelHost && items.length < 2 && window.__kuroCapturedPayloads && window.__kuroCapturedPayloads.length > 0) {
               for (var k = 0; k < window.__kuroCapturedPayloads.length; k++) {
                 var cap = window.__kuroCapturedPayloads[k];
                 try {
@@ -413,24 +537,14 @@ object KuroBrowserEye {
               }
             }
 
-            // C. Deep Visual DOM + Shadow DOM Scanner (collects all visible chapter links in DOM order)
-            function collectAnchorsDeep(root, out) {
-              if (!root) return;
-              var as = root.querySelectorAll('a[href]');
-              for (var i = 0; i < as.length; i++) out.push(as[i]);
-              var all = root.querySelectorAll('*');
-              for (var j = 0; j < all.length && j < 4000; j++) {
-                if (all[j].shadowRoot) collectAnchorsDeep(all[j].shadowRoot, out);
-              }
-            }
-
-            if (items.length < 2) {
+            // C. Deep Visual DOM + Shadow DOM Scanner (non-WebNovel generic sites)
+            if (!isWebNovelHost && items.length < 2) {
               var priorityLinks = document.querySelectorAll(
                 '.chapter-list a[href], .chapters-list a[href], .list-chapter a[href], #list-chapter a[href], ' +
                 '#chapter-list a[href], #chapterlist a[href], .wp-manga-chapter a[href], .listing-chapters_wrap a[href], ' +
                 '.ul-list5 a[href], #idData a[href], .eplister a[href], ul.toc_ol a[href], ' +
                 '#chapters a[href], table#chapters tbody tr a[href], .p-eplist a[href], .index_box a[href], ' +
-                '.volume-item a[href], .j_catalog_list a[href], .table-of-contents a[href], .story-parts a[href]'
+                '.table-of-contents a[href], .story-parts a[href]'
               );
               for (var pl = 0; pl < priorityLinks.length; pl++) {
                 var aEl = priorityLinks[pl];
@@ -442,10 +556,10 @@ object KuroBrowserEye {
               }
             }
 
-            if (items.length < 2) {
+            if (!isWebNovelHost && items.length < 2) {
               var allAnchors = [];
               collectAnchorsDeep(document, allAnchors);
-              var chapRe = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|read|leer|book\/\d+\/\d+)/i;
+              var chapRe = /(chapter|capitulo|cap[-_\/]?|ch[-_\/]?|ep[-_\/]?|episode|parte|part|tomo|vol|read|leer)/i;
               var junkRe = /\/(genre|genres|tag|tags|author|login|register|signup|search|user|profile|privacy|dmca|comment|comments|terms|about)(\/|$|\?)/i;
               var cleanCand = [];
               var chromeCand = [];
@@ -502,8 +616,8 @@ object KuroBrowserEye {
               if (cand && !sameNoSlash(cand, curUrl)) nextPageUrl = cand;
             }
 
-            // Single readable page fallback
-            if (items.length === 0 && !isChallenge) {
+            // Single readable page fallback (never treat WebNovel book info / catalog page as a readable chapter)
+            if (items.length === 0 && !isChallenge && (!isWebNovelHost || /\/book\/(?:[^/?#]+_)?\d+\/(?:[^/?#]+_)?\d+/i.test(curPath))) {
               var art = document.querySelector('#chapter-content, .cha-words, .chapter-content, .reading-content, #chp_raw, .userstuff, .entry-content, article, main');
               var words = ((art ? art.innerText : bodyTxt) || '').trim().split(/\s+/).filter(Boolean).length;
               if (words >= 45) {
@@ -846,6 +960,12 @@ object KuroBrowserEye {
             val nextPageUrl = obj["nextPageUrl"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 
             val itemsArr = obj["items"] as? JsonArray
+            val isWebNovel = KuroNovelParsers.detectPlatform(url) == KuroNovelPlatform.WEBNOVEL ||
+                KuroNovelParsers.detectPlatform(fallbackUrl) == KuroNovelPlatform.WEBNOVEL
+            val wnBookId = if (isWebNovel) {
+                KuroNovelParsers.extractWebNovelBookId(url)
+                    ?: KuroNovelParsers.extractWebNovelBookId(fallbackUrl)
+            } else null
             val chapters = mutableListOf<DiscoveredChapterLink>()
             val seen = linkedSetOf<String>()
             if (itemsArr != null) {
@@ -853,6 +973,9 @@ object KuroBrowserEye {
                     val item = el as? JsonObject ?: continue
                     val u = item["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     if (u.isBlank()) continue
+                    if (isWebNovel && !wnBookId.isNullOrBlank() && !KuroNovelParsers.isWebNovelChapterUrlForBook(u, wnBookId)) {
+                        continue
+                    }
                     val canon = WebSeriesCrawler.normalizeChapterUrl(u)
                     if (!seen.add(canon)) continue
                     val locked = item["locked"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -1029,7 +1152,11 @@ object KuroBrowserEye {
                                 }
                                 return '';
                               }
-                              var csrf = wnBookId ? getCookie('_csrfToken') : '';
+                              var csrf = wnBookId ? (getCookie('_csrfToken') || getCookie('csrfToken')) : '';
+                              if (wnBookId && !csrf) {
+                                var mCs = (document.documentElement.innerHTML || '').match(/(?:_csrfToken|csrfToken)["']?\s*[:=]\s*["']([a-zA-Z0-9_-]{8,})["']/);
+                                if (mCs) csrf = mCs[1];
+                              }
                               var cursor = 0;
                               async function fetchTextSafe(u, extraHdrs) {
                                 try {
@@ -1153,6 +1280,11 @@ object KuroBrowserEye {
         val platform = KuroNovelParsers.detectPlatform(finalUrl)
         if (platform == KuroNovelPlatform.WEBNOVEL) {
             KuroNovelParsers.parseWebNovelChapterHtmlOrNextData(body, link.index, link.title, finalUrl)?.let { return it }
+            val lowerWn = body.lowercase(Locale.ROOT)
+            if (lowerWn.contains("j_locked") || lowerWn.contains("lock-tip") || lowerWn.contains("cha-pay")) {
+                return WebSeriesCrawler.CrawledChapterNovelResult(null, "LOCKED:Capítulo VIP bloqueado en WebNovel.")
+            }
+            return null
         }
         if (platform == KuroNovelPlatform.WATTPAD) {
             val lower = body.lowercase(Locale.ROOT)

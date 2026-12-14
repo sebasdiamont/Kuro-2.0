@@ -181,12 +181,12 @@ object KuroNovelEngine {
                 ?.let { parent ->
                     if (platform == KuroNovelPlatform.WEBNOVEL) {
                         val bookId = KuroNovelParsers.extractWebNovelBookId(resolvedInputUrl)
-                        val slugMatch = Regex("""webnovel\.com/(?:[^/]+/)?book/([^/?#]+)_$bookId""", RegexOption.IGNORE_CASE).find(resolvedInputUrl)
-                        val slug = slugMatch?.groupValues?.getOrNull(1).orEmpty()
-                        if (!bookId.isNullOrBlank()) {
-                            val bookPath = if (slug.isNotBlank()) "${slug}_$bookId" else bookId
-                            "https://www.webnovel.com/book/$bookPath/catalog"
-                        } else parent
+                        val slug = KuroNovelParsers.extractWebNovelBookSlug(resolvedInputUrl).orEmpty()
+                        when {
+                            !bookId.isNullOrBlank() && slug.isNotBlank() -> "https://www.webnovel.com/book/${slug}_$bookId/catalog"
+                            !bookId.isNullOrBlank() -> "https://www.webnovel.com/book/$bookId"
+                            else -> parent
+                        }
                     } else parent
                 } ?: resolvedInputUrl
 
@@ -466,9 +466,10 @@ object KuroNovelEngine {
         val cookies = safeGetCookies(inputUrl)
         val platform = KuroNovelParsers.detectPlatform(inputUrl)
 
-        // A. WebNovel specialized HTTP discovery (PCM API + Catalog + Book page)
+        // A. WebNovel specialized HTTP discovery (PCM API + Catalog + Book page).
+        // Never fall through to generic scraping on WebNovel (which would pick recommended books).
         if (platform == KuroNovelPlatform.WEBNOVEL) {
-            discoverWebNovelViaHttp(inputUrl, ua, cookies)?.let { return it }
+            return discoverWebNovelViaHttp(inputUrl, ua, cookies)
         }
 
         // B. Wattpad specialized HTTP discovery (Part -> Story API v3 + HTML prefetched fallback)
@@ -755,62 +756,77 @@ object KuroNovelEngine {
         cookies: String
     ): WebSeriesCrawlDraft? {
         val bookId = KuroNovelParsers.extractWebNovelBookId(inputUrl) ?: return null
-        val slugMatch = Regex("""webnovel\.com/(?:[^/]+/)?book/([^/?#]+)_$bookId""", RegexOption.IGNORE_CASE).find(inputUrl)
-        val bookSlug = slugMatch?.groupValues?.getOrNull(1).orEmpty()
-        val bookPath = if (bookSlug.isNotBlank()) "${bookSlug}_$bookId" else bookId
-        val bookUrl = "https://www.webnovel.com/book/$bookPath"
+        val initialSlug = KuroNovelParsers.extractWebNovelBookSlug(inputUrl).orEmpty()
+        val initialPath = if (initialSlug.isNotBlank()) "${initialSlug}_$bookId" else bookId
+        val bookUrl = "https://www.webnovel.com/book/$initialPath"
         val bookResp = httpGetWithHeaders(bookUrl, ua, cookies, inputUrl)
-        val mergedCookies = mergeCookieHeaders(cookies, bookResp?.setCookies.orEmpty())
-        val csrfToken = extractCookieValue(mergedCookies, "_csrfToken")
+        val resolvedBookUrl = bookResp?.finalUrl?.takeIf { it.contains(bookId) } ?: bookUrl
+        val resolvedSlug = KuroNovelParsers.extractWebNovelBookSlug(resolvedBookUrl).orEmpty().ifBlank { initialSlug }
+        val resolvedPath = if (resolvedSlug.isNotBlank()) "${resolvedSlug}_$bookId" else bookId
+        val canonicalBookUrl = "https://www.webnovel.com/book/$resolvedPath"
+
+        var mergedCookies = mergeCookieHeaders(cookies, bookResp?.setCookies.orEmpty())
+        var csrfToken = extractCookieValue(mergedCookies, "_csrfToken")
             ?: bookResp?.body?.let { KuroNovelParsers.extractWebNovelCsrfFromHtml(it) }
 
-        // 1. Try __NEXT_DATA__ or HTML on /book/$bookPath
+        // 1. Try __NEXT_DATA__ / inline JSON / book-scoped DOM on /book/$resolvedPath
         if (bookResp != null && !WebSeriesCrawler.isCloudflareChallengeText(bookResp.body)) {
             KuroNovelParsers.parseWebNovelBookHtml(bookResp.body, bookResp.finalUrl)?.let {
-                if (it.chapters.isNotEmpty()) return it
+                if (it.chapters.size >= 2) return it
             }
         }
 
-        // 2. Try /go/pcm/chapter/get-chapter-list JSON endpoint across pages
-        if (!csrfToken.isNullOrBlank()) {
-            var baseDraft: WebSeriesCrawlDraft? = null
-            val allChapters = mutableListOf<DiscoveredChapterLink>()
-            val seenIds = linkedSetOf<String>()
-            for (pIdx in 0..20) {
-                val pcmUrl = "https://www.webnovel.com/go/pcm/chapter/get-chapter-list?_csrfToken=$csrfToken&bookId=$bookId&pageIndex=$pIdx"
-                val pcmResp = httpGetWithHeaders(
-                    targetUrl = pcmUrl,
-                    userAgent = ua,
-                    cookies = mergedCookies,
-                    referer = "$bookUrl/catalog",
-                    extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "application/json")
-                )
-                if (pcmResp == null || pcmResp.statusCode !in 200..299 || !pcmResp.body.contains("chapterItems", true)) break
-                val parsed = KuroNovelParsers.parseWebNovelPcmChapterListJson(pcmResp.body, bookId, bookSlug = bookSlug)
-                    ?: break
-                if (baseDraft == null) baseDraft = parsed
-                var addedHere = 0
-                parsed.chapters.forEach { ch ->
-                    if (seenIds.add(ch.canonicalUrl)) {
-                        val ord = allChapters.size + 1
-                        allChapters.add(ch.copy(index = ord, discoveryOrder = ord))
-                        addedHere++
-                    }
+        // 2. Try /book/$resolvedPath/catalog directly (also picks up fresh _csrfToken cookies)
+        val catalogUrl = "$canonicalBookUrl/catalog"
+        val catalogResp = httpGetWithHeaders(catalogUrl, ua, mergedCookies, canonicalBookUrl)
+        if (catalogResp != null) {
+            mergedCookies = mergeCookieHeaders(mergedCookies, catalogResp.setCookies)
+            if (csrfToken.isNullOrBlank()) {
+                csrfToken = extractCookieValue(mergedCookies, "_csrfToken")
+                    ?: KuroNovelParsers.extractWebNovelCsrfFromHtml(catalogResp.body)
+            }
+            if (!WebSeriesCrawler.isCloudflareChallengeText(catalogResp.body)) {
+                KuroNovelParsers.parseWebNovelBookHtml(catalogResp.body, catalogResp.finalUrl)?.let {
+                    if (it.chapters.isNotEmpty()) return it
                 }
-                if (addedHere == 0 || pcmResp.body.contains("\"volumeItems\"", true)) break
-            }
-            if (baseDraft != null && allChapters.isNotEmpty()) {
-                return baseDraft.copy(chapters = allChapters)
             }
         }
 
-        // 3. Try /book/$bookPath/catalog directly
-        val catalogResp = httpGetWithHeaders("$bookUrl/catalog", ua, mergedCookies, bookUrl)
-        if (catalogResp != null && !WebSeriesCrawler.isCloudflareChallengeText(catalogResp.body)) {
-            KuroNovelParsers.parseWebNovelBookHtml(catalogResp.body, catalogResp.finalUrl)?.let {
-                if (it.chapters.isNotEmpty()) return it
+        // 3. Try /go/pcm/chapter/get-chapter-list JSON endpoint across pages
+        if (!csrfToken.isNullOrBlank()) {
+            for (endpoint in listOf("chapter/get-chapter-list", "book/get-chapter-list")) {
+                var baseDraft: WebSeriesCrawlDraft? = null
+                val allChapters = mutableListOf<DiscoveredChapterLink>()
+                val seenIds = linkedSetOf<String>()
+                for (pIdx in 0..30) {
+                    val pcmUrl = "https://www.webnovel.com/go/pcm/$endpoint?_csrfToken=$csrfToken&bookId=$bookId&pageIndex=$pIdx"
+                    val pcmResp = httpGetWithHeaders(
+                        targetUrl = pcmUrl,
+                        userAgent = ua,
+                        cookies = mergedCookies,
+                        referer = catalogUrl,
+                        extraHeaders = mapOf("X-Requested-With" to "XMLHttpRequest", "Accept" to "application/json")
+                    )
+                    if (pcmResp == null || pcmResp.statusCode !in 200..299 || !pcmResp.body.contains("chapterItems", true)) break
+                    val parsed = KuroNovelParsers.parseWebNovelPcmChapterListJson(pcmResp.body, bookId, bookSlug = resolvedSlug)
+                        ?: break
+                    if (baseDraft == null) baseDraft = parsed
+                    var addedHere = 0
+                    parsed.chapters.forEach { ch ->
+                        if (seenIds.add(ch.canonicalUrl)) {
+                            val ord = allChapters.size + 1
+                            allChapters.add(ch.copy(index = ord, discoveryOrder = ord))
+                            addedHere++
+                        }
+                    }
+                    if (addedHere == 0 || (pIdx == 0 && pcmResp.body.contains("\"volumeItems\"", true))) break
+                }
+                if (baseDraft != null && allChapters.isNotEmpty()) {
+                    return baseDraft.copy(chapters = allChapters)
+                }
             }
         }
+
         return null
     }
 

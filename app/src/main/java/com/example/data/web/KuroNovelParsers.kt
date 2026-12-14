@@ -207,9 +207,23 @@ object KuroNovelParsers {
         Regex("""webnovel\.com/(?:[^/]+/)?book/(?:[^/?#]+_)?(\d+)""", RegexOption.IGNORE_CASE)
             .find(url)?.groupValues?.getOrNull(1)
 
+    fun extractWebNovelBookSlug(url: String): String? {
+        val bookId = extractWebNovelBookId(url) ?: return null
+        return Regex("""webnovel\.com/(?:[^/]+/)?book/([^/?#]+)_$bookId""", RegexOption.IGNORE_CASE)
+            .find(url)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
     fun extractWebNovelChapterId(url: String): String? =
         Regex("""webnovel\.com/(?:[^/]+/)?book/(?:[^/?#]+_)?\d+/(?:[^/?#]+_)?(\d+)""", RegexOption.IGNORE_CASE)
             .find(url)?.groupValues?.getOrNull(1)
+
+    fun isWebNovelChapterUrlForBook(url: String, bookId: String): Boolean {
+        if (bookId.isBlank()) return false
+        return Regex(
+            """webnovel\.com/(?:[^/]+/)?book/(?:[^/?#]+_)?${Regex.escape(bookId)}/(?:[^/?#]+_)?\d+(?:[/?#]|$)""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(url)
+    }
 
     fun extractWattpadStoryId(url: String): String? =
         Regex("""wattpad\.com/story/(\d+)""", RegexOption.IGNORE_CASE).find(url)?.groupValues?.getOrNull(1)
@@ -357,7 +371,8 @@ object KuroNovelParsers {
             }
         }
 
-        val volumeItems = data["volumeItems"] as? JsonArray
+        val catalogNested = data["catalog"] as? JsonObject
+        val volumeItems = (data["volumeItems"] as? JsonArray) ?: (catalogNested?.get("volumeItems") as? JsonArray)
         if (volumeItems != null) {
             for (vEl in volumeItems) {
                 val volObj = vEl as? JsonObject ?: continue
@@ -365,12 +380,14 @@ object KuroNovelParsers {
             }
         }
         if (chapters.isEmpty()) {
-            addFromChapterArray(data["chapterItems"] as? JsonArray)
+            val directItems = (data["chapterItems"] as? JsonArray) ?: (catalogNested?.get("chapterItems") as? JsonArray)
+            addFromChapterArray(directItems)
         }
         if (chapters.isEmpty()) return null
 
+        val slugPath = if (bookSlug.isNotBlank()) "${bookSlug}_$bookId" else bookId
         return WebSeriesCrawlDraft(
-            sourceUrl = "https://www.webnovel.com/book/$bookId",
+            sourceUrl = "https://www.webnovel.com/book/$slugPath",
             siteName = "WebNovel",
             seriesTitle = title.take(120),
             author = author.take(80),
@@ -386,13 +403,18 @@ object KuroNovelParsers {
         val slugMatch = Regex("""webnovel\.com/(?:[^/]+/)?book/([^/?#]+)_$bookId""", RegexOption.IGNORE_CASE).find(baseUrl)
         val bookSlug = slugMatch?.groupValues?.getOrNull(1).orEmpty()
 
-        // 1. Try __NEXT_DATA__ embedded JSON
+        // 1. Try __NEXT_DATA__ embedded JSON (supports nested catalog / bookDetail / initialState)
         extractNextDataJsonString(html)?.let { nextJson ->
             val root = runCatching { jsonParser.parseToJsonElement(nextJson) as? JsonObject }.getOrNull()
             val pageProps = (root?.get("props") as? JsonObject)?.get("pageProps") as? JsonObject
             val bookInfo = (pageProps?.get("bookInfo") as? JsonObject)
                 ?: (pageProps?.get("detail") as? JsonObject)?.get("bookInfo") as? JsonObject
-            val catalogObj = pageProps?.get("catalog") as? JsonObject ?: pageProps
+                ?: (pageProps?.get("bookDetail") as? JsonObject)?.get("bookInfo") as? JsonObject
+                ?: findJsonObjectByKey(pageProps, "bookInfo")
+            val catalogObj = (pageProps?.get("catalog") as? JsonObject)
+                ?: findJsonObjectByKey(pageProps, "volumeItems")
+                ?: findJsonObjectByKey(pageProps, "chapterItems")
+                ?: pageProps
             val title = decodeEntities(bookInfo?.str("bookName").orEmpty())
                 .ifBlank { extractMetaContent(html, "og:title") }
                 .ifBlank { "WebNovel $bookId" }
@@ -416,7 +438,19 @@ object KuroNovelParsers {
             }
         }
 
-        // 2. Parse HTML catalog DOM (<a href="/book/..._bookId/..._chId">)
+        // 1b. Scan inline hydration scripts (window.g_data / __INITIAL_STATE__ / catalog JSON)
+        val inlineJsonCandidate = extractBalancedJsonObjectAroundKey(html, "volumeItems")
+            ?: extractBalancedJsonObjectAroundKey(html, "chapterItems")
+        if (!inlineJsonCandidate.isNullOrBlank()) {
+            val parsedInline = parseWebNovelPcmChapterListJson(
+                rawJson = inlineJsonCandidate,
+                bookId = bookId,
+                bookSlug = bookSlug
+            )
+            if (parsedInline != null && parsedInline.chapters.isNotEmpty()) return parsedInline
+        }
+
+        // 2. Parse HTML catalog DOM strictly scoped to THIS bookId + numeric chapterId
         val title = extractRegexText(html, """<h1[^>]*>(.*?)</h1>""")
             .ifBlank { extractMetaContent(html, "og:title") }
             .substringBefore(" - ")
@@ -430,9 +464,13 @@ object KuroNovelParsers {
 
         val chapters = mutableListOf<DiscoveredChapterLink>()
         val seen = linkedSetOf<String>()
-        val anchorRe = Regex("""<a\b([^>]*)href=["']([^"']*/book/[^"']*$bookId/[^"']+)["']([^>]*)>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val anchorRe = Regex(
+            """<a\b([^>]*)href=["']([^"']*/book/(?:[^/"'?#]+_)?${Regex.escape(bookId)}/(?:[^/"'?#]+_)?\d+(?:[/?#][^"']*)?)["']([^>]*)>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
         for (m in anchorRe.findAll(html)) {
             val href = resolveAbsUrl(baseUrl, m.groupValues[2]) ?: continue
+            if (!isWebNovelChapterUrlForBook(href, bookId)) continue
             val canon = WebSeriesCrawler.normalizeChapterUrl(href)
             if (canon.isBlank() || !seen.add(canon)) continue
             val attrs = "${m.groupValues[1]} ${m.groupValues[3]} ${m.groupValues[4]}"
@@ -455,8 +493,9 @@ object KuroNovelParsers {
             )
         }
         if (chapters.isEmpty()) return null
+        val slugPath = if (bookSlug.isNotBlank()) "${bookSlug}_$bookId" else bookId
         return WebSeriesCrawlDraft(
-            sourceUrl = "https://www.webnovel.com/book/$bookId",
+            sourceUrl = "https://www.webnovel.com/book/$slugPath",
             siteName = "WebNovel",
             seriesTitle = title.take(120),
             author = author.take(80),
@@ -518,9 +557,12 @@ object KuroNovelParsers {
             }
         }
 
-        // 2. HTML DOM containers (.cha-words / .cha-content)
+        // 2. HTML DOM containers (.cha-words / .cha-content / .j_chapterContent)
         val lower = html.lowercase(Locale.ROOT)
-        val fragment = extractBalancedBlockByMarker(html, listOf("cha-words", "cha-content"))
+        val fragment = extractBalancedBlockByMarker(
+            html,
+            listOf("cha-words", "cha-content", "j_chapterContent", "cha-paragraph")
+        )
         if (fragment == null && (lower.contains("j_locked") || lower.contains("lock-tip") || lower.contains("cha-pay"))) {
             return WebSeriesCrawler.CrawledChapterNovelResult(null, "LOCKED:Capítulo VIP bloqueado en WebNovel.")
         }
@@ -538,8 +580,9 @@ object KuroNovelParsers {
     }
 
     fun extractWebNovelCsrfFromHtml(html: String): String? {
-        return Regex("""(?:_csrfToken|csrfToken)["']?\s*[:=]\s*["']([a-zA-Z0-9_-]{8,})["']""")
+        return Regex("""(?:_csrfToken|csrfToken|csrf_token)["']?\s*[:=]\s*["']([a-zA-Z0-9_-]{8,})["']""")
             .find(html)?.groupValues?.getOrNull(1)
+            ?: extractMetaContent(html, "csrf-token").takeIf { it.length >= 8 }
     }
 
     /**
@@ -959,7 +1002,7 @@ object KuroNovelParsers {
         when (platform) {
             KuroNovelPlatform.WEBNOVEL -> {
                 val d = parseWebNovelBookHtml(html, baseUrl)
-                if (d != null && d.chapters.isNotEmpty()) return PaginatedNovelIndex(d)
+                return if (d != null && d.chapters.isNotEmpty()) PaginatedNovelIndex(d) else null
             }
             KuroNovelPlatform.WATTPAD -> {
                 val d = parseWattpadPrefetchedHtml(html, baseUrl)
@@ -1103,6 +1146,9 @@ object KuroNovelParsers {
     }
 
     fun parseGenericNovelHtml(html: String, baseUrl: String): WebSeriesCrawlDraft? {
+        if (detectPlatform(baseUrl) == KuroNovelPlatform.WEBNOVEL) {
+            return parseWebNovelBookHtml(html, baseUrl)
+        }
         val host = extractHost(baseUrl)
         val siteName = host.removePrefix("www.").ifBlank { "Web" }
         val title = extractRegexText(html, """<h1[^>]*>(.*?)</h1>""")
@@ -1193,7 +1239,7 @@ object KuroNovelParsers {
         // 3. Same-origin chapter link clustering
         if (links.size < 2) {
             val origin = extractOrigin(baseUrl)
-            val chapPattern = Regex("""(chapter|capitulo|cap[-_/]?|ch[-_/]?|ep[-_/]?|episode|parte|part|tomo|vol|reader|read|leer|book/)""", RegexOption.IGNORE_CASE)
+            val chapPattern = Regex("""(chapter|capitulo|cap[-_/]?|ch[-_/]?|ep[-_/]?|episode|parte|part|tomo|vol|reader|read|leer)""", RegexOption.IGNORE_CASE)
             val junkRe = Regex("""/(genre|genres|tag|tags|author|login|register|search|privacy|dmca|comment|user|profile)(/|$|\?)""", RegexOption.IGNORE_CASE)
             val clustered = mutableListOf<Pair<String, String>>()
             anchorRe.findAll(html).forEach { m ->
@@ -1564,4 +1610,71 @@ object KuroNovelParsers {
 
     private fun JsonObject.boolVal(key: String): Boolean? =
         runCatching { this[key]?.jsonPrimitive?.booleanOrNull }.getOrNull()
+
+    private fun findJsonObjectByKey(root: JsonElement?, targetKey: String, depth: Int = 0): JsonObject? {
+        if (root == null || depth > 5) return null
+        return when (root) {
+            is JsonObject -> {
+                if (root.containsKey(targetKey)) root
+                else {
+                    for (v in root.values) {
+                        findJsonObjectByKey(v, targetKey, depth + 1)?.let { return it }
+                    }
+                    null
+                }
+            }
+            is JsonArray -> {
+                for (el in root.take(8)) {
+                    findJsonObjectByKey(el, targetKey, depth + 1)?.let { return it }
+                }
+                null
+            }
+            else -> null
+        }
+    }
+
+    private fun extractBalancedJsonObjectAroundKey(html: String, keyName: String): String? {
+        val idx = html.indexOf("\"$keyName\"", ignoreCase = false)
+        if (idx < 0) return null
+        var openBrace = -1
+        var depthBack = 0
+        var p = idx - 1
+        val lowerBound = (idx - 120_000).coerceAtLeast(0)
+        while (p >= lowerBound) {
+            when (html[p]) {
+                '}' -> depthBack++
+                '{' -> {
+                    if (depthBack == 0) {
+                        openBrace = p
+                        break
+                    } else depthBack--
+                }
+            }
+            p--
+        }
+        if (openBrace < 0) return null
+        var depth = 0
+        var inStr = false
+        var esc = false
+        val upperBound = (openBrace + 1_200_000).coerceAtMost(html.length)
+        for (i in openBrace until upperBound) {
+            val c = html[i]
+            if (inStr) {
+                if (esc) esc = false
+                else if (c == '\\') esc = true
+                else if (c == '"') inStr = false
+            } else {
+                when (c) {
+                    '"' -> inStr = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return html.substring(openBrace, i + 1)
+                    }
+                }
+            }
+        }
+        return null
+    }
 }
+
