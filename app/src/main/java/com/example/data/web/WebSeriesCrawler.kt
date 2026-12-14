@@ -20,6 +20,7 @@ import com.example.data.model.ExtractedNovelChapter
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebSeriesCrawlDraft
+import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred

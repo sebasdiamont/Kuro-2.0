@@ -22,6 +22,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.example.data.model.KuroFeatureFlags
 import com.example.data.web.HiddenWebViewHost
+import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebPageImageScanner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
