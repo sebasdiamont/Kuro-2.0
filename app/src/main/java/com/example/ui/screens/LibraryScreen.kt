@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -111,6 +112,7 @@ fun LibraryScreen(
     collections: List<Collection> = emptyList(),
     onTranslate: ((MangaItem) -> Unit)? = null,
     onTranslateExternalBook: () -> Unit = {},
+    onOpenWordBridgeCloud: () -> Unit = {},
     onOpenAutoManga: () -> Unit = {},
     onOpenAutoNovel: () -> Unit = {},
     onBatchFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
@@ -317,6 +319,56 @@ fun LibraryScreen(
             }
         }
 
+        if (!selectionMode && (normalizedShelf == "books" || normalizedShelf == "all")) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onTranslateExternalBook,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("library_translate_external_btn")
+                ) {
+                    Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Traducir archivo",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenWordBridgeCloud,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("library_wordbridge_cloud_btn")
+                ) {
+                    Icon(Icons.Default.CloudQueue, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Nube WordBridge",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -341,26 +393,6 @@ fun LibraryScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (normalizedShelf == "books" || normalizedShelf == "all") {
-                    OutlinedButton(
-                        onClick = onTranslateExternalBook,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("library_translate_external_btn")
-                    ) {
-                        Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = "Traducir archivo",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = kuro.textPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
                 if (displayList.isNotEmpty()) {
                     IconButton(
                         onClick = {

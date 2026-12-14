@@ -124,6 +124,7 @@ import com.example.ui.modals.CrawlExtractionReportDialog
 import com.example.ui.modals.DeleteMangaModal
 import com.example.ui.modals.EditMetadataModal
 import com.example.ui.modals.ImportModal
+import com.example.ui.modals.InAppTranslationPortalDialog
 import com.example.ui.modals.LibraryTranslateModal
 import com.example.ui.modals.MangaDetailsModal
 import com.example.ui.modals.WebCaptureFinalizeDialog
@@ -820,6 +821,7 @@ fun KuroLibraryApp(
                                                 onTranslateExternalBook = {
                                                     externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                 },
+                                                onOpenWordBridgeCloud = viewModel::openWordBridgeCloudPortal,
                                                 onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
                                                 onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
                                                 onBatchFavorite = viewModel::batchToggleFavorite,
@@ -1641,6 +1643,46 @@ fun KuroLibraryApp(
                     viewModel.openBookFromBackgroundTask(bookId)
                 },
                 onDismiss = viewModel::dismissLibraryTranslate
+            )
+        }
+
+        if (uiState.showWordBridgeCloudPortal) {
+            val cloudPkg = remember {
+                com.example.data.web.DocumentWebTranslatorEngine.prepareStandaloneWordBridgePortalPackage(context)
+            }
+            InAppTranslationPortalDialog(
+                pkg = cloudPkg,
+                outputTitle = "WordBridge",
+                targetLang = settings.webTranslationTargetLang.takeIf { it.isNotBlank() && it != "auto" } ?: "es",
+                adGuardEnabled = settings.adGuardDnsEnabled,
+                onImportFinalized = { finalized ->
+                    val derivedTitle = finalized.file.nameWithoutExtension
+                        .replace('_', ' ')
+                        .trim()
+                        .ifBlank { "Documento WordBridge" }
+                    viewModel.importTranslatedDocumentToLibrary(
+                        sourceManga = null,
+                        translatedFile = finalized.file,
+                        isPdf = finalized.isPdf,
+                        outputTitle = derivedTitle,
+                        seriesId = null,
+                        keepOriginal = true,
+                        coverBytes = finalized.coverBytes,
+                        engineLabel = finalized.engineLabel,
+                        targetLang = settings.webTranslationTargetLang.takeIf { it.isNotBlank() && it != "auto" } ?: "es",
+                        exportTreeUri = null,
+                        autoImportToLibrary = true
+                    )
+                },
+                onOpenInKuro = { bookId ->
+                    runCatching { cloudPkg.workDir.deleteRecursively() }
+                    viewModel.dismissWordBridgeCloudPortal()
+                    viewModel.openBookFromBackgroundTask(bookId)
+                },
+                onDismiss = {
+                    runCatching { cloudPkg.workDir.deleteRecursively() }
+                    viewModel.dismissWordBridgeCloudPortal()
+                }
             )
         }
 

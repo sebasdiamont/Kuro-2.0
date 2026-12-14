@@ -114,6 +114,22 @@ object DocumentWebTranslatorEngine {
         val engineLabel: String
     )
 
+    fun prepareStandaloneWordBridgePortalPackage(context: Context): InteractivePortalPackage {
+        val workDir = File(context.cacheDir, "wordbridge_cloud_${System.currentTimeMillis()}").apply { mkdirs() }
+        return InteractivePortalPackage(
+            initialUrl = WORDBRIDGE_URL,
+            workDir = workDir,
+            uploadFiles = emptyList(),
+            uploadMimeType = "application/epub+zip",
+            originalCoverBytes = null,
+            originalTitle = "WordBridge",
+            originalAuthor = "WordBridge",
+            originalSummary = "Documento descargado desde WordBridge",
+            isPdfSource = false,
+            provider = DocumentTranslationProvider.WORDBRIDGE
+        )
+    }
+
     fun buildPortalUrl(
         provider: DocumentTranslationProvider,
         sourceLang: String,

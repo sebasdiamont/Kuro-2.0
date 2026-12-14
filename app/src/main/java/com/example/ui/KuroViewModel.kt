@@ -229,6 +229,7 @@ data class KuroUiState(
     val autoOpenTranslatePortalNonce: Long = 0L,
     val autoOpenTranslateProvider: DocumentTranslationProvider? = null,
     val autoOpenTranslateTargetLang: String? = null,
+    val showWordBridgeCloudPortal: Boolean = false,
     // Import queue
     val importQueue: List<ImportQueueItem> = emptyList(),
     val isImporting: Boolean = false,
@@ -2979,7 +2980,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun importTranslatedDocumentToLibrary(
-        sourceManga: MangaItem,
+        sourceManga: MangaItem?,
         translatedFile: java.io.File,
         isPdf: Boolean,
         outputTitle: String,
@@ -3011,6 +3012,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             return@withContext null
         }
 
+        val resolvedSourceAuthor = sourceManga?.author?.takeIf { it.isNotBlank() }.orEmpty()
+        val resolvedSourceDesc = sourceManga?.description?.takeIf { it.isNotBlank() } ?: "Documento traducido"
         val createdItem = if (isPdf) {
             val imported = repository.importFromFile(
                 file = translatedFile,
@@ -3022,10 +3025,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val updated = imported.copy(
                 title = outputTitle.trim().ifBlank { imported.title },
                 originalFilename = "${safeBase}.pdf",
-                author = sourceManga.author.ifBlank { imported.author },
-                description = "${sourceManga.description.ifBlank { "Documento traducido" }} · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
+                author = resolvedSourceAuthor.ifBlank { imported.author },
+                description = "$resolvedSourceDesc · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
                 seriesId = seriesId,
-                coverPath = imported.coverPath.ifBlank { sourceManga.coverPath },
+                coverPath = imported.coverPath.ifBlank { sourceManga?.coverPath.orEmpty() },
                 tags = (imported.tags + listOf("PDF", "Traducido", engineLabel)).distinct()
             )
             repository.saveManga(updated)
@@ -3036,8 +3039,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             val imported = repository.importValidatedEpubFromWeb(
                 sourceEpubFile = translatedFile,
                 title = outputTitle,
-                author = sourceManga.author,
-                summary = "${sourceManga.description.ifBlank { "Libro traducido" }} · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
+                author = resolvedSourceAuthor,
+                summary = "$resolvedSourceDesc · Traducido (${targetLang.uppercase()}) vía $engineLabel.",
                 sourceUrl = "",
                 seriesId = seriesId,
                 coverBytesOverride = coverBytes
@@ -3050,7 +3053,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             updated
         }
 
-        if (!keepOriginal && createdItem.id != sourceManga.id) {
+        if (sourceManga != null && !keepOriginal && createdItem.id != sourceManga.id) {
             runCatching { repository.deleteManga(sourceManga.id, internalOnly = false) }
         }
         refreshStorageStats()
@@ -4880,6 +4883,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 autoOpenTranslateTargetLang = cleanLang
             )
         }
+    }
+
+    fun openWordBridgeCloudPortal() {
+        _uiState.update { it.copy(showWordBridgeCloudPortal = true) }
+    }
+
+    fun dismissWordBridgeCloudPortal() {
+        _uiState.update { it.copy(showWordBridgeCloudPortal = false) }
     }
 
     fun consumeAutoOpenTranslatePortal() {

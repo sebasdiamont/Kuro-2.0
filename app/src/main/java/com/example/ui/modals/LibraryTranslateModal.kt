@@ -980,7 +980,7 @@ fun LibraryTranslateModal(
 
 @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
 @Composable
-private fun InAppTranslationPortalDialog(
+internal fun InAppTranslationPortalDialog(
     pkg: DocumentWebTranslatorEngine.InteractivePortalPackage,
     outputTitle: String,
     targetLang: String,
@@ -997,11 +997,17 @@ private fun InAppTranslationPortalDialog(
 
     var activePartIndex by remember(pkg) { mutableIntStateOf(0) }
     val latestPartIndex by rememberUpdatedState(activePartIndex)
-    val activeFile = pkg.uploadFiles.getOrElse(activePartIndex) { pkg.uploadFiles.first() }
+    val activeFile = pkg.uploadFiles.getOrNull(activePartIndex) ?: pkg.uploadFiles.firstOrNull()
     var currentUrl by remember(pkg) { mutableStateOf(pkg.initialUrl) }
     var pageLoading by remember { mutableStateOf(true) }
     var statusBanner by remember(pkg) {
-        mutableStateOf("Listo: al pulsar «Examinar / Agregar archivo» se insertará ${activeFile.name}")
+        mutableStateOf(
+            if (activeFile != null) {
+                "Listo: al pulsar «Examinar / Agregar archivo» se insertará ${activeFile.name}"
+            } else {
+                "Sesión guardada de ${pkg.provider.labelEs}: accede a tu nube o sube un archivo"
+            }
+        )
     }
     var destinationMode by remember(pkg) { mutableStateOf(ExternalDownloadDestination.APP_ONLY) }
     val latestDestinationMode by rememberUpdatedState(destinationMode)
@@ -1015,6 +1021,17 @@ private fun InAppTranslationPortalDialog(
     var rawFallbackName by remember { mutableStateOf<String?>(null) }
     var deviceSavedNotice by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+    val manualFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val cb = pendingFileChooserCallback
+        pendingFileChooserCallback = null
+        if (cb != null) {
+            cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+        }
+    }
 
     val safExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
@@ -1070,10 +1087,15 @@ private fun InAppTranslationPortalDialog(
             rawFallbackName = finalRawName
 
             val mode = latestDestinationMode
-            val resolvedTitle = if (pkg.uploadFiles.size > 1) {
-                "$outputTitle (Parte ${latestPartIndex + 1})"
+            val baseOutputTitle = if (outputTitle == "WordBridge" || outputTitle.isBlank()) {
+                finalRawName.substringBeforeLast('.').replace('_', ' ').trim().ifBlank { "Documento WordBridge" }
             } else {
                 outputTitle
+            }
+            val resolvedTitle = if (pkg.uploadFiles.size > 1) {
+                "$baseOutputTitle (Parte ${latestPartIndex + 1})"
+            } else {
+                baseOutputTitle
             }
 
             if (mode == ExternalDownloadDestination.DEVICE_ONLY) {
@@ -1224,6 +1246,9 @@ private fun InAppTranslationPortalDialog(
 
     DisposableEffect(pkg) {
         onDispose {
+            runCatching { pendingFileChooserCallback?.onReceiveValue(null) }
+            pendingFileChooserCallback = null
+            runCatching { CookieManager.getInstance().flush() }
             runCatching { chunkAssembler.cleanupAll() }
             runCatching {
                 webViewRef?.stopLoading()
@@ -1401,6 +1426,7 @@ private fun InAppTranslationPortalDialog(
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
                                     databaseEnabled = true
+                                    cacheMode = WebSettings.LOAD_DEFAULT
                                     allowFileAccess = true
                                     allowContentAccess = true
                                     useWideViewPort = true
@@ -1534,7 +1560,24 @@ private fun InAppTranslationPortalDialog(
                                         filePathCallback: ValueCallback<Array<Uri>>?,
                                         fileChooserParams: FileChooserParams?
                                     ): Boolean {
-                                        val selectedUpload = pkg.uploadFiles.getOrElse(latestPartIndex) { pkg.uploadFiles.first() }
+                                        val selectedUpload = pkg.uploadFiles.getOrNull(latestPartIndex)
+                                            ?: pkg.uploadFiles.firstOrNull()
+                                        if (selectedUpload == null) {
+                                            pendingFileChooserCallback?.onReceiveValue(null)
+                                            pendingFileChooserCallback = filePathCallback
+                                            val mimeTypes = fileChooserParams?.acceptTypes
+                                                ?.filter { it.isNotBlank() }
+                                                ?.takeIf { it.isNotEmpty() }
+                                                ?.toTypedArray()
+                                                ?: arrayOf("*/*")
+                                            runCatching {
+                                                manualFilePickerLauncher.launch(mimeTypes)
+                                            }.onFailure {
+                                                pendingFileChooserCallback = null
+                                                filePathCallback?.onReceiveValue(null)
+                                            }
+                                            return true
+                                        }
                                         val contentUri = runCatching {
                                             FileProvider.getUriForFile(
                                                 ctx,
@@ -1623,6 +1666,7 @@ private fun InAppTranslationPortalDialog(
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         pageLoading = false
                                         if (!url.isNullOrBlank()) currentUrl = url
+                                        runCatching { CookieManager.getInstance().flush() }
                                         view?.evaluateJavascript(
                                             DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroInteractive"),
                                             null
