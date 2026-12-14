@@ -784,6 +784,7 @@ object MangaQualityEnhancerEngine {
 
             // Stream folder/image pages directly into a STORED CBZ/ZIP in Downloads (zero temp file)
             val mime = if (normalizedArchiveExt == "zip") "application/zip" else "application/vnd.comicbook+zip"
+            val exportCoroutineContext = currentCoroutineContext()
             val res = DeviceDownloadExporter.saveStreamToDeviceDownloads(
                 context = context,
                 desiredFilename = "${cleanTitle}.${normalizedArchiveExt}",
@@ -792,7 +793,7 @@ object MangaQualityEnhancerEngine {
                 ZipOutputStream(out).use { zos ->
                     openHandle(context, resultManga).use { handle ->
                         handle.pages.forEachIndexed { idx, src ->
-                            currentCoroutineContext().ensureActive()
+                            exportCoroutineContext.ensureActive()
                             val raw = readRawBytesIfCopyable(context, handle, src) ?: return@forEachIndexed
                             val ext = inferEntryExt(src, raw)
                             val entryName = String.format(Locale.US, "p_%04d.%s", idx + 1, ext)

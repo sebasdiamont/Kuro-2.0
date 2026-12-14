@@ -395,6 +395,7 @@ fun LibraryEnhancerModal(
                         }
                     }
                 } else {
+                val totalPages = (state.scanReport?.totalPages ?: selectedManga.pageCount).coerceAtLeast(1)
 
                 Column(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -829,7 +830,6 @@ fun LibraryEnhancerModal(
                     Text(tileMode.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
 
                     // Image Preview + Explicit "Mejorar imagen" Button below the image
-                    val totalPages = (state.scanReport?.totalPages ?: selectedManga.pageCount).coerceAtLeast(1)
                     Surface(
                         color = kuro.bgCard,
                         shape = RoundedCornerShape(16.dp),
