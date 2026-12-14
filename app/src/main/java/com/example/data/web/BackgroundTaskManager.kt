@@ -584,8 +584,8 @@ class BackgroundTaskManager(
             !ao3WorkId.isNullOrBlank() &&
             cleanLang == null &&
             links.size > 1 &&
-            resolvedSource != NovelAcquisitionSource.KURO_NATIVE &&
-            resolvedSource != NovelAcquisitionSource.WPD_ONLY
+            resolvedSource != NovelAcquisitionSource.KURO_HTTP_FAST &&
+            resolvedSource != NovelAcquisitionSource.KURO_WEB_DEEP
 
         val taskId = "task_${UUID.randomUUID().toString().take(8)}"
         val serializedLinks = links.mapIndexed { idx, l ->

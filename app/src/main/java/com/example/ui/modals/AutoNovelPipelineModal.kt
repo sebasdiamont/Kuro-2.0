@@ -92,8 +92,8 @@ data class AutoNovelDownloaderUiState(
     val isOpen: Boolean = false,
     val novelUrl: String = "",
     val targetLang: String = "es",
-    val preferredSource: NovelAcquisitionSource = NovelAcquisitionSource.AUTO_WPD_PRIORITY,
-    val translateEnabled: Boolean = true,
+    val preferredSource: NovelAcquisitionSource = NovelAcquisitionSource.KURO_UNIVERSAL,
+    val translateEnabled: Boolean = false,
     val selectedProvider: DocumentTranslationProvider = DocumentTranslationProvider.GOOGLE_DOCS,
     val phase: AutoNovelPhase = AutoNovelPhase.INPUT,
     val statusText: String = "",
@@ -171,13 +171,13 @@ fun AutoNovelPipelineModal(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Novela Automática por Enlace",
+                            "Motor Universal de Libros y Novelas",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = kuro.textPrimary
                         )
                         Text(
-                            "EPUB directo y traducción en segundo plano",
+                            "WebNovel, AO3, Wattpad, RoyalRoad, FanFiction y más",
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.accent
                         )
@@ -209,8 +209,8 @@ fun AutoNovelPipelineModal(
                             OutlinedTextField(
                                 value = state.novelUrl,
                                 onValueChange = onUrlChange,
-                                label = { Text("Enlace de la novela (Wattpad, WebNovel, AO3...)") },
-                                placeholder = { Text("https://www.wattpad.com/story/...") },
+                                label = { Text("Enlace del libro, novela o capítulo") },
+                                placeholder = { Text("https://www.webnovel.com/book/...") },
                                 singleLine = true,
                                 trailingIcon = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -238,7 +238,7 @@ fun AutoNovelPipelineModal(
                                     .testTag("auto_novel_url_input")
                             )
 
-                            Text("Fuente", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                            Text("Motor de extracción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -354,7 +354,12 @@ fun AutoNovelPipelineModal(
                             ) {
                                 Icon(Icons.Default.CloudDownload, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Iniciar proceso", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    if (state.translateEnabled) "Descargar y traducir" else "Descargar libro (.epub)",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -379,11 +384,17 @@ fun AutoNovelPipelineModal(
                                     style = MaterialTheme.typography.titleSmall,
                                     color = kuro.textPrimary
                                 )
-                                if (state.phase == AutoNovelPhase.TRANSLATING_INTERNAL && state.progressRatio > 0f) {
+                                if ((state.phase == AutoNovelPhase.ACQUIRING_EPUB || state.phase == AutoNovelPhase.TRANSLATING_INTERNAL) && state.progressRatio > 0f) {
                                     LinearProgressIndicator(
                                         progress = { state.progressRatio },
                                         modifier = Modifier.fillMaxWidth(0.8f),
                                         color = kuro.accent
+                                    )
+                                    Text(
+                                        text = "${(state.progressRatio * 100).toInt().coerceIn(0, 100)}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = kuro.accent,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 } else {
                                     LinearProgressIndicator(

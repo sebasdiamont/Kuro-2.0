@@ -274,7 +274,10 @@ object EpubBuilder {
         author: String,
         summary: String,
         chapters: List<ExtractedNovelChapter>,
-        coverBytes: ByteArray? = null
+        coverBytes: ByteArray? = null,
+        embedImages: Boolean = false,
+        imageReferer: String = "",
+        imageCookies: String = ""
     ) = withContext(Dispatchers.IO) {
         val selected = chapters.filter { it.selected && it.htmlBody.isNotBlank() }
         if (selected.isEmpty()) {
@@ -282,15 +285,32 @@ object EpubBuilder {
         }
         val cleanTitle = title.trim().ifBlank { "Libro traducido" }
         val cleanAuthor = author.trim().ifBlank { "Autor desconocido" }
-        val resolvedCoverBytes = if (coverBytes != null && coverBytes.isNotEmpty()) {
-            coverBytes
+
+        val embeddedImages = linkedMapOf<String, ByteArray>()
+        val finalChapters = if (embedImages) {
+            val ua = HiddenWebViewHost.resolveBrowserUserAgent(null)
+            embedRemoteAndDataImagesForChapters(
+                chapters = selected,
+                referer = imageReferer,
+                cookies = imageCookies,
+                userAgent = ua,
+                outImages = embeddedImages
+            )
         } else {
-            val tmpCover = File.createTempFile("kuro_cover_", ".jpg", outputFile.parentFile)
-            try {
-                generateBookCoverJpeg(cleanTitle, cleanAuthor, tmpCover)
-                if (tmpCover.exists()) tmpCover.readBytes() else null
-            } finally {
-                tmpCover.delete()
+            selected
+        }
+
+        val resolvedCoverBytes = when {
+            coverBytes != null && coverBytes.isNotEmpty() -> coverBytes
+            embeddedImages.values.any { it.size > 1024 } -> embeddedImages.values.first { it.size > 1024 }
+            else -> {
+                val tmpCover = File.createTempFile("kuro_cover_", ".jpg", outputFile.parentFile)
+                try {
+                    generateBookCoverJpeg(cleanTitle, cleanAuthor, tmpCover)
+                    if (tmpCover.exists()) tmpCover.readBytes() else null
+                } finally {
+                    tmpCover.delete()
+                }
             }
         }
         outputFile.parentFile?.mkdirs()
@@ -306,7 +326,8 @@ object EpubBuilder {
                     author = cleanAuthor,
                     summary = summary,
                     coverJpegBytes = resolvedCoverBytes,
-                    chapters = selected
+                    chapters = finalChapters,
+                    embeddedImages = embeddedImages
                 )
             }
         }

@@ -299,8 +299,8 @@ object WebSeriesCrawler {
               });
             }
 
-            // 1. AO3 detection
-            if (host.indexOf('archiveofourown.org') !== -1) {
+            // 1. AO3 detection (official + mirrors)
+            if (host.indexOf('archiveofourown.org') !== -1 || host.indexOf('archive.transformativeworks.org') !== -1 || host === 'ao3.org' || host.endsWith('.ao3.org')) {
               siteName = 'AO3';
               suggestedType = 'NOVEL';
               var wm = curUrl.match(/\/works\/(\d+)/);
@@ -356,21 +356,51 @@ object WebSeriesCrawler {
                 }
               }
             }
-            // 3. Webnovel detection
+            // 3. Webnovel detection (__NEXT_DATA__ + catalog DOM)
             else if (host.indexOf('webnovel.com') !== -1) {
               siteName = 'Webnovel';
               suggestedType = 'NOVEL';
               title = textOf('h1.pt4, .det-info h2, h1') || title;
               author = textOf('a[href*="/profile/"]') || 'Webnovel';
-              var wnLinks = document.querySelectorAll('a[href*="/book/"]');
-              for (var n = 0; n < wnLinks.length; n++) {
-                var wa = wnLinks[n];
-                var wh2 = absUrl(wa.getAttribute('href'));
-                if (!wh2) continue;
-                var segs = new URL(wh2).pathname.split('/').filter(Boolean);
-                if (segs.length >= 3 && segs[0] === 'book') {
-                  var wLocked = !!wa.querySelector('svg[class*="lock"], .icon-lock, .g_lock, ._lock') || /vip|lock|coin/i.test(wa.className + ' ' + (wa.parentElement ? wa.parentElement.className : ''));
-                  addChapter(wa.innerText || wa.textContent || ('Capítulo ' + (items.length + 1)), wh2, wLocked, wLocked ? 'Capítulo VIP / bloqueado' : '');
+              try {
+                var nextEl = document.getElementById('__NEXT_DATA__');
+                if (nextEl && nextEl.textContent) {
+                  var nd = JSON.parse(nextEl.textContent);
+                  var pp = nd && nd.props && nd.props.pageProps ? nd.props.pageProps : null;
+                  var bInfo = pp ? (pp.bookInfo || (pp.detail && pp.detail.bookInfo)) : null;
+                  if (bInfo) {
+                    if (bInfo.bookName) title = bInfo.bookName;
+                    if (bInfo.authorName) author = bInfo.authorName;
+                    if (bInfo.description) summary = bInfo.description;
+                  }
+                  var cat = pp ? (pp.catalog || pp) : null;
+                  var bId = (bInfo && bInfo.bookId) || (curUrl.match(/\/book\/(?:[^_]+_)?(\d+)/) || [])[1] || '';
+                  if (cat && bId) {
+                    var vols = cat.volumeItems || [{ chapterItems: cat.chapterItems || [] }];
+                    for (var vi = 0; vi < vols.length; vi++) {
+                      var chArr = (vols[vi] && vols[vi].chapterItems) || [];
+                      for (var ci = 0; ci < chArr.length; ci++) {
+                        var cObj = chArr[ci];
+                        var cid2 = cObj.chapterId || cObj.id;
+                        if (!cid2) continue;
+                        var isLk2 = ((cObj.chapterLevel || 0) > 0 || (cObj.vipStatus || 0) > 0) && cObj.isAuth !== 1;
+                        addChapter(cObj.chapterName || ('Chapter ' + (items.length + 1)), 'https://www.webnovel.com/book/' + bId + '/' + cid2, isLk2, isLk2 ? 'Capítulo VIP / bloqueado' : '');
+                      }
+                    }
+                  }
+                }
+              } catch (eWn) {}
+              if (items.length === 0) {
+                var wnLinks = document.querySelectorAll('.volume-item a[href*="/book/"], .content-list a[href*="/book/"], .j_catalog_list a[href*="/book/"], a[href*="/book/"]');
+                for (var n = 0; n < wnLinks.length; n++) {
+                  var wa = wnLinks[n];
+                  var wh2 = absUrl(wa.getAttribute('href'));
+                  if (!wh2) continue;
+                  var segs = new URL(wh2).pathname.split('/').filter(Boolean);
+                  if (segs.length >= 3 && segs[0] === 'book' && segs[2] !== 'catalog') {
+                    var wLocked = !!wa.querySelector('svg[class*="lock"], .icon-lock, .g_lock, ._lock') || /vip|lock|coin/i.test(wa.className + ' ' + (wa.parentElement ? wa.parentElement.className : ''));
+                    addChapter(wa.innerText || wa.textContent || ('Capítulo ' + (items.length + 1)), wh2, wLocked, wLocked ? 'Capítulo VIP / bloqueado' : '');
+                  }
                 }
               }
             }
@@ -1142,6 +1172,17 @@ object WebSeriesCrawler {
             if (rrDraft != null && rrDraft.chapters.isNotEmpty()) return rrDraft
         }
 
+        // 4a-bis. WebNovel, FanFiction, Kakuyomu, NovelAggregators via KuroNovelParsers
+        if (host.contains("webnovel.com")) {
+            KuroNovelParsers.parseWebNovelBookHtml(html, url)?.let { if (it.chapters.isNotEmpty()) return it }
+        }
+        if (host.contains("fanfiction.net") || host.contains("fictionpress.com")) {
+            KuroNovelParsers.parseFanFictionBookHtml(html, url)?.let { if (it.chapters.isNotEmpty()) return it }
+        }
+        if (host.contains("kakuyomu.jp")) {
+            KuroNovelParsers.parseKakuyomuWorkHtml(html, url)?.let { if (it.chapters.isNotEmpty()) return it }
+        }
+
         // 4b. ScribbleHub AJAX chapter list
         if (host.contains("scribblehub.com")) {
             val seriesId = Regex("""scribblehub\.com/series/(\d+)""").find(url)?.groupValues?.getOrNull(1)
@@ -1837,16 +1878,21 @@ object WebSeriesCrawler {
             return CrawledChapterNovelResult(null, "LOCKED:Capítulo VIP o de pago en el sitio de origen.")
         }
 
+        if (host.contains("webnovel.com")) {
+            val wnRes = KuroNovelParsers.parseWebNovelChapterHtmlOrNextData(html, chapterLink.index, chapterLink.title, url)
+            if (wnRes != null) return wnRes
+        }
+
         val pageTitle = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
             .find(html)?.groupValues?.getOrNull(1)
             ?.let { decodeHtmlEntitiesSafely(it).trim() }
             .orEmpty()
 
         val extractedFragment = when {
-            host.contains("archiveofourown.org") -> extractAo3ChapterHtmlFragment(html)
+            host.contains("archiveofourown.org") || host.contains("archive.transformativeworks.org") || host == "ao3.org" -> extractAo3ChapterHtmlFragment(html)
             host.contains("wattpad.com") -> extractBalancedBlockByMarker(html, listOf("panel-reading", "part-content"))
             host.contains("webnovel.com") -> extractBalancedBlockByMarker(html, listOf("cha-words", "cha-content"))
-            else -> extractGenericArticleHtmlFragment(html)
+            else -> KuroNovelParsers.extractReadableNovelFragment(html) ?: extractGenericArticleHtmlFragment(html)
         } ?: return null
 
         val chapter = buildChapterFromRawHtmlFragment(

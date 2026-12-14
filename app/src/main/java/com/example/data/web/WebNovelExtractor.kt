@@ -225,7 +225,7 @@ object WebNovelExtractor {
               protectionReason = 'El sitio activó una verificación Cloudflare/anti-bot. Resuelve la verificación en pantalla antes de capturar.';
             }
 
-            if (host.indexOf('archiveofourown.org') !== -1) {
+            if (host.indexOf('archiveofourown.org') !== -1 || host.indexOf('archive.transformativeworks.org') !== -1 || host === 'ao3.org' || host.endsWith('.ao3.org')) {
               siteName = 'AO3';
               var wm = url.match(/\/works\/(\d+)/);
               if (wm) ao3WorkId = wm[1];
@@ -273,17 +273,40 @@ object WebNovelExtractor {
               title = textOf('.cha-tit h1') || textOf('h1') || document.title || '';
               author = textOf('.ell a[href*="/profile/"]') || 'Webnovel';
               coverUrl = pickCover(['.g_thumb img', '.det-hd img', 'meta[property="og:image"]']);
+              var wnContainer = document.querySelector('.cha-words, .cha-content, article');
+              var parsedWn = cleanParasFromEl(wnContainer);
+              if (parsedWn.words >= 10 || parsedWn.imgCount > 0) {
+                var wnChTitle = textOf('.cha-tit h3, .cha-tit h1') || 'Capítulo 1';
+                chapters.push({ num: 1, title: wnChTitle, html: parsedWn.html, plain: parsedWn.plain, words: parsedWn.words });
+              } else {
+                try {
+                  var wnNext = document.getElementById('__NEXT_DATA__');
+                  if (wnNext && wnNext.textContent) {
+                    var wnJson = JSON.parse(wnNext.textContent);
+                    var chInfo = wnJson && wnJson.props && wnJson.props.pageProps && (wnJson.props.pageProps.chapterInfo || (wnJson.props.pageProps.detail && wnJson.props.pageProps.detail.chapterInfo));
+                    if (chInfo && Array.isArray(chInfo.contents) && chInfo.contents.length > 0) {
+                      var htmlArr = [];
+                      var plainArr = [];
+                      for (var wi = 0; wi < chInfo.contents.length; wi++) {
+                        var rawC = (chInfo.contents[wi].content || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').trim();
+                        if (rawC) {
+                          plainArr.push(rawC);
+                          htmlArr.push('<p>' + escHtml(rawC) + '</p>');
+                        }
+                      }
+                      var pJoin = plainArr.join('\n\n');
+                      var wCount = pJoin ? pJoin.split(/\s+/).length : 0;
+                      if (wCount >= 8) {
+                        chapters.push({ num: 1, title: chInfo.chapterName || textOf('.cha-tit h3, .cha-tit h1') || 'Capítulo 1', html: htmlArr.join('\n'), plain: pJoin.slice(0, 260), words: wCount });
+                      }
+                    }
+                  }
+                } catch (eWnC) {}
+              }
               var lockedWn = document.querySelector('.j_locked, .lock-tip, .chapter-lock, .pay-box');
-              if (lockedWn) {
+              if (chapters.length === 0 && lockedWn) {
                 protectedLocked = true;
                 protectionReason = 'Capítulo VIP bloqueado en Webnovel. Solo se permite extraer texto visible en capítulos públicos desbloqueados.';
-              } else {
-                var wnContainer = document.querySelector('.cha-words, .cha-content, article');
-                var parsedWn = cleanParasFromEl(wnContainer);
-                if (parsedWn.words >= 10 || parsedWn.imgCount > 0) {
-                  var wnChTitle = textOf('.cha-tit h3, .cha-tit h1') || 'Capítulo 1';
-                  chapters.push({ num: 1, title: wnChTitle, html: parsedWn.html, plain: parsedWn.plain, words: parsedWn.words });
-                }
               }
             }
 

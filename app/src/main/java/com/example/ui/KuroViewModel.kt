@@ -3875,7 +3875,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         showSnackbar("Lote guardado eliminado")
     }
 
-    // Automated Novel Link Pipeline (WP Downloader -> DOCX -> Translate Docs -> Dual EPUB)
+    // Universal 1-Link Novel & Book Pipeline (KuroNovelEngine -> Validated EPUB -> Optional Translation)
     fun openAutoNovelPipelineModal(initialUrl: String = "") {
         val cur = _autoNovelDownloaderState.value
         val curSettings = settings.value
@@ -3991,6 +3991,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     preferredSource = preferredSource,
                     onStatus = { msg ->
                         _autoNovelDownloaderState.update { st -> st.copy(statusText = msg) }
+                    },
+                    onProgress = { done, tot ->
+                        _autoNovelDownloaderState.update { st ->
+                            val ratio = if (tot > 0) (done.toFloat() / tot.toFloat()).coerceIn(0f, 1f) else st.progressRatio
+                            st.copy(progressRatio = ratio)
+                        }
                     }
                 )
                 _autoNovelDownloaderState.update { it.copy(acquired = acq) }
