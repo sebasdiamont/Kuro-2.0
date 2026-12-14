@@ -81,6 +81,15 @@ object WebMangaCreator {
             .build()
     }
 
+    private val viewerHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
     private val hostTransformMissCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val cookieCacheByHost = ConcurrentHashMap<String, Pair<Long, String>>()
     private val viewerUrlCache = ConcurrentHashMap<String, Pair<Long, String>>()
@@ -1986,6 +1995,138 @@ object WebMangaCreator {
         return out.toList().take(4)
     }
 
+    data class FastViewerResolution(
+        val viewerPageUrl: String,
+        val imageUrl: String,
+        val candidates: List<String> = emptyList()
+    )
+
+    private fun readHtmlUpTo(reader: java.io.Reader, maxChars: Int = 300_000): String {
+        val sb = StringBuilder(16 * 1024)
+        val buf = CharArray(16 * 1024)
+        while (sb.length < maxChars) {
+            val toRead = minOf(buf.size, maxChars - sb.length)
+            val n = reader.read(buf, 0, toRead)
+            if (n < 0) break
+            if (n > 0) sb.append(buf, 0, n)
+        }
+        return sb.toString()
+    }
+
+    suspend fun resolveViewerPagesBatchFast(
+        context: Context,
+        viewerUrls: List<String>,
+        pageReferer: String,
+        userAgent: String,
+        cookies: String,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): Map<String, FastViewerResolution> = withContext(Dispatchers.IO) {
+        val cleanUrls = viewerUrls.asSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .distinct()
+            .toList()
+        if (cleanUrls.isEmpty()) return@withContext emptyMap()
+
+        val total = cleanUrls.size
+        val results = ConcurrentHashMap<String, FastViewerResolution>()
+        val doneCounter = AtomicInteger(0)
+        val cleanUa = HiddenWebViewHost.stripWebViewToken(userAgent)
+        val coverUrlRe = Regex("""/cover\.(?:jpe?g|png|webp|avif)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+
+        val workerCount = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
+            .coerceAtMost(cleanUrls.size.coerceAtLeast(1))
+        val channel = Channel<String>(Channel.UNLIMITED)
+        cleanUrls.forEach { channel.trySend(it) }
+        channel.close()
+
+        coroutineScope {
+            (0 until workerCount).map {
+                launch(Dispatchers.IO) {
+                    for (vUrl in channel) {
+                        coroutineContext.ensureActive()
+                        val resolved = runCatching {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            val cached = viewerUrlCache[vUrl]?.let { (ts, cachedUrl) ->
+                                if (now - ts < 60_000L && cachedUrl.isNotBlank()) cachedUrl else null
+                            }
+                            if (cached != null) {
+                                val cands = (deriveFullResolutionCandidates(cached, includeSpeculative = false) + cached).distinct()
+                                return@runCatching FastViewerResolution(vUrl, cached, cands)
+                            }
+                            val reqBuilder = Request.Builder()
+                                .url(vUrl)
+                                .get()
+                                .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                            val hostCookies = getCachedHostCookies(vUrl)
+                            val mergedCookies = when {
+                                cookies.isBlank() -> hostCookies
+                                hostCookies.isBlank() -> cookies
+                                else -> "$cookies; $hostCookies"
+                            }
+                            if (cleanUa.isNotBlank()) reqBuilder.header("User-Agent", cleanUa)
+                            if (pageReferer.isNotBlank()) reqBuilder.header("Referer", pageReferer)
+                            if (mergedCookies.isNotBlank()) reqBuilder.header("Cookie", mergedCookies)
+
+                            var finalUrlStr = vUrl
+                            var directImageUrl: String? = null
+                            val html = viewerHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                                if (!resp.isSuccessful) return@runCatching null
+                                val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+                                finalUrlStr = resp.request.url.toString()
+                                if (ct.startsWith("image/")) {
+                                    directImageUrl = finalUrlStr
+                                    ""
+                                } else {
+                                    resp.body?.charStream()?.buffered()?.use { r ->
+                                        readHtmlUpTo(r, 300_000)
+                                    }.orEmpty()
+                                }
+                            }
+                            if (!directImageUrl.isNullOrBlank()) {
+                                val img = directImageUrl!!
+                                if (!WebPageImageScanner.isLikelyThumbnailUrl(img) && !coverUrlRe.containsMatchIn(img)) {
+                                    viewerUrlCache[vUrl] = now to img
+                                    val cands = (deriveFullResolutionCandidates(img, includeSpeculative = false) + img).distinct()
+                                    return@runCatching FastViewerResolution(vUrl, img, cands)
+                                }
+                                return@runCatching null
+                            }
+                            if (html.length < 80) return@runCatching null
+                            val headLow = html.substring(0, minOf(html.length, 4000)).lowercase()
+                            val isCf = headLow.contains("cf-browser-verification") ||
+                                headLow.contains("challenge-platform") ||
+                                headLow.contains("just a moment") ||
+                                headLow.contains("checking your browser") ||
+                                headLow.contains("cf-turnstile")
+                            if (isCf) return@runCatching null
+
+                            val bestUrl = extractBestViewerImageUrlFromHtml(
+                                html = html,
+                                viewerUrl = finalUrlStr,
+                                allowMetaPreviewFallback = false
+                            )?.takeIf {
+                                !WebPageImageScanner.isLikelyThumbnailUrl(it) && !coverUrlRe.containsMatchIn(it)
+                            } ?: return@runCatching null
+
+                            val normBest = normalizeFetchUrl(bestUrl, finalUrlStr)
+                            viewerUrlCache[vUrl] = now to normBest
+                            val cands = (deriveFullResolutionCandidates(normBest, includeSpeculative = false) + normBest).distinct()
+                            FastViewerResolution(vUrl, normBest, cands)
+                        }.getOrNull()
+
+                        if (resolved != null && resolved.imageUrl.isNotBlank()) {
+                            results[vUrl] = resolved
+                        }
+                        onProgress(doneCounter.incrementAndGet(), total)
+                    }
+                }
+            }.forEach { it.join() }
+        }
+        results.toMap()
+    }
+
     private fun resolveViewerPageImageUrl(
         viewerUrl: String,
         referer: String,
@@ -2004,8 +2145,7 @@ object WebMangaCreator {
         if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
         if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
 
-        val viewerClient = httpClient.newBuilder().followRedirects(true).followSslRedirects(true).build()
-        val html = viewerClient.newCall(reqBuilder.build()).execute().use { resp ->
+        val html = viewerHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) return null
             val ct = resp.header("Content-Type")?.lowercase().orEmpty()
             val finalUrlStr = resp.request.url.toString()
@@ -2014,9 +2154,7 @@ object WebMangaCreator {
                 return finalUrlStr
             }
             resp.body?.charStream()?.buffered()?.use { r ->
-                val buf = CharArray(300_000)
-                val read = r.read(buf)
-                if (read > 0) String(buf, 0, read) else ""
+                readHtmlUpTo(r, 300_000)
             }.orEmpty()
         }
         if (html.isBlank()) return null
@@ -2025,7 +2163,11 @@ object WebMangaCreator {
         }
     }
 
-    internal fun extractBestViewerImageUrlFromHtml(html: String, viewerUrl: String): String? {
+    internal fun extractBestViewerImageUrlFromHtml(
+        html: String,
+        viewerUrl: String,
+        allowMetaPreviewFallback: Boolean = true
+    ): String? {
         val url = runCatching { URL(viewerUrl) }.getOrNull() ?: return null
         val coverUrlRe = Regex("""/cover\.(?:jpe?g|png|webp|avif)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
         val junkImgRe = Regex("""(avatar|icon|logo|favicon|sprite|blank|spinner|loader)""", RegexOption.IGNORE_CASE)
@@ -2176,15 +2318,17 @@ object WebMangaCreator {
         resolveUrl(linkImg)?.takeIf { !isThumbOrCover(it) }?.let { return it }
 
         // 5. Last resort: og:image / twitter:image (social preview)
-        val ogMatch = Regex(
-            """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
-            RegexOption.IGNORE_CASE
-        ).find(html)?.groupValues?.getOrNull(1)
-            ?: Regex(
-                """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+        if (allowMetaPreviewFallback) {
+            val ogMatch = Regex(
+                """<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']""",
                 RegexOption.IGNORE_CASE
             ).find(html)?.groupValues?.getOrNull(1)
-        resolveUrl(ogMatch)?.let { return it }
+                ?: Regex(
+                    """<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)["']""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)?.groupValues?.getOrNull(1)
+            resolveUrl(ogMatch)?.let { return it }
+        }
 
         return bestCandidate
     }

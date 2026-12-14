@@ -4916,50 +4916,83 @@ private suspend fun resolveDraftViewerLinksInvisibly(
     val total = viewerUrls.size
     onProgress(0, total)
 
-    val urlsJson = JSONArray().apply { viewerUrls.forEach { put(it) } }.toString()
-    val batchRaw = withTimeoutOrNull(35_000L) {
-        suspendCancellableCoroutine<String> { cont ->
-            webHolder.onManualExtractionProgress = { done, t ->
-                onProgress(done, if (t > 0) t else total)
-            }
-            webHolder.onManualBlobImagesResolved = { json ->
-                webHolder.onManualBlobImagesResolved = null
-                webHolder.onManualExtractionProgress = null
-                if (cont.isActive) cont.resume(json)
-            }
-            cont.invokeOnCancellation {
-                webHolder.onManualBlobImagesResolved = null
-                webHolder.onManualExtractionProgress = null
-            }
-            val js = WebPageImageScanner.buildViewerLinksBatchResolverJs(urlsJson, "__kuroManualBlobBridge")
-            webView.post {
-                webView.evaluateJavascript(js, null)
-            }
-        }
-    }
-    webHolder.onManualBlobImagesResolved = null
-    webHolder.onManualExtractionProgress = null
-
-    val batchList = WebPageImageScanner.parseViewerLinksResolutionJson(batchRaw, liveUrl)
+    val appContext = withContext(Dispatchers.Main) { webView.context.applicationContext }
     val combinedMap = LinkedHashMap<String, WebPageImageScanner.ViewerLinkResolution>()
-    val remainingUrls = mutableListOf<String>()
-    val batchByNorm = batchList.associateBy {
-        WebSeriesCrawler.normalizeChapterUrl(it.viewerPageUrl).ifBlank { it.viewerPageUrl }
-    }
-    for (vUrl in viewerUrls) {
-        val key = WebSeriesCrawler.normalizeChapterUrl(vUrl).ifBlank { vUrl }
-        val hit = batchByNorm[key] ?: batchList.firstOrNull { it.viewerPageUrl == vUrl }
-        if (hit != null && !hit.needsWebViewOpen && hit.imageUrl.isNotBlank()) {
-            combinedMap[vUrl] = hit
-        } else {
-            remainingUrls.add(vUrl)
+
+    // 1. Fast parallel OkHttp HTML resolution (up to 48 connections, zero WebView overhead)
+    val fastMap = WebMangaCreator.resolveViewerPagesBatchFast(
+        context = appContext,
+        viewerUrls = viewerUrls,
+        pageReferer = liveUrl,
+        userAgent = draft.userAgent,
+        cookies = draft.cookies,
+        onProgress = { done, _ ->
+            onProgress(done.coerceAtMost(total), total)
+        }
+    )
+    fastMap.forEach { (vp, res) ->
+        if (res.imageUrl.isNotBlank()) {
+            combinedMap[vp] = WebPageImageScanner.ViewerLinkResolution(
+                viewerPageUrl = vp,
+                imageUrl = res.imageUrl,
+                width = 0,
+                height = 0,
+                candidates = res.candidates,
+                needsWebViewOpen = false
+            )
         }
     }
 
+    // 2. For any links blocked by Cloudflare/TLS or needing live WebView cookies, resolve via in-page JS (24 concurrent)
+    val jsPendingUrls = viewerUrls.filter { it !in combinedMap }
+    val remainingUrls = mutableListOf<String>()
+    if (jsPendingUrls.isNotEmpty()) {
+        val baseDone = combinedMap.size
+        val urlsJson = JSONArray().apply { jsPendingUrls.forEach { put(it) } }.toString()
+        val dynamicTimeoutMs = maxOf(45_000L, jsPendingUrls.size * 1_200L)
+        val batchRaw = withTimeoutOrNull(dynamicTimeoutMs) {
+            suspendCancellableCoroutine<String> { cont ->
+                webHolder.onManualExtractionProgress = { done, _ ->
+                    onProgress((baseDone + done).coerceAtMost(total), total)
+                }
+                webHolder.onManualBlobImagesResolved = { json ->
+                    webHolder.onManualBlobImagesResolved = null
+                    webHolder.onManualExtractionProgress = null
+                    if (cont.isActive) cont.resume(json)
+                }
+                cont.invokeOnCancellation {
+                    webHolder.onManualBlobImagesResolved = null
+                    webHolder.onManualExtractionProgress = null
+                }
+                val js = WebPageImageScanner.buildViewerLinksBatchResolverJs(urlsJson, "__kuroManualBlobBridge")
+                webView.post {
+                    webView.evaluateJavascript(js, null)
+                }
+            }
+        }
+        webHolder.onManualBlobImagesResolved = null
+        webHolder.onManualExtractionProgress = null
+
+        val batchList = WebPageImageScanner.parseViewerLinksResolutionJson(batchRaw, liveUrl)
+        val batchByNorm = batchList.associateBy {
+            WebSeriesCrawler.normalizeChapterUrl(it.viewerPageUrl).ifBlank { it.viewerPageUrl }
+        }
+        for (vUrl in jsPendingUrls) {
+            val key = WebSeriesCrawler.normalizeChapterUrl(vUrl).ifBlank { vUrl }
+            val hit = batchByNorm[key] ?: batchList.firstOrNull { it.viewerPageUrl == vUrl }
+            if (hit != null && !hit.needsWebViewOpen && hit.imageUrl.isNotBlank()) {
+                combinedMap[vUrl] = hit
+            } else {
+                remainingUrls.add(vUrl)
+            }
+        }
+    }
+
+    // 3. Real hidden WebView fallback only for SPA/JS-rendered or challenge-protected links
     if (remainingUrls.isNotEmpty()) {
         val alreadyDone = combinedMap.size
         val hiddenMap = WebSeriesCrawler.resolveViewerPagesViaHiddenWebView(
-            context = webView.context,
+            context = appContext,
             viewerUrls = remainingUrls,
             pageReferer = liveUrl,
             adGuardEnabled = adGuardEnabled,

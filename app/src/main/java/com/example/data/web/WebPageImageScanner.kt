@@ -241,15 +241,23 @@ object WebPageImageScanner {
               return url;
             }
             var imgs = payload.images || [];
-            for (var j = 0; j < imgs.length; j++) {
-              var item = imgs[j];
-              if (item.url && item.url.indexOf('blob:') === 0) {
-                item.url = await toDataUri(item.url);
-              }
-              if (item.highResUrl && item.highResUrl.indexOf('blob:') === 0) {
-                item.highResUrl = await toDataUri(item.highResUrl);
+            var blobCursor = 0;
+            async function blobWorker() {
+              while (blobCursor < imgs.length) {
+                var idx = blobCursor++;
+                var item = imgs[idx];
+                if (item.url && item.url.indexOf('blob:') === 0) {
+                  item.url = await toDataUri(item.url);
+                }
+                if (item.highResUrl && item.highResUrl.indexOf('blob:') === 0) {
+                  item.highResUrl = await toDataUri(item.highResUrl);
+                }
               }
             }
+            var blobWorkers = [];
+            var blobPool = Math.min(12, Math.max(1, imgs.length));
+            for (var bw = 0; bw < blobPool; bw++) blobWorkers.push(blobWorker());
+            await Promise.all(blobWorkers);
             sendResult(JSON.stringify(payload));
           } catch (err) {
             sendResult(JSON.stringify(payload));
@@ -1385,7 +1393,7 @@ object WebPageImageScanner {
               }
             }
             var workers = [];
-            var poolSize = Math.min(4, Math.max(1, workIndices.length));
+            var poolSize = Math.min(16, Math.max(1, workIndices.length));
             for (var wi = 0; wi < poolSize; wi++) {
               workers.push(worker());
             }
@@ -1610,36 +1618,31 @@ object WebPageImageScanner {
             if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-5]\d\d)(?:&|%2c|x|,|$)/i.test(low)) return true;
             return false;
           }
-          function probeImageElement(url) {
-            return new Promise(function(resolve) {
-              try {
-                var im = new Image();
-                var done = false;
-                var timer = setTimeout(function() {
-                  if (!done) { done = true; resolve({ ok: false, w: 0, h: 0 }); }
-                }, 4500);
-                im.referrerPolicy = 'no-referrer-when-downgrade';
-                im.onload = function() {
-                  if (!done) {
-                    done = true; clearTimeout(timer);
-                    resolve({ ok: (im.naturalWidth || 0) > 0, w: im.naturalWidth || 0, h: im.naturalHeight || 0 });
-                  }
-                };
-                im.onerror = function() {
-                  if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, w: 0, h: 0 }); }
-                };
-                im.src = url;
-              } catch (e) {
-                resolve({ ok: false, w: 0, h: 0 });
-              }
-            });
-          }
           function extractBestFromDoc(doc, baseHref) {
             function abs(v) {
               if (!v) return '';
               v = ('' + v).trim();
               if (!v || v.indexOf('javascript:') === 0 || v.indexOf('data:image/svg') === 0) return '';
               try { return new URL(v, baseHref).href; } catch (e) { return v; }
+            }
+            function pickBestSrcset(ss) {
+              if (!ss) return '';
+              var parts = ('' + ss).split(',');
+              var best = '';
+              var bestScore = -1;
+              for (var i = 0; i < parts.length; i++) {
+                var seg = parts[i].trim().split(/\s+/);
+                var u = abs(seg[0]);
+                if (!u || isThumbOrCover(u)) continue;
+                var sc = 0;
+                if (seg[1]) {
+                  var d = seg[1].toLowerCase();
+                  var num = parseFloat(d) || 0;
+                  sc = d.indexOf('x') !== -1 ? num * 800 : num;
+                }
+                if (sc >= bestScore) { bestScore = sc; best = u; }
+              }
+              return best;
             }
             var cands = [];
             var seenC = {};
@@ -1650,38 +1653,64 @@ object WebPageImageScanner {
                 cands.push(au);
               }
             }
+            var fromDownload = false;
             var dl = doc.querySelector('a[download], a[id*="download" i], a[id*="original" i], a[class*="download" i], a[class*="original" i]');
             if (dl && dl.getAttribute('href')) {
               var dh = abs(dl.getAttribute('href'));
               if (dh && !isThumbOrCover(dh) && (/\.(jpe?g|png|webp|avif|gif|bmp)/i.test(dh) || /\/(download|original|raw|full)\b/i.test(dh))) {
                 pushC(dh);
+                fromDownload = true;
               }
             }
             var scored = [];
             var imgs = doc.querySelectorAll('img');
             for (var i = 0; i < imgs.length; i++) {
               var im = imgs[i];
-              var s = abs(im.getAttribute('data-full-url')) ||
+              var picSrc = '';
+              if (im.parentElement && im.parentElement.tagName === 'PICTURE') {
+                var srcs = im.parentElement.querySelectorAll('source[data-srcset], source[srcset]');
+                for (var si = 0; si < srcs.length; si++) {
+                  var ps = pickBestSrcset(srcs[si].getAttribute('data-srcset') || srcs[si].getAttribute('srcset'));
+                  if (ps) picSrc = ps;
+                }
+              }
+              var hiSrc =
+                abs(im.getAttribute('data-full-url')) ||
                 abs(im.getAttribute('data-full')) ||
                 abs(im.getAttribute('data-orig-file')) ||
                 abs(im.getAttribute('data-original-src')) ||
                 abs(im.getAttribute('data-original')) ||
                 abs(im.getAttribute('data-hires')) ||
-                abs(im.getAttribute('data-src')) ||
-                abs(im.getAttribute('src'));
-              if (!s) continue;
+                abs(im.getAttribute('data-hi-res')) ||
+                abs(im.getAttribute('data-raw-src')) ||
+                abs(im.getAttribute('data-zoom-image')) ||
+                abs(im.getAttribute('data-large-file')) ||
+                abs(im.getAttribute('data-large')) ||
+                picSrc ||
+                pickBestSrcset(im.getAttribute('data-srcset') || im.getAttribute('srcset'));
+              var s = hiSrc || abs(im.getAttribute('data-src')) || abs(im.getAttribute('src'));
+              if (!s || /\/(favicon|apple-touch-icon|spinner|loading|loader|blank)\b/i.test(s)) continue;
               var inPrimary = !!(im.closest && im.closest('#image-container, .image-container, #viewer, .viewer, #reader, .reader-container, .reader-image, #main-image, .reading-content, #readerarea, .container-chapter-reader, #comic-img, .page-img, main'));
-              var isPrimaryTag = /^(image|main-img|main-image|viewer-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img)\b/i.test(im.className || '');
+              var isPrimaryTag = /^(image|main-img|main-image|viewer-img)$/i.test(im.id || '') || /\b(main-image|reader-image|full-image|viewer-img|fit-horizontal|fit-vertical)\b/i.test(im.className || '');
               var inNoise = !!(im.closest && im.closest('header, nav, footer, aside, #related-container, #related, .related, #thumbnail-container, .thumbnail-container, .thumbs, .gallerythumbs, [id*="related"], [class*="related"], [class*="sidebar"], [class*="recommend"]'));
               var iw = parseInt(im.getAttribute('width') || '0', 10) || 0;
               var ih = parseInt(im.getAttribute('height') || '0', 10) || 0;
-              var sc = (iw * ih) + (inPrimary ? 4000000 : 0) + (isPrimaryTag ? 2500000 : 0) - (inNoise ? 8000000 : 0) - (isThumbOrCover(s) ? 5000000 : 0);
-              scored.push({ url: s, w: iw, h: ih, score: sc, inPrimary: inPrimary || isPrimaryTag });
+              if (iw > 0 && iw <= 64 && ih > 0 && ih <= 64 && !hiSrc) continue;
+              var sc = (iw * ih) + (hiSrc ? 1500000 : 0) + (inPrimary ? 4000000 : 0) + (isPrimaryTag ? 2500000 : 0) - (inNoise ? 8000000 : 0) - (isThumbOrCover(s) ? 5000000 : 0);
+              scored.push({ url: s, w: iw, h: ih, score: sc, inPrimary: inPrimary || isPrimaryTag, inNoise: inNoise, hasHi: !!hiSrc });
             }
             scored.sort(function(a, b) { return b.score - a.score; });
-            for (var k = 0; k < scored.length && k < 5; k++) pushC(scored[k].url);
+            for (var k = 0; k < scored.length && k < 6; k++) pushC(scored[k].url);
+            if (cands.length === 0) {
+              var linkImg = doc.querySelector('link[rel="image_src"]');
+              if (linkImg && linkImg.getAttribute('href')) {
+                var lh = abs(linkImg.getAttribute('href'));
+                if (lh && !isThumbOrCover(lh)) pushC(lh);
+              }
+            }
             return {
               best: scored.length > 0 ? scored[0] : null,
+              fromDownload: fromDownload,
               candidates: cands
             };
           }
@@ -1696,21 +1725,20 @@ object WebPageImageScanner {
               var resObj = { viewerPageUrl: vUrl, imageUrl: '', w: 0, h: 0, candidates: [], needsWebViewOpen: true };
               try {
                 var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-                var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 7000) : null;
+                var timer = ctrl ? setTimeout(function() { ctrl.abort(); }, 5500) : null;
                 var resp = await fetch(vUrl, { credentials: 'include', signal: ctrl ? ctrl.signal : undefined });
                 if (timer) clearTimeout(timer);
                 if (resp && resp.ok) {
                   var ct = (resp.headers.get('content-type') || '').toLowerCase();
                   if (ct.indexOf('image/') === 0) {
                     var directUrl = resp.url || vUrl;
-                    var pDirect = await probeImageElement(directUrl);
                     resObj = {
                       viewerPageUrl: vUrl,
                       imageUrl: directUrl,
-                      w: pDirect.w,
-                      h: pDirect.h,
+                      w: 0,
+                      h: 0,
                       candidates: [directUrl],
-                      needsWebViewOpen: isThumbOrCover(directUrl) || (pDirect.ok && pDirect.w < 420)
+                      needsWebViewOpen: isThumbOrCover(directUrl)
                     };
                   } else {
                     var html = await resp.text();
@@ -1719,20 +1747,18 @@ object WebPageImageScanner {
                     if (!isCf && html && html.length > 80) {
                       var doc = new DOMParser().parseFromString(html, 'text/html');
                       var ext = extractBestFromDoc(doc, resp.url || vUrl);
-                      var topCand = ext.best ? ext.best.url : (ext.candidates[0] || '');
+                      var topCand = ext.fromDownload ? (ext.candidates[0] || '') : (ext.best ? ext.best.url : (ext.candidates[0] || ''));
                       if (topCand && !isThumbOrCover(topCand)) {
-                        var probed = await probeImageElement(topCand);
-                        var finalW = probed.w > 0 ? probed.w : (ext.best ? ext.best.w : 0);
-                        var finalH = probed.h > 0 ? probed.h : (ext.best ? ext.best.h : 0);
-                        var verifiedBig = finalW >= 420 || finalH >= 420;
-                        var trustedPrimary = !!(ext.best && ext.best.inPrimary && !probed.ok);
+                        var finalW = ext.best ? ext.best.w : 0;
+                        var finalH = ext.best ? ext.best.h : 0;
+                        var confidentHtml = ext.fromDownload || (ext.best && !ext.best.inNoise && ext.best.score >= 0);
                         resObj = {
                           viewerPageUrl: vUrl,
                           imageUrl: topCand,
                           w: finalW,
                           h: finalH,
                           candidates: ext.candidates,
-                          needsWebViewOpen: !(verifiedBig || trustedPrimary)
+                          needsWebViewOpen: !confidentHtml
                         };
                       }
                     }
@@ -1753,7 +1779,7 @@ object WebPageImageScanner {
               }
             }
             var workers = [];
-            var poolSize = Math.min(5, Math.max(1, total));
+            var poolSize = Math.min(24, Math.max(1, total));
             for (var wi = 0; wi < poolSize; wi++) workers.push(worker());
             await Promise.all(workers);
             sendFinal(JSON.stringify({ results: out }));

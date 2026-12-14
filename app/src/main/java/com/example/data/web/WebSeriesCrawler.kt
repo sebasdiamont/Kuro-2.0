@@ -4071,14 +4071,46 @@ object WebSeriesCrawler {
             var pendingUrls = uniqueUrls
 
             if (trySameOriginFetchFirst && pageReferer.startsWith("http", true)) {
-                val fastResolved = tryResolveViewerBatchViaWarmWebView(
+                val fastHttpMap = WebMangaCreator.resolveViewerPagesBatchFast(
                     context = context,
                     viewerUrls = uniqueUrls,
                     pageReferer = pageReferer,
-                    adGuardEnabled = adGuardEnabled
+                    userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
+                    cookies = HiddenWebViewHost.getCookiesForUrl(pageReferer),
+                    onProgress = { _, _ -> }
+                )
+                val stillForWarmJs = mutableListOf<String>()
+                for (u in uniqueUrls) {
+                    val fastHit = fastHttpMap[u]
+                    if (fastHit != null && fastHit.imageUrl.isNotBlank()) {
+                        results[u] = ResolvedViewerImage(
+                            viewerUrl = u,
+                            imageUrl = fastHit.imageUrl,
+                            width = 0,
+                            height = 0,
+                            candidates = fastHit.candidates,
+                            cookies = HiddenWebViewHost.getCookiesForUrl(u)
+                        )
+                        onProgress(doneCounter.incrementAndGet(), total)
+                    } else {
+                        stillForWarmJs.add(u)
+                    }
+                }
+                if (stillForWarmJs.isEmpty()) {
+                    return results.toMap()
+                }
+                val warmBaseDone = doneCounter.get()
+                val fastResolved = tryResolveViewerBatchViaWarmWebView(
+                    context = context,
+                    viewerUrls = stillForWarmJs,
+                    pageReferer = pageReferer,
+                    adGuardEnabled = adGuardEnabled,
+                    onProgress = { d, _ ->
+                        onProgress((warmBaseDone + d).coerceAtMost(total), total)
+                    }
                 )
                 val stillNeedOpen = mutableListOf<String>()
-                for (u in uniqueUrls) {
+                for (u in stillForWarmJs) {
                     val item = fastResolved[u]
                     if (item != null && !item.needsWebViewOpen && item.imageUrl.isNotBlank()) {
                         results[u] = ResolvedViewerImage(
@@ -4102,7 +4134,13 @@ object WebSeriesCrawler {
             }
 
             val queue = ConcurrentLinkedQueue(pendingUrls)
-            val poolSize = pendingUrls.size.coerceIn(1, configuredMaxConcurrency.coerceIn(3, 6))
+            val memProfile = AdaptiveResourceManager.recommendProfile(context)
+            val maxWebViewPool = when {
+                memProfile.isLowRamDevice -> 3
+                memProfile.totalRamMb >= 5600L -> 8
+                else -> 6
+            }
+            val poolSize = pendingUrls.size.coerceIn(1, maxOf(configuredMaxConcurrency.coerceIn(3, 6), maxWebViewPool))
             coroutineScope {
                 (0 until poolSize).map {
                     async {
@@ -4152,9 +4190,11 @@ object WebSeriesCrawler {
         context: Context,
         viewerUrls: List<String>,
         pageReferer: String,
-        adGuardEnabled: Boolean
+        adGuardEnabled: Boolean,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Map<String, WebPageImageScanner.ViewerLinkResolution> {
-        return withTimeoutOrNull(40_000L) {
+        val dynamicTimeoutMs = maxOf(45_000L, viewerUrls.size * 1_200L)
+        return withTimeoutOrNull(dynamicTimeoutMs) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     HiddenWebViewHost.flushCookies()
@@ -4216,7 +4256,9 @@ object WebSeriesCrawler {
                             }
 
                             @JavascriptInterface
-                            fun reportProgress(done: Int, total: Int) {}
+                            fun reportProgress(done: Int, total: Int) {
+                                webView.post { onProgress(done, total) }
+                            }
                         },
                         "__kuroViewerBatchBridge"
                     )
@@ -4372,7 +4414,7 @@ object WebSeriesCrawler {
                                 val hasGoodImage = imgUrl.isNotBlank() &&
                                     !WebPageImageScanner.isLikelyThumbnailUrl(imgUrl) &&
                                     (inPrimary || maxOf(w, h) >= 350)
-                                if ((mainPending || !ready) && attempt < 18 && !(hasGoodImage && maxOf(w, h) >= 480)) {
+                                if ((mainPending || !ready) && attempt < 18 && !hasGoodImage) {
                                     val nextR = Runnable { evaluateViewer(activeGen, attempt + 1) }
                                     pendingRunnable = nextR
                                     webView.postDelayed(nextR, 170L)
