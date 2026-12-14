@@ -41,20 +41,20 @@ enum class AiTileQualityMode(
     CONSERVATIVE(
         tileSize = 128,
         overlap = 12,
-        labelEs = "Bajo consumo (128 px)",
-        detailEs = "Ideal para dispositivos con poca RAM o páginas muy grandes"
+        labelEs = "Bajo consumo",
+        detailEs = "Bloques compactos (0.75× del límite de RAM) para priorizar estabilidad"
     ),
     BALANCED(
         tileSize = 192,
         overlap = 16,
-        labelEs = "Equilibrado (192 px)",
-        detailEs = "Balance óptimo entre velocidad, nitidez y consumo de memoria"
+        labelEs = "Equilibrado (Rápido)",
+        detailEs = "Adapta el tamaño de bloque automáticamente a la RAM permitida"
     ),
     HIGH(
         tileSize = 256,
-        overlap = 24,
-        labelEs = "Alta precisión (256 px)",
-        detailEs = "Bloques amplios para mejor coherencia de líneas y texturas"
+        overlap = 16,
+        labelEs = "Bloques grandes",
+        detailEs = "Máximo tamaño de bloque permitido por tu RAM (mínimas pasadas ONNX)"
     )
 }
 

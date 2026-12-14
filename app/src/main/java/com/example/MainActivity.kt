@@ -497,6 +497,13 @@ fun KuroLibraryApp(
             OnboardingScreen(
                 currentLanguagePref = settings.language,
                 onSelectLanguage = { lang -> viewModel.updateSettings { it.copy(language = lang) } },
+                currentAiMaxRamMb = settings.aiMaxRamMb,
+                onSelectAiMaxRamMb = { ramMb -> viewModel.updateSettings { it.copy(aiMaxRamMb = ramMb) } },
+                aiModelStates = enhancerState.modelStates,
+                downloadingAiModelId = enhancerState.downloadingModelId,
+                onDownloadAiModel = viewModel::downloadAiModel,
+                onCancelAiModelDownload = viewModel::cancelAiModelDownload,
+                onDeleteAiModel = viewModel::deleteAiModel,
                 onFinish = viewModel::completeOnboarding
             )
             return@KuroTheme

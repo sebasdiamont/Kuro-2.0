@@ -1008,7 +1008,8 @@ data class AppSettings(
     val privateVaultAutoLockSeconds: Int = 180,
     val translatorProviderId: String = "google_docs",
     val offscreenWebViewConcurrency: Int = 4,
-    val webCaptureAutoScrollEnabled: Boolean = false
+    val webCaptureAutoScrollEnabled: Boolean = false,
+    val aiMaxRamMb: Int = 0
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

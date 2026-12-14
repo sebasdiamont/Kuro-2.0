@@ -141,6 +141,38 @@ object TiledInferencePlanner {
         return wx * wy
     }
 
+    /**
+     * Precomputes a 1D axis feather weight lookup table for fast row/column blending
+     * without per-pixel branch evaluations inside inner tensor copy loops.
+     */
+    fun computeFeatherAxisWeights(
+        axisOutputLength: Int,
+        overlapOut: Int,
+        hasStartNeighbor: Boolean,
+        hasEndNeighbor: Boolean
+    ): FloatArray {
+        val len = axisOutputLength.coerceAtLeast(1)
+        val out = FloatArray(len) { 1f }
+        if (overlapOut <= 0) return out
+        val invOverlap = 1f / overlapOut.toFloat()
+        if (hasStartNeighbor) {
+            val limit = min(overlapOut, len)
+            for (i in 0 until limit) {
+                out[i] = ((i + 0.5f) * invOverlap).coerceIn(0.02f, 1f)
+            }
+        }
+        if (hasEndNeighbor) {
+            val start = (len - overlapOut).coerceAtLeast(0)
+            for (i in start until len) {
+                val edgeWeight = (((len - 1 - i) + 0.5f) * invOverlap).coerceIn(0.02f, 1f)
+                if (edgeWeight < out[i]) {
+                    out[i] = edgeWeight
+                }
+            }
+        }
+        return out
+    }
+
     fun estimateTotalOutputMegapixels(width: Int, height: Int, scale: Int): Double {
         val outPx = width.toDouble() * scale * height.toDouble() * scale
         return ceil(outPx / 100_000.0) / 10.0

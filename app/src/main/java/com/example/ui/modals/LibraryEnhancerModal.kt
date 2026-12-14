@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -97,6 +98,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.ai.AiModelCatalog
 import com.example.data.ai.AiOutputScale
+import com.example.data.ai.AiRamBudgetManager
 import com.example.data.ai.AiTileQualityMode
 import com.example.data.ai.LocalAiModelInstallStatus
 import com.example.data.ai.LocalAiModelSpec
@@ -176,6 +178,7 @@ fun LibraryEnhancerModal(
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val context = LocalContext.current
     val devicePhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
     ) { uris ->
@@ -956,7 +959,16 @@ fun LibraryEnhancerModal(
                     Text(outputScale.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
 
                     // Tiling Block Size Mode
+                    val activeAiProfile = remember(tileMode, state.isOpen) {
+                        AiRamBudgetManager.resolveProfile(context, tileMode)
+                    }
                     Text("Procesamiento por bloques (gestión de RAM)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    Text(
+                        text = "RAM asignada: ${if (activeAiProfile.configuredRamMb <= 0) "Auto (${activeAiProfile.effectiveBudgetMb} MB)" else "${activeAiProfile.effectiveBudgetMb} MB"} · Bloques reales: ${activeAiProfile.tileSize} px · ${activeAiProfile.parallelSessionWorkers}× sesión",
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.accent
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)

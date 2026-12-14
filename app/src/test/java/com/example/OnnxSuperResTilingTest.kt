@@ -1,8 +1,13 @@
 package com.example
 
 import com.example.data.ai.AiModelCatalog
+import com.example.data.ai.AiRamBudgetManager
+import com.example.data.ai.AiTileQualityMode
 import com.example.data.ai.LocalAiModelManager
 import com.example.data.ai.TiledInferencePlanner
+import com.example.data.model.AppSettings
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -140,5 +145,96 @@ class OnnxSuperResTilingTest {
 
         assertTrue(LocalAiModelManager.verifyFileSha256(f, expectedSha))
         assertFalse(LocalAiModelManager.verifyFileSha256(f, "0".repeat(64)))
+    }
+
+    @Test
+    fun featherAxisWeightsLut_matchesPerPixelComputeFeatherWeightExactly() {
+        val tileOutW = 512
+        val tileOutH = 384
+        val overlapOut = 64
+        val neighborFlags = listOf(
+            listOf(false, false, true, true),
+            listOf(true, true, true, true),
+            listOf(true, false, false, true)
+        )
+        for ((hasL, hasT, hasR, hasB) in neighborFlags.map { Tuple4(it[0], it[1], it[2], it[3]) }) {
+            val wx = TiledInferencePlanner.computeFeatherAxisWeights(tileOutW, overlapOut, hasL, hasR)
+            val wy = TiledInferencePlanner.computeFeatherAxisWeights(tileOutH, overlapOut, hasT, hasB)
+            val sampleCoords = listOf(0, 1, 15, 63, 64, 192, tileOutW - 65, tileOutW - 64, tileOutW - 1)
+            val sampleYCoords = listOf(0, 1, 31, 63, 64, 200, tileOutH - 64, tileOutH - 1)
+            for (y in sampleYCoords) {
+                for (x in sampleCoords) {
+                    val expected = TiledInferencePlanner.computeFeatherWeight(
+                        localX = x,
+                        localY = y,
+                        tileOutWidth = tileOutW,
+                        tileOutHeight = tileOutH,
+                        overlapOut = overlapOut,
+                        hasLeftNeighbor = hasL,
+                        hasTopNeighbor = hasT,
+                        hasRightNeighbor = hasR,
+                        hasBottomNeighbor = hasB
+                    )
+                    assertEquals(expected, wy[y] * wx[x], 0.0001f)
+                }
+            }
+        }
+    }
+
+    private data class Tuple4(val a: Boolean, val b: Boolean, val c: Boolean, val d: Boolean)
+
+    @Test
+    fun aiRamBudgetManager_higherRamUnlocksLargerTilesDualWorkersAndPreload() {
+        val saverProfile = AiRamBudgetManager.resolveProfile(
+            configuredRamMb = 512,
+            deviceTotalRamMb = 8192L,
+            deviceAvailableRamMb = 4096L,
+            cpuCores = 8,
+            isLowRamDevice = false,
+            tileMode = AiTileQualityMode.BALANCED
+        )
+        val fastProfile = AiRamBudgetManager.resolveProfile(
+            configuredRamMb = 2048,
+            deviceTotalRamMb = 8192L,
+            deviceAvailableRamMb = 4096L,
+            cpuCores = 8,
+            isLowRamDevice = false,
+            tileMode = AiTileQualityMode.BALANCED
+        )
+        val ultraProfile = AiRamBudgetManager.resolveProfile(
+            configuredRamMb = 4096,
+            deviceTotalRamMb = 8192L,
+            deviceAvailableRamMb = 4096L,
+            cpuCores = 8,
+            isLowRamDevice = false,
+            tileMode = AiTileQualityMode.HIGH
+        )
+
+        assertTrue(fastProfile.tileSize > saverProfile.tileSize)
+        assertTrue(ultraProfile.tileSize >= fastProfile.tileSize)
+        assertEquals(1, saverProfile.parallelSessionWorkers)
+        assertEquals(2, fastProfile.parallelSessionWorkers)
+        assertTrue(ultraProfile.pagePreloadAhead > saverProfile.pagePreloadAhead)
+        assertTrue(ultraProfile.maxOutputPixels > saverProfile.maxOutputPixels)
+
+        val smallDevicePresets = AiRamBudgetManager.availableRamPresets(2048L).map { it.mb }
+        assertTrue(smallDevicePresets.contains(0))
+        assertTrue(smallDevicePresets.contains(512))
+        assertFalse(smallDevicePresets.contains(4096))
+
+        val largeDevicePresets = AiRamBudgetManager.availableRamPresets(8192L).map { it.mb }
+        assertTrue(largeDevicePresets.containsAll(listOf(0, 512, 1024, 2048, 3072, 4096, 6144)))
+    }
+
+    @Test
+    fun appSettings_aiMaxRamMbDefaultsAndRoundTripsCleanly() {
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val legacyDecoded = json.decodeFromString<AppSettings>("""{"language":"es"}""")
+        assertEquals(0, legacyDecoded.aiMaxRamMb)
+
+        val custom = legacyDecoded.copy(aiMaxRamMb = 3072)
+        val encoded = json.encodeToString(custom)
+        val decoded = json.decodeFromString<AppSettings>(encoded)
+        assertEquals(3072, decoded.aiMaxRamMb)
     }
 }

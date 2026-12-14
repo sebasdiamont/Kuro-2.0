@@ -8,12 +8,18 @@ import ai.onnxruntime.TensorInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Build
-import com.example.data.parser.FileParserService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
 data class OnnxModelCompatibilityReport(
@@ -39,7 +45,10 @@ object OnnxSuperResEngine {
         val modelId: String,
         val fileLength: Long,
         val lastModified: Long,
-        val session: OrtSession,
+        val threadsPerSession: Int,
+        val allowNnapi: Boolean,
+        val workerCount: Int,
+        val sessions: List<OrtSession>,
         val compat: OnnxModelCompatibilityReport
     )
 
@@ -54,7 +63,7 @@ object OnnxSuperResEngine {
         synchronized(sessionLock) {
             val cur = cachedHandle ?: return
             if (modelId == null || cur.modelId == modelId) {
-                runCatching { cur.session.close() }
+                cur.sessions.forEach { session -> runCatching { session.close() } }
                 cachedHandle = null
             }
         }
@@ -65,50 +74,60 @@ object OnnxSuperResEngine {
         spec: LocalAiModelSpec,
         modelFile: File
     ): OnnxModelCompatibilityReport {
-        val loaded = getOrCreateSession(context, spec, modelFile)
+        val profile = AiRamBudgetManager.resolveProfile(context, AiTileQualityMode.BALANCED)
+        val loaded = getOrCreateSessionPool(spec, modelFile, profile)
         return loaded.compat
     }
 
-    private fun getOrCreateSession(
-        context: Context,
+    private fun getOrCreateSessionPool(
         spec: LocalAiModelSpec,
-        modelFile: File
+        modelFile: File,
+        profile: AiExecutionProfile
     ): LoadedSessionHandle {
         require(modelFile.exists() && modelFile.length() == spec.expectedBytes) {
             "El modelo ${spec.displayName} no está descargado o está incompleto. Descárgalo antes de mejorar."
         }
+        val allowNnapi = profile.allowNnapi && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        val requestedWorkers = profile.parallelSessionWorkers.coerceIn(1, 2)
+        val threads = profile.threadsPerSession.coerceIn(2, 8)
+
         synchronized(sessionLock) {
             val cur = cachedHandle
             if (cur != null &&
                 cur.modelId == spec.id &&
                 cur.fileLength == modelFile.length() &&
-                cur.lastModified == modelFile.lastModified()
+                cur.lastModified == modelFile.lastModified() &&
+                cur.threadsPerSession == threads &&
+                cur.allowNnapi == allowNnapi &&
+                cur.workerCount == requestedWorkers
             ) {
                 return cur
             }
             if (cur != null) {
-                runCatching { cur.session.close() }
+                cur.sessions.forEach { s -> runCatching { s.close() } }
                 cachedHandle = null
             }
 
             val env = OrtEnvironment.getEnvironment()
-            val lowRam = FileParserService.isLowRamDevice(context)
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, if (lowRam) 2 else 4)
-
-            val (session, providerLabel) = createOrtSessionSafely(
+            val (sessions, providerLabel) = createOrtSessionPoolSafely(
                 env = env,
                 modelPath = modelFile.absolutePath,
-                threads = threads,
-                allowNnapi = !lowRam && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                threadsPerSession = threads,
+                workerCount = requestedWorkers,
+                allowNnapi = allowNnapi,
+                enableCpuMemArena = profile.enableCpuMemArena
             )
 
-            val compat = inspectSessionContract(session, spec, providerLabel)
+            val compat = inspectSessionContract(sessions.first(), spec, providerLabel)
             providerLabelsByModelId[spec.id] = providerLabel
             val handle = LoadedSessionHandle(
                 modelId = spec.id,
                 fileLength = modelFile.length(),
                 lastModified = modelFile.lastModified(),
-                session = session,
+                threadsPerSession = threads,
+                allowNnapi = allowNnapi,
+                workerCount = requestedWorkers,
+                sessions = sessions,
                 compat = compat
             )
             cachedHandle = handle
@@ -116,34 +135,56 @@ object OnnxSuperResEngine {
         }
     }
 
-    private fun createOrtSessionSafely(
+    private fun createOrtSessionPoolSafely(
         env: OrtEnvironment,
         modelPath: String,
-        threads: Int,
-        allowNnapi: Boolean
-    ): Pair<OrtSession, String> {
+        threadsPerSession: Int,
+        workerCount: Int,
+        allowNnapi: Boolean,
+        enableCpuMemArena: Boolean
+    ): Pair<List<OrtSession>, String> {
         if (allowNnapi) {
+            val singleThreads = (threadsPerSession * workerCount).coerceIn(2, 8)
             val nnapiAttempt = runCatching {
                 val opts = OrtSession.SessionOptions().apply {
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                    setIntraOpNumThreads(threads)
+                    setIntraOpNumThreads(singleThreads)
                     setInterOpNumThreads(1)
                     addNnapi()
                 }
                 env.createSession(modelPath, opts)
             }.getOrNull()
             if (nnapiAttempt != null) {
-                return nnapiAttempt to "NNAPI / NPU (Android)"
+                return listOf(nnapiAttempt) to "NNAPI / NPU (Android)"
             }
         }
 
-        val cpuOpts = OrtSession.SessionOptions().apply {
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            setIntraOpNumThreads(threads)
-            setInterOpNumThreads(1)
-            runCatching { addConfigEntry("session.intra_op.allow_spinning", "1") }
+        val count = workerCount.coerceIn(1, 2)
+        val sessions = ArrayList<OrtSession>(count)
+        try {
+            for (i in 0 until count) {
+                val cpuOpts = OrtSession.SessionOptions().apply {
+                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    setIntraOpNumThreads(threadsPerSession)
+                    setInterOpNumThreads(1)
+                    runCatching { addConfigEntry("session.intra_op.allow_spinning", "1") }
+                    runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
+                    if (!enableCpuMemArena) {
+                        runCatching { addConfigEntry("session.disable_prepacking", "0") }
+                    }
+                }
+                sessions.add(env.createSession(modelPath, cpuOpts))
+            }
+        } catch (t: Throwable) {
+            sessions.forEach { s -> runCatching { s.close() } }
+            throw t
         }
-        return env.createSession(modelPath, cpuOpts) to "CPU Optimizado (ONNX XNNPACK · $threads hilos)"
+        val label = if (count > 1) {
+            "CPU Paralelo (${count}×${threadsPerSession} hilos · XNNPACK)"
+        } else {
+            "CPU Optimizado (ONNX XNNPACK · $threadsPerSession hilos)"
+        }
+        return sessions to label
     }
 
     private fun inspectSessionContract(
@@ -183,9 +224,29 @@ object OnnxSuperResEngine {
         )
     }
 
+    private class WorkerScratchBuffers(
+        maxInputPixels: Int,
+        maxRawOutputElems: Int
+    ) {
+        val srcPixels = IntArray(maxInputPixels)
+        val inputFloats = FloatArray(maxInputPixels * 3)
+        val directInputBuf: FloatBuffer = ByteBuffer
+            .allocateDirect(maxInputPixels * 3 * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        var outputFloats = FloatArray(maxRawOutputElems)
+
+        fun ensureOutputCapacity(required: Int): FloatArray {
+            if (outputFloats.size < required) {
+                outputFloats = FloatArray(required)
+            }
+            return outputFloats
+        }
+    }
+
     /**
      * Runs genuine local tiled ONNX neural super-resolution on [src].
-     * Never delegates to classical sharpening/bicubic filters.
+     * Scales tile size, multi-session parallelism, and buffers dynamically from [AiRamBudgetManager].
      */
     suspend fun upscaleBitmapWithAi(
         context: Context,
@@ -195,6 +256,7 @@ object OnnxSuperResEngine {
         tileMode: AiTileQualityMode,
         maxOutputDimension: Int,
         maxOutputPixels: Long,
+        aiProfileOverride: AiExecutionProfile? = null,
         onTileProgress: (doneTiles: Int, totalTiles: Int, activeProvider: String) -> Unit = { _, _, _ -> }
     ): OnnxAiUpscaleResult {
         val startMs = System.currentTimeMillis()
@@ -216,7 +278,8 @@ object OnnxSuperResEngine {
             runCatching { marker.writeText(modelSpec.sha256) }
         }
 
-        val handle = getOrCreateSession(context, modelSpec, modelFile)
+        val profile = aiProfileOverride ?: AiRamBudgetManager.resolveProfile(context, tileMode)
+        val handle = getOrCreateSessionPool(modelSpec, modelFile, profile)
         val compat = handle.compat
         val env = OrtEnvironment.getEnvironment()
 
@@ -241,16 +304,11 @@ object OnnxSuperResEngine {
 
         val recycleWorkingSrc = workingSrc !== src
         try {
-            val effectiveTileMode = if (fitW * fitH > 1_800_000 && tileMode == AiTileQualityMode.HIGH) {
-                AiTileQualityMode.BALANCED
-            } else {
-                tileMode
-            }
             val tiles = TiledInferencePlanner.planTiles(
                 imageWidth = workingSrc.width,
                 imageHeight = workingSrc.height,
-                tileSize = effectiveTileMode.tileSize,
-                overlap = effectiveTileMode.overlap
+                tileSize = profile.tileSize,
+                overlap = profile.overlap
             )
 
             val nativeScale = modelSpec.nativeScaleFactor.coerceAtLeast(2)
@@ -261,156 +319,154 @@ object OnnxSuperResEngine {
 
             val outW = workingSrc.width * finalScale
             val outH = workingSrc.height * finalScale
-            val accumSize = outW * outH
+            val outPixelCount = outW * outH
 
-            val accumR = FloatArray(accumSize)
-            val accumG = FloatArray(accumSize)
-            val accumB = FloatArray(accumSize)
-            val accumWeight = FloatArray(accumSize)
+            val maxTileW = tiles.maxOf { it.width }.coerceAtLeast(1)
+            val maxTileH = tiles.maxOf { it.height }.coerceAtLeast(1)
+            val maxTileInputPixels = maxTileW * maxTileH
+            val maxRawOutputElems = maxTileInputPixels * nativeScale * nativeScale * 3
 
-            val overlapOut = effectiveTileMode.overlap * finalScale
-            val srcPixelsBuffer = IntArray(effectiveTileMode.tileSize * effectiveTileMode.tileSize)
+            val inv255 = 1f / 255f
 
-            for (tile in tiles) {
-                currentCoroutineContext().ensureActive()
-                onTileProgress(tile.index, tile.totalTiles, compat.providerLabel)
+            // Fast path: single tile covers the whole image — write directly to ARGB IntArray with zero float accumulators
+            if (tiles.size == 1 && tiles[0].width == workingSrc.width && tiles[0].height == workingSrc.height) {
+                val tile = tiles[0]
+                onTileProgress(0, 1, compat.providerLabel)
+                val scratch = WorkerScratchBuffers(maxTileInputPixels, maxRawOutputElems)
+                val rawShape = runTileIntoScratch(
+                    env = env,
+                    session = handle.sessions.first(),
+                    compat = compat,
+                    workingSrc = workingSrc,
+                    tile = tile,
+                    inv255 = inv255,
+                    scratch = scratch
+                )
+                val rawW = rawShape.first
+                val rawH = rawShape.second
+                val outPixels = IntArray(outPixelCount)
+                copyDirectToArgb(
+                    outFloats = scratch.outputFloats,
+                    rawW = rawW,
+                    rawH = rawH,
+                    isNchw = compat.isNchw,
+                    supersampleDivisor = supersampleDivisor,
+                    outW = outW,
+                    outH = outH,
+                    outPixels = outPixels
+                )
+                onTileProgress(1, 1, compat.providerLabel)
 
-                val tw = tile.width
-                val th = tile.height
-                val pixelCount = tw * th
-                workingSrc.getPixels(srcPixelsBuffer, 0, tw, tile.srcX, tile.srcY, tw, th)
+                val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                outBitmap.setPixels(outPixels, 0, outW, 0, 0, outW, outH)
+                return OnnxAiUpscaleResult(
+                    bitmap = outBitmap,
+                    modelSpec = modelSpec,
+                    activeProvider = compat.providerLabel,
+                    tilesProcessed = 1,
+                    preFitInputWidth = workingSrc.width,
+                    preFitInputHeight = workingSrc.height,
+                    durationMs = System.currentTimeMillis() - startMs
+                )
+            }
 
-                val inputData = FloatArray(pixelCount * 3)
-                if (compat.isNchw) {
-                    val gOffset = pixelCount
-                    val bOffset = pixelCount * 2
-                    for (i in 0 until pixelCount) {
-                        val px = srcPixelsBuffer[i]
-                        inputData[i] = ((px ushr 16) and 0xFF) / 255f
-                        inputData[gOffset + i] = ((px ushr 8) and 0xFF) / 255f
-                        inputData[bOffset + i] = (px and 0xFF) / 255f
-                    }
-                } else {
-                    var j = 0
-                    for (i in 0 until pixelCount) {
-                        val px = srcPixelsBuffer[i]
-                        inputData[j++] = ((px ushr 16) and 0xFF) / 255f
-                        inputData[j++] = ((px ushr 8) and 0xFF) / 255f
-                        inputData[j++] = (px and 0xFF) / 255f
-                    }
-                }
+            // Multi-tile path with precomputed 1D feather LUTs and optional multi-session parallel workers
+            val accumR = FloatArray(outPixelCount)
+            val accumG = FloatArray(outPixelCount)
+            val accumB = FloatArray(outPixelCount)
+            val accumWeight = FloatArray(outPixelCount)
 
-                val shape = if (compat.isNchw) {
-                    longArrayOf(1L, 3L, th.toLong(), tw.toLong())
-                } else {
-                    longArrayOf(1L, th.toLong(), tw.toLong(), 3L)
-                }
+            val overlapOut = profile.overlap * finalScale
+            val workerCount = if (handle.sessions.size > 1 && tiles.size >= 2) {
+                minOf(handle.sessions.size, tiles.size)
+            } else {
+                1
+            }
 
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(inputData), shape).use { inputTensor ->
-                    currentCoroutineContext().ensureActive()
-                    handle.session.run(mapOf(compat.inputName to inputTensor)).use { result ->
-                        val outTensor = result[0] as? OnnxTensor
-                            ?: throw IllegalStateException("La red neuronal no devolvió un tensor de imagen válido.")
-                        val outInfo = outTensor.info as TensorInfo
-                        val outShape = outInfo.shape
-                        val rawH = (if (compat.isNchw) outShape[2] else outShape[1]).toInt()
-                        val rawW = (if (compat.isNchw) outShape[3] else outShape[2]).toInt()
-                        val rawChannelStride = rawW * rawH
-                        val rawFloatBuf = outTensor.floatBuffer
+            val nextTileIndex = AtomicInteger(0)
+            val completedTiles = AtomicInteger(0)
+            val mergeLock = Any()
 
-                        val tileOutW = tw * finalScale
-                        val tileOutH = th * finalScale
-                        val dstStartX = tile.srcX * finalScale
-                        val dstStartY = tile.srcY * finalScale
+            onTileProgress(0, tiles.size, compat.providerLabel)
 
-                        for (ly in 0 until tileOutH) {
-                            val dy = dstStartY + ly
-                            if (dy >= outH) continue
-                            val rowBase = dy * outW
-                            for (lx in 0 until tileOutW) {
-                                val dx = dstStartX + lx
-                                if (dx >= outW) continue
+            coroutineScope {
+                val workerJobs = (0 until workerCount).map { workerIdx ->
+                    async(Dispatchers.Default) {
+                        val session = handle.sessions[workerIdx]
+                        val scratch = WorkerScratchBuffers(maxTileInputPixels, maxRawOutputElems)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val idx = nextTileIndex.getAndIncrement()
+                            if (idx >= tiles.size) break
+                            val tile = tiles[idx]
 
-                                val rVal: Float
-                                val gVal: Float
-                                val bVal: Float
-                                if (supersampleDivisor == 1) {
-                                    val srcIdx = ly * rawW + lx
-                                    if (compat.isNchw) {
-                                        rVal = rawFloatBuf.get(srcIdx)
-                                        gVal = rawFloatBuf.get(rawChannelStride + srcIdx)
-                                        bVal = rawFloatBuf.get(rawChannelStride * 2 + srcIdx)
-                                    } else {
-                                        val bIdx = srcIdx * 3
-                                        rVal = rawFloatBuf.get(bIdx)
-                                        gVal = rawFloatBuf.get(bIdx + 1)
-                                        bVal = rawFloatBuf.get(bIdx + 2)
-                                    }
-                                } else {
-                                    // Clean box-supersampling of genuine 4x neural inference down to 2x target
-                                    val ry0 = (ly * supersampleDivisor).coerceAtMost(rawH - 1)
-                                    val rx0 = (lx * supersampleDivisor).coerceAtMost(rawW - 1)
-                                    var sr = 0f
-                                    var sg = 0f
-                                    var sb = 0f
-                                    var count = 0
-                                    for (sy in 0 until supersampleDivisor) {
-                                        val ry = (ry0 + sy).coerceAtMost(rawH - 1)
-                                        val rBase = ry * rawW
-                                        for (sx in 0 until supersampleDivisor) {
-                                            val rx = (rx0 + sx).coerceAtMost(rawW - 1)
-                                            val sIdx = rBase + rx
-                                            if (compat.isNchw) {
-                                                sr += rawFloatBuf.get(sIdx)
-                                                sg += rawFloatBuf.get(rawChannelStride + sIdx)
-                                                sb += rawFloatBuf.get(rawChannelStride * 2 + sIdx)
-                                            } else {
-                                                val bIdx = sIdx * 3
-                                                sr += rawFloatBuf.get(bIdx)
-                                                sg += rawFloatBuf.get(bIdx + 1)
-                                                sb += rawFloatBuf.get(bIdx + 2)
-                                            }
-                                            count++
-                                        }
-                                    }
-                                    val inv = 1f / count.coerceAtLeast(1)
-                                    rVal = sr * inv
-                                    gVal = sg * inv
-                                    bVal = sb * inv
-                                }
+                            val (rawW, rawH) = runTileIntoScratch(
+                                env = env,
+                                session = session,
+                                compat = compat,
+                                workingSrc = workingSrc,
+                                tile = tile,
+                                inv255 = inv255,
+                                scratch = scratch
+                            )
 
-                                val weight = TiledInferencePlanner.computeFeatherWeight(
-                                    localX = lx,
-                                    localY = ly,
-                                    tileOutWidth = tileOutW,
-                                    tileOutHeight = tileOutH,
-                                    overlapOut = overlapOut,
-                                    hasLeftNeighbor = tile.hasLeftNeighbor,
-                                    hasTopNeighbor = tile.hasTopNeighbor,
-                                    hasRightNeighbor = tile.hasRightNeighbor,
-                                    hasBottomNeighbor = tile.hasBottomNeighbor
+                            val tileOutW = tile.width * finalScale
+                            val tileOutH = tile.height * finalScale
+                            val dstStartX = tile.srcX * finalScale
+                            val dstStartY = tile.srcY * finalScale
+
+                            val wxLut = TiledInferencePlanner.computeFeatherAxisWeights(
+                                axisOutputLength = tileOutW,
+                                overlapOut = overlapOut,
+                                hasStartNeighbor = tile.hasLeftNeighbor,
+                                hasEndNeighbor = tile.hasRightNeighbor
+                            )
+                            val wyLut = TiledInferencePlanner.computeFeatherAxisWeights(
+                                axisOutputLength = tileOutH,
+                                overlapOut = overlapOut,
+                                hasStartNeighbor = tile.hasTopNeighbor,
+                                hasEndNeighbor = tile.hasBottomNeighbor
+                            )
+
+                            synchronized(mergeLock) {
+                                accumulateTile(
+                                    outFloats = scratch.outputFloats,
+                                    rawW = rawW,
+                                    rawH = rawH,
+                                    isNchw = compat.isNchw,
+                                    supersampleDivisor = supersampleDivisor,
+                                    tileOutW = tileOutW,
+                                    tileOutH = tileOutH,
+                                    dstStartX = dstStartX,
+                                    dstStartY = dstStartY,
+                                    outW = outW,
+                                    outH = outH,
+                                    wxLut = wxLut,
+                                    wyLut = wyLut,
+                                    accumR = accumR,
+                                    accumG = accumG,
+                                    accumB = accumB,
+                                    accumWeight = accumWeight
                                 )
-                                val dstIdx = rowBase + dx
-                                accumR[dstIdx] += rVal.coerceIn(0f, 1f) * weight
-                                accumG[dstIdx] += gVal.coerceIn(0f, 1f) * weight
-                                accumB[dstIdx] += bVal.coerceIn(0f, 1f) * weight
-                                accumWeight[dstIdx] += weight
                             }
+
+                            val done = completedTiles.incrementAndGet()
+                            onTileProgress(done, tiles.size, compat.providerLabel)
                         }
                     }
                 }
-                onTileProgress(tile.index + 1, tile.totalTiles, compat.providerLabel)
+                workerJobs.awaitAll()
             }
 
             currentCoroutineContext().ensureActive()
-            val outPixels = IntArray(accumSize)
-            for (i in 0 until accumSize) {
+            val outPixels = IntArray(outPixelCount)
+            for (i in 0 until outPixelCount) {
                 val wSum = accumWeight[i]
                 if (wSum > 0f) {
-                    val invW = 1f / wSum
-                    val r = (accumR[i] * invW * 255f).roundToInt().coerceIn(0, 255)
-                    val g = (accumG[i] * invW * 255f).roundToInt().coerceIn(0, 255)
-                    val b = (accumB[i] * invW * 255f).roundToInt().coerceIn(0, 255)
+                    val scaleToByte = 255f / wSum
+                    val r = (accumR[i] * scaleToByte).roundToInt().coerceIn(0, 255)
+                    val g = (accumG[i] * scaleToByte).roundToInt().coerceIn(0, 255)
+                    val b = (accumB[i] * scaleToByte).roundToInt().coerceIn(0, 255)
                     outPixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 } else {
                     outPixels[i] = 0xFF000000.toInt()
@@ -432,6 +488,256 @@ object OnnxSuperResEngine {
         } finally {
             if (recycleWorkingSrc && !workingSrc.isRecycled) {
                 workingSrc.recycle()
+            }
+        }
+    }
+
+    private suspend fun runTileIntoScratch(
+        env: OrtEnvironment,
+        session: OrtSession,
+        compat: OnnxModelCompatibilityReport,
+        workingSrc: Bitmap,
+        tile: InferenceTileRegion,
+        inv255: Float,
+        scratch: WorkerScratchBuffers
+    ): Pair<Int, Int> {
+        val tw = tile.width
+        val th = tile.height
+        val pixelCount = tw * th
+        val srcPixels = scratch.srcPixels
+        val inputFloats = scratch.inputFloats
+
+        synchronized(workingSrc) {
+            workingSrc.getPixels(srcPixels, 0, tw, tile.srcX, tile.srcY, tw, th)
+        }
+
+        if (compat.isNchw) {
+            val gOffset = pixelCount
+            val bOffset = pixelCount * 2
+            for (i in 0 until pixelCount) {
+                val px = srcPixels[i]
+                inputFloats[i] = ((px ushr 16) and 0xFF) * inv255
+                inputFloats[gOffset + i] = ((px ushr 8) and 0xFF) * inv255
+                inputFloats[bOffset + i] = (px and 0xFF) * inv255
+            }
+        } else {
+            var j = 0
+            for (i in 0 until pixelCount) {
+                val px = srcPixels[i]
+                inputFloats[j++] = ((px ushr 16) and 0xFF) * inv255
+                inputFloats[j++] = ((px ushr 8) and 0xFF) * inv255
+                inputFloats[j++] = (px and 0xFF) * inv255
+            }
+        }
+
+        val floatCount = pixelCount * 3
+        val directInput = scratch.directInputBuf
+        directInput.clear()
+        directInput.put(inputFloats, 0, floatCount)
+        directInput.flip()
+
+        val shape = if (compat.isNchw) {
+            longArrayOf(1L, 3L, th.toLong(), tw.toLong())
+        } else {
+            longArrayOf(1L, th.toLong(), tw.toLong(), 3L)
+        }
+
+        currentCoroutineContext().ensureActive()
+        OnnxTensor.createTensor(env, directInput, shape).use { inputTensor ->
+            session.run(mapOf(compat.inputName to inputTensor)).use { result ->
+                val outTensor = result[0] as? OnnxTensor
+                    ?: throw IllegalStateException("La red neuronal no devolvió un tensor de imagen válido.")
+                val outShape = (outTensor.info as TensorInfo).shape
+                val rawH = (if (compat.isNchw) outShape[2] else outShape[1]).toInt()
+                val rawW = (if (compat.isNchw) outShape[3] else outShape[2]).toInt()
+                val rawFloatBuf = outTensor.floatBuffer
+                val needed = rawFloatBuf.remaining()
+                val dstArr = scratch.ensureOutputCapacity(needed)
+                rawFloatBuf.get(dstArr, 0, needed)
+                return rawW to rawH
+            }
+        }
+    }
+
+    private fun copyDirectToArgb(
+        outFloats: FloatArray,
+        rawW: Int,
+        rawH: Int,
+        isNchw: Boolean,
+        supersampleDivisor: Int,
+        outW: Int,
+        outH: Int,
+        outPixels: IntArray
+    ) {
+        val channelStride = rawW * rawH
+        val gBase = channelStride
+        val bBase = channelStride * 2
+        if (supersampleDivisor == 1) {
+            val copyW = minOf(outW, rawW)
+            val copyH = minOf(outH, rawH)
+            if (isNchw) {
+                for (y in 0 until copyH) {
+                    val srcRow = y * rawW
+                    val dstRow = y * outW
+                    for (x in 0 until copyW) {
+                        val sIdx = srcRow + x
+                        val r = (outFloats[sIdx].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                        val g = (outFloats[gBase + sIdx].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                        val b = (outFloats[bBase + sIdx].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                        outPixels[dstRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            } else {
+                for (y in 0 until copyH) {
+                    val srcRow = y * rawW
+                    val dstRow = y * outW
+                    for (x in 0 until copyW) {
+                        val bIdx = (srcRow + x) * 3
+                        val r = (outFloats[bIdx].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                        val g = (outFloats[bIdx + 1].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                        val b = (outFloats[bIdx + 2].coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+                        outPixels[dstRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
+            }
+            return
+        }
+
+        val invSamples = 255f / (supersampleDivisor * supersampleDivisor).toFloat()
+        for (y in 0 until outH) {
+            val ry0 = (y * supersampleDivisor).coerceAtMost(rawH - 1)
+            val dstRow = y * outW
+            for (x in 0 until outW) {
+                val rx0 = (x * supersampleDivisor).coerceAtMost(rawW - 1)
+                var sr = 0f
+                var sg = 0f
+                var sb = 0f
+                for (sy in 0 until supersampleDivisor) {
+                    val ry = (ry0 + sy).coerceAtMost(rawH - 1)
+                    val rBase = ry * rawW
+                    for (sx in 0 until supersampleDivisor) {
+                        val rx = (rx0 + sx).coerceAtMost(rawW - 1)
+                        val sIdx = rBase + rx
+                        if (isNchw) {
+                            sr += outFloats[sIdx]
+                            sg += outFloats[gBase + sIdx]
+                            sb += outFloats[bBase + sIdx]
+                        } else {
+                            val bIdx = sIdx * 3
+                            sr += outFloats[bIdx]
+                            sg += outFloats[bIdx + 1]
+                            sb += outFloats[bIdx + 2]
+                        }
+                    }
+                }
+                val r = (sr * invSamples + 0.5f).toInt().coerceIn(0, 255)
+                val g = (sg * invSamples + 0.5f).toInt().coerceIn(0, 255)
+                val b = (sb * invSamples + 0.5f).toInt().coerceIn(0, 255)
+                outPixels[dstRow + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+    }
+
+    private fun accumulateTile(
+        outFloats: FloatArray,
+        rawW: Int,
+        rawH: Int,
+        isNchw: Boolean,
+        supersampleDivisor: Int,
+        tileOutW: Int,
+        tileOutH: Int,
+        dstStartX: Int,
+        dstStartY: Int,
+        outW: Int,
+        outH: Int,
+        wxLut: FloatArray,
+        wyLut: FloatArray,
+        accumR: FloatArray,
+        accumG: FloatArray,
+        accumB: FloatArray,
+        accumWeight: FloatArray
+    ) {
+        val rawChannelStride = rawW * rawH
+        val gBase = rawChannelStride
+        val bBase = rawChannelStride * 2
+        val maxLy = minOf(tileOutH, outH - dstStartY)
+        val maxLx = minOf(tileOutW, outW - dstStartX)
+
+        if (supersampleDivisor == 1) {
+            if (isNchw) {
+                for (ly in 0 until maxLy) {
+                    val wy = wyLut[ly]
+                    val srcRow = ly * rawW
+                    val dstRow = (dstStartY + ly) * outW + dstStartX
+                    for (lx in 0 until maxLx) {
+                        val w = wy * wxLut[lx]
+                        val sIdx = srcRow + lx
+                        val dstIdx = dstRow + lx
+                        val r = outFloats[sIdx].coerceIn(0f, 1f)
+                        val g = outFloats[gBase + sIdx].coerceIn(0f, 1f)
+                        val b = outFloats[bBase + sIdx].coerceIn(0f, 1f)
+                        accumR[dstIdx] += r * w
+                        accumG[dstIdx] += g * w
+                        accumB[dstIdx] += b * w
+                        accumWeight[dstIdx] += w
+                    }
+                }
+            } else {
+                for (ly in 0 until maxLy) {
+                    val wy = wyLut[ly]
+                    val srcRow = ly * rawW
+                    val dstRow = (dstStartY + ly) * outW + dstStartX
+                    for (lx in 0 until maxLx) {
+                        val w = wy * wxLut[lx]
+                        val bIdx = (srcRow + lx) * 3
+                        val dstIdx = dstRow + lx
+                        val r = outFloats[bIdx].coerceIn(0f, 1f)
+                        val g = outFloats[bIdx + 1].coerceIn(0f, 1f)
+                        val b = outFloats[bIdx + 2].coerceIn(0f, 1f)
+                        accumR[dstIdx] += r * w
+                        accumG[dstIdx] += g * w
+                        accumB[dstIdx] += b * w
+                        accumWeight[dstIdx] += w
+                    }
+                }
+            }
+            return
+        }
+
+        val invSamples = 1f / (supersampleDivisor * supersampleDivisor).toFloat()
+        for (ly in 0 until maxLy) {
+            val wy = wyLut[ly]
+            val ry0 = (ly * supersampleDivisor).coerceAtMost(rawH - 1)
+            val dstRow = (dstStartY + ly) * outW + dstStartX
+            for (lx in 0 until maxLx) {
+                val rx0 = (lx * supersampleDivisor).coerceAtMost(rawW - 1)
+                var sr = 0f
+                var sg = 0f
+                var sb = 0f
+                for (sy in 0 until supersampleDivisor) {
+                    val ry = (ry0 + sy).coerceAtMost(rawH - 1)
+                    val rBase = ry * rawW
+                    for (sx in 0 until supersampleDivisor) {
+                        val rx = (rx0 + sx).coerceAtMost(rawW - 1)
+                        val sIdx = rBase + rx
+                        if (isNchw) {
+                            sr += outFloats[sIdx]
+                            sg += outFloats[gBase + sIdx]
+                            sb += outFloats[bBase + sIdx]
+                        } else {
+                            val bIdx = sIdx * 3
+                            sr += outFloats[bIdx]
+                            sg += outFloats[bIdx + 1]
+                            sb += outFloats[bIdx + 2]
+                        }
+                    }
+                }
+                val w = wy * wxLut[lx]
+                val dstIdx = dstRow + lx
+                accumR[dstIdx] += (sr * invSamples).coerceIn(0f, 1f) * w
+                accumG[dstIdx] += (sg * invSamples).coerceIn(0f, 1f) * w
+                accumB[dstIdx] += (sb * invSamples).coerceIn(0f, 1f) * w
+                accumWeight[dstIdx] += w
             }
         }
     }

@@ -486,6 +486,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             WebSeriesCrawler.configureOffscreenConcurrency(initSettings.offscreenWebViewConcurrency)
+            com.example.data.ai.AiRamBudgetManager.configureRamBudgetMb(initSettings.aiMaxRamMb)
+            refreshAiModelStates()
             val restoredTabs = if (initSettings.savedWebTabs.isNotEmpty()) {
                 initSettings.savedWebTabs
             } else {
@@ -533,6 +535,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChanged()
                 .collect { conc ->
                     WebSeriesCrawler.configureOffscreenConcurrency(conc)
+                }
+        }
+        viewModelScope.launch {
+            repository.settingsFlow
+                .map { it.aiMaxRamMb }
+                .distinctUntilChanged()
+                .collect { ramMb ->
+                    com.example.data.ai.AiRamBudgetManager.configureRamBudgetMb(ramMb)
                 }
         }
         val probedLanguageIds = mutableSetOf<String>()
@@ -1157,6 +1167,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val updated = repository.updateSettings(transform)
             WebSeriesCrawler.configureOffscreenConcurrency(updated.offscreenWebViewConcurrency)
+            com.example.data.ai.AiRamBudgetManager.configureRamBudgetMb(updated.aiMaxRamMb)
         }
     }
 

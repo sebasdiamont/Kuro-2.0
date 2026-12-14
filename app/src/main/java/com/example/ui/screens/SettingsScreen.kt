@@ -120,6 +120,7 @@ import com.example.data.system.DiagnosticEvent
 import com.example.data.system.DiagnosticSeverity
 import com.example.data.system.KuroDiagnostics
 import com.example.data.system.KuroErrorCategory
+import com.example.ui.component.AiRamBudgetSelector
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -1169,6 +1170,41 @@ fun SettingsScreen(
                             onUpdateSettings = onUpdateSettings,
                             onShowMessage = onShowMessage
                         )
+                    }
+
+                    item {
+                        SettingsSectionCard(
+                            title = if (s.isEnglish) "Allowed RAM & AI acceleration" else "Memoria RAM permitida (IA y proceso)",
+                            icon = Icons.Default.Memory
+                        ) {
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "Choose how much RAM Kuro can allocate for local AI upscaling and batch processing. Higher RAM enables larger neural blocks, dual workers, and faster page pipelining."
+                                } else {
+                                    "Decide cuánta memoria RAM puede usar Kuro al mejorar imágenes con IA local y procesar lotes. Más RAM permite bloques neuronales más grandes, doble sesión y precarga rápida."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            AiRamBudgetSelector(
+                                configuredRamMb = settings.aiMaxRamMb,
+                                onSelectRamMb = { chosenMb ->
+                                    onUpdateSettings { it.copy(aiMaxRamMb = chosenMb) }
+                                    val label = if (chosenMb <= 0) {
+                                        if (s.isEnglish) "Auto" else "Automático"
+                                    } else if (chosenMb >= 1024 && chosenMb % 1024 == 0) {
+                                        "${chosenMb / 1024} GB"
+                                    } else {
+                                        "$chosenMb MB"
+                                    }
+                                    onShowMessage(
+                                        if (s.isEnglish) "RAM limit updated: $label"
+                                        else "Límite de RAM actualizado: $label"
+                                    )
+                                }
+                            )
+                        }
                     }
 
                     item {

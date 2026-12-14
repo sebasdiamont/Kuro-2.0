@@ -38,14 +38,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FolderCopy
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,11 +54,13 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,6 +77,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.ai.LocalAiModelSpec
+import com.example.data.ai.LocalAiModelState
+import com.example.ui.component.AiModelDownloadList
+import com.example.ui.component.AiRamBudgetSelector
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
@@ -89,11 +96,20 @@ private data class OnboardingSlide(
     val highlights: List<String>
 )
 
+private const val AI_SLIDE_INDEX = 5
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingScreen(
     currentLanguagePref: String,
     onSelectLanguage: (String) -> Unit,
+    currentAiMaxRamMb: Int = 0,
+    onSelectAiMaxRamMb: (Int) -> Unit = {},
+    aiModelStates: List<LocalAiModelState> = emptyList(),
+    downloadingAiModelId: String? = null,
+    onDownloadAiModel: (LocalAiModelSpec) -> Unit = {},
+    onCancelAiModelDownload: () -> Unit = {},
+    onDeleteAiModel: (LocalAiModelSpec) -> Unit = {},
     onFinish: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -101,6 +117,7 @@ fun OnboardingScreen(
     val s = LocalKuroStrings.current
     val scope = rememberCoroutineScope()
     var showLangMenu by remember { mutableStateOf(false) }
+    var aiSlideTab by remember { mutableIntStateOf(0) }
     val resolvedCode = resolveLanguageCode(currentLanguagePref)
 
     val slides = remember(s) {
@@ -163,6 +180,30 @@ fun OnboardingScreen(
                     listOf("JSON & ZIP", "AMOLED Themes", "8-Color Palette")
                 } else {
                     listOf("JSON y ZIP", "Temas AMOLED", "Editor 8 Colores")
+                }
+            ),
+            OnboardingSlide(
+                badge = s.slide6Subtitle,
+                title = s.slide6Title,
+                body = s.slide6Body,
+                icon = Icons.Default.AutoAwesome,
+                glyphText = null,
+                highlights = if (s.isEnglish) {
+                    listOf("2× / 4× RealESRGAN", "Custom RAM Budget", "100% On-Device")
+                } else {
+                    listOf("RealESRGAN 2× / 4×", "RAM Configurable", "100% Local")
+                }
+            ),
+            OnboardingSlide(
+                badge = s.slide7Subtitle,
+                title = s.slide7Title,
+                body = s.slide7Body,
+                icon = Icons.Default.VideoLibrary,
+                glyphText = null,
+                highlights = if (s.isEnglish) {
+                    listOf("Video & GIF Editor", "TTS Audiobooks", "Book Translator")
+                } else {
+                    listOf("Editor Vídeo y GIF", "Audiolibro TTS", "Traductor Libros")
                 }
             )
         )
@@ -263,7 +304,7 @@ fun OnboardingScreen(
                 }
             }
 
-            // Central Pager with safe top-aligned scrolling & clean spatial hierarchy
+            // Central Pager with safe scrolling & clean spatial hierarchy
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -274,58 +315,60 @@ fun OnboardingScreen(
                 val bodyLines = remember(slide.body) {
                     slide.body.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
                 }
+                val isAiConfigTabActive = index == AI_SLIDE_INDEX && aiSlideTab == 1
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = if (isAiConfigTabActive) Arrangement.Top else Arrangement.Center,
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(vertical = 16.dp)
+                        .padding(vertical = 14.dp)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .widthIn(max = 520.dp)
+                            .widthIn(max = 540.dp)
                             .fillMaxWidth()
                     ) {
-                        // Hero Emblem Card (compact & calm)
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(96.dp)
-                                .clip(RoundedCornerShape(26.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            kuro.accent.copy(alpha = 0.22f),
-                                            kuro.bgCard
+                        if (!isAiConfigTabActive) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(96.dp)
+                                    .clip(RoundedCornerShape(26.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                kuro.accent.copy(alpha = 0.22f),
+                                                kuro.bgCard
+                                            )
                                         )
                                     )
-                                )
-                                .border(
-                                    1.2.dp,
-                                    kuro.accent.copy(alpha = 0.48f),
-                                    RoundedCornerShape(26.dp)
-                                )
-                        ) {
-                            if (slide.glyphText != null) {
-                                Text(
-                                    text = slide.glyphText,
-                                    fontSize = 46.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary
-                                )
-                            } else if (slide.icon != null) {
-                                Icon(
-                                    imageVector = slide.icon,
-                                    contentDescription = slide.title,
-                                    tint = kuro.accent,
-                                    modifier = Modifier.size(44.dp)
-                                )
+                                    .border(
+                                        1.2.dp,
+                                        kuro.accent.copy(alpha = 0.48f),
+                                        RoundedCornerShape(26.dp)
+                                    )
+                            ) {
+                                if (slide.glyphText != null) {
+                                    Text(
+                                        text = slide.glyphText,
+                                        fontSize = 46.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                } else if (slide.icon != null) {
+                                    Icon(
+                                        imageVector = slide.icon,
+                                        contentDescription = slide.title,
+                                        tint = kuro.accent,
+                                        modifier = Modifier.size(44.dp)
+                                    )
+                                }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
 
                         Text(
                             text = slide.badge,
@@ -348,63 +391,240 @@ fun OnboardingScreen(
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
 
+                        if (index == AI_SLIDE_INDEX) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(kuro.bgCard)
+                                    .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                                    .padding(5.dp)
+                            ) {
+                                val tabLabels = if (s.isEnglish) {
+                                    listOf("Overview", "RAM & AI Models")
+                                } else {
+                                    listOf("Resumen IA", "RAM y Modelos IA")
+                                }
+                                tabLabels.forEachIndexed { tIdx, label ->
+                                    val sel = aiSlideTab == tIdx
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (sel) kuro.accent else Color.Transparent)
+                                            .clickable { aiSlideTab = tIdx }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag(if (tIdx == 0) "onboarding_ai_tab_summary" else "onboarding_ai_tab_setup")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (tIdx == 0) Icons.Default.AutoAwesome else Icons.Default.Tune,
+                                            contentDescription = null,
+                                            tint = if (sel) Color.White else kuro.textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) Color.White else kuro.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
-                        ) {
+                        if (isAiConfigTabActive) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (bodyLines.size <= 1) {
-                                    Text(
-                                        text = slide.body,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        lineHeight = 22.sp,
-                                        color = kuro.textSecondary,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                } else {
-                                    bodyLines.forEach { line ->
+                                Surface(
+                                    color = kuro.bgCard,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                                        .testTag("onboarding_ai_ram_card")
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Memory,
+                                                contentDescription = null,
+                                                tint = kuro.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (s.isEnglish) {
+                                                    "How much RAM can Kuro use?"
+                                                } else {
+                                                    "¿Cuánta RAM dejar usar a la app?"
+                                                },
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = kuro.textPrimary
+                                            )
+                                        }
                                         Text(
-                                            text = line,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            lineHeight = 20.sp,
-                                            color = kuro.textSecondary,
-                                            textAlign = TextAlign.Start,
-                                            modifier = Modifier.fillMaxWidth()
+                                            text = if (s.isEnglish) {
+                                                "Allocating more RAM enables larger AI blocks and parallel workers to finish much faster."
+                                            } else {
+                                                "Más RAM permite bloques neuronales más grandes y doble sesión para mejorar páginas mucho más rápido."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
+                                        AiRamBudgetSelector(
+                                            configuredRamMb = currentAiMaxRamMb,
+                                            onSelectRamMb = onSelectAiMaxRamMb,
+                                            compact = true
                                         )
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                Surface(
+                                    color = kuro.bgCard,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, kuro.border, RoundedCornerShape(20.dp))
+                                        .testTag("onboarding_ai_models_card")
                                 ) {
-                                    slide.highlights.forEach { tag ->
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(kuro.bgElevated)
-                                                .padding(horizontal = 11.dp, vertical = 6.dp)
-                                        ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(14.dp)
+                                    ) {
+                                        Text(
+                                            text = if (s.isEnglish) {
+                                                "Download local AI models (ONNX)"
+                                            } else {
+                                                "Descargar modelos de IA local (ONNX)"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = kuro.textPrimary
+                                        )
+                                        Text(
+                                            text = if (s.isEnglish) {
+                                                "Optional now — you can download the neural models right here or later from the Enhancer."
+                                            } else {
+                                                "Descárgalos ahora si quieres tener la IA lista al instante, o más tarde desde el Mejorador."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
+                                        AiModelDownloadList(
+                                            modelStates = aiModelStates,
+                                            downloadingModelId = downloadingAiModelId,
+                                            onDownloadModel = onDownloadAiModel,
+                                            onCancelDownload = onCancelAiModelDownload,
+                                            onDeleteModel = onDeleteAiModel
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, kuro.border, RoundedCornerShape(22.dp))
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
+                                ) {
+                                    if (bodyLines.size <= 1) {
+                                        Text(
+                                            text = slide.body,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            lineHeight = 22.sp,
+                                            color = kuro.textSecondary,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        bodyLines.forEach { line ->
                                             Text(
-                                                text = tag,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = kuro.textPrimary,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
+                                                text = line,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                lineHeight = 20.sp,
+                                                color = kuro.textSecondary,
+                                                textAlign = TextAlign.Start,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.height(4.dp))
+
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        slide.highlights.forEach { tag ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(kuro.bgElevated)
+                                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                            ) {
+                                                Text(
+                                                    text = tag,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = kuro.textPrimary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (index == AI_SLIDE_INDEX) {
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        OutlinedButton(
+                                            onClick = { aiSlideTab = 1 },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("onboarding_open_ai_setup_tab_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Tune,
+                                                contentDescription = null,
+                                                tint = kuro.accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (s.isEnglish) {
+                                                    "Configure RAM & download AI models"
+                                                } else {
+                                                    "Configurar RAM y descargar modelos IA"
+                                                },
+                                                color = kuro.accent,
+                                                fontWeight = FontWeight.Bold
                                             )
                                         }
                                     }
@@ -478,7 +698,7 @@ fun OnboardingScreen(
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .heightIn(min = 42.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(if (selected) kuro.accentSubtle else kuro.bgCard)
                                             .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(12.dp))
