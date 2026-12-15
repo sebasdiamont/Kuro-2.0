@@ -6,7 +6,6 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.util.Base64
-import coil.imageLoader
 import com.example.data.model.CapturedImageDiagnostic
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.MangaChapter
@@ -63,22 +62,22 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 10
+    private const val MAX_PER_HOST_CONNECTIONS = 8
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 96
-        maxRequestsPerHost = 12
+        maxRequests = 64
+        maxRequestsPerHost = 10
     }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(18, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -89,9 +88,9 @@ object WebMangaCreator {
         httpClient.newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(9, TimeUnit.SECONDS)
-            .callTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
             .build()
     }
 
@@ -119,29 +118,6 @@ object WebMangaCreator {
         } finally {
             sem.release()
         }
-    }
-
-    @OptIn(coil.annotation.ExperimentalCoilApi::class)
-    private fun tryReadFromCoilDiskCache(
-        context: Context?,
-        candidateUrl: String
-    ): Triple<ByteArray, String, String>? {
-        if (context == null || candidateUrl.isBlank()) return null
-        if (candidateUrl.startsWith("data:", true) ||
-            candidateUrl.startsWith("file:", true) ||
-            candidateUrl.startsWith("blob:", true)
-        ) return null
-        val diskCache = runCatching { context.imageLoader.diskCache }.getOrNull() ?: return null
-        val bytes = runCatching {
-            diskCache.openSnapshot(candidateUrl)?.use { snapshot ->
-                val file = snapshot.data.toFile()
-                if (file.exists() && file.isFile && file.length() in 64L..40_000_000L) {
-                    file.readBytes()
-                } else null
-            }
-        }.getOrNull() ?: return null
-        if (bytes.size < 64) return null
-        return Triple(bytes, "", candidateUrl)
     }
 
     private fun isLowResThumbnailDims(
@@ -440,7 +416,7 @@ object WebMangaCreator {
             taskChannel.close()
 
             val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<FetchAttemptResult>>()
-            val workerCount = concurrency.coerceIn(8, 18).coerceAtMost(allTasks.size.coerceAtLeast(1))
+            val workerCount = concurrency.coerceIn(6, 16).coerceAtMost(allTasks.size.coerceAtLeast(1))
 
             coroutineScope {
                 val parentJob = coroutineContext[Job]
@@ -1799,26 +1775,6 @@ object WebMangaCreator {
                 )
         }
 
-        // Phase 0: Instant Coil DiskCache check (reuses untouched raw bytes already loaded in the preview modal)
-        if (context != null) {
-            for (spec in candidatesToTest) {
-                if (isCancelledOrPaused()) return FetchAttemptResult(error = "Pausado")
-                val cachedOutcome = tryReadFromCoilDiskCache(context, spec.url) ?: continue
-                testedCount++
-                cacheEvaluatedUrls.add(spec.url)
-                val hit = acceptCandidateOutcome(cachedOutcome.first, cachedOutcome.second, cachedOutcome.third, spec)
-                val idxInList = candidatesToTest.indexOf(spec)
-                val remainingNonSpecUpgrades = (idxInList + 1 until candidatesToTest.size).any { idx ->
-                    val rem = candidatesToTest[idx]
-                    rem.isUpgrade && !rem.isSpeculativeDerived && !WebPageImageScanner.isLikelyThumbnailUrl(rem.url)
-                }
-                if (hit && (!remainingNonSpecUpgrades || spec.url == baseHighResUrl || idxInList >= baseIndex)) {
-                    val ready = bestPayload!!
-                    return FetchAttemptResult(payload = ready.copy(candidatesTested = testedCount))
-                }
-            }
-        }
-
         fun testCandidateSpec(spec: CandidateSpec, maxRetries: Int): Boolean {
             if (!cacheEvaluatedUrls.add(spec.url)) return false
             val specHost = runCatching { URL(spec.url).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -2754,12 +2710,17 @@ object WebMangaCreator {
         return inputStream.use { stream ->
             val out = ByteArrayOutputStream(initialCap)
             val buf = ByteArray(128 * 1024)
+            val chunkLen = when {
+                maxDurationMs <= 500L -> 1
+                expectedLength in 1..4096 -> expectedLength
+                else -> buf.size
+            }
             while (true) {
                 if (isCancelledOrPaused()) throw InterruptedException("Pausado")
                 if (System.nanoTime() > deadlineNs) {
                     throw java.net.SocketTimeoutException("Tiempo de espera agotado leyendo imagen")
                 }
-                val n = stream.read(buf)
+                val n = stream.read(buf, 0, chunkLen)
                 if (n < 0) break
                 if (n > 0) out.write(buf, 0, n)
             }

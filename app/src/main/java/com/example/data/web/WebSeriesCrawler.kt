@@ -60,8 +60,8 @@ import kotlin.coroutines.resume
 
 object WebSeriesCrawler {
 
-    const val OFFSCREEN_SCRIPT_TIMEOUT_MS = 55_000L
-    const val OFFSCREEN_BATCH_TIMEOUT_MS = 50_000L
+    const val OFFSCREEN_SCRIPT_TIMEOUT_MS = 90_000L
+    const val OFFSCREEN_BATCH_TIMEOUT_MS = 85_000L
     const val BLOB_RESOLUTION_TIMEOUT_MS = 20_000L
     const val CLOUDFLARE_ACTIONABLE_ERROR =
         "Protección anti-bot (Cloudflare) detectada. Abre esta URL primero en el navegador interno de Kuro, espera a que cargue completamente, y luego vuelve a intentar la descarga automática."
@@ -2543,27 +2543,6 @@ object WebSeriesCrawler {
             }
         }
 
-        // 2. Vía rápida estructurada exclusiva para lectores SSR con manifiesto JS exacto (Themesia ts_reader).
-        // Otros sitios web entran obligatoriamente al WebView real para hacer scroll y ejecutar PAGE_IMAGE_SCANNER_JS ("Extraer imágenes").
-        val cookies = HiddenWebViewHost.getCookiesForUrl(url)
-        val html = httpGetText(url, cookies, url)
-        if (!html.isNullOrBlank() && !isCloudflareChallengeText(html)) {
-            val fastImgs = parseThemesiaReaderScriptImages(html, url)
-                .filter { it.url.startsWith("http", ignoreCase = true) }
-            if (fastImgs.size >= 3) {
-                return CrawledChapterMangaResult(
-                    stagedChapter = StagedWebChapter(
-                        id = "crawl_http_${chapterLink.index}_${System.currentTimeMillis()}",
-                        chapterNumber = chapterLink.index,
-                        title = chapterLink.title.ifBlank { extractTitleTag(html).ifBlank { "Capítulo ${chapterLink.index}" } },
-                        pageUrl = url,
-                        userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
-                        cookies = cookies,
-                        images = fastImgs
-                    )
-                )
-            }
-        }
         return null
     }
 
@@ -3356,7 +3335,7 @@ object WebSeriesCrawler {
                                             lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
                                             unchangedAtBottomCount = stableCount
                                         )
-                                    }, 85L)
+                                    }, 130L)
                                 }
                             } else {
                                 if (stepIdx >= 2 || curY <= 20) {
@@ -3377,7 +3356,7 @@ object WebSeriesCrawler {
                                             lastLoadedCount = maxOf(lastLoadedCount, loadedCount),
                                             unchangedAtBottomCount = 0
                                         )
-                                    }, 85L)
+                                    }, 130L)
                                 }
                             }
                         }
@@ -3405,56 +3384,14 @@ object WebSeriesCrawler {
                             }
                             if (isReady || attempt >= 32) {
                                 if (allowImagesAndLazyScroll) {
-                                    // Always hydrate lazy attributes & inspect actual DOM readiness before skipping scroll
-                                    webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS) { _ ->
-                                        if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
-                                        webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_PROBE_JS) { lazyProbeRaw ->
-                                            if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
-                                            val lazyProbe = runCatching {
-                                                val tok = JSONTokener(lazyProbeRaw ?: "").nextValue()
-                                                JSONObject(if (tok is String) tok else (lazyProbeRaw ?: "{}"))
-                                            }.getOrNull()
-                                            val pendingDom = lazyProbe?.optInt("pending", 1) ?: 1
-                                            val unhydratedDom = lazyProbe?.optInt("unhydratedLazy", 1) ?: 1
-                                            val smallLoadedDom = lazyProbe?.optInt("smallLoaded", 1) ?: 1
-
-                                            if (pendingDom == 0 && unhydratedDom == 0 && smallLoadedDom == 0) {
-                                                webView.evaluateJavascript(script) { fastRaw ->
-                                                    if (destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
-                                                    val fastPreview = runCatching {
-                                                        WebPageImageScanner.parseScannedImagesJson(fastRaw, targetUrl, "", "")
-                                                    }.getOrNull()
-                                                    val hasSmallOrUnresolved = fastPreview?.images?.any {
-                                                        it.selected && !it.isCanvasDataUri && (
-                                                            (it.width == 0 && it.height == 0) ||
-                                                                (it.width in 1..320 && it.highResUrl.isNullOrBlank())
-                                                            )
-                                                    } == true
-                                                    if (fastPreview != null && fastPreview.images.count { it.selected } >= 4 && !hasSmallOrUnresolved) {
-                                                        resolveBlobsAndFinish(fastRaw, buildErrorReason(false))
-                                                    } else {
-                                                        performProgressiveLazyScroll(
-                                                            activeGen = activeGen,
-                                                            passIdx = 0,
-                                                            stepIdx = 0,
-                                                            lastImgCount = 0,
-                                                            lastLoadedCount = 0,
-                                                            unchangedAtBottomCount = 0
-                                                        )
-                                                    }
-                                                }
-                                            } else {
-                                                performProgressiveLazyScroll(
-                                                    activeGen = activeGen,
-                                                    passIdx = 0,
-                                                    stepIdx = 0,
-                                                    lastImgCount = 0,
-                                                    lastLoadedCount = 0,
-                                                    unchangedAtBottomCount = 0
-                                                )
-                                            }
-                                        }
-                                    }
+                                    performProgressiveLazyScroll(
+                                        activeGen = activeGen,
+                                        passIdx = 0,
+                                        stepIdx = 0,
+                                        lastImgCount = 0,
+                                        lastLoadedCount = 0,
+                                        unchangedAtBottomCount = 0
+                                    )
                                 } else {
                                     webView.postDelayed({
                                         if (activeGen == generation) runFinalExtraction(challengeStuck = false)
@@ -4142,13 +4079,7 @@ object WebSeriesCrawler {
             }
 
             val queue = ConcurrentLinkedQueue(pendingUrls)
-            val memProfile = AdaptiveResourceManager.recommendProfile(context)
-            val maxWebViewPool = when {
-                memProfile.isLowRamDevice -> 3
-                memProfile.totalRamMb >= 5600L -> 8
-                else -> 6
-            }
-            val poolSize = pendingUrls.size.coerceIn(1, maxOf(configuredMaxConcurrency.coerceIn(3, 6), maxWebViewPool))
+            val poolSize = pendingUrls.size.coerceIn(1, configuredMaxConcurrency.coerceIn(1, 6))
             coroutineScope {
                 (0 until poolSize).map {
                     async {
