@@ -60,8 +60,8 @@ import kotlin.coroutines.resume
 
 object WebSeriesCrawler {
 
-    const val OFFSCREEN_SCRIPT_TIMEOUT_MS = 90_000L
-    const val OFFSCREEN_BATCH_TIMEOUT_MS = 85_000L
+    const val OFFSCREEN_SCRIPT_TIMEOUT_MS = 55_000L
+    const val OFFSCREEN_BATCH_TIMEOUT_MS = 50_000L
     const val BLOB_RESOLUTION_TIMEOUT_MS = 20_000L
     const val CLOUDFLARE_ACTIONABLE_ERROR =
         "Protección anti-bot (Cloudflare) detectada. Abre esta URL primero en el navegador interno de Kuro, espera a que cargue completamente, y luego vuelve a intentar la descarga automática."
@@ -3752,9 +3752,12 @@ object WebSeriesCrawler {
                                   } catch (e) { resolve(null); }
                                 });
                               }
-                              async function fetchOne(targetUrl) {
+                              async function fetchOne(targetUrl, allowCanvasFallback) {
                                 try {
-                                  var resp = await fetch(targetUrl, { credentials: 'include' });
+                                  var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                                  var fetchTimer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (ae) {} }, 4500) : null;
+                                  var resp = await fetch(targetUrl, ctrl ? { credentials: 'include', signal: ctrl.signal } : { credentials: 'include' });
+                                  if (fetchTimer) clearTimeout(fetchTimer);
                                   if (resp && resp.ok) {
                                     var blob = await resp.blob();
                                     if (blob && blob.size > 32) {
@@ -3763,11 +3766,12 @@ object WebSeriesCrawler {
                                     }
                                   }
                                 } catch (e) {}
+                                if (!allowCanvasFallback) return null;
                                 return await new Promise(function(resolve) {
                                   try {
                                     var img = new Image();
                                     img.crossOrigin = 'anonymous';
-                                    var timer = setTimeout(function() { resolve(null); }, 5000);
+                                    var timer = setTimeout(function() { resolve(null); }, 2500);
                                     img.onload = function() {
                                       clearTimeout(timer);
                                       try {
@@ -3793,7 +3797,7 @@ object WebSeriesCrawler {
                               }
                               async function fetchGroup(candList) {
                                 for (var ci = 0; ci < candList.length; ci++) {
-                                  var res = await fetchOne(candList[ci]);
+                                  var res = await fetchOne(candList[ci], ci < 2);
                                   if (res && res.b64) return res;
                                 }
                                 return null;
@@ -3864,7 +3868,9 @@ object WebSeriesCrawler {
                             h.indexOf('challenge-platform') !== -1
                           );
                           if (isCf && (document.images ? document.images.length : 0) < 3) return 'CHALLENGE';
-                          return document.readyState === 'complete' ? 'READY' : 'WAIT';
+                          if (document.readyState === 'complete') return 'READY';
+                          if (document.readyState === 'interactive') return 'INTERACTIVE';
+                          return 'WAIT';
                         })();
                     """.trimIndent()
 
@@ -3874,11 +3880,12 @@ object WebSeriesCrawler {
                             if (destroyed || finished || pageReadyForBatch || activeGen != generation) return@evaluateJavascript
                             val challenge = status?.contains("CHALLENGE") == true
                             val ready = status?.contains("READY") == true
-                            if (challenge && attempt < 130) {
+                            val interactive = status?.contains("INTERACTIVE") == true
+                            if (challenge && attempt < 100) {
                                 webView.postDelayed({ pollReady(activeGen, attempt + 1) }, 450L)
                             } else if (challenge) {
                                 finishBatch()
-                            } else if (ready || attempt >= 24) {
+                            } else if (ready || (interactive && attempt >= 4) || attempt >= 16) {
                                 pageReadyForBatch = true
                                 dispatchNextBatchIfAny()
                             } else {

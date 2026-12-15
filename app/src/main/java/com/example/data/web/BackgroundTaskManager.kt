@@ -2124,7 +2124,7 @@ class BackgroundTaskManager(
         // Navegación automática secuencial 1x1 siguiendo exactamente el orden elegido por el usuario,
         // entrando a cada capítulo -> ejecutando "Extraer imágenes" -> guardando -> continuando al siguiente.
         val scanConc = 8
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(32, 64)
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(10, 20)
         val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
@@ -2890,7 +2890,8 @@ class BackgroundTaskManager(
                                                 referer = item.referer,
                                                 userAgent = item.userAgent,
                                                 cookies = item.cookies,
-                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
+                                                context = context
                                             )
                                         }.getOrElse { err ->
                                             if (err is CancellationException) throw err
@@ -2936,7 +2937,8 @@ class BackgroundTaskManager(
                                                         referer = viewerUrl,
                                                         userAgent = item.userAgent,
                                                         cookies = resolvedViewer.cookies.ifBlank { item.cookies },
-                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
+                                                        context = context
                                                     )
                                                 }.getOrElse { err ->
                                                     if (err is CancellationException) throw err
@@ -2952,7 +2954,7 @@ class BackgroundTaskManager(
                                                             WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
                                                                 context = context,
                                                                 candidateUrls = viewerCands,
-                                                                pageReferer = viewerUrl,
+                                                                pageReferer = item.referer.trim().ifBlank { viewerUrl },
                                                                 adGuardEnabled = adGuardEnabled
                                                             )
                                                         }.getOrNull()
@@ -3029,9 +3031,10 @@ class BackgroundTaskManager(
                                             ) + item.image.candidateUrls.map { it.trim() }.filter { it.isNotBlank() })
                                                 .distinct()
                                                 .filter { !it.startsWith("data:", ignoreCase = true) }
-                                                .take(5)
-                                            val webViewReferer = item.image.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
-                                                ?: item.referer
+                                                .take(3)
+                                            val webViewReferer = item.referer.trim().ifBlank {
+                                                item.image.viewerPageUrl?.trim().orEmpty()
+                                            }
                                             val fetched = if (fallbackCandidates.isNotEmpty()) {
                                                 runCatching {
                                                     WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(

@@ -146,7 +146,6 @@ object OnlineVideoDownloaderService {
                     }
                 }
                 platformDiagnostic = ytReason
-                // Keep YouTube strictly isolated from generic third-party web search scrapers
                 onStatus("Comprobando reproductor directo de YouTube…")
                 resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
                     val expanded = runCatching {
@@ -156,12 +155,6 @@ object OnlineVideoDownloaderService {
                         return@withContext Result.success(resolved.copy(videos = expanded))
                     }
                 }
-                return@withContext Result.failure(
-                    IllegalStateException(
-                        platformDiagnostic
-                            ?: "YouTube bloqueó la extracción directa (streams cifrados con signatureCipher o verificación anti-bot PO Token). Puedes abrir este vídeo en la pestaña Web de Kuro."
-                    )
-                )
             }
 
             try {
