@@ -34,6 +34,7 @@ import com.example.data.parser.FileParserService
 import com.example.data.repository.FailedOfflineItem
 import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineStatusStore
+import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.DiagnosticSeverity
 import com.example.data.system.KuroDiagnostics
@@ -2123,7 +2124,7 @@ class BackgroundTaskManager(
         // Navegación automática secuencial 1x1 siguiendo exactamente el orden elegido por el usuario,
         // entrando a cada capítulo -> ejecutando "Extraer imágenes" -> guardando -> continuando al siguiente.
         val scanConc = 1
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount)
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(16, 48)
         val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
@@ -3994,7 +3995,31 @@ class BackgroundTaskManager(
                 } else it
             }
         }
-        updatedSnapshot?.let { snap -> taskListeners[taskId]?.invoke(snap) }
+        updatedSnapshot?.let { snap ->
+            taskListeners[taskId]?.invoke(snap)
+            if (snap.targetType == CrawlTargetType.MANGA) {
+                when (snap.status) {
+                    BackgroundTaskStatus.RUNNING -> {
+                        VideoDownloadForegroundService.startOrUpdate(
+                            context = context,
+                            title = snap.title,
+                            status = snap.statusDetail,
+                            downloadedBytes = snap.bytesDownloaded,
+                            totalBytes = (snap.totalUnits.toLong() * 500L * 1024L).coerceAtLeast(1L),
+                            speedBps = snap.currentSpeedBytesPerSec,
+                            connections = 16
+                        )
+                    }
+                    BackgroundTaskStatus.COMPLETED,
+                    BackgroundTaskStatus.FAILED,
+                    BackgroundTaskStatus.PAUSED,
+                    BackgroundTaskStatus.CANCELLED -> {
+                        VideoDownloadForegroundService.stop(context)
+                    }
+                    else -> {}
+                }
+            }
+        }
         persistTasks(force = forcePersist)
     }
 
