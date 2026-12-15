@@ -2123,8 +2123,8 @@ class BackgroundTaskManager(
 
         // Navegación automática secuencial 1x1 siguiendo exactamente el orden elegido por el usuario,
         // entrando a cada capítulo -> ejecutando "Extraer imágenes" -> guardando -> continuando al siguiente.
-        val scanConc = 8
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(32, 64)
+        val scanConc = 1
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(8, 24)
         val liveStepDetail = AtomicReference<String?>(null)
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
@@ -2400,8 +2400,6 @@ class BackgroundTaskManager(
             }
         }
 
-        val pendingSyncNeedsLibrary = AtomicBoolean(false)
-        val syncSignal = Channel<Unit>(Channel.CONFLATED)
 
         fun updateChapterImageEntry(
             base: ChapterTaskState,
@@ -2464,16 +2462,11 @@ class BackgroundTaskManager(
                 errorMessage = errMsg,
                 folderPath = chDir.absolutePath
             )
+            flushCheckpointNow()
             if (doneCount > 0) {
-                pendingSyncNeedsLibrary.set(true)
+                syncProgressiveMangaToLibrary()
             }
-            if (syncSignal.trySend(Unit).isFailure) {
-                flushCheckpointNow()
-                if (doneCount > 0) {
-                    syncProgressiveMangaToLibrary()
-                }
-                flushTaskChapterProgress(forcePersist = true)
-            }
+            flushTaskChapterProgress(forcePersist = true)
         }
 
         val scanChannel = Channel<Int>(Channel.UNLIMITED)
@@ -2539,16 +2532,6 @@ class BackgroundTaskManager(
 
             if (initialToProcess.isNotEmpty()) {
                 coroutineScope {
-                    val syncActorJob = launch(Dispatchers.IO) {
-                        for (sig in syncSignal) {
-                            val needLib = pendingSyncNeedsLibrary.getAndSet(false)
-                            runCatching { flushCheckpointNow() }
-                            if (needLib) {
-                                runCatching { syncProgressiveMangaToLibrary() }
-                            }
-                            runCatching { flushTaskChapterProgress(forcePersist = true) }
-                        }
-                    }
                     var resumeWatcherJob: Job? = null
                     resumeWatcherJob = launch {
                         for (resumedIdx in resumeChannel) {
@@ -2890,7 +2873,8 @@ class BackgroundTaskManager(
                                                 referer = item.referer,
                                                 userAgent = item.userAgent,
                                                 cookies = item.cookies,
-                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
+                                                context = context
                                             )
                                         }.getOrElse { err ->
                                             if (err is CancellationException) throw err
@@ -2936,7 +2920,8 @@ class BackgroundTaskManager(
                                                         referer = viewerUrl,
                                                         userAgent = item.userAgent,
                                                         cookies = resolvedViewer.cookies.ifBlank { item.cookies },
-                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
+                                                        context = context
                                                     )
                                                 }.getOrElse { err ->
                                                     if (err is CancellationException) throw err
@@ -2952,7 +2937,7 @@ class BackgroundTaskManager(
                                                             WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
                                                                 context = context,
                                                                 candidateUrls = viewerCands,
-                                                                pageReferer = viewerUrl,
+                                                                pageReferer = item.referer.trim().ifBlank { viewerUrl },
                                                                 adGuardEnabled = adGuardEnabled
                                                             )
                                                         }.getOrNull()
@@ -3029,9 +3014,10 @@ class BackgroundTaskManager(
                                             ) + item.image.candidateUrls.map { it.trim() }.filter { it.isNotBlank() })
                                                 .distinct()
                                                 .filter { !it.startsWith("data:", ignoreCase = true) }
-                                                .take(5)
-                                            val webViewReferer = item.image.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }
-                                                ?: item.referer
+                                                .take(3)
+                                            val webViewReferer = item.referer.trim().ifBlank {
+                                                item.image.viewerPageUrl?.trim().orEmpty()
+                                            }
                                             val fetched = if (fallbackCandidates.isNotEmpty()) {
                                                 runCatching {
                                                     WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
@@ -3214,8 +3200,6 @@ class BackgroundTaskManager(
                     scanWorkers.forEach { it.join() }
                     consumerJobs.forEach { it.join() }
                     resumeWatcherJob?.cancel()
-                    syncSignal.close()
-                    syncActorJob.join()
                 }
             }
 

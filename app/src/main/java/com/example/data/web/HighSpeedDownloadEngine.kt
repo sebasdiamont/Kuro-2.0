@@ -71,9 +71,9 @@ object HighSpeedDownloadEngine {
 
     const val STREAM_BUFFER_BYTES = 512 * 1024
     const val COPY_BUFFER_BYTES = 1024 * 1024
-    const val DEFAULT_MAX_PARALLEL_SEGMENTS = 12
-    const val DEFAULT_HLS_CONCURRENCY = 16
-    private const val MULTI_STREAM_MIN_BYTES = 1_048_576L // 1 MB
+    const val DEFAULT_MAX_PARALLEL_SEGMENTS = 24
+    const val DEFAULT_HLS_CONCURRENCY = 24
+    private const val MULTI_STREAM_MIN_BYTES = 512 * 1024L // 512 KB
 
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -87,7 +87,7 @@ object HighSpeedDownloadEngine {
             if (poolConfigured) return
             runCatching {
                 System.setProperty("http.keepAlive", "true")
-                System.setProperty("http.maxConnections", "128")
+                System.setProperty("http.maxConnections", "256")
             }
             poolConfigured = true
         }
@@ -99,8 +99,8 @@ object HighSpeedDownloadEngine {
 
     fun computeChunkRanges(totalBytes: Long, segmentCount: Int): List<LongRange> {
         if (totalBytes <= 0L) return emptyList()
-        val count = segmentCount.coerceIn(1, 16)
-        if (count == 1 || totalBytes < count * 64L * 1024L) {
+        val count = segmentCount.coerceIn(1, 32)
+        if (count == 1 || totalBytes < count * 32L * 1024L) {
             return listOf(0L until totalBytes)
         }
         val chunkSize = totalBytes / count
