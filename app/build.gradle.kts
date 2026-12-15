@@ -24,6 +24,17 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        create("releaseConfig") {
+            val storeFileEnv = System.getenv("RELEASE_STORE_FILE")
+            if (!storeFileEnv.isNullOrEmpty() && file(storeFileEnv).exists()) {
+                storeFile = file(storeFileEnv)
+            } else if (file("${rootDir}/release.jks").exists()) {
+                storeFile = file("${rootDir}/release.jks")
+            }
+            storePassword = System.getenv("RELEASE_STORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+            keyPassword = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+        }
     }
 
     buildTypes {
@@ -36,6 +47,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            val hasReleaseStore = System.getenv("RELEASE_STORE_FILE") != null || file("${rootDir}/release.jks").exists()
+            val hasReleasePassword = System.getenv("RELEASE_STORE_PASSWORD") != null
+            if (hasReleaseStore && hasReleasePassword) {
+                signingConfig = signingConfigs.getByName("releaseConfig")
+            }
         }
     }
 
