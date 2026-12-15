@@ -59,11 +59,11 @@ class DownloadPausedException(
 
 /**
  * Motor de descarga sin límites artificiales de velocidad.
- * - Habilita hasta 128 conexiones HTTP persistentes (`http.maxConnections = 128`).
+ * - Habilita hasta 256 conexiones HTTP persistentes (`http.maxConnections = 256`).
  * - Usa búferes de E/S de 512 KB - 1 MB para saturar conexiones de 300+ Mbps (~40 MB/s).
- * - Divide descargas compatibles con `Accept-Ranges: bytes` en hasta 16 flujos paralelos
+ * - Divide descargas compatibles con `Accept-Ranges: bytes` en hasta 32 flujos paralelos
  *   escribiendo directamente por offset mediante `FileChannel`.
- * - Descarga flujos HLS (`.m3u8`) con hasta 16 segmentos simultáneos en paralelo.
+ * - Descarga flujos HLS (`.m3u8`) con hasta 24 segmentos simultáneos en paralelo.
  * - Valida encabezados MIME y firmas binarias para evitar guardar páginas HTML como vídeos,
  *   y soporta pausa y reanudación por rangos HTTP.
  */
