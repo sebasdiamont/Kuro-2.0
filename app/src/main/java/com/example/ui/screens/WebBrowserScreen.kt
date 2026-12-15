@@ -4908,7 +4908,7 @@ private suspend fun resolveDraftViewerLinksInvisibly(
                 !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
                 (img.highResUrl.isNullOrBlank() ||
                     WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
-                    maxOf(img.width, img.height) < 480)
+                    (img.highResUrl.equals(img.url, ignoreCase = true) && maxOf(img.width, img.height) < 480))
         }
         .mapNotNull { it.viewerPageUrl?.trim()?.takeIf { u -> u.isNotBlank() } }
         .distinct()

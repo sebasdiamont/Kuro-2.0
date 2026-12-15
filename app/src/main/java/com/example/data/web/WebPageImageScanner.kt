@@ -329,6 +329,21 @@ object WebPageImageScanner {
               return false;
             }
 
+            function deriveMangaHighRes(u) {
+              if (!u) return '';
+              var s = ('' + u).trim();
+              if (/cdn\.3hentai\.net\/d\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
+                return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+              }
+              if (/t\d*\.nhentai\.net\/galleries\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
+                return s.replace(/t(\d*)\.nhentai\.net/i, 'i$1.nhentai.net').replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+              }
+              if (/\/\d+t\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s)) {
+                return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+              }
+              return '';
+            }
+
             function pickBestFromSrcset(ss, refWidth) {
               if (!ss) return { url: '', score: -1 };
               var rawParts = ('' + ss).split(',');
@@ -672,7 +687,13 @@ object WebPageImageScanner {
                   var h = nh > 0 ? nh : (rh > 0 ? rh : attrH);
                   var finalUrl = chosen || highUrl || fallbackDomSrc;
                   if (finalUrl) {
+                    var mangaDerived = deriveMangaHighRes(finalUrl) || deriveMangaHighRes(domDirectSrc) || deriveMangaHighRes(curRenderedSrc);
+                    if (mangaDerived) {
+                      highUrl = mangaDerived;
+                      explicitAttrHiRes = mangaDerived;
+                    }
                     var allDomCands = [
+                      mangaDerived,
                       explicitAttrHiRes,
                       directHrefCand,
                       bestSrcsetObj.url,
@@ -1960,11 +1981,13 @@ object WebPageImageScanner {
                         }
                     }.distinct()
                     val isTinyIcon = w in 1..140 && h in 1..140
-                    val derivedHighRes = if (!isCanvas && !inNoise && !isTinyIcon && rawHighResUrl == null && !imgUrl.startsWith("file:", ignoreCase = true)) {
+                    val isLikelyThumbImg = isLikelyThumbnailUrl(imgUrl)
+                    val derivedCandidates = if (!isCanvas && !inNoise && !isTinyIcon && !imgUrl.startsWith("file:", ignoreCase = true)) {
                         val normalizedImg = WebMangaCreator.normalizeFetchUrl(imgUrl, url)
-                        WebMangaCreator.deriveFullResolutionCandidates(normalizedImg, includeSpeculative = false).firstOrNull()
-                    } else null
-                    val highResUrl = rawHighResUrl
+                        WebMangaCreator.deriveFullResolutionCandidates(normalizedImg, includeSpeculative = false)
+                    } else emptyList()
+                    val derivedHighRes = derivedCandidates.firstOrNull { !isLikelyThumbnailUrl(it) }
+                    val highResUrl = rawHighResUrl?.takeIf { !isLikelyThumbnailUrl(it) }
                         ?: parsedCandidates.firstOrNull { !it.equals(imgUrl, ignoreCase = true) && !isLikelyThumbnailUrl(it) }
                         ?: derivedHighRes
                     val quality = assessImageQuality(
@@ -1990,7 +2013,7 @@ object WebPageImageScanner {
                             viewerPageUrl = viewerPageUrl,
                             isLowQuality = quality.isLowQuality,
                             qualityReason = quality.reason,
-                            candidateUrls = parsedCandidates
+                            candidateUrls = (listOfNotNull(highResUrl) + parsedCandidates + derivedCandidates).distinct()
                         )
                     )
                 }

@@ -59,7 +59,12 @@ data class SniffedVideoStream(
 object WebPageVideoScanner {
 
     private val MEDIA_URL_REGEX = Regex(
-        """\.(mp4|m4v|webm|mov|mkv|m3u8)(\?|$|#)""",
+        """\.(mp4|m4v|webm|mov|mkv|m3u8|mpd)(\?|$|#)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val STREAM_PATH_REGEX = Regex(
+        """/(?:hls|dash|stream|video|manifest|playlist|master|player)[^?#]*\.(?:m3u8|mp4|webm|mpd|json)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -78,12 +83,16 @@ object WebPageVideoScanner {
             return false
         }
         if (lower.contains("doubleclick") || lower.contains("googlesyndication") || lower.contains("adsystem") ||
-            lower.contains("/ads/") || lower.contains("analytics") || lower.contains("pixel.")
+            lower.contains("/ads/") || lower.contains("analytics") || lower.contains("pixel.") ||
+            lower.contains("telemetry") || lower.contains("/beacon")
         ) {
             return false
         }
         if (MEDIA_URL_REGEX.containsMatchIn(lower)) return true
-        if (lower.contains("mime=video") || lower.contains("mime_type=video") || lower.contains("content_type=video")) {
+        if (STREAM_PATH_REGEX.containsMatchIn(lower)) return true
+        if (lower.contains("mime=video") || lower.contains("mime_type=video") || lower.contains("content_type=video") ||
+            lower.contains("format=mp4") || lower.contains("format=m3u8") || lower.contains("m3u8=true")
+        ) {
             return true
         }
         return false
@@ -205,16 +214,76 @@ object WebPageVideoScanner {
               var t = (el.innerText || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
               addExtra(u, t.slice(0, 32), '');
             }
-            // Scan script tags lightly for mp4/m3u8 URLs (common in embedded players)
+
+            // Scan iframes and embed elements for video players or direct stream embeds
+            var iframes = document.querySelectorAll('iframe[src], embed[src]');
+            for (var f = 0; f < iframes.length && f < 20; f++) {
+              var fEl = iframes[f];
+              var fSrc = fEl.getAttribute('src') || '';
+              if (!fSrc || fSrc.indexOf('about:') === 0 || fSrc.indexOf('javascript:') === 0) continue;
+              var fLow = fSrc.toLowerCase();
+              if (/\.(mp4|m3u8|webm|mov|mpd)(\?|$)/i.test(fLow)) {
+                addExtra(fSrc, 'Stream Embebido', '');
+              } else if (/(?:embed|player|video|watch|stream|play|v\/)/i.test(fLow) && !/(?:recaptcha|google|facebook|twitter|ad|banner|analytics)/i.test(fLow)) {
+                addExtra(fSrc, 'Reproductor Embebido', '');
+              }
+            }
+
+            // Scan global player instances if available (JWPlayer, Video.js, etc.)
+            try {
+              if (window.jwplayer && typeof window.jwplayer === 'function') {
+                for (var jwIdx = 0; jwIdx < 5; jwIdx++) {
+                  try {
+                    var jwP = window.jwplayer(jwIdx);
+                    if (jwP && jwP.getPlaylist) {
+                      var jwPl = jwP.getPlaylist() || [];
+                      for (var jwI = 0; jwI < jwPl.length; jwI++) {
+                        var jwSources = jwPl[jwI].sources || [];
+                        for (var jwS = 0; jwS < jwSources.length; jwS++) {
+                          if (jwSources[jwS].file) addExtra(jwSources[jwS].file, jwSources[jwS].label || 'JWPlayer', jwSources[jwS].type || '');
+                        }
+                      }
+                    }
+                  } catch (eJwP) {}
+                }
+              }
+            } catch (eGlob) {}
+
+            // Scan script tags for direct stream URLs and player variable assignments
             var scripts = document.querySelectorAll('script:not([src])');
-            for (var s = 0; s < scripts.length && s < 25; s++) {
+            for (var s = 0; s < scripts.length && s < 30; s++) {
               var sc = scripts[s].textContent || '';
-              if (sc.length > 180000) continue;
-              var mediaMatches = sc.match(/https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>\\]*)?/gi);
+              if (sc.length > 250000) continue;
+              
+              // 1. Direct absolute media URLs
+              var mediaMatches = sc.match(/https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:mp4|m3u8|webm|mov|mpd)(?:\?[^"'\s<>\\]*)?/gi);
               if (mediaMatches) {
                 for (var mmIdx = 0; mmIdx < mediaMatches.length && mmIdx < 16; mmIdx++) {
                   var cleaned = mediaMatches[mmIdx].replace(/\\\//g, '/');
                   addExtra(cleaned, '', '');
+                }
+              }
+
+              // 2. Relative media URLs
+              var relMatches = sc.match(/["'](\/(?:[^"'\s<>]+\/)*[^"'\s<>]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>]*)?)["']/gi);
+              if (relMatches) {
+                for (var rmIdx = 0; rmIdx < relMatches.length && rmIdx < 8; rmIdx++) {
+                  var relClean = relMatches[rmIdx].replace(/^["']|["']$/g, '');
+                  addExtra(relClean, '', '');
+                }
+              }
+
+              // 3. Player config assignments (file, source, video_url, stream_url, hls)
+              var fieldMatches = sc.match(/(?:file|source|src|video_url|stream_url|hls_url)\s*:\s*["'](https?:[^"']+)["']/gi);
+              if (fieldMatches) {
+                for (var fmIdx = 0; fmIdx < fieldMatches.length && fmIdx < 10; fmIdx++) {
+                  var valM = fieldMatches[fmIdx].match(/["'](https?:[^"']+)["']/i);
+                  if (valM && valM[1]) {
+                    var valClean = valM[1].replace(/\\\//g, '/');
+                    if (/\.(mp4|m3u8|webm|mov|mkv)(\?|$)/i.test(valClean) || /(?:hls|dash|stream|video)/i.test(valClean)) {
+                      addExtra(valClean, 'Player Config', '');
+                    }
+                  }
                 }
               }
             }
@@ -292,6 +361,7 @@ object WebPageVideoScanner {
         val lowerMime = mimeHint.lowercase(Locale.ROOT)
         return when {
             lowerUrl.endsWith(".m3u8") || lowerMime.contains("mpegurl") -> "mp4" to "application/x-mpegURL"
+            lowerUrl.endsWith(".mpd") || lowerMime.contains("dash") -> "mp4" to "application/dash+xml"
             lowerUrl.endsWith(".webm") || lowerMime.contains("webm") -> "webm" to "video/webm"
             lowerUrl.endsWith(".mov") || lowerMime.contains("quicktime") -> "mov" to "video/quicktime"
             lowerUrl.endsWith(".mkv") || lowerMime.contains("matroska") -> "mkv" to "video/x-matroska"

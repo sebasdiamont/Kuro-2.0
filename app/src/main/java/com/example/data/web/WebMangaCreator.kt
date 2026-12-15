@@ -403,14 +403,32 @@ object WebMangaCreator {
                                         (out.payload == null || out.payload.isThumbnailWarning)
                                     ) {
                                         val viewerUrl = task.img.viewerPageUrl.trim()
-                                        val resolvedViewer = runCatching {
-                                            WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
-                                                context = context,
+                                        // Try fast HTTP viewer resolution first (<50ms) before opening heavy hidden WebView
+                                        val fastViewerUrl = runCatching {
+                                            resolveViewerPageImageUrl(
                                                 viewerUrl = viewerUrl,
-                                                pageReferer = task.stagedCh.pageUrl,
-                                                adGuardEnabled = true
+                                                referer = task.stagedCh.pageUrl,
+                                                userAgent = cleanUa,
+                                                cookies = task.stagedCh.cookies
                                             )
                                         }.getOrNull()
+
+                                        val resolvedViewer = if (!fastViewerUrl.isNullOrBlank()) {
+                                            WebSeriesCrawler.ResolvedViewerImage(
+                                                viewerUrl = viewerUrl,
+                                                imageUrl = fastViewerUrl,
+                                                candidates = deriveFullResolutionCandidates(fastViewerUrl, includeSpeculative = false)
+                                            )
+                                        } else {
+                                            runCatching {
+                                                WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                                    context = context,
+                                                    viewerUrl = viewerUrl,
+                                                    pageReferer = task.stagedCh.pageUrl,
+                                                    adGuardEnabled = true
+                                                )
+                                            }.getOrNull()
+                                        }
                                         if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
                                             val upgradedImg = task.img.copy(
                                                 url = resolvedViewer.imageUrl,
@@ -1582,17 +1600,25 @@ object WebMangaCreator {
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-        
-        // Fast path optimization for 3hentai / nhentai / direct image URLs to prevent infinite hanging/retries
-        val isHentaiDirect = hostKey.contains("3hentai") || hostKey.contains("nhentai") ||
-            hostKey.contains("hhentai") ||
-            baseImageUrl.contains(".jpg", true) || baseImageUrl.contains(".jpeg", true) ||
-            baseImageUrl.contains(".png", true) || baseImageUrl.contains(".webp", true)
+        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
 
-        if (isHentaiDirect && !baseImageUrl.startsWith("file:", true) && !baseImageUrl.startsWith("data:", true)) {
+        // Fast path optimization: Prioritize direct full-resolution image URL (e.g. 1.jpg instead of thumbnail 1t.jpg)
+        val highResTarget = baseHighResUrl?.takeIf { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+            ?: derivedBaseCandidates.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+            ?: image.candidateUrls.firstOrNull { !it.equals(baseImageUrl, true) && !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+
+        val fastCandidatesToTry = buildList {
+            if (highResTarget != null) add(highResTarget)
+            derivedBaseCandidates.filter { !WebPageImageScanner.isLikelyThumbnailUrl(it) && it != highResTarget }.forEach { add(it) }
+            if (highResTarget == null) add(baseImageUrl)
+        }.distinct()
+
+        for (directTarget in fastCandidatesToTry) {
+            if (isCancelledOrPaused()) return FetchAttemptResult(error = "Pausado")
+            if (directTarget.startsWith("file:", true) || directTarget.startsWith("data:", true)) continue
             val directOutcome = runCatching {
                 fetchImageBytesWithRetry(
-                    rawUrl = baseImageUrl,
+                    rawUrl = directTarget,
                     referer = referer,
                     userAgent = userAgent,
                     cookies = cookies,
@@ -1609,21 +1635,21 @@ object WebMangaCreator {
                     val maxDim = maxOf(w, h)
                     val minDim = minOf(w, h)
                     val isThumb = maxDim < 550 || minDim < 320
-                    val payload = VerifiedImagePayload(
-                        bytes = finalBytes,
-                        ext = finalExt,
-                        urlUsed = finalUrl,
-                        width = w,
-                        height = h,
-                        isThumbnailWarning = isThumb,
-                        candidatesTested = 1
-                    )
-                    return FetchAttemptResult(payload = payload)
+                    if (!isThumb || fastCandidatesToTry.size == 1) {
+                        val payload = VerifiedImagePayload(
+                            bytes = finalBytes,
+                            ext = finalExt,
+                            urlUsed = finalUrl,
+                            width = w,
+                            height = h,
+                            isThumbnailWarning = isThumb,
+                            candidatesTested = 1
+                        )
+                        return FetchAttemptResult(payload = payload)
+                    }
                 }
             }
         }
-
-        val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
 
         val nonSpeculativeSpecs = mutableListOf<CandidateSpec>()
         val speculativeSpecs = mutableListOf<CandidateSpec>()
@@ -1863,6 +1889,46 @@ object WebMangaCreator {
             val q = u.query.orEmpty()
             val origin = "${u.protocol}://${u.authority}"
 
+            // 0a. 3hentai: cdn.3hentai.net/d/{id}/{page}t.{ext} -> cdn.3hentai.net/d/{id}/{page}.{ext}
+            if (host.contains("3hentai.net") && path.contains("/d/")) {
+                val match = Regex("""/(\d+)t\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
+                if (match != null) {
+                    val pageNum = match.groupValues[1]
+                    val origExt = match.groupValues[2].lowercase()
+                    val basePath = path.substringBeforeLast('/')
+                    out.add("$origin$basePath/$pageNum.$origExt")
+                    if (origExt != "png") out.add("$origin$basePath/$pageNum.png")
+                    if (origExt != "webp") out.add("$origin$basePath/$pageNum.webp")
+                    if (origExt != "jpg" && origExt != "jpeg") out.add("$origin$basePath/$pageNum.jpg")
+                }
+            }
+
+            // 0b. nhentai: t[0-9]?.nhentai.net/galleries/{id}/{page}t.{ext} -> i[0-9]?.nhentai.net/galleries/{id}/{page}.{ext}
+            if (host.contains("nhentai.net") && path.contains("/galleries/")) {
+                val targetHost = if (host.startsWith("t")) "i" + host.substring(1) else "i.nhentai.net"
+                val match = Regex("""/(\d+)t\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
+                if (match != null) {
+                    val pageNum = match.groupValues[1]
+                    val origExt = match.groupValues[2].lowercase()
+                    val basePath = path.substringBeforeLast('/')
+                    out.add("https://$targetHost$basePath/$pageNum.$origExt")
+                    if (origExt != "png") out.add("https://$targetHost$basePath/$pageNum.png")
+                    if (origExt != "webp") out.add("https://$targetHost$basePath/$pageNum.webp")
+                    if (origExt != "jpg" && origExt != "jpeg") out.add("https://$targetHost$basePath/$pageNum.jpg")
+                }
+            }
+
+            // 0c. Generic manga gallery / {page}t.{ext} -> /{page}.{ext}
+            val genericMangaThumb = Regex("""/(\d+)t\.(jpe?g|png|webp|avif)($|[?#])""", RegexOption.IGNORE_CASE)
+            if (genericMangaThumb.containsMatchIn(normalized)) {
+                val upgraded = genericMangaThumb.replace(normalized, "/$1.$2$3")
+                out.add(upgraded)
+                if (host.startsWith("t.") || host.startsWith("thumbs.") || host.startsWith("thumb.")) {
+                    val directHost = host.replaceFirst(Regex("""^(t|thumbs?)\."""), "i.")
+                    out.add(upgraded.replace(host, directHost))
+                }
+            }
+
             // 1. Next.js image optimizer: /_next/image?url=<encoded>&w=384&q=75
             if (path.endsWith("/_next/image") && q.isNotBlank()) {
                 val targetParam = q.split('&')
@@ -2033,7 +2099,7 @@ object WebMangaCreator {
             }
         }
         out.remove(rawUrl)
-        return out.toList().take(4)
+        return out.toList().take(8)
     }
 
     data class FastViewerResolution(
