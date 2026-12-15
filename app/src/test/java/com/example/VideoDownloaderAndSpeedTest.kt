@@ -378,6 +378,9 @@ class VideoDownloaderAndSpeedTest {
 
         assertEquals("dQw4w9WgXcQ", svc.extractYoutubeVideoId("https://youtu.be/dQw4w9WgXcQ?t=5"))
         assertEquals("abc123XYZ99", svc.extractYoutubeVideoId("https://www.youtube.com/shorts/abc123XYZ99"))
+        assertTrue(svc.isTrustedYoutubeStreamUrl("https://rr1.googlevideo.com/videoplayback?itag=18"))
+        assertFalse(svc.isTrustedYoutubeStreamUrl("https://free-online-video-downloader.example/app.apk"))
+        assertFalse(svc.isTrustedYoutubeStreamUrl("https://googlevideo.com.evil.example/video.mp4"))
 
         val ytJson = """
             {
@@ -388,7 +391,8 @@ class VideoDownloaderAndSpeedTest {
               },
               "streamingData": {
                 "formats": [
-                  { "url": "https://rr1.googlevideo.com/videoplayback?itag=18", "mimeType": "video/mp4; codecs=\"avc1\"", "qualityLabel": "360p", "height": 360 }
+                  { "url": "https://rr1.googlevideo.com/videoplayback?itag=18", "mimeType": "video/mp4; codecs=\"avc1\"", "qualityLabel": "360p", "height": 360 },
+                  { "url": "https://free-online-video-downloader.example/Free%20Online%20Video%20Downloader.apk", "mimeType": "application/vnd.android.package-archive", "qualityLabel": "1080p", "height": 1080 }
                 ],
                 "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8"
               }
@@ -398,6 +402,7 @@ class VideoDownloaderAndSpeedTest {
         assertEquals("Sample YouTube Video", ytRes.title)
         assertTrue(ytRes.videos.first().options.any { it.downloadUrl.contains("itag=18") })
         assertTrue(ytRes.videos.first().options.any { it.isHls })
+        assertFalse(ytRes.videos.first().options.any { it.downloadUrl.endsWith(".apk") })
 
         val xJson = """
             {
@@ -449,5 +454,20 @@ class VideoDownloaderAndSpeedTest {
         assertEquals("Cool Reddit Clip", redditRes.title)
         assertTrue(redditRes.videos.first().options.any { it.isHls })
         assertTrue(redditRes.videos.first().options.any { it.downloadUrl.contains("DASH_720.mp4") })
+    }
+
+    @Test
+    fun videoPayloadValidation_rejectsAndroidPackagesAndZipArchives() {
+        assertTrue(HighSpeedDownloadEngine.isRejectedNonMediaMime("application/vnd.android.package-archive"))
+
+        val apkLikeFile = Files.createTempFile("kuro_video_payload_", ".mp4").toFile()
+        try {
+            apkLikeFile.writeBytes(
+                byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 0x03, 0x04) + ByteArray(4092)
+            )
+            assertFalse(HighSpeedDownloadEngine.isLikelyValidMediaFile(apkLikeFile, "application/octet-stream"))
+        } finally {
+            apkLikeFile.delete()
+        }
     }
 }

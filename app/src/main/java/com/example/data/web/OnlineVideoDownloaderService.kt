@@ -35,7 +35,8 @@ import kotlin.coroutines.resume
  * Resolves social & web video links (YouTube, Instagram, TikTok, X/Twitter, Reddit, Facebook,
  * Vimeo, Dailymotion, direct MP4/WebM/M3U8, etc.) by probing direct media streams, native
  * platform/HTML JSON endpoints, offscreen WebView stream capture on the target link itself,
- * and finally falling back to live web search for online downloader services.
+ * and finally falling back to live web search for other platforms. YouTube accepts only official
+ * Google video streams.
  */
 object OnlineVideoDownloaderService {
 
@@ -77,6 +78,18 @@ object OnlineVideoDownloaderService {
         ) firstToken else "https://$firstToken"
     }
 
+    private fun filterYouTubeMediaItems(items: List<DetectedWebVideoItem>): List<DetectedWebVideoItem> {
+        return items.mapNotNull { item ->
+            val options = item.options.filter { option ->
+                val mime = option.mimeType.substringBefore(';').trim().lowercase(Locale.ROOT)
+                isTrustedYoutubeStreamUrl(option.downloadUrl) &&
+                    (mime.startsWith("video/") || mime.startsWith("audio/") || option.isHls) &&
+                    verifyOptionReachableAsMedia(option)
+            }
+            if (options.isEmpty()) null else item.copy(options = options)
+        }
+    }
+
     fun detectPlatformLabel(url: String): String =
         DynamicWebSearchVideoDownloader.recognizePlatform(url).label
 
@@ -96,11 +109,15 @@ object OnlineVideoDownloaderService {
             // 1. Direct video file / HLS stream probe
             val looksDirect = WebPageVideoScanner.isLikelyVideoStreamUrl(cleanUrl)
             onStatus("Analizando enlace ($platform)…")
-            val directProbe = runCatching {
-                HighSpeedDownloadEngine.probeRemoteResource(cleanUrl, userAgent = BROWSER_UA)
-            }.getOrNull()
+            val directProbe = if (platform == "YouTube") {
+                null
+            } else {
+                runCatching {
+                    HighSpeedDownloadEngine.probeRemoteResource(cleanUrl, userAgent = BROWSER_UA)
+                }.getOrNull()
+            }
             val mimeLower = directProbe?.mimeType?.lowercase(Locale.ROOT).orEmpty()
-            if (looksDirect || mimeLower.startsWith("video/") || mimeLower.contains("mpegurl")) {
+            if (platform != "YouTube" && (looksDirect || mimeLower.startsWith("video/") || mimeLower.contains("mpegurl"))) {
                 val isHls = cleanUrl.contains(".m3u8", ignoreCase = true) || mimeLower.contains("mpegurl")
                 val (ext, mime) = WebPageVideoScanner.inferExtAndMime(cleanUrl, mimeLower)
                 val baseItem = DetectedWebVideoItem(
@@ -134,29 +151,35 @@ object OnlineVideoDownloaderService {
 
             // 2. Direct platform endpoints & HTML/JSON metadata extractors (fast, no third-party needed)
             onStatus("Extrayendo vídeo directamente ($platform)…")
-            var platformDiagnostic: String? = null
             if (platform == "YouTube") {
                 val (ytResolved, ytReason) = resolveYoutubeDirectWithDiagnostic(cleanUrl)
                 if (ytResolved != null) {
                     val expanded = runCatching {
                         WebPageVideoScanner.expandHlsVariants(ytResolved.videos, cleanUrl, DESKTOP_UA)
                     }.getOrDefault(ytResolved.videos)
-                    if (expanded.any { it.options.isNotEmpty() }) {
-                        return@withContext Result.success(ytResolved.copy(videos = expanded))
+                    val verified = filterYouTubeMediaItems(expanded)
+                    if (verified.isNotEmpty()) {
+                        return@withContext Result.success(ytResolved.copy(videos = verified))
                     }
                 }
-                platformDiagnostic = ytReason
                 onStatus("Comprobando reproductor directo de YouTube…")
                 resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
                     val expanded = runCatching {
                         WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
                     }.getOrDefault(resolved.videos)
-                    if (expanded.any { it.options.isNotEmpty() }) {
-                        return@withContext Result.success(resolved.copy(videos = expanded))
+                    val verified = filterYouTubeMediaItems(expanded)
+                    if (verified.isNotEmpty()) {
+                        return@withContext Result.success(resolved.copy(videos = verified))
                     }
                 }
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        ytReason ?: "No se encontró un stream de vídeo oficial de YouTube para descargar."
+                    )
+                )
             }
 
+            var platformDiagnostic: String? = null
             try {
                 resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { resolved ->
                     val expanded = runCatching {
@@ -310,6 +333,11 @@ object OnlineVideoDownloaderService {
         return null
     }
 
+    internal fun isTrustedYoutubeStreamUrl(rawUrl: String): Boolean = runCatching {
+        val host = URL(rawUrl).host.lowercase(Locale.ROOT).removePrefix("www.")
+        host == "googlevideo.com" || host.endsWith(".googlevideo.com")
+    }.getOrDefault(false)
+
     private fun resolveYoutubeDirectWithDiagnostic(url: String): Pair<ResolvedVideoSource?, String?> {
         val videoId = extractYoutubeVideoId(url) ?: return null to "No se encontró el identificador de vídeo de YouTube en ese enlace."
         var diagnosticReason: String? = null
@@ -437,7 +465,7 @@ object OnlineVideoDownloaderService {
             for (el in arr) {
                 val f = el.asObj() ?: continue
                 val dlUrl = f.str("url").trim()
-                if (dlUrl.isBlank() || !dlUrl.startsWith("http") || !seenUrls.add(dlUrl)) continue
+                if (!isTrustedYoutubeStreamUrl(dlUrl) || !seenUrls.add(dlUrl)) continue
                 val mimeRaw = f.str("mimeType", "video/mp4")
                 val mime = mimeRaw.substringBefore(';').trim().ifBlank { "video/mp4" }
                 val isAudio = mime.startsWith("audio/")
@@ -486,7 +514,7 @@ object OnlineVideoDownloaderService {
 
         parseFormatArray(streaming["formats"].asArr(), muxed = true)
         val hlsManifest = streaming.str("hlsManifestUrl").trim()
-        if (hlsManifest.startsWith("http") && seenUrls.add(hlsManifest)) {
+        if (isTrustedYoutubeStreamUrl(hlsManifest) && seenUrls.add(hlsManifest)) {
             options.add(
                 1500 to VideoQualityOption(
                     id = "yt_hls_${options.size}",

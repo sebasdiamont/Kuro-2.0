@@ -136,6 +136,8 @@ object HighSpeedDownloadEngine {
             m.contains("xhtml") ||
             m.contains("json") ||
             m.contains("xml") ||
+            m.contains("android.package-archive") ||
+            m.contains("x-android-package") ||
             m.startsWith("image/")
     }
 
@@ -147,6 +149,15 @@ object HighSpeedDownloadEngine {
             file.inputStream().use { inp -> inp.read(head) }
         }.getOrDefault(0)
         if (readCount < 16) return false
+
+        // APKs are ZIP archives; they must never be accepted as downloaded video payloads.
+        if (readCount >= 4 &&
+            head[0] == 'P'.code.toByte() &&
+            head[1] == 'K'.code.toByte() &&
+            ((head[2] == 0x03.toByte() && head[3] == 0x04.toByte()) ||
+                (head[2] == 0x05.toByte() && head[3] == 0x06.toByte()) ||
+                (head[2] == 0x07.toByte() && head[3] == 0x08.toByte()))
+        ) return false
 
         // Reject image signatures
         if (readCount >= 4 && head[0] == 0x89.toByte() && head[1] == 0x50.toByte() &&
