@@ -63,17 +63,17 @@ import okhttp3.Request
 object WebMangaCreator {
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 128
-        maxRequestsPerHost = 48
+        maxRequests = 512
+        maxRequestsPerHost = 256
     }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(128, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
@@ -1597,7 +1597,7 @@ object WebMangaCreator {
                     userAgent = userAgent,
                     cookies = cookies,
                     isCancelledOrPaused = isCancelledOrPaused,
-                    maxRetries = 1
+                    maxRetries = 0
                 )
             }.getOrNull()
             if (directOutcome != null) {
