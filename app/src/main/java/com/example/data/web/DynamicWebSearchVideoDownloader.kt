@@ -77,6 +77,31 @@ object DynamicWebSearchVideoDownloader {
         "xataka.com", "genbeta.com", "computerhoy.com", "softonic.com", "uptodown.com"
     )
 
+    fun extractCleanBrandName(rawHost: String): String {
+        val clean = rawHost.lowercase(Locale.ROOT)
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
+            .removePrefix("video.")
+            .removePrefix("embed.")
+            .removePrefix("api.")
+            .removePrefix("cdn.")
+            .removePrefix("player.")
+            .removePrefix("watch.")
+            .removePrefix("v.")
+            .removePrefix("s.")
+        val parts = clean.split('.')
+        if (parts.isEmpty()) return "web"
+        val tld2 = if (parts.size >= 3 && parts[parts.size - 2] in setOf("com", "co", "org", "net", "gob", "edu", "tv", "me")) {
+            parts[parts.size - 3]
+        } else if (parts.size >= 2) {
+            parts[parts.size - 2]
+        } else {
+            parts[0]
+        }
+        return tld2.ifBlank { "web" }
+    }
+
     fun recognizePlatform(videoUrl: String): PlatformInfo {
         val parsedHost = runCatching { URL(videoUrl).host }.getOrNull().orEmpty()
         val fallbackHost = videoUrl.substringAfter("://", videoUrl)
@@ -96,95 +121,119 @@ object DynamicWebSearchVideoDownloader {
                 val isShorts = lower.contains("/shorts/")
                 PlatformInfo(
                     label = "YouTube",
-                    sourceHost = "youtube",
+                    sourceHost = "youtube.com",
                     searchQueries = if (isShorts) {
                         listOf(
-                            "youtube shorts video downloader online mp4",
-                            "youtube video downloader online hd mp4",
-                            "descargar videos de youtube online gratis"
+                            "descargar video de YouTube Shorts online",
+                            "descargar shorts de youtube gratis",
+                            "youtube shorts downloader online"
                         )
                     } else {
                         listOf(
-                            "youtube video downloader online mp4 hd",
-                            "descargar videos de youtube online gratis"
+                            "descargar video de YouTube",
+                            "descargar videos de youtube online gratis",
+                            "youtube video downloader online"
                         )
                     }
                 )
             }
             host.endsWith("instagram.com") || host == "instagr.am" -> PlatformInfo(
                 label = "Instagram",
-                sourceHost = "instagram",
+                sourceHost = "instagram.com",
                 searchQueries = listOf(
-                    "instagram video reels downloader online",
-                    "descargar video instagram online gratis"
+                    "descargar video de Instagram",
+                    "descargar reels instagram online",
+                    "instagram video downloader online"
                 )
             )
             host.endsWith("tiktok.com") -> PlatformInfo(
                 label = "TikTok",
-                sourceHost = "tiktok",
+                sourceHost = "tiktok.com",
                 searchQueries = listOf(
-                    "tiktok video downloader no watermark online",
-                    "descargar video tiktok sin marca de agua online"
+                    "descargar video de TikTok",
+                    "descargar video tiktok sin marca de agua",
+                    "tiktok video downloader no watermark"
                 )
             )
             host.endsWith("twitter.com") || host == "x.com" || host.endsWith(".x.com") -> PlatformInfo(
-                label = "X / Twitter",
-                sourceHost = "twitter",
+                label = "Twitter",
+                sourceHost = "twitter.com",
                 searchQueries = listOf(
-                    "twitter x video downloader online mp4",
-                    "descargar video twitter x online"
+                    "descargar video de Twitter",
+                    "descargar video de X",
+                    "descargar video twitter online",
+                    "twitter video downloader online"
                 )
             )
             host.endsWith("facebook.com") || host == "fb.watch" || host == "fb.com" -> PlatformInfo(
                 label = "Facebook",
-                sourceHost = "facebook",
+                sourceHost = "facebook.com",
                 searchQueries = listOf(
-                    "facebook video downloader hd online",
-                    "descargar video facebook online gratis"
+                    "descargar video de Facebook",
+                    "descargar video facebook online hd",
+                    "facebook video downloader online"
                 )
             )
             host.endsWith("reddit.com") || host == "redd.it" || host == "v.redd.it" -> PlatformInfo(
                 label = "Reddit",
-                sourceHost = "reddit",
+                sourceHost = "reddit.com",
                 searchQueries = listOf(
-                    "reddit video downloader with audio online",
-                    "descargar video reddit con audio online"
+                    "descargar video de Reddit",
+                    "descargar video reddit con audio online",
+                    "reddit video downloader with audio"
                 )
             )
             host.endsWith("vimeo.com") -> PlatformInfo(
                 label = "Vimeo",
-                sourceHost = "vimeo",
-                searchQueries = listOf("vimeo video downloader online mp4")
+                sourceHost = "vimeo.com",
+                searchQueries = listOf(
+                    "descargar video de Vimeo",
+                    "vimeo video downloader online"
+                )
             )
             host.endsWith("dailymotion.com") || host == "dai.ly" -> PlatformInfo(
                 label = "Dailymotion",
-                sourceHost = "dailymotion",
-                searchQueries = listOf("dailymotion video downloader online mp4")
+                sourceHost = "dailymotion.com",
+                searchQueries = listOf(
+                    "descargar video de Dailymotion",
+                    "dailymotion video downloader online"
+                )
             )
             host.endsWith("twitch.tv") -> PlatformInfo(
                 label = "Twitch",
-                sourceHost = "twitch",
-                searchQueries = listOf("twitch clip video downloader online")
+                sourceHost = "twitch.tv",
+                searchQueries = listOf(
+                    "descargar video de Twitch",
+                    "twitch clip video downloader online"
+                )
             )
             host.contains("pinterest.") || host == "pin.it" -> PlatformInfo(
                 label = "Pinterest",
-                sourceHost = "pinterest",
-                searchQueries = listOf("pinterest video downloader online")
+                sourceHost = "pinterest.com",
+                searchQueries = listOf(
+                    "descargar video de Pinterest",
+                    "pinterest video downloader online"
+                )
             )
             host.endsWith("threads.net") -> PlatformInfo(
                 label = "Threads",
-                sourceHost = "threads",
-                searchQueries = listOf("threads video downloader online")
+                sourceHost = "threads.net",
+                searchQueries = listOf(
+                    "descargar video de Threads",
+                    "threads video downloader online"
+                )
             )
             else -> {
-                val brand = host.substringBefore('.').ifBlank { "web" }
-                val label = if (host.isNotBlank()) host else "Web"
+                val cleanBrand = extractCleanBrandName(host)
+                val displayBrand = cleanBrand.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
                 PlatformInfo(
-                    label = label,
-                    sourceHost = brand,
+                    label = displayBrand,
+                    sourceHost = host,
                     searchQueries = listOf(
-                        "$brand online video downloader",
-                        "online video downloader from url mp4"
+                        "descargar video de $displayBrand",
+                        "descargar video de $host",
+                        "$displayBrand video downloader online",
+                        "descargar video online de $displayBrand gratis"
                     )
                 )
             }
@@ -245,36 +294,21 @@ object DynamicWebSearchVideoDownloader {
         val cleanUrl = OnlineVideoDownloaderService.normalizeInputUrl(rawVideoUrl)
         if (cleanUrl.isNotBlank()) {
             val info = recognizePlatform(cleanUrl)
-            val resolved = when (info.label) {
-                "X / Twitter" -> "Twitter X"
-                "Web" -> ""
-                else -> info.label
+            if (info.label.isNotBlank() && !info.label.equals("Web", ignoreCase = true)) {
+                return info.label
             }
-            if (resolved.isNotBlank()) return resolved
         }
-        val lower = rawVideoUrl.lowercase(Locale.ROOT)
-        return when {
-            lower.contains("youtube") || lower.contains("youtu.be") -> "YouTube"
-            lower.contains("instagram") || lower.contains("instagr.am") -> "Instagram"
-            lower.contains("tiktok") -> "TikTok"
-            lower.contains("twitter.com") || lower.contains("x.com/") -> "Twitter X"
-            lower.contains("facebook") || lower.contains("fb.watch") -> "Facebook"
-            lower.contains("reddit") || lower.contains("redd.it") -> "Reddit"
-            lower.contains("vimeo") -> "Vimeo"
-            lower.contains("dailymotion") || lower.contains("dai.ly") -> "Dailymotion"
-            lower.contains("twitch.tv") -> "Twitch"
-            lower.contains("pinterest") || lower.contains("pin.it") -> "Pinterest"
-            lower.contains("threads.net") -> "Threads"
-            else -> ""
-        }
+        val host = runCatching { URL(rawVideoUrl).host }.getOrNull().orEmpty()
+        val brand = extractCleanBrandName(host)
+        return brand.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
     }
 
     fun buildWebSearchQueryForVideoUrl(rawVideoUrl: String): String {
         val domainName = extractDomainNameForSearch(rawVideoUrl)
-        return if (domainName.isBlank()) {
-            "descargar video gratis online"
+        return if (domainName.isBlank() || domainName.equals("Web", ignoreCase = true)) {
+            "descargar video online gratis"
         } else {
-            "descargar video de $domainName gratis"
+            "descargar video de $domainName"
         }
     }
 
@@ -344,7 +378,7 @@ object DynamicWebSearchVideoDownloader {
         val queries = platformInfo.searchQueries.take(2)
         val rawResults = Collections.synchronizedList(mutableListOf<DiscoveredDownloaderSite>())
 
-        // 1. Query multiple live search engines over HTTP concurrently
+        // 1. Query multiple live search engines over HTTP concurrently (strictly parsing organic results)
         val httpJobs = queries.flatMap { q ->
             val enc = runCatching { URLEncoder.encode(q, "UTF-8") }.getOrDefault(q)
             listOf(
@@ -355,7 +389,7 @@ object DynamicWebSearchVideoDownloader {
                         userAgent = DESKTOP_UA
                     )
                     if (!html.isNullOrBlank()) {
-                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo))
+                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "ddg_html"))
                     }
                 },
                 async(Dispatchers.IO) {
@@ -365,18 +399,18 @@ object DynamicWebSearchVideoDownloader {
                         userAgent = MOBILE_UA
                     )
                     if (!html.isNullOrBlank()) {
-                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo))
+                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "ddg_lite"))
                     }
                 },
                 async(Dispatchers.IO) {
                     val html = HighSpeedDownloadEngine.fetchTextFast(
-                        "https://www.bing.com/search?q=$enc&count=15",
+                        "https://www.bing.com/search?q=$enc&count=15&setlang=es",
                         referer = "https://www.bing.com/",
                         userAgent = DESKTOP_UA,
                         extraHeaders = mapOf("Accept-Language" to "es-ES,es;q=0.9,en;q=0.8")
                     )
                     if (!html.isNullOrBlank()) {
-                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo))
+                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "bing"))
                     }
                 },
                 async(Dispatchers.IO) {
@@ -386,28 +420,35 @@ object DynamicWebSearchVideoDownloader {
                         userAgent = DESKTOP_UA
                     )
                     if (!html.isNullOrBlank()) {
-                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo))
+                        rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "yahoo"))
                     }
                 }
             )
         }
         runCatching { withTimeoutOrNull(9_000L) { httpJobs.awaitAll() } }
 
-        // 2. If HTTP search returned fewer than 2 distinct downloader sites (e.g. bot wall), search via live WebView
-        if (rankAndDeduplicateSites(rawResults, platformInfo).size < 2) {
+        val rankedHttp = rankAndDeduplicateSites(rawResults, platformInfo)
+        val hasStrongHttp = rankedHttp.count { it.score >= 220 } >= 2
+
+        // 2. Always query Google/Bing/DDG via offscreen WebView if HTTP search didn't return strong top organic tools
+        if (rankedHttp.size < 3 || !hasStrongHttp) {
             val primaryQuery = queries.firstOrNull().orEmpty()
             val enc = runCatching { URLEncoder.encode(primaryQuery, "UTF-8") }.getOrDefault(primaryQuery)
             val webViewUrls = listOf(
-                "https://www.google.com/search?q=$enc",
-                "https://www.bing.com/search?q=$enc",
-                "https://duckduckgo.com/?q=$enc"
+                "https://www.google.com/search?q=$enc&hl=es",
+                "https://duckduckgo.com/?q=$enc",
+                "https://www.bing.com/search?q=$enc&setlang=es"
             )
             for (searchUrl in webViewUrls) {
                 val found = runCatching {
                     searchViaOffscreenWebView(context, searchUrl, platformInfo, adGuardEnabled)
                 }.getOrDefault(emptyList())
                 if (found.isNotEmpty()) {
-                    rawResults.addAll(found)
+                    // Google organic WebView results get a slight priority boost so real top search results win
+                    val boosted = if (searchUrl.contains("google.com")) {
+                        found.map { it.copy(score = it.score + 40) }
+                    } else found
+                    rawResults.addAll(boosted)
                     if (rankAndDeduplicateSites(rawResults, platformInfo).size >= 4) break
                 }
             }
@@ -418,9 +459,43 @@ object DynamicWebSearchVideoDownloader {
 
     internal fun parseSearchResultsFromHtml(
         html: String,
-        platformInfo: PlatformInfo
+        platformInfo: PlatformInfo,
+        engineHint: String = ""
     ): List<DiscoveredDownloaderSite> {
         val out = mutableListOf<DiscoveredDownloaderSite>()
+        // Prefer organic search result anchors over arbitrary nav/ad/footer links
+        val organicPatterns = when (engineHint) {
+            "ddg_html" -> listOf(
+                Regex("""<a\b[^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                Regex("""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            )
+            "ddg_lite" -> listOf(
+                Regex("""<a\b[^>]*class\s*=\s*["'][^"']*\bresult-link\b[^"']*["'][^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
+                Regex("""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*class\s*=\s*["'][^"']*\bresult-link\b[^"']*["'][^>]*>(.*?)</a>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            )
+            "bing" -> listOf(
+                Regex("""<li\b[^>]*class\s*=\s*["'][^"']*\bb_algo\b[^"']*["'][^>]*>[\s\S]*?<h2\b[^>]*>\s*<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""", RegexOption.IGNORE_CASE)
+            )
+            "yahoo" -> listOf(
+                Regex("""<h3\b[^>]*class\s*=\s*["'][^"']*\btitle\b[^"']*["'][^>]*>\s*<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""", RegexOption.IGNORE_CASE)
+            )
+            else -> emptyList()
+        }
+
+        var rankIdx = 0
+        for (pattern in organicPatterns) {
+            for (match in pattern.findAll(html)) {
+                val rawHref = match.groupValues[1].replace("&amp;", "&").trim()
+                val rawText = match.groupValues[2].replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+                val resolved = unwrapSearchEngineRedirect(rawHref) ?: continue
+                val candidate = scoreCandidateUrl(resolved, rawText, platformInfo, rankIdx) ?: continue
+                out.add(candidate)
+                rankIdx++
+            }
+            if (out.isNotEmpty()) return out
+        }
+
+        // Fallback when engine HTML layout changed: scan anchors with strict penalty for unverified positions
         val anchorRe = Regex(
             """<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
@@ -435,8 +510,9 @@ object DynamicWebSearchVideoDownloader {
                 .trim()
 
             val resolved = unwrapSearchEngineRedirect(rawHref) ?: continue
-            val candidate = scoreCandidateUrl(resolved, rawText, platformInfo) ?: continue
+            val candidate = scoreCandidateUrl(resolved, rawText, platformInfo, rankIdx + 6) ?: continue
             out.add(candidate)
+            rankIdx++
         }
         return out
     }
@@ -449,6 +525,14 @@ object DynamicWebSearchVideoDownloader {
             rawHref.startsWith("//") -> "https:$rawHref"
             rawHref.startsWith("/l/?", ignoreCase = true) -> "https://duckduckgo.com$rawHref"
             else -> rawHref
+        }
+
+        // Skip search engine ad click trackers
+        val lowNorm = normalized.lowercase(Locale.ROOT)
+        if (lowNorm.contains("bing.com/aclick") || lowNorm.contains("duckduckgo.com/y.js") ||
+            lowNorm.contains("googleadservices.com") || lowNorm.contains("adurl=")
+        ) {
+            return null
         }
 
         // DuckDuckGo uddg=
@@ -502,7 +586,8 @@ object DynamicWebSearchVideoDownloader {
     internal fun scoreCandidateUrl(
         candidateUrl: String,
         titleText: String,
-        platformInfo: PlatformInfo
+        platformInfo: PlatformInfo,
+        rankOrder: Int = 0
     ): DiscoveredDownloaderSite? {
         val parsed = runCatching { URL(candidateUrl) }.getOrNull() ?: return null
         val host = parsed.host.lowercase(Locale.ROOT).removePrefix("www.")
@@ -510,10 +595,29 @@ object DynamicWebSearchVideoDownloader {
 
         if (SEARCH_ENGINE_HOSTS.any { host == it || host.endsWith(".$it") }) return null
         if (NON_TOOL_HOSTS.any { host == it || host.endsWith(".$it") }) return null
-        if (platformInfo.sourceHost.length >= 3 && host.contains(platformInfo.sourceHost)) return null
-        if (host.contains("doubleclick") || host.contains("googlesyndication") || host.contains("facebook.com") ||
-            host.contains("instagram.com") || host.contains("youtube.com") || host.contains("tiktok.com") ||
-            host.contains("twitter.com") || host.contains("reddit.com")
+
+        val sourceDomain = platformInfo.sourceHost.lowercase(Locale.ROOT)
+        // Avoid source media/social platforms, app stores, wikis, and ad networks
+        if (host == sourceDomain || host.endsWith(".$sourceDomain") ||
+            host == "twitter.com" || host.endsWith(".twitter.com") ||
+            host == "x.com" || host.endsWith(".x.com") ||
+            host == "facebook.com" || host.endsWith(".facebook.com") ||
+            host == "instagram.com" || host.endsWith(".instagram.com") ||
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" ||
+            host == "tiktok.com" || host.endsWith(".tiktok.com") ||
+            host == "reddit.com" || host.endsWith(".reddit.com") ||
+            host == "vimeo.com" || host.endsWith(".vimeo.com") ||
+            host == "dailymotion.com" || host.endsWith(".dailymotion.com") ||
+            host == "twitch.tv" || host.endsWith(".twitch.tv") ||
+            host == "pinterest.com" || host.endsWith(".pinterest.com") ||
+            host == "threads.net" || host.endsWith(".threads.net") ||
+            host.startsWith("support.") || host.startsWith("help.") || host.startsWith("docs.") ||
+            host.startsWith("chrome.") || host.contains("chromewebstore") ||
+            host.contains("addons.mozilla") || host.contains("apkpure") ||
+            host.contains("apkcombo") || host.contains("malavida") || host.contains("andro4all") ||
+            host.contains("elandroidelibre") || host.contains("howtogeek") || host.contains("tomsguide") ||
+            host.contains("doubleclick") || host.contains("googlesyndication") || host.contains("adservice") ||
+            host.contains("taboola") || host.contains("outbrain")
         ) return null
 
         val path = parsed.path.lowercase(Locale.ROOT)
@@ -522,39 +626,48 @@ object DynamicWebSearchVideoDownloader {
         // Reject obvious static files or non-downloader sites
         if (path.endsWith(".pdf") || path.endsWith(".jpg") || path.endsWith(".png") || path.endsWith(".xml")) return null
 
-        var score = 0
-        val actionKeywords = listOf(
-            "download", "descargar", "downloader", "save", "snap", "mp4", "video",
-            "converter", "convert", "grab", "reel", "shorts", "watermark"
+        val titleLower = titleText.lowercase(Locale.ROOT)
+        val articleMarkers = listOf(
+            "/blog", "/article", "/news", "/how-to", "/como-", "/best-", "/top-", "/mejores-",
+            "/review", "/guide", "/guia", "/wiki", "/faq", "/privacy", "/terms", "/login", "/forum"
         )
-        actionKeywords.forEach { kw ->
-            if (host.contains(kw)) score += 25
-            if (path.contains(kw)) score += 12
-            if (titleText.contains(kw, ignoreCase = true)) score += 10
-        }
-        if (platformInfo.sourceHost.isNotBlank() && combined.contains(platformInfo.sourceHost)) {
-            score += 20
+        if (articleMarkers.any { path.contains(it) }) return null
+        if (Regex("""\b(?:top|best|mejores)\s+\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(titleLower) ||
+            Regex("""\b(?:review|reseña|guía|tutorial)\b""", RegexOption.IGNORE_CASE).containsMatchIn(titleLower) ||
+            Regex("""^(?:cómo|como|how to)\b""", RegexOption.IGNORE_CASE).containsMatchIn(titleLower)
+        ) {
+            return null
         }
 
-        // Prefer interactive tool root/short pages over articles/listicles
+        // Strict relevance gate: candidate MUST have explicit video/downloader intent before getting organic rank bonus
+        var keywordScore = 0
+        val actionKeywords = listOf(
+            "download", "descargar", "downloader", "save", "snap", "mp4", "video",
+            "converter", "convert", "grab", "reel", "shorts", "watermark", "bajar"
+        )
+        actionKeywords.forEach { kw ->
+            if (host.contains(kw)) keywordScore += 25
+            if (path.contains(kw)) keywordScore += 12
+            if (titleText.contains(kw, ignoreCase = true)) keywordScore += 12
+        }
+        if (keywordScore < 12) {
+            return null
+        }
+
+        val cleanSourceBrand = extractCleanBrandName(platformInfo.sourceHost)
+        val matchesBrand = cleanSourceBrand.isNotBlank() && cleanSourceBrand != "web" && combined.contains(cleanSourceBrand)
+        val brandBonus = if (matchesBrand) 35 else 0
+
+        // Organic search ranking bonus: top search results keep their exact real-world priority
+        val rankBonus = (250 - (rankOrder * 25)).coerceAtLeast(0)
+        var score = keywordScore + brandBonus + rankBonus
+
+        // Prefer interactive tool root/short pages over deep subpages
         val slashCount = path.trim('/').split('/').count { it.isNotBlank() }
         if (slashCount == 0) score += 24
         else if (slashCount == 1) score += 14
         else score -= (slashCount * 6)
 
-        val titleLower = titleText.lowercase(Locale.ROOT)
-        val articleMarkers = listOf(
-            "/blog", "/article", "/news", "/how-to", "/como-", "/best-", "/top-", "/mejores-",
-            "/review", "/guide", "/guia", "/wiki", "/faq", "/privacy", "/terms", "/login"
-        )
-        if (articleMarkers.any { path.contains(it) }) return null
-        if (Regex("""\b(?:top|best|mejores)\s+\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(titleLower) ||
-            Regex("""\b(?:review|reseña|guía|tutorial)\b""", RegexOption.IGNORE_CASE).containsMatchIn(titleLower)
-        ) {
-            return null
-        }
-
-        if (score < 10) return null
         return DiscoveredDownloaderSite(
             url = candidateUrl,
             host = host,
@@ -574,9 +687,16 @@ object DynamicWebSearchVideoDownloader {
                 byHost[item.host] = item
             }
         }
+        val sourceHost = platformInfo.sourceHost.lowercase(Locale.ROOT)
         return byHost.values
             .sortedByDescending { it.score }
-            .filter { it.host != platformInfo.sourceHost }
+            .filter {
+                it.host != sourceHost &&
+                    !it.host.endsWith(".$sourceHost") &&
+                    !it.host.contains("google.") &&
+                    !it.host.contains("bing.") &&
+                    !it.host.contains("duckduckgo.")
+            }
     }
 
     private suspend fun searchViaOffscreenWebView(
@@ -632,16 +752,64 @@ object DynamicWebSearchVideoDownloader {
                                         val js = """
                                             (function(){
                                               try {
-                                                var anchors = document.querySelectorAll('a[href]');
                                                 var items = [];
-                                                for (var i = 0; i < anchors.length && items.length < 40; i++) {
-                                                  var a = anchors[i];
-                                                  var href = a.href || a.getAttribute('href') || '';
-                                                  var txt = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
-                                                  if (href && txt.length >= 3) {
-                                                    items.push({ href: href, text: txt.slice(0, 120) });
+                                                var seen = {};
+
+                                                function addLink(href, txt) {
+                                                  if (!href || href.indexOf('javascript:') === 0 || href.indexOf('#') === 0) return;
+                                                  var clean = href;
+                                                  if (clean.indexOf('/url?') !== -1) {
+                                                    try {
+                                                      var u = new URL(clean, window.location.href);
+                                                      var q = u.searchParams.get('q') || u.searchParams.get('url');
+                                                      if (q && q.indexOf('http') === 0) clean = q;
+                                                    } catch(e) {}
+                                                  }
+                                                  if (clean.indexOf('http') !== 0) return;
+                                                  if (/google\.|bing\.|duckduckgo\.|yahoo\.|yandex\.|microsoft\.|apple\./i.test(clean)) return;
+                                                  try {
+                                                    var h = new URL(clean).host.toLowerCase().replace(/^www\./, '');
+                                                    if (!seen[h] && items.length < 30) {
+                                                      seen[h] = true;
+                                                      items.push({ href: clean, text: (txt || '').slice(0, 120) });
+                                                    }
+                                                  } catch(e2) {}
+                                                }
+
+                                                // 1. Organic search result containers in Google, Bing, DuckDuckGo
+                                                var organicSelectors = [
+                                                  '#search .g a[href]',
+                                                  '#rso a[href]',
+                                                  '.MjjYud a[href]',
+                                                  '#b_results .b_algo h2 a[href]',
+                                                  '#b_results .b_algo a[href]',
+                                                  '.results .result a.result__url',
+                                                  '.results .result a.result__title',
+                                                  'a.result__url',
+                                                  'a.result__snippet',
+                                                  'a[data-testid="result-title-a"]'
+                                                ];
+                                                for (var s = 0; s < organicSelectors.length; s++) {
+                                                  var matches = document.querySelectorAll(organicSelectors[s]);
+                                                  for (var m = 0; m < matches.length; m++) {
+                                                    var el = matches[m];
+                                                    var h = el.getAttribute('href') || el.href || '';
+                                                    var t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                                                    addLink(h, t);
                                                   }
                                                 }
+
+                                                // 2. Fallback: all links that look like external tool domains
+                                                if (items.length < 5) {
+                                                  var allA = document.querySelectorAll('a[href]');
+                                                  for (var i = 0; i < allA.length && items.length < 30; i++) {
+                                                    var a = allA[i];
+                                                    var href = a.getAttribute('href') || a.href || '';
+                                                    var txt = (a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim();
+                                                    addLink(href, txt);
+                                                  }
+                                                }
+
                                                 return JSON.stringify(items);
                                               } catch(e) { return '[]'; }
                                             })();
@@ -678,12 +846,12 @@ object DynamicWebSearchVideoDownloader {
         val results = mutableListOf<DiscoveredDownloaderSite>()
         runCatching {
             val arr = Json.parseToJsonElement(unwrapped) as? JsonArray ?: return emptyList()
-            for (el in arr) {
+            for ((idx, el) in arr.withIndex()) {
                 val obj = el as? JsonObject ?: continue
                 val href = (obj["href"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val text = (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val resolved = unwrapSearchEngineRedirect(href) ?: continue
-                scoreCandidateUrl(resolved, text, platformInfo)?.let { results.add(it) }
+                scoreCandidateUrl(resolved, text, platformInfo, idx)?.let { results.add(it) }
             }
         }
         return results
