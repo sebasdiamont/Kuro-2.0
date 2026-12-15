@@ -237,7 +237,7 @@ class VideoDownloaderAndSpeedTest {
         assertEquals("TikTok", tkInfo.label)
 
         val xInfo = dyn.recognizePlatform("https://x.com/user/status/1800112233")
-        assertEquals("Twitter", xInfo.label)
+        assertEquals("X / Twitter", xInfo.label)
 
         // Verify unwrapping DuckDuckGo, Bing, Google, and Yahoo redirects
         assertEquals(
@@ -315,39 +315,39 @@ class VideoDownloaderAndSpeedTest {
         val dyn = com.example.data.web.DynamicWebSearchVideoDownloader
 
         assertEquals(
-            "descargar video de YouTube",
+            "descargar video de YouTube gratis",
             dyn.buildWebSearchQueryForVideoUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         )
         assertEquals(
-            "descargar video de YouTube",
+            "descargar video de YouTube gratis",
             dyn.buildWebSearchQueryForVideoUrl("https://youtu.be/dQw4w9WgXcQ")
         )
         assertEquals(
-            "descargar video de Instagram",
+            "descargar video de Instagram gratis",
             dyn.buildWebSearchQueryForVideoUrl("https://www.instagram.com/reel/CxAbC123_xy/")
         )
         assertEquals(
-            "descargar video de TikTok",
+            "descargar video de TikTok gratis",
             dyn.buildWebSearchQueryForVideoUrl("https://vm.tiktok.com/ZM12345/")
         )
         assertEquals(
-            "descargar video de Twitter",
+            "descargar video de Twitter X gratis",
             dyn.buildWebSearchQueryForVideoUrl("https://x.com/user/status/1800112233")
         )
         assertEquals(
-            "descargar video de Kick",
+            "descargar video de kick.com gratis",
             dyn.buildWebSearchQueryForVideoUrl("https://kick.com/streamer/clips/clip_123")
         )
         assertEquals(
-            "descargar video de YouTube",
+            "descargar video de YouTube gratis",
             dyn.buildWebSearchQueryForVideoUrl("Mira este video youtu.be/dQw4w9WgXcQ brutal")
         )
         assertEquals(
-            "descargar video de YouTube",
+            "descargar video de YouTube gratis",
             dyn.buildWebSearchQueryForVideoUrl("m.youtube.com/shorts/abc123")
         )
         assertEquals(
-            "descargar video online gratis",
+            "descargar video gratis online",
             dyn.buildWebSearchQueryForVideoUrl("")
         )
 
@@ -450,126 +450,4 @@ class VideoDownloaderAndSpeedTest {
         assertTrue(redditRes.videos.first().options.any { it.isHls })
         assertTrue(redditRes.videos.first().options.any { it.downloadUrl.contains("DASH_720.mp4") })
     }
-
-    @Test
-    fun youtubeHybridExtractor_pairsAdaptiveDash4k1080pAndAudioOnly() {
-        val svc = com.example.data.web.OnlineVideoDownloaderService
-        val ytAdaptiveJson = """
-            {
-              "videoDetails": {
-                "title": "Kuro 4K Trailer",
-                "lengthSeconds": "185",
-                "thumbnail": { "thumbnails": [ { "url": "https://i.ytimg.com/vi/xyz12345678/maxresdefault.jpg" } ] }
-              },
-              "streamingData": {
-                "formats": [
-                  { "itag": 18, "url": "https://rr1.googlevideo.com/videoplayback?itag=18", "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "qualityLabel": "360p", "width": 640, "height": 360, "bitrate": 450000, "contentLength": "10000000" }
-                ],
-                "adaptiveFormats": [
-                  { "itag": 313, "url": "https://rr1.googlevideo.com/videoplayback?itag=313", "mimeType": "video/webm; codecs=\"vp9\"", "qualityLabel": "2160p", "width": 3840, "height": 2160, "fps": 60, "bitrate": 18000000, "contentLength": "150000000" },
-                  { "itag": 137, "url": "https://rr1.googlevideo.com/videoplayback?itag=137", "mimeType": "video/mp4; codecs=\"avc1.640028\"", "qualityLabel": "1080p", "width": 1920, "height": 1080, "fps": 30, "bitrate": 4500000, "contentLength": "50000000" },
-                  { "itag": 248, "url": "https://rr1.googlevideo.com/videoplayback?itag=248", "mimeType": "video/webm; codecs=\"vp9\"", "qualityLabel": "1080p", "width": 1920, "height": 1080, "fps": 30, "bitrate": 3200000, "contentLength": "40000000" },
-                  { "itag": 140, "url": "https://rr1.googlevideo.com/videoplayback?itag=140", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 129000, "contentLength": "3000000" },
-                  { "itag": 251, "url": "https://rr1.googlevideo.com/videoplayback?itag=251", "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "contentLength": "3500000" }
-                ]
-              }
-            }
-        """.trimIndent()
-
-        val source = svc.parseYoutubePlayerResponseJson(
-            ytAdaptiveJson,
-            "https://www.youtube.com/watch?v=xyz12345678"
-        )!!
-        val options = source.videos.first().options
-
-        // Top option should be 4K 2160p DASH paired with best WebM audio
-        val opt4k = options.firstOrNull { it.qualityLabel.contains("2160p") }
-        assertTrue(opt4k != null)
-        assertTrue(opt4k!!.isDashMuxedPair)
-        assertTrue(opt4k.auxiliaryAudioUrl.contains("itag=251"))
-        assertEquals(153500000L, opt4k.fileSizeBytes)
-        assertEquals("313+251/best", opt4k.ytdlpFormatSelector)
-
-        // 1080p prefers AVC MP4 + AAC M4A for fast zero-reencode native muxing
-        val opt1080 = options.firstOrNull { it.qualityLabel.contains("1080p") }
-        assertTrue(opt1080 != null)
-        assertTrue(opt1080!!.isDashMuxedPair)
-        assertTrue(opt1080.downloadUrl.contains("itag=137"))
-        assertTrue(opt1080.auxiliaryAudioUrl.contains("itag=140"))
-        assertEquals(53000000L, opt1080.fileSizeBytes)
-
-        // Standalone Audio-only tracks (M4A + WebM) must be exposed
-        val audioOpts = options.filter { it.isAudioOnly }
-        assertTrue(audioOpts.any { it.ext == "m4a" && it.downloadUrl.contains("itag=140") })
-        assertTrue(audioOpts.any { it.ext == "webm" && it.downloadUrl.contains("itag=251") })
-    }
-
-    @Test
-    fun onlineVideoDownloaderService_parsesInstagramShortcodeApiAndGraphQlPayloads() {
-        val svc = com.example.data.web.OnlineVideoDownloaderService
-
-        // Instagram shortcode -> Base64 numeric media PK
-        assertEquals("2436723819142181388", svc.instagramShortcodeToMediaId("CHQ-2c3s_IM"))
-        assertEquals(null, svc.instagramShortcodeToMediaId("invalid!chars"))
-
-        // 1. Mobile API /api/v1/media/{id}/info/ JSON with carousel + DASH XML fallback
-        val igApiJson = """
-            {
-              "items": [
-                {
-                  "user": { "username": "kuro.anime" },
-                  "caption": { "text": "Reel destacado" },
-                  "image_versions2": { "candidates": [ { "url": "https://scontent.cdninstagram.com/poster.jpg" } ] },
-                  "carousel_media": [
-                    {
-                      "video_duration": 14,
-                      "video_versions": [
-                        { "width": 720, "height": 1280, "url": "https://scontent.cdninstagram.com/v1_720.mp4" },
-                        { "width": 1080, "height": 1920, "url": "https://scontent.cdninstagram.com/v1_1080.mp4" }
-                      ]
-                    },
-                    {
-                      "video_duration": 8,
-                      "video_dash_manifest": "<MPD><AdaptationSet contentType=\"video\"><Representation width=\"1080\" height=\"1920\"><BaseURL>https://scontent.cdninstagram.com/dash_vid.mp4</BaseURL></Representation></AdaptationSet><AdaptationSet contentType=\"audio\"><Representation><BaseURL>https://scontent.cdninstagram.com/dash_aud.m4a</BaseURL></Representation></AdaptationSet></MPD>"
-                    }
-                  ]
-                }
-              ]
-            }
-        """.trimIndent()
-        val apiRes = svc.parseInstagramMediaInfoJson(
-            igApiJson,
-            "https://www.instagram.com/p/CHQ-2c3s_IM/",
-            cookies = "sessionid=abc"
-        )!!
-        assertEquals("Instagram", apiRes.platform)
-        assertEquals(2, apiRes.videos.size)
-        assertEquals("https://scontent.cdninstagram.com/v1_1080.mp4", apiRes.videos[0].options.first().downloadUrl)
-        assertEquals("1080p HD", apiRes.videos[0].options.first().qualityLabel)
-        assertTrue(apiRes.videos[1].options.first().isDashMuxedPair)
-        assertEquals("https://scontent.cdninstagram.com/dash_aud.m4a", apiRes.videos[1].options.first().auxiliaryAudioUrl)
-
-        // 2. GraphQL xdt_shortcode_media payload
-        val igGraphQlJson = """
-            {
-              "data": {
-                "xdt_shortcode_media": {
-                  "owner": { "username": "reel_creator" },
-                  "display_url": "https://scontent.cdninstagram.com/thumb.jpg",
-                  "video_url": "https://scontent.cdninstagram.com/gql_reel.mp4",
-                  "edge_media_to_caption": {
-                    "edges": [ { "node": { "text": "Clip en HD" } } ]
-                  }
-                }
-              }
-            }
-        """.trimIndent()
-        val gqlRes = svc.parseInstagramGraphQlOrMediaJson(
-            igGraphQlJson,
-            "https://www.instagram.com/reel/CHQ-2c3s_IM/"
-        )!!
-        assertEquals("@reel_creator: Clip en HD", gqlRes.title)
-        assertEquals("https://scontent.cdninstagram.com/gql_reel.mp4", gqlRes.videos.first().options.first().downloadUrl)
-    }
 }
-

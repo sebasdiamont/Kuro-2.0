@@ -15,13 +15,6 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "2.5.0"
-        ndk {
-            abiFilters += listOf("x86", "x86_64", "armeabi-v7a", "arm64-v8a")
-        }
-    }
-
-    packaging {
-        jniLibs.useLegacyPackaging = true
     }
 
     signingConfigs {
@@ -105,8 +98,6 @@ dependencies {
     implementation(libs.tukaani.xz)
     implementation(libs.junrar)
     implementation(libs.onnxruntime.android)
-    implementation(libs.youtubedl.android.library)
-    implementation(libs.youtubedl.android.ffmpeg)
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)
 }

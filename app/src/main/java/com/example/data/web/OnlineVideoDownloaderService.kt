@@ -136,18 +136,7 @@ object OnlineVideoDownloaderService {
             onStatus("Extrayendo vídeo directamente ($platform)…")
             var platformDiagnostic: String? = null
             if (platform == "YouTube") {
-                val ytId = extractYoutubeVideoId(cleanUrl)
-                val (ytResolved, ytReason) = if (!ytId.isNullOrBlank()) {
-                    YoutubeHybridExtractor.resolveYoutubeHybridWithDiagnostic(
-                        context = context,
-                        cleanUrl = cleanUrl,
-                        videoId = ytId,
-                        hasReachableMediaOption = ::hasReachableMediaOption,
-                        onStatus = onStatus
-                    )
-                } else {
-                    null to "No se encontró el identificador de vídeo de YouTube en ese enlace."
-                }
+                val (ytResolved, ytReason) = resolveYoutubeDirectWithDiagnostic(cleanUrl)
                 if (ytResolved != null) {
                     val expanded = runCatching {
                         WebPageVideoScanner.expandHlsVariants(ytResolved.videos, cleanUrl, DESKTOP_UA)
@@ -169,18 +158,13 @@ object OnlineVideoDownloaderService {
             }
 
             try {
-                resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { (resolved, softDiagnostic) ->
-                    if (softDiagnostic != null && platformDiagnostic == null) {
-                        platformDiagnostic = softDiagnostic
-                    }
-                    if (resolved != null) {
-                        val expanded = runCatching {
-                            WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, DESKTOP_UA)
-                        }.getOrDefault(resolved.videos)
-                        val verified = filterPlayableMediaItems(expanded)
-                        if (verified.isNotEmpty()) {
-                            return@withContext Result.success(resolved.copy(videos = verified))
-                        }
+                resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { resolved ->
+                    val expanded = runCatching {
+                        WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, DESKTOP_UA)
+                    }.getOrDefault(resolved.videos)
+                    val verified = filterPlayableMediaItems(expanded)
+                    if (verified.isNotEmpty()) {
+                        return@withContext Result.success(resolved.copy(videos = verified))
                     }
                 }
             } catch (diag: PlatformDiagnosticException) {
@@ -281,9 +265,9 @@ object OnlineVideoDownloaderService {
 
     private class PlatformDiagnosticException(message: String) : IllegalStateException(message)
 
-    private suspend fun resolveDirectPlatformOrHtml(url: String, platform: String): Pair<ResolvedVideoSource?, String?>? {
+    private suspend fun resolveDirectPlatformOrHtml(url: String, platform: String): ResolvedVideoSource? {
         val lower = url.lowercase(Locale.ROOT)
-        // Follow shortener redirects first when helpful (redd.it, /s/, vm.tiktok.com, vt.tiktok.com, dai.ly, fb.watch, pin.it, t.co, instagr.am, instagram/share)
+        // Follow shortener redirects first when helpful (redd.it, /s/, vm.tiktok.com, vt.tiktok.com, dai.ly, fb.watch, pin.it, t.co)
         val shouldExpand = lower.contains("redd.it/") ||
             (lower.contains("reddit.com") && lower.contains("/s/")) ||
             lower.contains("vm.tiktok.com") ||
@@ -294,34 +278,23 @@ object OnlineVideoDownloaderService {
             lower.contains("fb.com/share") ||
             lower.contains("facebook.com/share") ||
             lower.contains("pin.it/") ||
-            lower.contains("dai.ly/") ||
-            lower.contains("instagr.am/") ||
-            lower.contains("ig.me/") ||
-            (lower.contains("instagram.com") && lower.contains("/share/"))
+            lower.contains("dai.ly/")
         val expandedUrl = if (shouldExpand) {
             expandRedirectsUrlOnly(url) ?: url
         } else url
 
-        var softDiag: String? = null
-        val direct: ResolvedVideoSource? = when (platform) {
-            "TikTok" -> resolveTikTokDirect(expandedUrl)
-            "Instagram" -> {
-                val (igRes, igDiag) = resolveInstagramDirectWithDiagnostic(expandedUrl)
-                softDiag = igDiag
-                igRes
-            }
-            "Facebook" -> resolveFacebookDirect(expandedUrl)
-            "X / Twitter" -> resolveTwitterDirect(expandedUrl)
-            "Reddit" -> resolveRedditDirect(expandedUrl)
-            "Pinterest" -> resolvePinterestDirect(expandedUrl)
-            "Vimeo" -> resolveVimeoDirect(expandedUrl)
-            "Dailymotion" -> resolveDailymotionDirect(expandedUrl)
-            else -> null
+        when (platform) {
+            "TikTok" -> resolveTikTokDirect(expandedUrl)?.let { return it }
+            "Instagram" -> resolveInstagramDirect(expandedUrl)?.let { return it }
+            "Facebook" -> resolveFacebookDirect(expandedUrl)?.let { return it }
+            "X / Twitter" -> resolveTwitterDirect(expandedUrl)?.let { return it }
+            "Reddit" -> resolveRedditDirect(expandedUrl)?.let { return it }
+            "Pinterest" -> resolvePinterestDirect(expandedUrl)?.let { return it }
+            "Vimeo" -> resolveVimeoDirect(expandedUrl)?.let { return it }
+            "Dailymotion" -> resolveDailymotionDirect(expandedUrl)?.let { return it }
         }
-        if (direct != null) return direct to softDiag
 
-        val htmlFallback = resolveViaHtmlMetadata(expandedUrl, platform)
-        return htmlFallback to softDiag
+        return resolveViaHtmlMetadata(expandedUrl, platform)
     }
 
     internal fun extractYoutubeVideoId(url: String): String? {
@@ -337,16 +310,217 @@ object OnlineVideoDownloaderService {
         return null
     }
 
+    private fun resolveYoutubeDirectWithDiagnostic(url: String): Pair<ResolvedVideoSource?, String?> {
+        val videoId = extractYoutubeVideoId(url) ?: return null to "No se encontró el identificador de vídeo de YouTube en ese enlace."
+        var diagnosticReason: String? = null
+        val clients = listOf(
+            Triple("ANDROID", "19.29.37", "com.google.android.youtube/19.29.37 (Linux; U; Android 13) gzip"),
+            Triple("IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"),
+            Triple("TVHTML5_SIMPLY_EMBEDDED_PLAYER", "2.0", DESKTOP_UA)
+        )
+        for ((clientName, clientVersion, ua) in clients) {
+            val payload = buildJsonObject {
+                put("videoId", videoId)
+                put("context", buildJsonObject {
+                    put("client", buildJsonObject {
+                        put("clientName", clientName)
+                        put("clientVersion", clientVersion)
+                        put("hl", "es")
+                        put("gl", "US")
+                        if (clientName == "ANDROID") put("androidSdkVersion", 33)
+                    })
+                    if (clientName.startsWith("TVHTML5")) {
+                        put("thirdParty", buildJsonObject { put("embedUrl", "https://www.youtube.com/") })
+                    }
+                })
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }.toString()
+
+            val resp = httpPostJson(
+                targetUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                jsonBody = payload,
+                userAgent = ua,
+                referer = "https://www.youtube.com/watch?v=$videoId"
+            )
+            if (!resp.isNullOrBlank()) {
+                val (resolved, reason) = parseYoutubePlayerResponseWithReason(resp, url, ua)
+                if (resolved != null && hasReachableMediaOption(resolved)) {
+                    return resolved to null
+                }
+                if (diagnosticReason == null && !reason.isNullOrBlank()) {
+                    diagnosticReason = reason
+                }
+            }
+        }
+
+        // Fallback: parse ytInitialPlayerResponse from watch page HTML
+        val html = runCatching {
+            HighSpeedDownloadEngine.fetchTextFast("https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1", userAgent = DESKTOP_UA)
+        }.getOrNull()
+        if (!html.isNullOrBlank()) {
+            val jsonObjText = extractBalancedJsonObject(html, "ytInitialPlayerResponse")
+            if (!jsonObjText.isNullOrBlank()) {
+                val (resolved, reason) = parseYoutubePlayerResponseWithReason(jsonObjText, url, DESKTOP_UA)
+                if (resolved != null && hasReachableMediaOption(resolved)) {
+                    return resolved to null
+                }
+                if (diagnosticReason == null && !reason.isNullOrBlank()) {
+                    diagnosticReason = reason
+                }
+            }
+        }
+        return null to diagnosticReason
+    }
+
+    private fun parseYoutubePlayerResponseWithReason(
+        jsonStr: String,
+        sourceUrl: String,
+        userAgent: String
+    ): Pair<ResolvedVideoSource?, String?> {
+        val direct = parseYoutubePlayerResponseJson(jsonStr, sourceUrl, userAgent)
+        if (direct != null) return direct to null
+        val diag = runCatching {
+            val root = lenientJson.parseToJsonElement(jsonStr).asObj() ?: return@runCatching null
+            val playability = root["playabilityStatus"].asObj()
+            val status = playability.str("status")
+            val reason = playability.str("reason").ifBlank {
+                playability?.get("errorScreen").asObj()
+                    ?.get("playerErrorMessageRenderer").asObj()
+                    ?.get("reason").asObj()
+                    ?.get("simpleText")?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+            val streaming = root["streamingData"].asObj()
+            val hasCipheredFormats = streaming?.get("formats").asArr()?.any {
+                it.asObj()?.str("signatureCipher").orEmpty().isNotBlank() ||
+                    it.asObj()?.str("cipher").orEmpty().isNotBlank()
+            } == true || streaming?.get("adaptiveFormats").asArr()?.any {
+                it.asObj()?.str("signatureCipher").orEmpty().isNotBlank() ||
+                    it.asObj()?.str("cipher").orEmpty().isNotBlank()
+            } == true
+
+            when {
+                reason.contains("bot", ignoreCase = true) || status.equals("LOGIN_REQUIRED", ignoreCase = true) ->
+                    "YouTube exige verificación anti-bot / PO Token o sesión activa para este vídeo ($status${if (reason.isNotBlank()) ": $reason" else ""})."
+                hasCipheredFormats ->
+                    "YouTube devolvió únicamente flujos cifrados con signatureCipher, que requieren descifrado dinámico del reproductor."
+                reason.isNotBlank() ->
+                    "YouTube rechazó la reproducción directa ($status): $reason"
+                status.isNotBlank() && !status.equals("OK", ignoreCase = true) ->
+                    "YouTube devolvió estado $status sin flujos MP4/HLS directos."
+                else -> null
+            }
+        }.getOrNull()
+        return null to diag
+    }
+
     internal fun parseYoutubePlayerResponseJson(
         jsonStr: String,
         sourceUrl: String,
         userAgent: String = BROWSER_UA
     ): ResolvedVideoSource? = runCatching {
         val root = lenientJson.parseToJsonElement(jsonStr).asObj() ?: return@runCatching null
-        YoutubeHybridExtractor.parseYoutubeStreamingDataToSource(
-            root = root,
-            sourceUrl = sourceUrl,
-            userAgent = userAgent
+        val streaming = root["streamingData"].asObj() ?: return@runCatching null
+        val details = root["videoDetails"].asObj()
+        val title = details.str("title").ifBlank { "Vídeo de YouTube" }
+        val durationSec = details.longVal("lengthSeconds", 0L)
+        val durationText = if (durationSec > 0L) formatDurationSec(durationSec) else ""
+        val thumb = details?.get("thumbnail").asObj()
+            ?.get("thumbnails").asArr()
+            ?.lastOrNull().asObj()?.str("url").orEmpty()
+
+        val options = mutableListOf<Pair<Int, VideoQualityOption>>()
+        val seenUrls = hashSetOf<String>()
+
+        fun parseFormatArray(arr: JsonArray?, muxed: Boolean) {
+            if (arr == null) return
+            for (el in arr) {
+                val f = el.asObj() ?: continue
+                val dlUrl = f.str("url").trim()
+                if (dlUrl.isBlank() || !dlUrl.startsWith("http") || !seenUrls.add(dlUrl)) continue
+                val mimeRaw = f.str("mimeType", "video/mp4")
+                val mime = mimeRaw.substringBefore(';').trim().ifBlank { "video/mp4" }
+                val isAudio = mime.startsWith("audio/")
+                if (isAudio && !muxed) {
+                    val audioExt = if (mime.contains("webm")) "webm" else "m4a"
+                    val bitrateKbps = f.intVal("bitrate", 0) / 1000
+                    val label = if (bitrateKbps > 0) "Audio ${bitrateKbps}kbps · ${audioExt.uppercase(Locale.ROOT)}" else "Audio · ${audioExt.uppercase(Locale.ROOT)}"
+                    options.add(
+                        10 to VideoQualityOption(
+                            id = "yt_aud_${options.size}",
+                            label = label,
+                            qualityLabel = "Audio",
+                            ext = audioExt,
+                            mimeType = mime,
+                            downloadUrl = dlUrl,
+                            fileSizeBytes = f.longVal("contentLength", -1L),
+                            userAgent = userAgent,
+                            referer = sourceUrl,
+                            isAudioOnly = true
+                        )
+                    )
+                    continue
+                }
+                if (!muxed) continue // Keep muxed MP4/WebM streams cleanly playable offline
+                val height = f.intVal("height", 0)
+                val qLabel = f.str("qualityLabel").ifBlank { if (height > 0) "${height}p" else "SD" }
+                val ext = if (mime.contains("webm")) "webm" else "mp4"
+                val w = f.intVal("width", 0)
+                val resText = if (w > 0 && height > 0) "${w}x$height" else ""
+                options.add(
+                    (1000 + height) to VideoQualityOption(
+                        id = "yt_vid_${options.size}",
+                        label = "$qLabel · ${ext.uppercase(Locale.ROOT)}",
+                        qualityLabel = qLabel,
+                        resolutionText = resText,
+                        ext = ext,
+                        mimeType = mime,
+                        downloadUrl = dlUrl,
+                        fileSizeBytes = f.longVal("contentLength", -1L),
+                        userAgent = userAgent,
+                        referer = sourceUrl
+                    )
+                )
+            }
+        }
+
+        parseFormatArray(streaming["formats"].asArr(), muxed = true)
+        val hlsManifest = streaming.str("hlsManifestUrl").trim()
+        if (hlsManifest.startsWith("http") && seenUrls.add(hlsManifest)) {
+            options.add(
+                1500 to VideoQualityOption(
+                    id = "yt_hls_${options.size}",
+                    label = "HD · HLS",
+                    qualityLabel = "HD HLS",
+                    ext = "mp4",
+                    mimeType = "application/x-mpegURL",
+                    downloadUrl = hlsManifest,
+                    userAgent = userAgent,
+                    referer = sourceUrl,
+                    isHls = true
+                )
+            )
+        }
+        parseFormatArray(streaming["adaptiveFormats"].asArr(), muxed = false)
+
+        if (options.isEmpty()) return@runCatching null
+        val sortedOpts = options.sortedByDescending { it.first }.map { it.second }
+        ResolvedVideoSource(
+            pageUrl = sourceUrl,
+            title = title.take(120),
+            platform = "YouTube",
+            thumbnailUrl = thumb,
+            videos = listOf(
+                DetectedWebVideoItem(
+                    id = "yt_item_0",
+                    title = title.take(120),
+                    sourcePageUrl = sourceUrl,
+                    thumbnailUrl = thumb,
+                    durationText = durationText,
+                    options = sortedOpts
+                )
+            ),
+            serviceUsed = "Extractor YouTube directo"
         )
     }.getOrNull()
 
@@ -594,112 +768,9 @@ object OnlineVideoDownloaderService {
         )
     }.getOrNull()
 
-    private const val IG_APP_ID = "936619743392459"
-
-    internal fun instagramShortcodeToMediaId(shortcode: String): String? {
-        val clean = shortcode.trim()
-        if (clean.isEmpty() || clean.length > 28) return null
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-        var id = java.math.BigInteger.ZERO
-        val base = java.math.BigInteger.valueOf(64L)
-        for (ch in clean) {
-            val idx = alphabet.indexOf(ch)
-            if (idx < 0) return null
-            id = id.multiply(base).add(java.math.BigInteger.valueOf(idx.toLong()))
-        }
-        return if (id > java.math.BigInteger.ZERO) id.toString() else null
-    }
-
-    private fun extractCookieValue(cookieHeader: String, name: String): String {
-        if (cookieHeader.isBlank()) return ""
-        return cookieHeader.split(';')
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("$name=") }
-            ?.substringAfter('=')
-            ?.trim()
-            .orEmpty()
-    }
-
-    private fun decodeBasicHtmlEntities(raw: String): String = raw
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#x27;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .trim()
-
-    private fun resolveInstagramDirectWithDiagnostic(url: String): Pair<ResolvedVideoSource?, String?> {
-        val igCookies = listOf(
-            HiddenWebViewHost.getCookiesForUrl("https://www.instagram.com/"),
-            HiddenWebViewHost.getCookiesForUrl("https://i.instagram.com/"),
-            HiddenWebViewHost.getCookiesForUrl(url)
-        ).firstOrNull { it.isNotBlank() }.orEmpty()
-        val csrfToken = extractCookieValue(igCookies, "csrftoken")
-        val browserUa = HiddenWebViewHost.resolveBrowserUserAgent(null).ifBlank { DESKTOP_UA }
-
-        val shortcode = Regex("""instagram\.com/(?:[^/]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private fun resolveInstagramDirect(url: String): ResolvedVideoSource? {
+        val shortcode = Regex("""instagram\.com/(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
             .find(url)?.groupValues?.getOrNull(1)
-        val storyMediaId = Regex("""instagram\.com/stories/[^/]+/(\d+)""", RegexOption.IGNORE_CASE)
-            .find(url)?.groupValues?.getOrNull(1)
-        val mediaId = storyMediaId ?: shortcode?.let(::instagramShortcodeToMediaId)
-
-        val apiHeaders = buildMap {
-            put("Accept", "*/*")
-            put("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
-            put("X-IG-App-ID", IG_APP_ID)
-            put("X-Requested-With", "XMLHttpRequest")
-            if (csrfToken.isNotBlank()) put("X-CSRFToken", csrfToken)
-        }
-
-        // 1. Authenticated / Web API v1 media info (supports Reels, Posts, Carousels, Stories with WebView session cookies)
-        if (!mediaId.isNullOrBlank()) {
-            val apiUrls = listOf(
-                "https://www.instagram.com/api/v1/media/$mediaId/info/",
-                "https://i.instagram.com/api/v1/media/$mediaId/info/"
-            )
-            for (apiUrl in apiUrls) {
-                val apiResp = fetchTextWithCookies(
-                    urlStr = apiUrl,
-                    referer = url,
-                    userAgent = browserUa,
-                    initialCookies = igCookies,
-                    extraHeaders = apiHeaders
-                )
-                if (apiResp != null && apiResp.text.trimStart().startsWith("{")) {
-                    parseInstagramMediaInfoJson(apiResp.text, url, apiResp.cookies.ifBlank { igCookies }, browserUa)
-                        ?.let { resolved ->
-                            if (hasReachableMediaOption(resolved)) return resolved to null
-                        }
-                }
-            }
-        }
-
-        // 2. Instagram GraphQL web query (works with or without cookies on public Reels/Posts)
-        if (!shortcode.isNullOrBlank()) {
-            val varsEncoded = URLEncoder.encode("""{"shortcode":"$shortcode"}""", "UTF-8")
-            val gqlUrls = listOf(
-                "https://www.instagram.com/graphql/query/?doc_id=8845758582119845&variables=$varsEncoded",
-                "https://www.instagram.com/api/v1/media/web_info/?shortcode=$shortcode"
-            )
-            for (gqlUrl in gqlUrls) {
-                val gqlResp = fetchTextWithCookies(
-                    urlStr = gqlUrl,
-                    referer = url,
-                    userAgent = DESKTOP_UA,
-                    initialCookies = igCookies,
-                    extraHeaders = apiHeaders
-                )
-                if (gqlResp != null && gqlResp.text.trimStart().startsWith("{")) {
-                    parseInstagramGraphQlOrMediaJson(gqlResp.text, url, gqlResp.cookies.ifBlank { igCookies }, DESKTOP_UA)
-                        ?.let { resolved ->
-                            if (hasReachableMediaOption(resolved)) return resolved to null
-                        }
-                }
-            }
-        }
-
-        // 3. Embed & main HTML scraping WITH WebView session cookies + modern JSON blob extraction
         val candidatePages = buildList {
             if (!shortcode.isNullOrBlank()) {
                 add("https://www.instagram.com/p/$shortcode/embed/captioned/")
@@ -713,20 +784,13 @@ object OnlineVideoDownloaderService {
                 urlStr = target,
                 referer = "https://www.instagram.com/",
                 userAgent = DESKTOP_UA,
-                initialCookies = igCookies,
                 extraHeaders = mapOf("Accept-Language" to "es-ES,es;q=0.9,en;q=0.8")
             ) ?: continue
             val html = fetched.text
-            val mergedCookies = fetched.cookies.ifBlank { igCookies }
             if (fetched.finalUrl.contains("/accounts/login", ignoreCase = true) ||
                 html.contains("login_and_signup_page", ignoreCase = true)
             ) {
                 sawLoginWall = true
-            }
-
-            // Try structured JSON blobs embedded inside modern Instagram pages first
-            parseInstagramHtmlEmbeddedJson(html, url, mergedCookies, DESKTOP_UA)?.let { resolved ->
-                if (hasReachableMediaOption(resolved)) return resolved to null
             }
 
             val candidates = linkedSetOf<String>()
@@ -740,7 +804,7 @@ object OnlineVideoDownloaderService {
                 Regex("""https?:\\?/\\?/[^"'\s<>\\]+\.(?:mp4|m3u8)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
             )
             patterns.forEach { re ->
-                re.findAll(html).take(16).forEach { m ->
+                re.findAll(html).take(12).forEach { m ->
                     val raw = m.groupValues.lastOrNull { it.startsWith("http") } ?: m.value
                     val clean = unescapeExtractedUrl(raw)
                     if (clean.startsWith("http") &&
@@ -752,11 +816,9 @@ object OnlineVideoDownloaderService {
                 }
             }
             if (candidates.isNotEmpty()) {
-                val title = decodeBasicHtmlEntities(
-                    Regex("""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)?.ifBlank { null }
-                        ?: "Vídeo de Instagram"
-                )
+                val title = Regex("""<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)?.ifBlank { null }
+                    ?: "Vídeo de Instagram"
                 val thumb = Regex("""<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                     .find(html)?.groupValues?.getOrNull(1).orEmpty()
                 val opts = candidates.mapIndexed { idx, vUrl ->
@@ -773,20 +835,20 @@ object OnlineVideoDownloaderService {
                         downloadUrl = vUrl,
                         referer = "https://www.instagram.com/",
                         userAgent = DESKTOP_UA,
-                        cookies = mergedCookies,
+                        cookies = fetched.cookies,
                         isHls = isHls
                     )
                 }.sortedByDescending { it.first }.map { it.second }
 
                 val resolved = ResolvedVideoSource(
                     pageUrl = url,
-                    title = title.take(120),
+                    title = title.trim().take(120),
                     platform = "Instagram",
                     thumbnailUrl = unescapeExtractedUrl(thumb),
                     videos = listOf(
                         DetectedWebVideoItem(
                             id = "ig_vid_0",
-                            title = title.take(120),
+                            title = title.trim().take(120),
                             sourcePageUrl = url,
                             thumbnailUrl = unescapeExtractedUrl(thumb),
                             options = opts
@@ -794,347 +856,15 @@ object OnlineVideoDownloaderService {
                     ),
                     serviceUsed = "Extractor Instagram directo"
                 )
-                if (hasReachableMediaOption(resolved)) return resolved to null
+                if (hasReachableMediaOption(resolved)) return resolved
             }
         }
-
-        // Return non-fatal diagnostic so HTML metadata, WebView capture, and dynamic web search can still run
-        val softDiag = if (sawLoginWall) {
-            "Instagram pidió iniciar sesión para ese enlace. Si es contenido privado o restringido, inicia sesión en el Navegador Web de Kuro para reutilizar tu sesión."
-        } else null
-        return null to softDiag
-    }
-
-    internal fun parseInstagramMediaInfoJson(
-        jsonStr: String,
-        sourceUrl: String,
-        cookies: String = "",
-        userAgent: String = DESKTOP_UA
-    ): ResolvedVideoSource? = runCatching {
-        val root = lenientJson.parseToJsonElement(jsonStr).asObj() ?: return@runCatching null
-        val itemsArr = root["items"].asArr() ?: return@runCatching null
-        val first = itemsArr.firstOrNull().asObj() ?: return@runCatching null
-
-        val captionText = first["caption"].asObj()?.str("text").orEmpty().trim()
-        val ownerName = first["user"].asObj()?.str("username").orEmpty().ifBlank {
-            first["user"].asObj()?.str("full_name").orEmpty()
-        }
-        val baseTitle = when {
-            captionText.isNotBlank() && ownerName.isNotBlank() -> "@$ownerName: $captionText"
-            captionText.isNotBlank() -> captionText
-            ownerName.isNotBlank() -> "Instagram de @$ownerName"
-            else -> "Vídeo de Instagram"
-        }.take(120)
-
-        fun extractThumb(obj: JsonObject?): String =
-            obj?.get("image_versions2").asObj()?.get("candidates").asArr()?.firstOrNull().asObj()?.str("url").orEmpty()
-
-        fun buildOptionsFromMediaNode(node: JsonObject, prefix: String): List<VideoQualityOption> {
-            val scored = mutableListOf<Pair<Int, VideoQualityOption>>()
-            val seen = hashSetOf<String>()
-            node["video_versions"].asArr()?.forEachIndexed { idx, vEl ->
-                val vObj = vEl.asObj() ?: return@forEachIndexed
-                val dlUrl = vObj.str("url").trim()
-                if (!dlUrl.startsWith("http") || !seen.add(dlUrl)) return@forEachIndexed
-                val w = vObj.intVal("width", 0)
-                val h = vObj.intVal("height", 0)
-                val qLabel = when {
-                    h >= 1080 -> "1080p HD"
-                    h >= 720 -> "720p HD"
-                    h > 0 -> "${h}p"
-                    else -> if (idx == 0) "HD" else "MP4"
-                }
-                val resText = if (w > 0 && h > 0) "${w}x$h" else ""
-                val rank = if (w > 0 && h > 0) (w * h) else (1000 - idx)
-                scored.add(
-                    rank to VideoQualityOption(
-                        id = "${prefix}_vv_$idx",
-                        label = "$qLabel · MP4",
-                        qualityLabel = qLabel,
-                        resolutionText = resText,
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = dlUrl,
-                        referer = "https://www.instagram.com/",
-                        userAgent = userAgent,
-                        cookies = cookies
-                    )
-                )
-            }
-            // Fallback: DASH manifest embedded inside API node when video_versions is absent
-            val dashXml = node.str("video_dash_manifest")
-            if (scored.isEmpty() && dashXml.contains("<BaseURL", ignoreCase = true)) {
-                parseInstagramDashXmlToOption(dashXml, "${prefix}_dash", userAgent, cookies)?.let { opt ->
-                    scored.add(2000 to opt)
-                }
-            }
-            return scored.sortedByDescending { it.first }.map { it.second }
-        }
-
-        val detected = mutableListOf<DetectedWebVideoItem>()
-        val carousel = first["carousel_media"].asArr()
-        if (carousel != null && carousel.isNotEmpty()) {
-            carousel.forEachIndexed { cIdx, cEl ->
-                val cObj = cEl.asObj() ?: return@forEachIndexed
-                val opts = buildOptionsFromMediaNode(cObj, "ig_car_$cIdx")
-                if (opts.isNotEmpty()) {
-                    val dur = (cObj.longVal("video_duration", 0L)).takeIf { it > 0L }?.let(::formatDurationSec).orEmpty()
-                    detected.add(
-                        DetectedWebVideoItem(
-                            id = "ig_vid_$cIdx",
-                            title = if (carousel.size > 1) "$baseTitle (${cIdx + 1})".take(120) else baseTitle,
-                            sourcePageUrl = sourceUrl,
-                            thumbnailUrl = extractThumb(cObj).ifBlank { extractThumb(first) },
-                            durationText = dur,
-                            options = opts
-                        )
-                    )
-                }
-            }
-        } else {
-            val opts = buildOptionsFromMediaNode(first, "ig_main")
-            if (opts.isNotEmpty()) {
-                val dur = (first.longVal("video_duration", 0L)).takeIf { it > 0L }?.let(::formatDurationSec).orEmpty()
-                detected.add(
-                    DetectedWebVideoItem(
-                        id = "ig_vid_0",
-                        title = baseTitle,
-                        sourcePageUrl = sourceUrl,
-                        thumbnailUrl = extractThumb(first),
-                        durationText = dur,
-                        options = opts
-                    )
-                )
-            }
-        }
-
-        if (detected.isEmpty()) return@runCatching null
-        ResolvedVideoSource(
-            pageUrl = sourceUrl,
-            title = baseTitle,
-            platform = "Instagram",
-            thumbnailUrl = detected.first().thumbnailUrl,
-            videos = detected,
-            serviceUsed = if (cookies.isNotBlank()) "Instagram API (con sesión)" else "Instagram API"
-        )
-    }.getOrNull()
-
-    internal fun parseInstagramGraphQlOrMediaJson(
-        jsonStr: String,
-        sourceUrl: String,
-        cookies: String = "",
-        userAgent: String = DESKTOP_UA
-    ): ResolvedVideoSource? = runCatching {
-        val root = lenientJson.parseToJsonElement(jsonStr).asObj() ?: return@runCatching null
-        // Check wrapped media_info first if present
-        if (root["items"].asArr() != null) {
-            return@runCatching parseInstagramMediaInfoJson(jsonStr, sourceUrl, cookies, userAgent)
-        }
-        val data = root["data"].asObj() ?: root
-        val mediaNode = data["xdt_shortcode_media"].asObj()
-            ?: data["shortcode_media"].asObj()
-            ?: data["xdt_api__v1__media__shortcode__web_info"].asObj()?.get("items").asArr()?.firstOrNull().asObj()
-            ?: return@runCatching null
-
-        if (mediaNode["video_versions"].asArr() != null || mediaNode["carousel_media"].asArr() != null) {
-            val wrapped = buildJsonObject {
-                put("items", JsonArray(listOf(mediaNode)))
-            }.toString()
-            return@runCatching parseInstagramMediaInfoJson(wrapped, sourceUrl, cookies, userAgent)
-        }
-
-        val owner = mediaNode["owner"].asObj()?.str("username").orEmpty()
-        val caption = mediaNode["edge_media_to_caption"].asObj()
-            ?.get("edges").asArr()?.firstOrNull().asObj()
-            ?.get("node").asObj()?.str("text").orEmpty().trim()
-        val baseTitle = when {
-            caption.isNotBlank() && owner.isNotBlank() -> "@$owner: $caption"
-            caption.isNotBlank() -> caption
-            owner.isNotBlank() -> "Instagram de @$owner"
-            else -> "Vídeo de Instagram"
-        }.take(120)
-
-        val detected = mutableListOf<DetectedWebVideoItem>()
-        fun extractNodeVideo(node: JsonObject, id: String, title: String) {
-            val opts = mutableListOf<VideoQualityOption>()
-            val vidUrl = node.str("video_url").trim()
-            if (vidUrl.startsWith("http")) {
-                val (qLabel, resText, _) = WebPageVideoScanner.inferQualityMeta(vidUrl)
-                opts.add(
-                    VideoQualityOption(
-                        id = "${id}_mp4",
-                        label = if (qLabel != "Original") "$qLabel · MP4" else "HD · MP4",
-                        qualityLabel = qLabel,
-                        resolutionText = resText,
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = vidUrl,
-                        referer = "https://www.instagram.com/",
-                        userAgent = userAgent,
-                        cookies = cookies
-                    )
-                )
-            }
-            val dashManifest = node["dash_info"].asObj()?.str("video_dash_manifest").orEmpty()
-            if (opts.isEmpty() && dashManifest.contains("<BaseURL", ignoreCase = true)) {
-                parseInstagramDashXmlToOption(dashManifest, "${id}_dash", userAgent, cookies)?.let { opts.add(it) }
-            }
-            if (opts.isNotEmpty()) {
-                val thumb = node.str("display_url").ifBlank { node.str("thumbnail_src") }
-                detected.add(
-                    DetectedWebVideoItem(
-                        id = id,
-                        title = title,
-                        sourcePageUrl = sourceUrl,
-                        thumbnailUrl = thumb,
-                        options = opts
-                    )
-                )
-            }
-        }
-
-        val children = mediaNode["edge_sidecar_to_children"].asObj()?.get("edges").asArr()
-        if (children != null && children.isNotEmpty()) {
-            children.forEachIndexed { idx, el ->
-                val node = el.asObj()?.get("node").asObj() ?: return@forEachIndexed
-                extractNodeVideo(node, "ig_gql_$idx", if (children.size > 1) "$baseTitle (${idx + 1})".take(120) else baseTitle)
-            }
-        } else {
-            extractNodeVideo(mediaNode, "ig_gql_0", baseTitle)
-        }
-
-        if (detected.isEmpty()) return@runCatching null
-        ResolvedVideoSource(
-            pageUrl = sourceUrl,
-            title = baseTitle,
-            platform = "Instagram",
-            thumbnailUrl = detected.first().thumbnailUrl,
-            videos = detected,
-            serviceUsed = if (cookies.isNotBlank()) "Instagram GraphQL (con sesión)" else "Instagram GraphQL"
-        )
-    }.getOrNull()
-
-    private fun parseInstagramHtmlEmbeddedJson(
-        html: String,
-        sourceUrl: String,
-        cookies: String,
-        userAgent: String
-    ): ResolvedVideoSource? {
-        // Match modern Relay/ScheduledServerJS <script type="application/json"> blocks containing video_versions or xdt_shortcode_media
-        val scriptRe = Regex("""<script[^>]+type=["']application/json["'][^>]*>(.*?)</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        for (m in scriptRe.findAll(html).take(40)) {
-            val body = m.groupValues.getOrNull(1)?.trim().orEmpty()
-            if (!body.contains("video_versions") && !body.contains("xdt_shortcode_media") && !body.contains("video_url")) {
-                continue
-            }
-            extractBalancedJsonObject(body, "\"xdt_shortcode_media\"")?.let { _ ->
-                // Walk outer containing object if possible
-                val idx = body.indexOf("\"xdt_shortcode_media\"")
-                val open = body.lastIndexOf('{', idx)
-                if (open >= 0) {
-                    val slice = extractBalancedJsonObject(body.substring(open), "{")
-                    if (!slice.isNullOrBlank()) {
-                        parseInstagramGraphQlOrMediaJson(slice, sourceUrl, cookies, userAgent)?.let { return it }
-                    }
-                }
-            }
-            if (body.contains("\"video_versions\"")) {
-                val vvUrls = linkedSetOf<String>()
-                val urlRe = Regex("""https?:\\?/\\?/[^"'\s<>\\]+\.mp4(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
-                val vvIdx = body.indexOf("\"video_versions\"")
-                val window = body.substring(vvIdx, (vvIdx + 8000).coerceAtMost(body.length))
-                urlRe.findAll(window).take(8).forEach { um ->
-                    val clean = unescapeExtractedUrl(um.value)
-                    if (clean.startsWith("http")) vvUrls.add(clean)
-                }
-                if (vvUrls.isNotEmpty()) {
-                    val opts = vvUrls.mapIndexed { i, u ->
-                        val (qLabel, resText, _) = WebPageVideoScanner.inferQualityMeta(u)
-                        VideoQualityOption(
-                            id = "ig_rel_$i",
-                            label = "$qLabel · MP4",
-                            qualityLabel = qLabel,
-                            resolutionText = resText,
-                            ext = "mp4",
-                            mimeType = "video/mp4",
-                            downloadUrl = u,
-                            referer = "https://www.instagram.com/",
-                            userAgent = userAgent,
-                            cookies = cookies
-                        )
-                    }
-                    return ResolvedVideoSource(
-                        pageUrl = sourceUrl,
-                        title = "Vídeo de Instagram",
-                        platform = "Instagram",
-                        videos = listOf(
-                            DetectedWebVideoItem(
-                                id = "ig_rel_vid_0",
-                                title = "Vídeo de Instagram",
-                                sourcePageUrl = sourceUrl,
-                                options = opts
-                            )
-                        ),
-                        serviceUsed = "Extractor Instagram directo"
-                    )
-                }
-            }
+        if (sawLoginWall) {
+            throw PlatformDiagnosticException(
+                "Este vídeo de Instagram es privado o requiere iniciar sesión. Abre el enlace en el Navegador Web de Kuro si ya tienes sesión activa."
+            )
         }
         return null
-    }
-
-    private fun parseInstagramDashXmlToOption(
-        dashXmlRaw: String,
-        id: String,
-        userAgent: String,
-        cookies: String
-    ): VideoQualityOption? {
-        val xml = dashXmlRaw.replace("\\u003C", "<").replace("\\u003E", ">").replace("\\/", "/")
-        val sets = Regex("""<AdaptationSet\b([^>]*)>(.*?)</AdaptationSet>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .findAll(xml)
-        var bestVideoUrl = ""
-        var bestVideoRes = ""
-        var bestVideoArea = 0
-        var bestAudioUrl = ""
-
-        for (set in sets) {
-            val attrs = set.groupValues[1]
-            val body = set.groupValues[2]
-            val isAudio = attrs.contains("audio", ignoreCase = true) || body.contains("mp4a", ignoreCase = true)
-            val repRe = Regex("""<Representation\b([^>]*)>.*?<BaseURL[^>]*>([^<]+)</BaseURL>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            for (rep in repRe.findAll(body)) {
-                val rAttrs = rep.groupValues[1]
-                val baseUrl = decodeBasicHtmlEntities(rep.groupValues[2].trim())
-                if (!baseUrl.startsWith("http")) continue
-                if (isAudio) {
-                    if (bestAudioUrl.isBlank()) bestAudioUrl = baseUrl
-                } else {
-                    val w = Regex("""width=["'](\d+)["']""").find(rAttrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                    val h = Regex("""height=["'](\d+)["']""").find(rAttrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
-                    val area = w * h
-                    if (bestVideoUrl.isBlank() || area > bestVideoArea) {
-                        bestVideoUrl = baseUrl
-                        bestVideoArea = area
-                        bestVideoRes = if (w > 0 && h > 0) "${w}x$h" else ""
-                    }
-                }
-            }
-        }
-        if (bestVideoUrl.isBlank()) return null
-        return VideoQualityOption(
-            id = id,
-            label = if (bestVideoRes.isNotBlank()) "$bestVideoRes · MP4 (DASH)" else "HD · MP4",
-            qualityLabel = if (bestVideoRes.isNotBlank()) bestVideoRes else "HD",
-            resolutionText = bestVideoRes,
-            ext = "mp4",
-            mimeType = "video/mp4",
-            downloadUrl = bestVideoUrl,
-            referer = "https://www.instagram.com/",
-            userAgent = userAgent,
-            cookies = cookies,
-            auxiliaryAudioUrl = bestAudioUrl,
-            auxiliaryAudioMimeType = if (bestAudioUrl.isNotBlank()) "audio/mp4" else ""
-        )
     }
 
     private fun resolveFacebookDirect(url: String): ResolvedVideoSource? {

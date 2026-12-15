@@ -128,8 +128,6 @@ data class VideoDownloaderUiState(
     val totalBytes: Long = -1L,
     val speedBytesPerSec: Long = 0L,
     val activeConnections: Int = 1,
-    val isPauseSupported: Boolean = true,
-    val ytdlpPercent: Float? = null,
     val downloadStatusText: String = "",
     val downloadError: String? = null,
     val completedVideo: VideoItem? = null,
@@ -973,13 +971,6 @@ fun VideoDownloaderModal(
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                            } else if (state.ytdlpPercent != null && state.isDownloading) {
-                                LinearProgressIndicator(
-                                    progress = { (state.ytdlpPercent / 100f).coerceIn(0f, 1f) },
-                                    color = kuro.accent,
-                                    trackColor = kuro.bgElevated,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
                             } else if (state.isDownloading) {
                                 LinearProgressIndicator(
                                     color = kuro.accent,
@@ -993,15 +984,11 @@ fun VideoDownloaderModal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                val dlLabel = if (state.downloadedBytes <= 0L && state.totalBytes <= 0L && state.ytdlpPercent != null) {
-                                    "${state.ytdlpPercent.toInt()}% procesado"
-                                } else {
-                                    buildString {
-                                        append(Formatter.formatShortFileSize(context, state.downloadedBytes))
-                                        if (state.totalBytes > 0L) {
-                                            append(" / ")
-                                            append(Formatter.formatShortFileSize(context, state.totalBytes))
-                                        }
+                                val dlLabel = buildString {
+                                    append(Formatter.formatShortFileSize(context, state.downloadedBytes))
+                                    if (state.totalBytes > 0L) {
+                                        append(" / ")
+                                        append(Formatter.formatShortFileSize(context, state.totalBytes))
                                     }
                                 }
                                 Text(
@@ -1011,15 +998,7 @@ fun VideoDownloaderModal(
                                     color = kuro.textSecondary
                                 )
                                 Text(
-                                    text = if (state.isPaused) {
-                                        "Listo para reanudar"
-                                    } else if (state.speedBytesPerSec > 0L) {
-                                        HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec)
-                                    } else if (state.ytdlpPercent != null) {
-                                        "${state.ytdlpPercent.toInt()}%"
-                                    } else {
-                                        HighSpeedDownloadEngine.formatSpeedLabel(0L)
-                                    },
+                                    text = if (state.isPaused) "Listo para reanudar" else HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec),
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
@@ -1028,10 +1007,10 @@ fun VideoDownloaderModal(
                             }
 
                             Text(
-                                text = when {
-                                    state.isPaused -> "Pulsa Reanudar para continuar desde donde se quedó, o Cancelar para descartarla."
-                                    state.isPauseSupported -> "Puedes pausar, cancelar o salir de la app mientras se descarga."
-                                    else -> "Procesando flujo combinado en segundo plano; puedes cancelar o salir de la app."
+                                text = if (state.isPaused) {
+                                    "Pulsa Reanudar para continuar desde donde se quedó, o Cancelar para descartarla."
+                                } else {
+                                    "Puedes pausar, cancelar o salir de la app mientras se descarga."
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.textSecondary
@@ -1164,15 +1143,13 @@ fun VideoDownloaderModal(
         confirmButton = {
             if (state.isDownloading) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.isPauseSupported) {
-                        OutlinedButton(
-                            onClick = onPauseDownload,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Pausar", color = kuro.textPrimary)
-                        }
+                    OutlinedButton(
+                        onClick = onPauseDownload,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Pause, null, tint = kuro.warning, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Pausar", color = kuro.textPrimary)
                     }
                     Button(
                         onClick = onCancelDownload,

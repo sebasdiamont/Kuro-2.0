@@ -1981,14 +1981,15 @@ object WebPageImageScanner {
                         }
                     }.distinct()
                     val isTinyIcon = w in 1..140 && h in 1..140
-                    val explicitNonThumbHighRes = rawHighResUrl?.takeIf { !isLikelyThumbnailUrl(it) }
-                        ?: parsedCandidates.firstOrNull { !it.equals(imgUrl, ignoreCase = true) && !isLikelyThumbnailUrl(it) }
-                    val derivedCandidates = if (explicitNonThumbHighRes == null && !isCanvas && !inNoise && !isTinyIcon && !imgUrl.startsWith("file:", ignoreCase = true)) {
+                    val isLikelyThumbImg = isLikelyThumbnailUrl(imgUrl)
+                    val derivedCandidates = if (!isCanvas && !inNoise && !isTinyIcon && !imgUrl.startsWith("file:", ignoreCase = true)) {
                         val normalizedImg = WebMangaCreator.normalizeFetchUrl(imgUrl, url)
                         WebMangaCreator.deriveFullResolutionCandidates(normalizedImg, includeSpeculative = false)
                     } else emptyList()
                     val derivedHighRes = derivedCandidates.firstOrNull { !isLikelyThumbnailUrl(it) }
-                    val highResUrl = explicitNonThumbHighRes ?: derivedHighRes
+                    val highResUrl = rawHighResUrl?.takeIf { !isLikelyThumbnailUrl(it) }
+                        ?: parsedCandidates.firstOrNull { !it.equals(imgUrl, ignoreCase = true) && !isLikelyThumbnailUrl(it) }
+                        ?: derivedHighRes
                     val quality = assessImageQuality(
                         url = imgUrl,
                         width = w,

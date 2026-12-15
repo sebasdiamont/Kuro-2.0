@@ -21,7 +21,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.KuroLibrary"
         android:usesCleartextTraffic="true"
-        android:extractNativeLibs="true"
         android:largeHeap="true">
         <activity
             android:name="com.example.MainActivity"

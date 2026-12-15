@@ -27,18 +27,8 @@ data class VideoQualityOption(
     val headers: Map<String, String> = emptyMap(),
     val fileSizeBytes: Long = -1L,
     val isHls: Boolean = false,
-    val isAudioOnly: Boolean = false,
-    val auxiliaryAudioUrl: String = "",
-    val auxiliaryAudioMimeType: String = "",
-    val auxiliaryAudioHeaders: Map<String, String> = emptyMap(),
-    val auxiliaryAudioSizeBytes: Long = -1L,
-    val ytdlpSourceUrl: String = "",
-    val ytdlpFormatSelector: String = "",
-    val preferYtdlpDownload: Boolean = false
-) {
-    val isDashMuxedPair: Boolean
-        get() = auxiliaryAudioUrl.isNotBlank() && !isAudioOnly
-}
+    val isAudioOnly: Boolean = false
+)
 
 data class DetectedWebVideoItem(
     val id: String,
@@ -259,23 +249,17 @@ object WebPageVideoScanner {
               }
             } catch (eGlob) {}
 
-            // Scan inline scripts and JSON blobs (Instagram Relay/Hydration, JWPlayer, Video.js, MSE pages)
-            var isInstagramHost = /instagram\.com/i.test(window.location.hostname || '');
-            var hasBlobVideo = !!document.querySelector('video[src^="blob:"]');
-            var maxScriptLen = (isInstagramHost || hasBlobVideo) ? 1000000 : 250000;
-            var scripts = document.querySelectorAll('script:not([src]), script[type="application/json"]');
-            for (var s = 0; s < scripts.length && s < 45; s++) {
+            // Scan script tags for direct stream URLs and player variable assignments
+            var scripts = document.querySelectorAll('script:not([src])');
+            for (var s = 0; s < scripts.length && s < 30; s++) {
               var sc = scripts[s].textContent || '';
-              if (!sc || sc.length > maxScriptLen) continue;
-
-              // 1. Direct absolute media URLs (including escaped \/ and \u0026)
-              var mediaMatches = sc.match(/https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:mp4|m3u8|webm|mov|mpd)(?:(?:\?|\\u0026)[^"'\s<>\\]*)?/gi);
+              if (sc.length > 250000) continue;
+              
+              // 1. Direct absolute media URLs
+              var mediaMatches = sc.match(/https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:mp4|m3u8|webm|mov|mpd)(?:\?[^"'\s<>\\]*)?/gi);
               if (mediaMatches) {
-                for (var mmIdx = 0; mmIdx < mediaMatches.length && mmIdx < 24; mmIdx++) {
-                  var cleaned = mediaMatches[mmIdx]
-                    .replace(/\\\//g, '/')
-                    .replace(/\\u0026/gi, '&')
-                    .replace(/&amp;/gi, '&');
+                for (var mmIdx = 0; mmIdx < mediaMatches.length && mmIdx < 16; mmIdx++) {
+                  var cleaned = mediaMatches[mmIdx].replace(/\\\//g, '/');
                   addExtra(cleaned, '', '');
                 }
               }
@@ -289,18 +273,15 @@ object WebPageVideoScanner {
                 }
               }
 
-              // 3. Player / Instagram JSON fields (video_url, playable_url_quality_hd, playback_url, video_versions, contentUrl)
-              var fieldMatches = sc.match(/(?:"?(?:file|source|src|video_url|stream_url|hls_url|playback_url|playable_url|playable_url_quality_hd|contentUrl)"?\s*:\s*["'](https?:[^"']+)["']|"video_versions"\s*:\s*\[[^\]]*?"url"\s*:\s*["'](https?:[^"']+)["'])/gi);
+              // 3. Player config assignments (file, source, video_url, stream_url, hls)
+              var fieldMatches = sc.match(/(?:file|source|src|video_url|stream_url|hls_url)\s*:\s*["'](https?:[^"']+)["']/gi);
               if (fieldMatches) {
-                for (var fmIdx = 0; fmIdx < fieldMatches.length && fmIdx < 16; fmIdx++) {
+                for (var fmIdx = 0; fmIdx < fieldMatches.length && fmIdx < 10; fmIdx++) {
                   var valM = fieldMatches[fmIdx].match(/["'](https?:[^"']+)["']/i);
                   if (valM && valM[1]) {
-                    var valClean = valM[1]
-                      .replace(/\\\//g, '/')
-                      .replace(/\\u0026/gi, '&')
-                      .replace(/&amp;/gi, '&');
-                    if (/\.(mp4|m3u8|webm|mov|mkv)(\?|$)/i.test(valClean) || /(?:hls|dash|stream|video|cdninstagram|fbcdn)/i.test(valClean)) {
-                      addExtra(valClean, isInstagramHost ? 'Instagram Stream' : 'Player Config', '');
+                    var valClean = valM[1].replace(/\\\//g, '/');
+                    if (/\.(mp4|m3u8|webm|mov|mkv)(\?|$)/i.test(valClean) || /(?:hls|dash|stream|video)/i.test(valClean)) {
+                      addExtra(valClean, 'Player Config', '');
                     }
                   }
                 }
