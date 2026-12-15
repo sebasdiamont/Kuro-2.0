@@ -1582,6 +1582,47 @@ object WebMangaCreator {
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+        
+        // Fast path optimization for 3hentai / nhentai / direct image URLs to prevent infinite hanging/retries
+        val isHentaiDirect = hostKey.contains("3hentai") || hostKey.contains("nhentai") ||
+            hostKey.contains("hhentai") ||
+            baseImageUrl.contains(".jpg", true) || baseImageUrl.contains(".jpeg", true) ||
+            baseImageUrl.contains(".png", true) || baseImageUrl.contains(".webp", true)
+
+        if (isHentaiDirect && !baseImageUrl.startsWith("file:", true) && !baseImageUrl.startsWith("data:", true)) {
+            val directOutcome = runCatching {
+                fetchImageBytesWithRetry(
+                    rawUrl = baseImageUrl,
+                    referer = referer,
+                    userAgent = userAgent,
+                    cookies = cookies,
+                    isCancelledOrPaused = isCancelledOrPaused,
+                    maxRetries = 1
+                )
+            }.getOrNull()
+            if (directOutcome != null) {
+                val (bytes, contentType, finalUrl) = directOutcome
+                val normalized = validateAndNormalizeImage(bytes, contentType, finalUrl)
+                if (normalized != null) {
+                    val (finalBytes, finalExt, dims) = normalized
+                    val (w, h) = dims
+                    val maxDim = maxOf(w, h)
+                    val minDim = minOf(w, h)
+                    val isThumb = maxDim < 550 || minDim < 320
+                    val payload = VerifiedImagePayload(
+                        bytes = finalBytes,
+                        ext = finalExt,
+                        urlUsed = finalUrl,
+                        width = w,
+                        height = h,
+                        isThumbnailWarning = isThumb,
+                        candidatesTested = 1
+                    )
+                    return FetchAttemptResult(payload = payload)
+                }
+            }
+        }
+
         val derivedBaseCandidates = deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
 
         val nonSpeculativeSpecs = mutableListOf<CandidateSpec>()
