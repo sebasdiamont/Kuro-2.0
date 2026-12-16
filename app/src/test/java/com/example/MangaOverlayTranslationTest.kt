@@ -8,15 +8,18 @@ import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
 import com.example.data.reader.AdaptiveConcurrencyController
 import com.example.data.reader.AdaptiveMangaImageProcessor
+import com.example.data.reader.BubbleRegionAnalyzer
 import com.example.data.reader.GeminiTranslationClient
 import com.example.data.reader.LuminanceSampler
 import com.example.data.reader.MangaBox
 import com.example.data.reader.MangaOcrScript
+import com.example.data.reader.MangaOverlayCollisionSolver
 import com.example.data.reader.MangaTextRegionType
 import com.example.data.reader.MangaTranslationCache
 import com.example.data.reader.MangaTranslationCatalog
 import com.example.data.reader.MangaTranslationTextUtils
 import com.example.data.reader.MangaVisualBubbleSegmenter
+import com.example.data.reader.OverlayLayoutRect
 import com.example.data.reader.PageTranslationResult
 import com.example.data.reader.PageTranslationStatus
 import com.example.data.reader.RawTextLineCandidate
@@ -377,5 +380,83 @@ class MangaOverlayTranslationTest {
         controller.recordSuccess(1100L)
         controller.recordSuccess(950L)
         assertEquals(2, controller.currentConcurrency())
+    }
+
+    @Test
+    fun bubbleRegionAnalyzer_mergesAllLinesInClosedBubbleIncludingCapsWordsAndSeparatesTouchingBubble() {
+        // 800x800 page with two closed white bubbles separated by a dark border at x = 400..405
+        val sampler = object : LuminanceSampler {
+            override val width: Int = 800
+            override val height: Int = 800
+            override fun luminanceAt(x: Int, y: Int): Int {
+                val inLeftBubble = x in 80..399 && y in 120..440
+                val inRightBubble = x in 406..720 && y in 140..420
+                return if (inLeftBubble || inRightBubble) 252 else 20
+            }
+        }
+
+        val leftLines = listOf(
+            RawTextLineCandidate(MangaBox(190, 160, 270, 186), "I CAN'T", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, mlBlockId = 0),
+            RawTextLineCandidate(MangaBox(180, 198, 280, 224), "STAND", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, mlBlockId = 0),
+            RawTextLineCandidate(MangaBox(130, 236, 330, 264), "HUMAN MEN!", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, mlBlockId = 0),
+            RawTextLineCandidate(MangaBox(195, 278, 265, 304), "ROUGH", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, mlBlockId = 0),
+            RawTextLineCandidate(MangaBox(185, 316, 275, 344), "EDGES!", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, mlBlockId = 0)
+        )
+        val rightBubbleLine = RawTextLineCandidate(
+            MangaBox(460, 210, 660, 250),
+            "PREDICAMENT.",
+            0f,
+            false,
+            false,
+            false,
+            MangaTextRegionType.DIALOGUE_BUBBLE,
+            mlBlockId = 1
+        )
+
+        val blocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
+            candidates = leftLines + rightBubbleLine,
+            pageWidth = 800,
+            pageHeight = 800,
+            sampler = sampler,
+            strictBubbleSplit = true
+        )
+
+        assertEquals(2, blocks.size)
+        val mergedLeft = blocks.firstOrNull { it.cleanedText.contains("STAND") }
+        assertNotNull(mergedLeft)
+        assertEquals("I CAN'T STAND HUMAN MEN! ROUGH EDGES!", mergedLeft!!.cleanedText)
+        assertNotNull(mergedLeft.safeBubbleBox)
+        assertTrue(mergedLeft.safeBubbleBox!!.right <= 402)
+        assertTrue(blocks.any { it.cleanedText == "PREDICAMENT." })
+    }
+
+    @Test
+    fun collisionSolver_eliminatesOverlapsCleanlyWithinContainerBounds() {
+        val stacked = listOf(
+            OverlayLayoutRect(100f, 100f, 300f, 190f),
+            OverlayLayoutRect(110f, 165f, 310f, 250f),
+            OverlayLayoutRect(105f, 225f, 305f, 310f)
+        )
+        val resolved = MangaOverlayCollisionSolver.resolveCollisions(
+            desiredRects = stacked,
+            containerLeft = 0f,
+            containerTop = 0f,
+            containerRight = 500f,
+            containerBottom = 600f,
+            minGapPx = 4f
+        )
+
+        assertEquals(3, resolved.size)
+        for (i in resolved.indices) {
+            assertTrue(resolved[i].left >= 0f && resolved[i].right <= 500f)
+            assertTrue(resolved[i].top >= 0f && resolved[i].bottom <= 600f)
+            for (j in i + 1 until resolved.size) {
+                val a = resolved[i]
+                val b = resolved[j]
+                val overlapsX = a.left < b.right && b.left < a.right
+                val overlapsY = a.top < b.bottom && b.top < a.bottom
+                assertFalse("Resolved boxes $i and $j must not intersect", overlapsX && overlapsY)
+            }
+        }
     }
 }

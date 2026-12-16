@@ -123,7 +123,11 @@ data class TranslatedTextBlockOverlay(
     val rotationDeg: Float = 0f,
     val isVerticalRegion: Boolean = false,
     val isDarkBackground: Boolean = false,
-    val regionType: MangaTextRegionType = MangaTextRegionType.DIALOGUE_BUBBLE
+    val regionType: MangaTextRegionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+    val cleanLeft: Float = normLeft,
+    val cleanTop: Float = normTop,
+    val cleanRight: Float = normRight,
+    val cleanBottom: Float = normBottom
 )
 
 data class PageTranslationResult(
@@ -366,7 +370,9 @@ data class RawTextLineCandidate(
     val isVerticalLine: Boolean,
     val isDarkBackground: Boolean,
     val regionType: MangaTextRegionType,
-    val detectedLangCode: String? = null
+    val detectedLangCode: String? = null,
+    val mlBlockId: Int = -1,
+    val bubbleComponentId: Int = -1
 )
 
 data class BlockExtraction(
@@ -376,7 +382,8 @@ data class BlockExtraction(
     val isVertical: Boolean,
     val isDarkBackground: Boolean = false,
     val regionType: MangaTextRegionType = MangaTextRegionType.DIALOGUE_BUBBLE,
-    val detectedLangCode: String? = null
+    val detectedLangCode: String? = null,
+    val safeBubbleBox: MangaBox? = null
 ) {
     fun toAndroidRect(): Rect = Rect(box.left, box.top, box.right, box.bottom)
 }
@@ -533,9 +540,9 @@ object MangaVisualBubbleSegmenter {
     }
 
     /**
-     * Scans pixels across the gap or touching seam between two candidate text boxes.
-     * Detects bubble outlines (black ink lines between white bubbles, white lines between black bubbles)
-     * and dark panel gutters so touching/adjacent bubbles are NOT combined into one block.
+     * Scans pixels strictly in the middle corridor between two text lines (skipping edge
+     * ascender/descender ink on box boundaries) so black bubble outlines stop merging
+     * while normal letter strokes inside a single bubble never trigger false barriers.
      */
     fun hasVisualBarrierBetween(
         sampler: LuminanceSampler?,
@@ -548,8 +555,8 @@ object MangaVisualBubbleSegmenter {
         val vGap = if (a.bottom <= b.top) b.top - a.bottom else if (b.bottom <= a.top) a.top - b.bottom else -1
         val hGap = if (a.right <= b.left) b.left - a.right else if (b.right <= a.left) a.left - b.right else -1
 
-        // 1. Vertically separated (one above the other): scan horizontal rays across the vertical corridor
-        if (vGap >= 0) {
+        // 1. Vertically separated: scan strictly inside the vertical corridor away from text edge pixels
+        if (vGap >= 3) {
             val upper = if (a.bottom <= b.top) a else b
             val lower = if (a.bottom <= b.top) b else a
             val xStart = max(upper.left, lower.left).coerceIn(0, sampler.width - 1)
@@ -557,8 +564,9 @@ object MangaVisualBubbleSegmenter {
             val spanStart = if (xEnd > xStart) xStart else min(upper.centerX, lower.centerX)
             val spanEnd = if (xEnd > xStart) xEnd else max(upper.centerX, lower.centerX)
 
-            val y0 = (upper.bottom).coerceIn(0, sampler.height - 1)
-            val y1 = (lower.top).coerceIn(y0, sampler.height - 1)
+            val inset = min(4, max(1, vGap / 4))
+            val y0 = (upper.bottom + inset).coerceIn(0, sampler.height - 1)
+            val y1 = (lower.top - inset).coerceIn(y0, sampler.height - 1)
             val rays = 7
             var barrierRays = 0
             for (r in 0 until rays) {
@@ -567,11 +575,11 @@ object MangaVisualBubbleSegmenter {
                     barrierRays++
                 }
             }
-            if (barrierRays >= 3) return true
+            if (barrierRays >= 4) return true
         }
 
-        // 2. Horizontally separated (side by side): scan vertical corridor with horizontal rays
-        if (hGap >= 0) {
+        // 2. Horizontally separated: scan strictly inside the horizontal corridor
+        if (hGap >= 3) {
             val leftBox = if (a.right <= b.left) a else b
             val rightBox = if (a.right <= b.left) b else a
             val yStart = max(leftBox.top, rightBox.top).coerceIn(0, sampler.height - 1)
@@ -579,8 +587,9 @@ object MangaVisualBubbleSegmenter {
             val spanStart = if (yEnd > yStart) yStart else min(leftBox.centerY, rightBox.centerY)
             val spanEnd = if (yEnd > yStart) yEnd else max(leftBox.centerY, rightBox.centerY)
 
-            val x0 = leftBox.right.coerceIn(0, sampler.width - 1)
-            val x1 = rightBox.left.coerceIn(x0, sampler.width - 1)
+            val inset = min(4, max(1, hGap / 4))
+            val x0 = (leftBox.right + inset).coerceIn(0, sampler.width - 1)
+            val x1 = (rightBox.left - inset).coerceIn(x0, sampler.width - 1)
             val rays = 7
             var barrierRays = 0
             for (r in 0 until rays) {
@@ -589,37 +598,39 @@ object MangaVisualBubbleSegmenter {
                     barrierRays++
                 }
             }
-            if (barrierRays >= 3) return true
+            if (barrierRays >= 4) return true
         }
 
-        // 3. Touching / slightly overlapping boxes: inspect seam line at center between centers
-        if (vGap < 0 && hGap < 0) {
-            val midX = ((a.centerX + b.centerX) / 2).coerceIn(0, sampler.width - 1)
-            val midY = ((a.centerY + b.centerY) / 2).coerceIn(0, sampler.height - 1)
+        // 3. Touching / very tight boxes: check for a continuous ink outline line right along the seam
+        if (vGap in -4..2 || hGap in -4..2) {
             val dx = abs(a.centerX - b.centerX)
             val dy = abs(a.centerY - b.centerY)
-            if (dx >= dy && dx > 4) {
-                val bandX0 = (midX - 3).coerceIn(0, sampler.width - 1)
-                val bandX1 = (midX + 3).coerceIn(0, sampler.width - 1)
-                var hits = 0
+            if (dx >= dy && dx > 12) {
+                val xEdge = ((if (a.centerX <= b.centerX) (a.right + b.left) else (b.right + a.left)) / 2)
+                    .coerceIn(0, sampler.width - 1)
+                val bandX0 = (xEdge - 2).coerceIn(0, sampler.width - 1)
+                val bandX1 = (xEdge + 2).coerceIn(0, sampler.width - 1)
                 val yTop = min(a.top, b.top).coerceIn(0, sampler.height - 1)
                 val yBot = max(a.bottom, b.bottom).coerceIn(yTop, sampler.height - 1)
+                var hits = 0
                 for (r in 0 until 7) {
                     val y = (yTop + ((yBot - yTop) * r) / 6).coerceIn(0, sampler.height - 1)
                     if (rayHitsBarrier(sampler, bandX0, y, bandX1, y, isDarkBackground)) hits++
                 }
-                if (hits >= 4) return true
-            } else if (dy > 4) {
-                val bandY0 = (midY - 3).coerceIn(0, sampler.height - 1)
-                val bandY1 = (midY + 3).coerceIn(0, sampler.height - 1)
-                var hits = 0
+                if (hits >= 5) return true
+            } else if (dy > 12) {
+                val yEdge = ((if (a.centerY <= b.centerY) (a.bottom + b.top) else (b.bottom + a.top)) / 2)
+                    .coerceIn(0, sampler.height - 1)
+                val bandY0 = (yEdge - 2).coerceIn(0, sampler.height - 1)
+                val bandY1 = (yEdge + 2).coerceIn(0, sampler.height - 1)
                 val xL = min(a.left, b.left).coerceIn(0, sampler.width - 1)
                 val xR = max(a.right, b.right).coerceIn(xL, sampler.width - 1)
+                var hits = 0
                 for (r in 0 until 7) {
                     val x = (xL + ((xR - xL) * r) / 6).coerceIn(0, sampler.width - 1)
                     if (rayHitsBarrier(sampler, x, bandY0, x, bandY1, isDarkBackground)) hits++
                 }
-                if (hits >= 4) return true
+                if (hits >= 5) return true
             }
         }
 
@@ -639,15 +650,16 @@ object MangaVisualBubbleSegmenter {
             val x = x0 + ((x1 - x0) * s) / steps
             val y = y0 + ((y1 - y0) * s) / steps
             val lum = sampler.luminanceAt(x, y)
-            if (!isDarkBackground && lum < 92) return true
-            if (isDarkBackground && lum > 192) return true
+            if (!isDarkBackground && lum < 88) return true
+            if (isDarkBackground && lum > 195) return true
         }
         return false
     }
 
     /**
-     * Conservative merge predicate that prevents joining nearby/touching dialogues across
-     * bubble outlines, font size mismatches, incompatible region types, or excessive gaps.
+     * Merges lines belonging to the same speech bubble (via flood-fill bubble component ID,
+     * ML Kit block coherence, or geometric layout alignment) while strictly respecting bubble
+     * outlines and distinct enclosed components so separate bubbles never merge.
      */
     fun shouldMergeLinesOrBlocks(
         a: RawTextLineCandidate,
@@ -658,60 +670,79 @@ object MangaVisualBubbleSegmenter {
         strictBubbleSplit: Boolean = true
     ): Boolean {
         if (a.isDarkBackground != b.isDarkBackground) return false
-        if (abs(a.angleDeg - b.angleDeg) > (if (strictBubbleSplit) 12f else 18f)) return false
+        if (abs(a.angleDeg - b.angleDeg) > (if (strictBubbleSplit) 15f else 22f)) return false
 
-        // Never merge incompatible region categories (e.g., narration box with dialogue or SFX)
-        if (a.regionType != b.regionType) {
-            val compatibleDialogues = setOf(MangaTextRegionType.DIALOGUE_BUBBLE, MangaTextRegionType.SMALL_DIALOGUE)
-            if (!(a.regionType in compatibleDialogues && b.regionType in compatibleDialogues)) {
-                return false
-            }
-        }
-        if (a.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA || b.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
+        // Two lines belonging to DIFFERENT closed speech bubbles MUST NEVER merge
+        if (a.bubbleComponentId > 0 && b.bubbleComponentId > 0 && a.bubbleComponentId != b.bubbleComponentId) {
             return false
         }
 
         val rA = a.box
         val rB = b.box
 
-        // Reject merging when font scales diverge strongly (e.g., giant shout next to whisper bubble)
+        // Reject merging when font scales diverge dramatically
         val charScaleA = if (a.isVerticalLine) rA.width else rA.height
         val charScaleB = if (b.isVerticalLine) rB.width else rB.height
         val minScale = min(charScaleA, charScaleB).coerceAtLeast(1)
         val maxScale = max(charScaleA, charScaleB)
-        if (maxScale.toFloat() / minScale.toFloat() > 1.75f) return false
+        if (maxScale.toFloat() / minScale.toFloat() > 2.35f) return false
 
-        // Reject if pixel barrier / bubble border exists between them
+        // Reject if pixel barrier / bubble border outline crosses between them
         if (hasVisualBarrierBetween(sampler, rA, rB, a.isDarkBackground)) {
             return false
         }
 
-        // Only merge intersecting boxes if they actually share substantial overlap (not two barely-touching bubbles)
+        val sameClosedBubble = a.bubbleComponentId > 0 && a.bubbleComponentId == b.bubbleComponentId
+        if (sameClosedBubble) {
+            // Two text lines inside the exact same enclosed speech bubble mask with no ink barrier
+            val vGap = if (rA.bottom <= rB.top) rB.top - rA.bottom else if (rB.bottom <= rA.top) rA.top - rB.bottom else 0
+            val avgLineH = (rA.height + rB.height) / 2f
+            if (vGap <= max(avgLineH * 2.4f, pageHeight * 0.06f)) {
+                return true
+            }
+        }
+
+        // Reject incompatible explicit types when set externally
+        if (a.regionType != b.regionType) {
+            val compatibleDialogues = setOf(
+                MangaTextRegionType.DIALOGUE_BUBBLE,
+                MangaTextRegionType.SMALL_DIALOGUE,
+                MangaTextRegionType.NARRATION_BOX
+            )
+            if (!(a.regionType in compatibleDialogues && b.regionType in compatibleDialogues)) {
+                return false
+            }
+        }
+
+        // Only merge intersecting boxes if they overlap cleanly
         if (rA.intersects(rB)) {
             val inter = rA.intersectionArea(rB)
             val minArea = min(rA.area, rB.area).coerceAtLeast(1L)
             val overlapFrac = inter.toFloat() / minArea.toFloat()
-            val minRequired = if (strictBubbleSplit) 0.18f else 0.08f
-            return overlapFrac >= minRequired
+            if (overlapFrac >= (if (strictBubbleSplit) 0.14f else 0.06f)) {
+                return true
+            }
         }
 
-        // Horizontal-script multi-line vertical stacking inside same speech bubble
+        // Horizontal-script multi-line stacking inside the same bubble / narration paragraph
         if (!a.isVerticalLine && !b.isVerticalLine) {
             val overlapLeft = max(rA.left, rB.left)
             val overlapRight = min(rA.right, rB.right)
             val hOverlap = max(0, overlapRight - overlapLeft)
             val minW = min(rA.width, rB.width).coerceAtLeast(1)
-            val centerDiffX = abs(rA.centerX - rB.centerX)
+            val maxW = max(rA.width, rB.width).coerceAtLeast(1)
+            val centerDiffX = abs(rA.centerX - b.centerX)
             val hOverlapRatio = hOverlap.toFloat() / minW.toFloat()
-            val alignedHorizontally = hOverlapRatio >= (if (strictBubbleSplit) 0.34f else 0.22f) ||
-                centerDiffX <= minW * (if (strictBubbleSplit) 0.38f else 0.55f)
+            val alignedHorizontally = hOverlapRatio >= (if (strictBubbleSplit) 0.22f else 0.14f) ||
+                centerDiffX <= max(minW * 0.45f, maxW * 0.30f)
 
             val vGap = if (rA.bottom <= rB.top) rB.top - rA.bottom else if (rB.bottom <= rA.top) rA.top - rB.bottom else Int.MAX_VALUE
+            val sameMlBlock = a.mlBlockId >= 0 && a.mlBlockId == b.mlBlockId
             val avgLineH = (rA.height + rB.height) / 2f
-            val maxVGap = if (strictBubbleSplit) {
-                min(avgLineH * 0.92f, pageHeight * 0.022f).coerceAtLeast(avgLineH * 0.55f)
-            } else {
-                max(avgLineH * 1.25f, pageHeight * 0.028f)
+            val maxVGap = when {
+                sameMlBlock -> max(avgLineH * 1.75f, pageHeight * 0.045f)
+                strictBubbleSplit -> max(avgLineH * 1.30f, pageHeight * 0.032f)
+                else -> max(avgLineH * 1.60f, pageHeight * 0.042f)
             }
             if (alignedHorizontally && vGap <= maxVGap) {
                 return true
@@ -724,17 +755,18 @@ object MangaVisualBubbleSegmenter {
             val overlapBottom = min(rA.bottom, rB.bottom)
             val vOverlap = max(0, overlapBottom - overlapTop)
             val minH = min(rA.height, rB.height).coerceAtLeast(1)
-            val centerDiffY = abs(rA.centerY - rB.centerY)
+            val maxH = max(rA.height, rB.height).coerceAtLeast(1)
+            val centerDiffY = abs(rA.centerY - b.centerY)
             val vOverlapRatio = vOverlap.toFloat() / minH.toFloat()
-            val alignedVertically = vOverlapRatio >= (if (strictBubbleSplit) 0.42f else 0.30f) ||
-                centerDiffY <= minH * 0.35f
+            val alignedVertically = vOverlapRatio >= (if (strictBubbleSplit) 0.34f else 0.24f) ||
+                centerDiffY <= maxH * 0.32f
 
             val hGap = if (rA.right <= rB.left) rB.left - rA.right else if (rB.right <= rA.left) rA.left - rB.right else Int.MAX_VALUE
             val avgColW = (rA.width + rB.width) / 2f
             val maxHGap = if (strictBubbleSplit) {
-                min(avgColW * 1.05f, pageWidth * 0.022f).coerceAtLeast(avgColW * 0.65f)
+                max(avgColW * 1.25f, pageWidth * 0.028f)
             } else {
-                max(avgColW * 1.40f, pageWidth * 0.032f)
+                max(avgColW * 1.60f, pageWidth * 0.040f)
             }
             if (alignedVertically && hGap <= maxHGap) {
                 return true
@@ -752,7 +784,22 @@ object MangaVisualBubbleSegmenter {
         strictBubbleSplit: Boolean = true
     ): List<BlockExtraction> {
         if (candidates.isEmpty()) return emptyList()
-        val n = candidates.size
+
+        val bubbleAnalysis = if (sampler != null && candidates.any { it.bubbleComponentId <= 0 }) {
+            BubbleRegionAnalyzer.analyzeBubbles(candidates, sampler)
+        } else {
+            null
+        }
+        val enriched = if (bubbleAnalysis != null) {
+            candidates.mapIndexed { idx, c ->
+                val compId = bubbleAnalysis.candidateBubbleIds.getOrElse(idx) { -1 }
+                if (c.bubbleComponentId > 0) c else c.copy(bubbleComponentId = compId)
+            }
+        } else {
+            candidates
+        }
+
+        val n = enriched.size
         val parent = IntArray(n) { it }
 
         fun find(i: Int): Int {
@@ -775,7 +822,7 @@ object MangaVisualBubbleSegmenter {
 
         for (i in 0 until n) {
             for (j in i + 1 until n) {
-                if (shouldMergeLinesOrBlocks(candidates[i], candidates[j], pageWidth, pageHeight, sampler, strictBubbleSplit)) {
+                if (shouldMergeLinesOrBlocks(enriched[i], enriched[j], pageWidth, pageHeight, sampler, strictBubbleSplit)) {
                     union(i, j)
                 }
             }
@@ -783,7 +830,7 @@ object MangaVisualBubbleSegmenter {
 
         val groups = LinkedHashMap<Int, MutableList<RawTextLineCandidate>>()
         for (i in 0 until n) {
-            groups.getOrPut(find(i)) { ArrayList() }.add(candidates[i])
+            groups.getOrPut(find(i)) { ArrayList() }.add(enriched[i])
         }
 
         val out = ArrayList<BlockExtraction>(groups.size)
@@ -835,10 +882,41 @@ object MangaVisualBubbleSegmenter {
             )
             val avgAngle = sorted.map { it.angleDeg }.average().toFloat()
             val finalIsVertical = isGroupCjk && unionBox.height > unionBox.width * 1.35f
+            val isDarkGroup = sorted.count { it.isDarkBackground } > sorted.size / 2
+
+            // Run final classification on the COMPLETE grouped block (never individual short uppercase words!)
             val finalRegionType = if (finalIsVertical) {
                 MangaTextRegionType.VERTICAL_TEXT
-            } else {
+            } else if (sorted.size == 1 && sorted.first().regionType != MangaTextRegionType.DIALOGUE_BUBBLE) {
                 sorted.first().regionType
+            } else {
+                classifyRegionType(
+                    sampler = sampler,
+                    box = unionBox,
+                    text = combinedText,
+                    angleDeg = avgAngle,
+                    isCjk = isGroupCjk,
+                    isDark = isDarkGroup
+                )
+            }
+
+            // Compute inscribed bubble safe box when the merged group lives inside an enclosed speech balloon
+            val dominantBubbleId = sorted
+                .mapNotNull { cand -> cand.bubbleComponentId.takeIf { it > 0 } }
+                .groupingBy { it }
+                .eachCount()
+                .maxByOrNull { it.value }
+                ?.key
+            val compSafeBox = dominantBubbleId?.let { bubbleAnalysis?.components?.get(it)?.inscribedSafeBox }
+            val resolvedSafeBox = if (compSafeBox != null && compSafeBox.width >= unionBox.width * 0.7f && compSafeBox.height >= unionBox.height * 0.65f) {
+                MangaBox(
+                    left = min(compSafeBox.left, unionBox.left).coerceAtLeast(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.left + 2),
+                    top = min(compSafeBox.top, unionBox.top).coerceAtLeast(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.top + 2),
+                    right = max(compSafeBox.right, unionBox.right).coerceAtMost(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.right - 2),
+                    bottom = max(compSafeBox.bottom, unionBox.bottom).coerceAtMost(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.bottom - 2)
+                )
+            } else {
+                null
             }
 
             out += BlockExtraction(
@@ -846,9 +924,10 @@ object MangaVisualBubbleSegmenter {
                 cleanedText = combinedText,
                 rotationDeg = if (abs(avgAngle) < 4.5f) 0f else avgAngle.coerceIn(-45f, 45f),
                 isVertical = finalIsVertical,
-                isDarkBackground = sorted.first().isDarkBackground,
+                isDarkBackground = isDarkGroup,
                 regionType = finalRegionType,
-                detectedLangCode = sorted.firstNotNullOfOrNull { it.detectedLangCode }
+                detectedLangCode = sorted.firstNotNullOfOrNull { it.detectedLangCode },
+                safeBubbleBox = resolvedSafeBox
             )
         }
 
@@ -1697,7 +1776,9 @@ class MangaChapterTranslationCoordinator(
                     updateStage(MangaTranslationStage.HANDLING_INCOMPATIBLE_IMAGE)
                 }
 
-                val sampler = BitmapLuminanceSampler(workingBitmap)
+                val sampler = withContext(Dispatchers.Default) {
+                    FastPageLuminanceGrid.fromBitmap(workingBitmap)
+                }
 
                 // Step 2: Detect all text regions & lines using ML Kit OCR (adaptive tiled or single pass)
                 updateStage(MangaTranslationStage.DETECTING_TEXT_REGIONS)
@@ -1726,7 +1807,6 @@ class MangaChapterTranslationCoordinator(
                                 visionText = visionText,
                                 ocrScript = ocrScript,
                                 sampler = sampler,
-                                translateSfx = activeTranslateSfx,
                                 tileSpec = tile,
                                 analysisWidth = workingBitmap.width,
                                 analysisHeight = workingBitmap.height
@@ -1751,7 +1831,6 @@ class MangaChapterTranslationCoordinator(
                             visionText = visionText,
                             ocrScript = ocrScript,
                             sampler = sampler,
-                            translateSfx = activeTranslateSfx,
                             tileSpec = null,
                             analysisWidth = workingBitmap.width,
                             analysisHeight = workingBitmap.height
@@ -1763,13 +1842,9 @@ class MangaChapterTranslationCoordinator(
                     return@withPermit
                 }
 
-                // Step 3: Deduplicate tile overlap seams & segment bubbles strictly with visual barriers
+                // Step 3: Deduplicate any overlapping candidates & segment bubbles with connected-component regions
                 updateStage(MangaTranslationStage.SEPARATING_DIALOGUES)
-                val deduplicatedCandidates = if (inspection.needsTiling) {
-                    AdaptiveMangaImageProcessor.deduplicateTileCandidates(allRawCandidates)
-                } else {
-                    allRawCandidates
-                }
+                val deduplicatedCandidates = AdaptiveMangaImageProcessor.deduplicateTileCandidates(allRawCandidates)
 
                 val segmentedBlocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
                     candidates = deduplicatedCandidates,
@@ -2018,17 +2093,18 @@ class MangaChapterTranslationCoordinator(
         visionText: Text,
         ocrScript: MangaOcrScript,
         sampler: LuminanceSampler,
-        translateSfx: Boolean,
         tileSpec: TileRegionSpec?,
         analysisWidth: Int,
         analysisHeight: Int
     ): List<RawTextLineCandidate> {
         val out = ArrayList<RawTextLineCandidate>()
-        for (block in visionText.textBlocks) {
+        val tileBlockOffset = (tileSpec?.index ?: 0) * 10_000
+        visionText.textBlocks.forEachIndexed { blockIdx, block ->
             val lines = block.lines
+            val mlBlockId = tileBlockOffset + blockIdx
             if (lines.isEmpty()) {
-                val rect = block.boundingBox ?: continue
-                if (rect.width() <= 6 || rect.height() <= 6) continue
+                val rect = block.boundingBox ?: return@forEachIndexed
+                if (rect.width() <= 6 || rect.height() <= 6) return@forEachIndexed
                 val rawBox = MangaBox(rect.left, rect.top, rect.right, rect.bottom)
                 val mBox = if (tileSpec != null) {
                     AdaptiveMangaImageProcessor.mapTileBoxToAnalysisSpace(rawBox, tileSpec, analysisWidth, analysisHeight)
@@ -2038,18 +2114,9 @@ class MangaChapterTranslationCoordinator(
                 val isCjkGuess = ocrScript != MangaOcrScript.LATIN ||
                     MangaTranslationTextUtils.detectScriptFromText(block.text) != MangaOcrScript.LATIN
                 val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(block.text, isCjkGuess)
-                if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
+                if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) return@forEachIndexed
                 val lineAngle = averageLineAngle(block)
                 val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
-                val regionType = MangaVisualBubbleSegmenter.classifyRegionType(
-                    sampler = sampler,
-                    box = mBox,
-                    text = cleaned,
-                    angleDeg = lineAngle,
-                    isCjk = isCjkGuess,
-                    isDark = isDark
-                )
-                if (!translateSfx && regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) continue
                 out += RawTextLineCandidate(
                     box = mBox,
                     text = cleaned,
@@ -2057,7 +2124,8 @@ class MangaChapterTranslationCoordinator(
                     isCjk = isCjkGuess,
                     isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
                     isDarkBackground = isDark,
-                    regionType = regionType
+                    regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+                    mlBlockId = mlBlockId
                 )
             } else {
                 for (line in lines) {
@@ -2075,15 +2143,6 @@ class MangaChapterTranslationCoordinator(
                     if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
                     val angle = if (line.angle.isFinite()) line.angle else 0f
                     val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
-                    val regionType = MangaVisualBubbleSegmenter.classifyRegionType(
-                        sampler = sampler,
-                        box = mBox,
-                        text = cleaned,
-                        angleDeg = angle,
-                        isCjk = isCjkGuess,
-                        isDark = isDark
-                    )
-                    if (!translateSfx && regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) continue
                     out += RawTextLineCandidate(
                         box = mBox,
                         text = cleaned,
@@ -2091,7 +2150,8 @@ class MangaChapterTranslationCoordinator(
                         isCjk = isCjkGuess,
                         isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
                         isDarkBackground = isDark,
-                        regionType = regionType
+                        regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+                        mlBlockId = mlBlockId
                     )
                 }
             }
@@ -2246,13 +2306,24 @@ class MangaChapterTranslationCoordinator(
     ): TranslatedTextBlockOverlay {
         val w = bitmap.width.coerceAtLeast(1).toFloat()
         val h = bitmap.height.coerceAtLeast(1).toFloat()
-        val rect = extraction.box
-        val padX = (rect.width * 0.10f).coerceIn(3f, w * 0.026f).toInt()
-        val padY = (rect.height * 0.09f).coerceIn(3f, h * 0.022f).toInt()
-        val left = (rect.left - padX).coerceAtLeast(0)
-        val top = (rect.top - padY).coerceAtLeast(0)
-        val right = (rect.right + padX).coerceAtMost(bitmap.width)
-        val bottom = (rect.bottom + padY).coerceAtMost(bitmap.height)
+
+        // Tight cleanup mask covering the original ink area cleanly without eating into bubble outlines
+        val rawRect = extraction.box
+        val cleanPadX = (rawRect.width * 0.05f).coerceIn(2f, w * 0.014f).toInt()
+        val cleanPadY = (rawRect.height * 0.05f).coerceIn(2f, h * 0.012f).toInt()
+        val cL = ((rawRect.left - cleanPadX).coerceAtLeast(0) / w).coerceIn(0f, 0.98f)
+        val cT = ((rawRect.top - cleanPadY).coerceAtLeast(0) / h).coerceIn(0f, 0.98f)
+        val cR = ((rawRect.right + cleanPadX).coerceAtMost(bitmap.width) / w).coerceIn(cL + 0.015f, 1f)
+        val cB = ((rawRect.bottom + cleanPadY).coerceAtMost(bitmap.height) / h).coerceIn(cT + 0.015f, 1f)
+
+        // Typesetting safe area uses the bubble's inscribed oval interior when available (--manga2eng style)
+        val layoutRect = extraction.safeBubbleBox ?: rawRect
+        val padX = if (extraction.safeBubbleBox != null) 0 else (layoutRect.width * 0.07f).coerceIn(2f, w * 0.020f).toInt()
+        val padY = if (extraction.safeBubbleBox != null) 0 else (layoutRect.height * 0.06f).coerceIn(2f, h * 0.016f).toInt()
+        val left = (layoutRect.left - padX).coerceAtLeast(0)
+        val top = (layoutRect.top - padY).coerceAtLeast(0)
+        val right = (layoutRect.right + padX).coerceAtMost(bitmap.width)
+        val bottom = (layoutRect.bottom + padY).coerceAtMost(bitmap.height)
 
         val nL = (left / w).coerceIn(0f, 0.98f)
         val nT = (top / h).coerceIn(0f, 0.98f)
@@ -2270,7 +2341,11 @@ class MangaChapterTranslationCoordinator(
             rotationDeg = extraction.rotationDeg,
             isVerticalRegion = extraction.isVertical,
             isDarkBackground = extraction.isDarkBackground,
-            regionType = extraction.regionType
+            regionType = extraction.regionType,
+            cleanLeft = cL,
+            cleanTop = cT,
+            cleanRight = cR,
+            cleanBottom = cB
         )
     }
 

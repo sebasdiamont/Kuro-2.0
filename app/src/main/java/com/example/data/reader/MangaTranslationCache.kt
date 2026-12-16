@@ -20,7 +20,11 @@ data class CachedTranslatedBlock(
     val rotationDeg: Float = 0f,
     val isVerticalRegion: Boolean = false,
     val isDarkBackground: Boolean = false,
-    val regionType: String = "DIALOGUE_BUBBLE"
+    val regionType: String = "DIALOGUE_BUBBLE",
+    val cleanLeft: Float? = null,
+    val cleanTop: Float? = null,
+    val cleanRight: Float? = null,
+    val cleanBottom: Float? = null
 )
 
 @Serializable
@@ -127,7 +131,11 @@ class MangaTranslationCache(
                 rotationDeg = cb.rotationDeg,
                 isVerticalRegion = cb.isVerticalRegion,
                 isDarkBackground = cb.isDarkBackground,
-                regionType = region
+                regionType = region,
+                cleanLeft = cb.cleanLeft ?: cb.normLeft,
+                cleanTop = cb.cleanTop ?: cb.normTop,
+                cleanRight = cb.cleanRight ?: cb.normRight,
+                cleanBottom = cb.cleanBottom ?: cb.normBottom
             )
         }
         return PageTranslationResult(
@@ -169,7 +177,11 @@ class MangaTranslationCache(
                     rotationDeg = cb.rotationDeg,
                     isVerticalRegion = cb.isVerticalRegion,
                     isDarkBackground = cb.isDarkBackground,
-                    regionType = region
+                    regionType = region,
+                    cleanLeft = cb.cleanLeft ?: cb.normLeft,
+                    cleanTop = cb.cleanTop ?: cb.normTop,
+                    cleanRight = cb.cleanRight ?: cb.normRight,
+                    cleanBottom = cb.cleanBottom ?: cb.normBottom
                 )
             }
             out[entry.pageNumber] = PageTranslationResult(
@@ -230,7 +242,11 @@ class MangaTranslationCache(
                     rotationDeg = blk.rotationDeg,
                     isVerticalRegion = blk.isVerticalRegion,
                     isDarkBackground = blk.isDarkBackground,
-                    regionType = blk.regionType.name
+                    regionType = blk.regionType.name,
+                    cleanLeft = blk.cleanLeft,
+                    cleanTop = blk.cleanTop,
+                    cleanRight = blk.cleanRight,
+                    cleanBottom = blk.cleanBottom
                 )
             }
         )
