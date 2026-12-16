@@ -26,6 +26,8 @@ class SettingsDataStore(private val context: Context) {
     @Volatile
     private var cachedMigratedFlag: Boolean = false
     @Volatile
+    private var cachedGoogleSearchMigratedFlag: Boolean = false
+    @Volatile
     private var cachedSettings: AppSettings? = null
 
     companion object {
@@ -33,17 +35,28 @@ class SettingsDataStore(private val context: Context) {
         private val KEY_SEEDED = booleanPreferencesKey("has_seeded_samples")
         private val KEY_ONBOARDING_DONE = booleanPreferencesKey("has_completed_onboarding")
         private val KEY_MANGA_GAP_ZERO_MIGRATED = booleanPreferencesKey("migrated_manga_gap_zero_v1")
+        private val KEY_GOOGLE_SEARCH_MIGRATED = booleanPreferencesKey("migrated_google_default_search_v1")
     }
 
-    private fun decodeCachedSettings(raw: String?, migrated: Boolean): AppSettings {
+    private fun decodeCachedSettings(
+        raw: String?,
+        migrated: Boolean,
+        googleSearchMigrated: Boolean
+    ): AppSettings {
         cachedSettings?.let { existing ->
-            if (cachedRawKey == raw && cachedMigratedFlag == migrated) {
+            if (cachedRawKey == raw &&
+                cachedMigratedFlag == migrated &&
+                cachedGoogleSearchMigratedFlag == googleSearchMigrated
+            ) {
                 return existing
             }
         }
         return synchronized(decodeLock) {
             cachedSettings?.let { existing ->
-                if (cachedRawKey == raw && cachedMigratedFlag == migrated) {
+                if (cachedRawKey == raw &&
+                    cachedMigratedFlag == migrated &&
+                    cachedGoogleSearchMigratedFlag == googleSearchMigrated
+                ) {
                     return@synchronized existing
                 }
             }
@@ -52,11 +65,22 @@ class SettingsDataStore(private val context: Context) {
             } else {
                 runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
             }
-            val normalized = normalizeLegacyMangaGap(base, migrated)
+            val normalizedGap = normalizeLegacyMangaGap(base, migrated)
+            val normalized = normalizeGoogleDefaultSearch(normalizedGap, googleSearchMigrated)
             cachedRawKey = raw
             cachedMigratedFlag = migrated
+            cachedGoogleSearchMigratedFlag = googleSearchMigrated
             cachedSettings = normalized
             normalized
+        }
+    }
+
+    private fun normalizeGoogleDefaultSearch(settings: AppSettings, alreadyMigrated: Boolean): AppSettings {
+        if (alreadyMigrated) return settings
+        return if (settings.webSearchEngine.equals("duckduckgo", ignoreCase = true) || settings.webSearchEngine.isBlank()) {
+            settings.copy(webSearchEngine = "google")
+        } else {
+            settings
         }
     }
 
@@ -95,7 +119,8 @@ class SettingsDataStore(private val context: Context) {
         .map { prefs ->
             decodeCachedSettings(
                 raw = prefs[KEY_APP_SETTINGS],
-                migrated = prefs[KEY_MANGA_GAP_ZERO_MIGRATED] == true
+                migrated = prefs[KEY_MANGA_GAP_ZERO_MIGRATED] == true,
+                googleSearchMigrated = prefs[KEY_GOOGLE_SEARCH_MIGRATED] == true
             )
         }
         .distinctUntilChanged()
@@ -108,15 +133,18 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = decodeCachedSettings(
                 raw = prefs[KEY_APP_SETTINGS],
-                migrated = prefs[KEY_MANGA_GAP_ZERO_MIGRATED] == true
+                migrated = prefs[KEY_MANGA_GAP_ZERO_MIGRATED] == true,
+                googleSearchMigrated = prefs[KEY_GOOGLE_SEARCH_MIGRATED] == true
             )
             next = transform(current)
             val encoded = json.encodeToString(next)
             prefs[KEY_APP_SETTINGS] = encoded
             prefs[KEY_MANGA_GAP_ZERO_MIGRATED] = true
+            prefs[KEY_GOOGLE_SEARCH_MIGRATED] = true
             synchronized(decodeLock) {
                 cachedRawKey = encoded
                 cachedMigratedFlag = true
+                cachedGoogleSearchMigratedFlag = true
                 cachedSettings = next
             }
         }
@@ -128,9 +156,11 @@ class SettingsDataStore(private val context: Context) {
             val encoded = json.encodeToString(settings)
             prefs[KEY_APP_SETTINGS] = encoded
             prefs[KEY_MANGA_GAP_ZERO_MIGRATED] = true
+            prefs[KEY_GOOGLE_SEARCH_MIGRATED] = true
             synchronized(decodeLock) {
                 cachedRawKey = encoded
                 cachedMigratedFlag = true
+                cachedGoogleSearchMigratedFlag = true
                 cachedSettings = settings
             }
         }

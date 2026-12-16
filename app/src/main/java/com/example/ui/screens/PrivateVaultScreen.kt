@@ -217,21 +217,21 @@ fun PrivateVaultScreen(
                 selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
             }
 
-            // Shielded Vault Header Card
+            // Shielded Vault Header
             Surface(
                 color = kuro.bgCard,
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+                    .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -241,15 +241,15 @@ fun PrivateVaultScreen(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
                                 .background(kuro.accentSubtle)
                         ) {
-                            Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Default.Shield, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (selectionMode) "${selectedIds.size} seleccionado(s)" else "Baúl Privado (${filtered.size})",
+                                text = if (selectionMode) "${selectedIds.size} selec." else "Baúl Privado (${filtered.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = kuro.textPrimary,
@@ -257,7 +257,7 @@ fun PrivateVaultScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "AES-256-GCM · Aislado de la galería",
+                                text = "AES-256-GCM · Aislado de galería",
                                 fontFamily = KuroMonoFont,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.accent,
@@ -268,7 +268,7 @@ fun PrivateVaultScreen(
                     }
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!selectionMode) {
@@ -285,16 +285,31 @@ fun PrivateVaultScreen(
                         ) {
                             Icon(Icons.Default.CreateNewFolder, "Nueva carpeta", tint = kuro.accent)
                         }
-                        OutlinedButton(
-                            onClick = onLockVault,
-                            shape = RoundedCornerShape(12.dp),
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(11.dp),
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = 42.dp)
+                                .border(1.dp, kuro.border, RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(11.dp))
+                                .clickable(onClick = onLockVault)
                                 .testTag("vault_lock_now_btn")
                         ) {
-                            Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp), tint = kuro.accent)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Bloquear", maxLines = 1, softWrap = false, color = kuro.textPrimary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, null, modifier = Modifier.size(15.dp), tint = kuro.accent)
+                                Text(
+                                    text = "Bloquear",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = kuro.textPrimary
+                                )
+                            }
                         }
                     }
                 }
@@ -526,17 +541,17 @@ fun PrivateVaultScreen(
                             }
 
                             Surface(
-                                color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.3f) else kuro.bgCard,
-                                shape = RoundedCornerShape(18.dp),
+                                color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.34f) else kuro.bgCard,
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItem()
                                     .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
+                                        width = if (isSelected) 1.75.dp else 1.dp,
                                         color = if (isSelected) kuro.accent else kuro.border,
-                                        shape = RoundedCornerShape(18.dp)
+                                        shape = RoundedCornerShape(16.dp)
                                     )
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .combinedClickable(
                                         onClick = {
                                             if (selectionMode) {

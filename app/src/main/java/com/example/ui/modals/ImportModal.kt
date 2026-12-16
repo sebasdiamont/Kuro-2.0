@@ -78,6 +78,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -333,7 +334,7 @@ fun ImportModal(
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = if (selected) kuro.bgBase else kuro.textSecondary,
+                            tint = if (selected) Color.White else kuro.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
@@ -341,7 +342,7 @@ fun ImportModal(
                             text = tab.label,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) kuro.bgBase else kuro.textPrimary,
+                            color = if (selected) Color.White else kuro.textPrimary,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis

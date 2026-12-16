@@ -614,7 +614,8 @@ data class WebTabState(
     val title: String = "Nueva pestaña",
     val url: String? = null,
     val scrollY: Int = 0,
-    val isTranslated: Boolean = false
+    val isTranslated: Boolean = false,
+    val faviconPath: String? = null
 )
 
 @Serializable
@@ -1008,7 +1009,14 @@ data class AppSettings(
     val useCustomColors: Boolean = false,
     val adGuardDnsEnabled: Boolean = true,
     val adGuardBlockPopups: Boolean = true,
-    val webSearchEngine: String = "duckduckgo",
+    val webSearchEngine: String = "google",
+    val webHomepageMode: String = "portal",
+    val webHomepageUrl: String = "https://www.google.com",
+    val webCompactBookmarks: Boolean = true,
+    val webShowFavicons: Boolean = true,
+    val webShowQuickAccess: Boolean = true,
+    val webBookmarksExpanded: Boolean = true,
+    val webQuickAccessExpanded: Boolean = true,
     val webBookmarks: List<WebBookmark> = DEFAULT_WEB_BOOKMARKS,
     val webHistory: List<WebHistoryItem> = emptyList(),
     val savedWebPages: List<SavedWebPage> = emptyList(),

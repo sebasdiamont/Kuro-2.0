@@ -1426,6 +1426,26 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         persistCurrentWebTabsToSettings(target.url, target.scrollY)
     }
 
+    fun closeAllWebTabs() {
+        val freshTab = WebTabState(
+            id = "tab_${System.currentTimeMillis()}_0",
+            title = "Inicio",
+            url = null,
+            scrollY = 0,
+            isTranslated = false,
+            faviconPath = null
+        )
+        _uiState.update {
+            it.copy(
+                webTabs = listOf(freshTab),
+                activeWebTabId = freshTab.id,
+                webCurrentUrl = null,
+                pendingWebRestoreScrollY = 0
+            )
+        }
+        persistCurrentWebTabsToSettings(null, 0)
+    }
+
     fun closeWebTab(tabId: String) {
         val st = _uiState.value
         if (st.webTabs.size <= 1) {
@@ -1454,7 +1474,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         title: String? = null,
         url: String? = null,
         scrollY: Int? = null,
-        isTranslated: Boolean? = null
+        isTranslated: Boolean? = null,
+        faviconPath: String? = null
     ) {
         val currentState = _uiState.value
         val activeBefore = currentState.webTabs.firstOrNull { it.id == currentState.activeWebTabId } ?: return
@@ -1462,10 +1483,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val nextUrl = url ?: activeBefore.url
         val nextScroll = scrollY ?: activeBefore.scrollY
         val nextTranslated = isTranslated ?: activeBefore.isTranslated
+        val nextFavicon = faviconPath?.takeIf { it.isNotBlank() } ?: activeBefore.faviconPath
         if (nextTitle == activeBefore.title &&
             nextUrl == activeBefore.url &&
             nextScroll == activeBefore.scrollY &&
-            nextTranslated == activeBefore.isTranslated
+            nextTranslated == activeBefore.isTranslated &&
+            nextFavicon == activeBefore.faviconPath
         ) {
             return
         }
@@ -1476,7 +1499,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         title = title?.takeIf { it.isNotBlank() } ?: tab.title,
                         url = url ?: tab.url,
                         scrollY = scrollY ?: tab.scrollY,
-                        isTranslated = isTranslated ?: tab.isTranslated
+                        isTranslated = isTranslated ?: tab.isTranslated,
+                        faviconPath = faviconPath?.takeIf { it.isNotBlank() } ?: tab.faviconPath
                     )
                 } else tab
             }
@@ -1492,7 +1516,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { st ->
             val updatedTabs = st.webTabs.map { tab ->
                 if (tab.id == st.activeWebTabId) {
-                    tab.copy(url = url, scrollY = 0, title = label)
+                    tab.copy(
+                        url = url,
+                        scrollY = 0,
+                        title = label,
+                        faviconPath = if (url == null) null else tab.faviconPath
+                    )
                 } else tab
             }
             st.copy(

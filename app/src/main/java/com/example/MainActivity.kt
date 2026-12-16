@@ -108,7 +108,6 @@ import com.example.ui.KuroViewModel
 import com.example.ui.NavTab
 import com.example.ui.components.HeaderAndFilters
 import com.example.ui.components.KuroBottomNavigationBar
-import com.example.ui.components.KuroNavigationHubSheet
 import com.example.ui.components.KuroNavigationRail
 import com.example.ui.modals.AddToCollectionModal
 import com.example.ui.modals.AudiobookPlayerSheet
@@ -298,7 +297,6 @@ fun KuroLibraryApp(
     var pendingConvertMangaId by remember { mutableStateOf<String?>(null) }
     var pendingJsonBackupSpec by remember { mutableStateOf<Pair<BackupScope, BackupCustomOptions>?>(null) }
     var pendingSelectiveExport by remember { mutableStateOf<Pair<Set<String>, BackupExportFormat>?>(null) }
-    var showNavigationHub by remember { mutableStateOf(false) }
 
     val externalBookTranslateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -540,9 +538,7 @@ fun KuroLibraryApp(
                     if (!useNavRail) {
                         KuroBottomNavigationBar(
                             currentTab = uiState.currentTab,
-                            activeDownloadsCount = activeDownloadsCount,
-                            onSelectTab = viewModel::navigateToTab,
-                            onOpenHub = { showNavigationHub = true }
+                            onSelectTab = viewModel::navigateToTab
                         )
                     }
                 }
@@ -593,7 +589,8 @@ fun KuroLibraryApp(
                                 onClearFilters = viewModel::clearFilters,
                                 libraryShelf = uiState.libraryMediaShelf,
                                 activeDownloadsCount = activeDownloadsCount,
-                                onNavigateTab = viewModel::navigateToTab
+                                onNavigateTab = viewModel::navigateToTab,
+                                onBack = { viewModel.handleBackPressed() }
                             )
                         }
 
@@ -640,18 +637,18 @@ fun KuroLibraryApp(
                                     IconButton(
                                         onClick = { viewModel.restoreMinimizedReader() },
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(48.dp)
                                             .testTag("minimized_reader_resume")
                                     ) {
-                                        Icon(Icons.Default.PlayArrow, "Reanudar lectura", tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.PlayArrow, "Reanudar lectura", tint = kuro.accent, modifier = Modifier.size(20.dp))
                                     }
                                     IconButton(
                                         onClick = { viewModel.closeReader(activeReader.currentPage) },
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .size(48.dp)
                                             .testTag("minimized_reader_close")
                                     ) {
-                                        Icon(Icons.Default.Close, "Cerrar lector", tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Default.Close, "Cerrar lector", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -733,9 +730,11 @@ fun KuroLibraryApp(
                                             onNewTab = viewModel::openNewWebTab,
                                             onSwitchTab = viewModel::switchWebTab,
                                             onCloseTab = viewModel::closeWebTab,
+                                            onCloseAllTabs = viewModel::closeAllWebTabs,
                                             onUpdateTabMeta = viewModel::updateActiveWebTabMeta,
                                             activeBackgroundTasksCount = activeDownloadsCount,
                                             onOpenBackgroundTasks = viewModel::openBackgroundTasksModal,
+                                            onOpenDownloadsTab = { viewModel.navigateToTab(NavTab.DOWNLOADS) },
                                             onOpenAutoNovelPipeline = { url -> viewModel.openAutoNovelPipelineModal(url) },
                                             onOpenAutoMangaPipeline = { url ->
                                                 viewModel.openAutoMangaPipelineModal(
@@ -916,6 +915,7 @@ fun KuroLibraryApp(
                                                  },
                                                  onExportVideoToDevice = viewModel::exportVideoToDevice,
                                                  onEditInEditor = viewModel::openVideoInEditor,
+                                                 onOpenEditor = { viewModel.navigateToTab(NavTab.EDITOR) },
                                                  vaultConfigured = vaultConfigured,
                                                  vaultUnlocked = vaultUnlocked,
                                                  vaultFolders = vaultFolders,
@@ -994,7 +994,19 @@ fun KuroLibraryApp(
                                                 onUpdateTomeMeta = viewModel::updateTomeMetadata,
                                                 onOpenImportForSeries = { sid -> viewModel.openImportModal(sid) },
                                                 onOpenDetails = { viewModel.openDetails(it.id) },
-                                                onRead = { viewModel.openMangaReader(it) }
+                                                onRead = { viewModel.openMangaReader(it) },
+                                                onSwitchShelf = { shelf ->
+                                                    when (shelf) {
+                                                        "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                        "series" -> Unit
+                                                        "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
+                                                        "history" -> viewModel.navigateToTab(NavTab.HISTORY)
+                                                        else -> {
+                                                            viewModel.setLibraryMediaShelf(shelf)
+                                                            viewModel.navigateToTab(NavTab.LIBRARY)
+                                                        }
+                                                    }
+                                                }
                                             )
 
                                             NavTab.COLLECTIONS -> CollectionsScreen(
@@ -1011,14 +1023,38 @@ fun KuroLibraryApp(
                                                 onEdit = { viewModel.openEditModal(it.id) },
                                                 onDelete = { viewModel.openDeleteModal(it.id) },
                                                 onAddToCollection = { viewModel.openCollectionAssignModal(it.id) },
-                                                onTranslate = { viewModel.openLibraryTranslate(it.id) }
+                                                onTranslate = { viewModel.openLibraryTranslate(it.id) },
+                                                onSwitchShelf = { shelf ->
+                                                    when (shelf) {
+                                                        "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                        "series" -> viewModel.navigateToTab(NavTab.SERIES)
+                                                        "collections" -> Unit
+                                                        "history" -> viewModel.navigateToTab(NavTab.HISTORY)
+                                                        else -> {
+                                                            viewModel.setLibraryMediaShelf(shelf)
+                                                            viewModel.navigateToTab(NavTab.LIBRARY)
+                                                        }
+                                                    }
+                                                }
                                             )
 
                                             NavTab.HISTORY -> HistoryScreen(
                                                 mangas = mangas,
                                                 onRead = { viewModel.openMangaReader(it) },
                                                 onOpenDetails = { viewModel.openDetails(it.id) },
-                                                onResetProgress = viewModel::saveManga
+                                                onResetProgress = viewModel::saveManga,
+                                                onSwitchShelf = { shelf ->
+                                                    when (shelf) {
+                                                        "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
+                                                        "series" -> viewModel.navigateToTab(NavTab.SERIES)
+                                                        "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
+                                                        "history" -> Unit
+                                                        else -> {
+                                                            viewModel.setLibraryMediaShelf(shelf)
+                                                            viewModel.navigateToTab(NavTab.LIBRARY)
+                                                        }
+                                                    }
+                                                }
                                             )
 
                                             NavTab.SETTINGS -> {
@@ -1091,7 +1127,14 @@ fun KuroLibraryApp(
                                                     onChangeVaultPassword = viewModel::changeVaultPassword,
                                                     onExportDecryptedVault = viewModel::exportDecryptedVaultItems,
                                                     audiobookController = viewModel.audiobookController,
-                                                    onPersistTtsPrefs = viewModel::persistAudiobookPrefs
+                                                    onPersistTtsPrefs = viewModel::persistAudiobookPrefs,
+                                                    aiModelStates = enhancerState.modelStates,
+                                                    downloadingAiModelId = enhancerState.downloadingModelId,
+                                                    onDownloadAiModel = viewModel::downloadAiModel,
+                                                    onCancelAiModelDownload = viewModel::cancelAiModelDownload,
+                                                    onDeleteAiModel = viewModel::deleteAiModel,
+                                                    onNavigateTab = viewModel::navigateToTab,
+                                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) }
                                                 )
                                             }
                                         }
@@ -1737,33 +1780,6 @@ fun KuroLibraryApp(
                     runCatching { cloudPkg.workDir.deleteRecursively() }
                     viewModel.dismissWordBridgeCloudPortal()
                 }
-            )
-        }
-
-        if (showNavigationHub) {
-            val booksCount = remember(mangas) {
-                mangas.count { it.format.isTextOrPdfBook }
-            }
-            val mangaCount = remember(mangas) {
-                mangas.count { !it.format.isTextOrPdfBook }
-            }
-            KuroNavigationHubSheet(
-                currentTab = uiState.currentTab,
-                currentShelf = uiState.libraryMediaShelf,
-                booksCount = booksCount,
-                mangaCount = mangaCount,
-                videosCount = videos.size,
-                vaultUnlocked = vaultUnlocked,
-                activeDownloadsCount = activeDownloadsCount,
-                onSelectTab = viewModel::navigateToTab,
-                onSelectShelf = { shelf ->
-                    viewModel.setLibraryMediaShelf(shelf)
-                    viewModel.navigateToTab(NavTab.LIBRARY)
-                },
-                onTranslateExternalBook = {
-                    externalBookTranslateLauncher.launch(arrayOf("*/*"))
-                },
-                onDismiss = { showNavigationHub = false }
             )
         }
     }

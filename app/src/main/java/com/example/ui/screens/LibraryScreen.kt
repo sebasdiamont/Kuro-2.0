@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -72,14 +73,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Collection
@@ -87,6 +87,7 @@ import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.ViewMode
+import com.example.ui.components.KuroEmptyStateCard
 import com.example.ui.components.MangaCard
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -160,278 +161,88 @@ fun LibraryScreen(
         if (selectedIds.isEmpty()) selectionMode = false
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(kuro.bgBase)
+    ) {
         LibrarySectionSwitcherStrip(
             activeSection = normalizedShelf,
             onSelectSection = onShelfChange
         )
 
+        // Single compact horizontal tools bar (replaces multi-row oversized tool boxes)
         if (!selectionMode) {
-            when (normalizedShelf) {
-                "manga" -> {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                            Surface(
-                                color = kuro.accentSubtle.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(onClick = onOpenAutoManga)
-                                    .testTag("library_manga_url_download_btn")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(kuro.accent.copy(alpha = 0.12f), Color.Transparent)
-                                            )
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 10.dp)
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Manga por URL",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onOpenEnhancer)
-                                .testTag("library_enhancer_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Mejorar HD",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-                "books" -> {
-                    Surface(
-                        color = kuro.infoAccent.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .heightIn(min = 48.dp)
-                            .border(1.dp, kuro.infoAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(onClick = onOpenAutoNovel)
-                            .testTag("library_novel_url_download_btn")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Icon(Icons.Default.CloudDownload, null, tint = kuro.infoAccent, modifier = Modifier.size(20.dp))
-                            Text(
-                                text = "Descargar novela o libro por enlace (URL)",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = kuro.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "EPUB",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textMuted,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                else -> {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                            Surface(
-                                color = kuro.accentSubtle.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(onClick = onOpenAutoManga)
-                                    .testTag("library_manga_url_download_btn")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Manga por URL",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                        Surface(
-                            color = kuro.bgCard,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .border(1.dp, kuro.border.copy(alpha = 0.8f), RoundedCornerShape(14.dp))
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable(onClick = onOpenAutoNovel)
-                                .testTag("library_novel_url_download_btn")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Novela por URL",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = kuro.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!selectionMode && (normalizedShelf == "books" || normalizedShelf == "all")) {
-            Row(
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedButton(
-                    onClick = onTranslateExternalBook,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("library_translate_external_btn")
-                ) {
-                    Icon(Icons.Default.Translate, null, tint = kuro.infoAccent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Traducir archivo",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if ((normalizedShelf == "manga" || normalizedShelf == "all") && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                    item {
+                        LibraryToolPill(
+                            icon = Icons.Default.CloudDownload,
+                            label = "Manga URL",
+                            accent = kuro.accent,
+                            highlighted = true,
+                            onClick = onOpenAutoManga,
+                            testTag = "library_manga_url_download_btn"
+                        )
+                    }
                 }
-                OutlinedButton(
-                    onClick = onOpenWordBridgeCloud,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("library_wordbridge_cloud_btn")
-                ) {
-                    Icon(Icons.Default.CloudQueue, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Nube WordBridge",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (normalizedShelf == "books" || normalizedShelf == "all") {
+                    item {
+                        LibraryToolPill(
+                            icon = Icons.AutoMirrored.Filled.MenuBook,
+                            label = "Novela URL",
+                            accent = kuro.infoAccent,
+                            highlighted = normalizedShelf == "books",
+                            onClick = onOpenAutoNovel,
+                            testTag = "library_novel_url_download_btn"
+                        )
+                    }
                 }
-            }
-            if (normalizedShelf == "all") {
-                OutlinedButton(
-                    onClick = onOpenEnhancer,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .heightIn(min = 48.dp)
-                        .testTag("library_enhancer_btn")
-                ) {
-                    Icon(Icons.Default.AutoAwesome, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Mejorar con IA",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (normalizedShelf == "manga" || normalizedShelf == "all") {
+                    item {
+                        LibraryToolPill(
+                            icon = Icons.Default.AutoAwesome,
+                            label = "Mejorar HD",
+                            accent = kuro.accentSecondary,
+                            onClick = onOpenEnhancer,
+                            testTag = "library_enhancer_btn"
+                        )
+                    }
+                }
+                if (normalizedShelf == "books" || normalizedShelf == "all") {
+                    item {
+                        LibraryToolPill(
+                            icon = Icons.Default.Translate,
+                            label = "Traducir archivo",
+                            accent = kuro.success,
+                            onClick = onTranslateExternalBook,
+                            testTag = "library_translate_external_btn"
+                        )
+                    }
+                    item {
+                        LibraryToolPill(
+                            icon = Icons.Default.CloudQueue,
+                            label = "WordBridge",
+                            accent = kuro.accent,
+                            onClick = onOpenWordBridgeCloud,
+                            testTag = "library_wordbridge_cloud_btn"
+                        )
+                    }
                 }
             }
         }
 
+        // Count & selection row
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .padding(horizontal = 16.dp, vertical = 2.dp)
         ) {
             Text(
                 text = when (normalizedShelf) {
@@ -443,29 +254,44 @@ fun LibraryScreen(
                 style = MaterialTheme.typography.labelSmall,
                 color = kuro.textMuted,
                 maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (displayList.isNotEmpty()) {
-                    IconButton(
-                        onClick = {
+            if (displayList.isNotEmpty()) {
+                Surface(
+                    color = if (selectionMode) kuro.accentSubtle else kuro.bgSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .border(
+                            1.dp,
+                            if (selectionMode) kuro.accent else kuro.border,
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
                             selectionMode = !selectionMode
                             if (!selectionMode) selectedIds = emptySet()
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(if (selectionMode) kuro.accentSubtle else kuro.bgCard)
-                            .testTag("library_multiselect_toggle")
+                        }
+                        .testTag("library_multiselect_toggle")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Checklist,
                             contentDescription = "Selección múltiple",
-                            tint = if (selectionMode) kuro.accent else kuro.textSecondary
+                            tint = if (selectionMode) kuro.accent else kuro.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (selectionMode) "Listo" else "Seleccionar",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectionMode) kuro.accent else kuro.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -474,20 +300,21 @@ fun LibraryScreen(
 
         AnimatedVisibility(visible = selectionMode) {
             Surface(
-                color = kuro.accentSubtle.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(18.dp),
+                color = kuro.bgCard,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .border(1.dp, kuro.accent.copy(alpha = 0.50f), RoundedCornerShape(18.dp))
+                    .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) {
                     Text(
                         text = "${selectedIds.size} selec.",
+                        fontFamily = KuroMonoFont,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = kuro.accent,
@@ -563,74 +390,19 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .padding(24.dp)
             ) {
-                Surface(
-                    color = kuro.bgCard,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, kuro.border.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SearchOff,
-                            contentDescription = s.noMatchesTitle,
-                            tint = kuro.textMuted,
-                            modifier = Modifier.size(50.dp)
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = kuro.textSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!hasActiveQueryOrFilter && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                                Button(
-                                    onClick = if (normalizedShelf == "books") onOpenAutoNovel else onOpenAutoManga,
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("library_empty_url_action")
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (normalizedShelf == "books") "Novela URL" else "Manga URL", maxLines = 1, softWrap = false)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("library_empty_action")
-                            ) {
-                                Text(
-                                    text = if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn,
-                                    color = kuro.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
+                KuroEmptyStateCard(
+                    icon = Icons.Default.SearchOff,
+                    title = if (hasActiveQueryOrFilter) s.noMatchesTitle else s.emptyLibraryTitle,
+                    subtitle = if (hasActiveQueryOrFilter) s.noMatchesDesc else s.emptyLibraryDesc,
+                    primaryLabel = if (!hasActiveQueryOrFilter && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                        if (normalizedShelf == "books") "Novela URL" else "Manga URL"
+                    } else null,
+                    onPrimary = if (!hasActiveQueryOrFilter && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                        { if (normalizedShelf == "books") onOpenAutoNovel() else onOpenAutoManga() }
+                    } else null,
+                    secondaryLabel = if (hasActiveQueryOrFilter) s.resetFilters else s.importFilesBtn,
+                    onSecondary = if (hasActiveQueryOrFilter) onClearFilters else onOpenImport
+                )
             }
             return@Column
         }
@@ -643,67 +415,39 @@ fun LibraryScreen(
                     .fillMaxWidth()
                     .padding(24.dp)
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = if (normalizedShelf == "books") Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Collections,
-                        contentDescription = null,
-                        tint = kuro.textMuted,
-                        modifier = Modifier.size(46.dp)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = if (normalizedShelf == "books") "Sin libros EPUB o PDF en esta vista" else "Sin mangas ni cómics en esta vista",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = kuro.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (normalizedShelf == "manga" && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                            Button(
-                                onClick = onOpenAutoManga,
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                shape = CircleShape,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Descargar manga URL", maxLines = 1, softWrap = false)
-                            }
-                        } else if (normalizedShelf == "books") {
-                            Button(
-                                onClick = onOpenAutoNovel,
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.infoAccent),
-                                shape = CircleShape,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Novela URL", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onShelfChange("all") },
-                            shape = CircleShape,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text("Ver todo", color = kuro.textPrimary, maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
+                KuroEmptyStateCard(
+                    icon = if (normalizedShelf == "books") Icons.AutoMirrored.Filled.MenuBook else Icons.Default.Collections,
+                    title = if (normalizedShelf == "books") "Sin libros EPUB o PDF en esta vista" else "Sin mangas ni cómics en esta vista",
+                    subtitle = "Prueba otro filtro o descarga directamente desde una URL.",
+                    primaryLabel = when {
+                        normalizedShelf == "manga" && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL -> "Descargar manga URL"
+                        normalizedShelf == "books" -> "Novela URL"
+                        else -> null
+                    },
+                    onPrimary = when {
+                        normalizedShelf == "manga" && KuroFeatureFlags.ENABLE_AUTO_MANGA_URL -> onOpenAutoManga
+                        normalizedShelf == "books" -> onOpenAutoNovel
+                        else -> null
+                    },
+                    secondaryLabel = "Ver todo",
+                    onSecondary = { onShelfChange("all") },
+                    accent = if (normalizedShelf == "books") kuro.infoAccent else kuro.accent
+                )
             }
             return@Column
         }
 
         AnimatedContent(
             targetState = viewMode,
-            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
             label = "library_view_mode",
-            modifier = Modifier.weight(1f).fillMaxWidth()
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) { mode ->
             if (mode == ViewMode.LIST) {
                 LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -733,12 +477,12 @@ fun LibraryScreen(
                 }
             } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 132.dp else 166.dp
+                    val minCardWidth = if (mode == ViewMode.GRID_COMPACT) 128.dp else 164.dp
                     val columns = (maxWidth / minCardWidth).toInt().coerceIn(2, 6)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
@@ -882,7 +626,9 @@ fun LibraryScreen(
                                     onGoToPrivateVault()
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -920,7 +666,9 @@ fun LibraryScreen(
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Default.Lock, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -995,5 +743,47 @@ fun LibraryScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun LibraryToolPill(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = if (highlighted) accent.copy(alpha = 0.14f) else kuro.bgCard,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .heightIn(min = 42.dp)
+            .border(
+                1.dp,
+                if (highlighted) accent.copy(alpha = 0.55f) else kuro.border,
+                RoundedCornerShape(12.dp)
+            )
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
