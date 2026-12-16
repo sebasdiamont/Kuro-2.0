@@ -879,61 +879,136 @@ private fun WebImageThumbnail(
     contentScale: ContentScale = ContentScale.Crop
 ) {
     val context = LocalContext.current
-    val preferredHighRes = image.highResUrl?.takeIf {
-        it.isNotBlank() && !it.startsWith("blob:", ignoreCase = true)
-    }
-    var useFallbackUrl by remember(image.id, preferredHighRes, image.url) {
-        mutableStateOf(false)
-    }
-    val displayUrl = if (!useFallbackUrl && preferredHighRes != null) {
-        preferredHighRes
-    } else {
-        image.url
+    val kuro = LocalKuroColors.current
+    var retryNonce by remember(image.id) { mutableStateOf(0) }
+
+    val candidates = remember(image.id, retryNonce) {
+        buildList {
+            image.highResUrl?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("blob:", true) }?.let { add(it) }
+            image.url.trim().takeIf { it.isNotBlank() }?.let { add(it) }
+            image.candidateUrls.forEach { c ->
+                val clean = c.trim()
+                if (clean.isNotBlank() && !clean.startsWith("blob:", true)) add(clean)
+            }
+        }.distinct()
     }
 
-    if (displayUrl.startsWith("data:image/", ignoreCase = true)) {
-        val bitmap = remember(displayUrl) {
-            runCatching {
-                val payload = displayUrl.substringAfter(',')
-                val bytes = Base64.decode(payload, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }.getOrNull()
-        }
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
+    var candidateIndex by remember(image.id, retryNonce) { mutableStateOf(0) }
+    var allCandidatesFailed by remember(image.id, retryNonce) { mutableStateOf(false) }
+    var isLoading by remember(image.id, candidateIndex, retryNonce) { mutableStateOf(true) }
+    var lastErrorMsg by remember(image.id, retryNonce) { mutableStateOf<String?>(null) }
+
+    val activeUrl = candidates.getOrNull(candidateIndex) ?: image.url
+
+    Box(contentAlignment = Alignment.Center, modifier = modifier.background(kuro.bgElevated)) {
+        if (activeUrl.startsWith("data:image/", ignoreCase = true)) {
+            val bitmap = remember(activeUrl) {
+                runCatching {
+                    val payload = activeUrl.substringAfter(',')
+                    val bytes = Base64.decode(payload, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull()
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = image.alt.ifBlank { "Web page image" },
+                    contentScale = contentScale,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(8.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.textMuted, modifier = Modifier.size(24.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("Error de datos", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                }
+            }
+        } else {
+            val request = remember(activeUrl, referer, userAgent, cookies, retryNonce) {
+                ImageRequest.Builder(context)
+                    .data(activeUrl)
+                    .apply {
+                        if (referer.isNotBlank()) addHeader("Referer", referer)
+                        if (userAgent.isNotBlank()) addHeader("User-Agent", userAgent)
+                        if (cookies.isNotBlank()) addHeader("Cookie", cookies)
+                    }
+                    .crossfade(true)
+                    .allowHardware(false)
+                    .size(coil.size.Size.ORIGINAL)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = image.alt.ifBlank { "Web page image" },
                 contentScale = contentScale,
-                modifier = modifier
+                onLoading = {
+                    isLoading = true
+                    lastErrorMsg = null
+                },
+                onSuccess = {
+                    isLoading = false
+                    allCandidatesFailed = false
+                    lastErrorMsg = null
+                },
+                onError = { state ->
+                    isLoading = false
+                    val errText = state.result.throwable.message ?: "Error de red"
+                    lastErrorMsg = errText
+                    if (candidateIndex + 1 < candidates.size) {
+                        candidateIndex++
+                    } else {
+                        allCandidatesFailed = true
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Box(contentAlignment = Alignment.Center, modifier = modifier) {
-                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = Color.Gray)
+        }
+
+        if (isLoading) {
+            androidx.compose.material3.CircularProgressIndicator(
+                color = kuro.accent,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+
+        if (allCandidatesFailed) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(kuro.bgCard.copy(alpha = 0.94f))
+                    .padding(8.dp)
+                    .clickable {
+                        candidateIndex = 0
+                        allCandidatesFailed = false
+                        retryNonce++
+                    }
+            ) {
+                Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Reintentar",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.accent,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!lastErrorMsg.isNullOrBlank()) {
+                    Text(
+                        text = lastErrorMsg!!.take(36),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
-    } else {
-        val request = remember(displayUrl, referer, userAgent, cookies) {
-            ImageRequest.Builder(context)
-                .data(displayUrl)
-                .apply {
-                    if (referer.isNotBlank()) addHeader("Referer", referer)
-                    if (userAgent.isNotBlank()) addHeader("User-Agent", userAgent)
-                    if (cookies.isNotBlank()) addHeader("Cookie", cookies)
-                }
-                .crossfade(true)
-                .build()
-        }
-        AsyncImage(
-            model = request,
-            contentDescription = image.alt.ifBlank { "Web page image" },
-            contentScale = contentScale,
-            onError = {
-                if (!useFallbackUrl && preferredHighRes != null && image.url != preferredHighRes) {
-                    useFallbackUrl = true
-                }
-            },
-            modifier = modifier
-        )
     }
 }
 

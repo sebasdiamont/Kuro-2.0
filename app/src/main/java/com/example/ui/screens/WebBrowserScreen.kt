@@ -3425,8 +3425,6 @@ private fun WebStartPortal(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
-    var readingQuery by remember { mutableStateOf("") }
-    var readingScope by remember { mutableStateOf("all") }
 
     var historyExpanded by remember { mutableStateOf(false) }
     var selectedQuickCategory by remember { mutableStateOf("Todas") }
@@ -3465,13 +3463,6 @@ private fun WebStartPortal(
         else settings.savedWebPages.filter { it.category.ifBlank { "General" }.equals(selectedQuickCategory, ignoreCase = true) }
     }
     val dateFmt = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
-
-    fun submitReadingSearch() {
-        val target = resolveReadingExplorerQuery(readingQuery, readingScope, settings.webSearchEngine)
-        if (target != null) {
-            onSearchSubmit(target)
-        }
-    }
 
     Box(contentAlignment = Alignment.TopCenter, modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -3540,122 +3531,30 @@ private fun WebStartPortal(
                             }
                         }
 
-                        // Barra especializada de lectura + reconocimiento de URL
+                        // Controles de protección y procesos + acciones de lectura directa
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(kuro.bgInput)
-                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (readingQuery.isEmpty()) {
-                                    Text(
-                                        text = s.webSearchPlaceholder,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                BasicTextField(
-                                    value = readingQuery,
-                                    onValueChange = { readingQuery = it },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = kuro.textPrimary),
-                                    cursorBrush = SolidColor(kuro.accent),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { submitReadingSearch() }),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("web_portal_search_input")
-                                )
-                            }
-                            if (readingQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { readingQuery = "" },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, "Limpiar", tint = kuro.textMuted, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                            if (readingQuery.isNotBlank()) {
-                                Button(
-                                    onClick = { submitReadingSearch() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(34.dp)
-                                ) {
-                                    Text(
-                                        text = if (s.isEnglish) "Go" else "Buscar",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-
-                        // Filtros compactos de lectura + AdGuard + Procesos
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
                         ) {
-                            listOf(
-                                "all" to "Lectura",
-                                "manga" to "Manga",
-                                "comics" to "Cómics",
-                                "webtoon" to "Webtoon",
-                                "novel" to "Novela"
-                            ).forEach { (scopeId, label) ->
-                                val selected = readingScope == scopeId
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .heightIn(min = 34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
-                                        .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                        .clickable { readingScope = scopeId }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) kuro.accent else kuro.textSecondary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .heightIn(min = 34.dp)
+                                    .heightIn(min = 36.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.14f) else kuro.bgElevated)
                                     .border(1.dp, if (settings.adGuardDnsEnabled) kuro.success.copy(alpha = 0.50f) else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onToggleAdGuard(!settings.adGuardDnsEnabled) }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Icon(
                                         Icons.Default.Shield,
                                         null,
                                         tint = if (settings.adGuardDnsEnabled) kuro.success else kuro.textMuted,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = if (settings.adGuardDnsEnabled) "AdGuard ($adGuardBlockedCount)" else s.adGuardOff,
@@ -3670,20 +3569,20 @@ private fun WebStartPortal(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .heightIn(min = 34.dp)
+                                    .heightIn(min = 36.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (activeBackgroundTasksCount > 0) kuro.accentSubtle else kuro.bgElevated)
                                     .border(1.dp, if (activeBackgroundTasksCount > 0) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                     .clickable { onOpenBackgroundTasks() }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
                                     .testTag("portal_background_tasks_chip")
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Icon(
                                         Icons.Default.CloudDownload,
                                         null,
                                         tint = if (activeBackgroundTasksCount > 0) kuro.accent else kuro.textSecondary,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = if (activeBackgroundTasksCount > 0) "Procesos ($activeBackgroundTasksCount)" else "Procesos",
@@ -3697,7 +3596,7 @@ private fun WebStartPortal(
                         }
 
                         // Herramientas de lectura directa: Manga por URL y Novela por URL
-                        val prefillUrl = readingQuery.trim().takeIf { it.startsWith("http", ignoreCase = true) }.orEmpty()
+                        val prefillUrl = ""
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -6194,38 +6093,6 @@ private fun resolveUrlOrSearch(rawInput: String, searchEngine: String): String? 
     }
 }
 
-private fun resolveReadingExplorerQuery(rawInput: String, scope: String, searchEngine: String): String? {
-    val trimmed = rawInput.trim()
-    if (trimmed.isEmpty()) return null
-    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-        return trimmed
-    }
-    val looksLikeDomain = !trimmed.contains(' ') && trimmed.contains('.') && !trimmed.startsWith(".") && !trimmed.endsWith(".")
-    if (looksLikeDomain) {
-        return "https://$trimmed"
-    }
-    val suffix = when (scope) {
-        "manga" -> " manga leer online"
-        "comics" -> " comic leer online"
-        "webtoon" -> " webtoon manhwa leer"
-        "novel" -> " web novel leer online"
-        else -> " manga novela comic lectura"
-    }
-    val specializedQuery = if (trimmed.contains("manga", true) ||
-        trimmed.contains("comic", true) ||
-        trimmed.contains("cómic", true) ||
-        trimmed.contains("webtoon", true) ||
-        trimmed.contains("manhwa", true) ||
-        trimmed.contains("novela", true) ||
-        trimmed.contains("novel", true)
-    ) {
-        trimmed
-    } else {
-        trimmed + suffix
-    }
-    return resolveUrlOrSearch(specializedQuery, searchEngine)
-}
-
 private suspend fun WebView.evalJsForPilot(script: String): String = withContext(Dispatchers.Main) {
     withTimeoutOrNull(4500L) {
         suspendCancellableCoroutine { cont ->
@@ -6505,12 +6372,14 @@ private suspend fun scanWebViewImagesWithHydration(
     }
     val parsed = WebPageImageScanner.parseScannedImagesJson(finalJson, liveUrl, liveTitle, cookies)
         ?: return null
-    return resolveDraftViewerLinksInvisibly(
-        draft = parsed,
+    val preFiltered = WebPageImageScanner.filterRelevantMangaDraft(parsed)
+    val resolved = resolveDraftViewerLinksInvisibly(
+        draft = preFiltered,
         webView = webView,
         webHolder = webHolder,
         liveUrl = liveUrl,
         adGuardEnabled = adGuardEnabled,
         onProgress = onProgress
     )
+    return WebPageImageScanner.filterRelevantMangaDraft(resolved)
 }

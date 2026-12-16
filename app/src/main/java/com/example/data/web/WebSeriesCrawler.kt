@@ -3916,7 +3916,8 @@ object WebSeriesCrawler {
         context: Context,
         viewerUrl: String,
         pageReferer: String,
-        adGuardEnabled: Boolean
+        adGuardEnabled: Boolean,
+        skipHttpBatch: Boolean = false
     ): ResolvedViewerImage? {
         val cleanUrl = viewerUrl.trim()
         if (cleanUrl.isBlank()) return null
@@ -3928,16 +3929,15 @@ object WebSeriesCrawler {
         }
         queue.add(PendingViewerResolveRequest(cleanUrl, deferred))
 
-        val isLeader = coalescedViewerLeaderFlags.computeIfAbsent(hostKey) { AtomicBoolean(false) }
-            .compareAndSet(false, true)
+        val leaderFlag = coalescedViewerLeaderFlags.computeIfAbsent(hostKey) { AtomicBoolean(false) }
+        val isLeader = leaderFlag.compareAndSet(false, true)
 
         if (isLeader) {
             try {
-                delay(220L)
+                delay(120L)
                 val batch: List<PendingViewerResolveRequest> = synchronized(queue) {
                     val copy = queue.toList()
                     queue.clear()
-                    coalescedViewerLeaderFlags.remove(hostKey)
                     copy
                 }
                 if (batch.isNotEmpty()) {
@@ -3949,7 +3949,7 @@ object WebSeriesCrawler {
                             pageReferer = pageReferer.ifBlank { uniqueUrls.first() },
                             adGuardEnabled = adGuardEnabled,
                             acquirePermit = true,
-                            trySameOriginFetchFirst = uniqueUrls.size >= 3 && pageReferer.isNotBlank()
+                            trySameOriginFetchFirst = !skipHttpBatch && uniqueUrls.size >= 3 && pageReferer.isNotBlank()
                         )
                         val normMap = resolvedMap.entries.associate { (k, v) ->
                             normalizeChapterUrl(k).ifBlank { k } to v
@@ -3964,12 +3964,13 @@ object WebSeriesCrawler {
                     }
                 }
             } finally {
-                coalescedViewerLeaderFlags.remove(hostKey)
+                leaderFlag.set(false)
+                coalescedViewerLeaderFlags.remove(hostKey, leaderFlag)
                 deferred.complete(null)
             }
         }
 
-        return withTimeoutOrNull(OFFSCREEN_SCRIPT_TIMEOUT_MS * 2L) {
+        return withTimeoutOrNull(OFFSCREEN_SCRIPT_TIMEOUT_MS) {
             deferred.await()
         }
     }

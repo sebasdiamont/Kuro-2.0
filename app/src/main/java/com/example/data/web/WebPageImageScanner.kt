@@ -1935,7 +1935,316 @@ object WebPageImageScanner {
             !isDuplicateOfPage
         }
 
-        return draft.copy(images = deduped)
+        return deduplicateCapturedImages(draft.copy(images = deduped))
+    }
+
+    private val AD_OR_TRACKER_HOST_RE = Regex(
+        """(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com|monetag\.com|chaturbate\.com|stripchat\.com|bongacams\.com|livejasmin\.com|ero-advertising\.com|tsyndicate\.com|realsrv\.com|magsrv\.com|clickadu\.com|propellerads\.com|hilltopads\.net|a-ads\.com|highperformanceformat\.com|adserver\.|adservice\.)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AD_OR_BANNER_PATH_RE = Regex(
+        """(/(?:ads?|adx|adserver|adsystem|popunder|banners?|sponsor(?:ed)?|affiliate|tracking|beacon|analytics|promo-banner)(?:/|_|-|\.|$)|discord-?banner|patreon-?banner|kofi-?banner|728x90|300x250|160x600|970x250)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AVATAR_OR_UI_PATH_RE = Regex(
+        """(/(?:avatars?|userpics?|profile_images?|gravatar|badges?|emojis?|reactions?|stickers?|favicon|apple-touch-icon)(?:/|_|-|\.|$))""",
+        RegexOption.IGNORE_CASE
+    )
+    private val AVATAR_OR_AD_ALT_RE = Regex(
+        """\b(avatar|pfp|profile\s*pic|advertisement|sponsored|banner\s*ad|promo|favicon|emoji)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val COVER_STEM_RE = Regex(
+        """(?:^|[/._-])(cover|poster|thumbnail|thumb)(?:\.(?:jpe?g|png|webp|avif|gif)|[/._-]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NUMBERED_PAGE_FILE_RE = Regex(
+        """^(?:page|pag|p|img|ch)?[-_]?(\d{1,5})t?\.(?:jpe?g|png|webp|avif|gif)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val GALLERY_ID_PATH_RE = Regex(
+        """/(?:d|g|gallery|doujin|album|comic|title|work)/(\d{2,12})(?:/|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MANGA_SLUG_PATH_RE = Regex(
+        """/(?:manga|comic|webtoon|series|manhwa|obra)/([a-z0-9][a-z0-9._-]{2,})(?:/|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val DIRECT_IMAGE_URL_RE = Regex(
+        """\.(?:jpe?g|png|webp|avif|gif|bmp)(?:[?#]|$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun extractUrlHost(rawUrl: String?): String {
+        if (rawUrl.isNullOrBlank()) return ""
+        return runCatching { java.net.URI(rawUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+    }
+
+    private fun extractGalleryOrSeriesKey(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        return runCatching {
+            val path = java.net.URI(rawUrl.trim()).rawPath.orEmpty()
+            GALLERY_ID_PATH_RE.find(path)?.groupValues?.getOrNull(1)?.let { return@runCatching "id:$it" }
+            MANGA_SLUG_PATH_RE.find(path)?.groupValues?.getOrNull(1)?.lowercase()?.let { return@runCatching "slug:$it" }
+            null
+        }.getOrNull()
+    }
+
+    private fun extractImageDirClusterKey(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank() || rawUrl.startsWith("data:", true) || rawUrl.startsWith("file:", true)) return null
+        return runCatching {
+            val u = java.net.URI(rawUrl.trim())
+            val host = u.host?.lowercase()?.removePrefix("www.") ?: return@runCatching null
+            val path = u.rawPath.orEmpty()
+            val dir = path.substringBeforeLast('/', "")
+            if (dir.isBlank() || dir == "/") host else "$host$dir"
+        }.getOrNull()
+    }
+
+    private fun isNumberedChapterPageUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val file = runCatching { java.net.URI(rawUrl.trim()).rawPath.orEmpty().substringAfterLast('/') }
+            .getOrDefault(rawUrl.substringBefore('?').substringAfterLast('/'))
+        return NUMBERED_PAGE_FILE_RE.matches(file)
+    }
+
+    private fun canonicalImageStemKey(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank() || trimmed.startsWith("data:", true) || trimmed.startsWith("file:", true)) {
+            return trimmed
+        }
+        return runCatching {
+            val u = java.net.URI(trimmed)
+            val host = u.host?.lowercase().orEmpty()
+            val path = u.rawPath.orEmpty()
+            val dir = path.substringBeforeLast('/', "")
+            val file = path.substringAfterLast('/')
+            val m = NUMBERED_PAGE_FILE_RE.find(file)
+            if (m != null) {
+                val pageDigits = m.groupValues[1].trimStart('0').ifEmpty { "0" }
+                "$host$dir/#page_$pageDigits"
+            } else {
+                val query = u.rawQuery.orEmpty().split('&')
+                    .filter { p ->
+                        val k = p.substringBefore('=').lowercase()
+                        k.isNotBlank() && k !in setOf("_", "t", "ts", "v", "ver", "cache", "cb") &&
+                            !k.startsWith("utm_")
+                    }
+                    .joinToString("&")
+                if (query.isBlank()) "$host$path" else "$host$path?$query"
+            }
+        }.getOrDefault(trimmed.lowercase())
+    }
+
+    private fun classifyExplicitJunkReason(
+        img: ExtractedWebImage,
+        pageUrl: String,
+        pageHost: String,
+        pageGalleryKey: String?
+    ): String? {
+        if (img.isCanvasDataUri || img.url.startsWith("file:", true)) return null
+        val effectiveUrl = (img.highResUrl ?: img.url).trim()
+        val imgHost = extractUrlHost(effectiveUrl).ifBlank { extractUrlHost(img.url) }
+        val viewerUrl = img.viewerPageUrl?.trim().orEmpty()
+        val viewerHost = extractUrlHost(viewerUrl)
+
+        if (imgHost.isNotBlank() && (AD_OR_TRACKER_HOST_RE.containsMatchIn(imgHost) || AdGuardDnsBlocker.matchesLocalAdBlocklist(imgHost))) {
+            return "Publicidad o rastreador ($imgHost)"
+        }
+        if (AD_OR_BANNER_PATH_RE.containsMatchIn(effectiveUrl) || AD_OR_BANNER_PATH_RE.containsMatchIn(img.url)) {
+            return "Publicidad o banner"
+        }
+        if (AVATAR_OR_UI_PATH_RE.containsMatchIn(effectiveUrl) || AVATAR_OR_UI_PATH_RE.containsMatchIn(img.url)) {
+            return "Avatar o icono"
+        }
+        if (img.alt.isNotBlank() && AVATAR_OR_AD_ALT_RE.containsMatchIn(img.alt) && maxOf(img.width, img.height) in 0..500) {
+            return "Elemento ajeno (${img.alt.take(24)})"
+        }
+        if (img.width in 1..64 && img.height in 1..64) {
+            return "Icono o pixel (${img.width}×${img.height})"
+        }
+        if (img.width > 0 && img.height > 0) {
+            val ratio = img.width.toFloat() / img.height.toFloat()
+            if (ratio >= 2.65f && img.height <= 280) {
+                return "Banner horizontal (${img.width}×${img.height})"
+            }
+            if (img.width <= 180 && img.height >= 400 && (img.height.toFloat() / img.width.toFloat()) >= 2.8f) {
+                return "Banner vertical (${img.width}×${img.height})"
+            }
+            if (img.width <= 200 && img.height <= 200 && kotlin.math.abs(img.width - img.height) <= 20 &&
+                !isNumberedChapterPageUrl(effectiveUrl) &&
+                img.viewerPageUrl.isNullOrBlank()
+            ) {
+                return "Avatar o miniatura cuadrada (${img.width}×${img.height})"
+            }
+        }
+        if (viewerUrl.isNotBlank() && pageGalleryKey != null && viewerHost.isNotBlank()) {
+            val sameSite = pageHost.isBlank() ||
+                AdGuardDnsBlocker.registrableBaseDomain(pageHost) == AdGuardDnsBlocker.registrableBaseDomain(viewerHost)
+            if (sameSite) {
+                val itemGalleryKey = extractGalleryOrSeriesKey(viewerUrl)
+                if (itemGalleryKey != null && itemGalleryKey != pageGalleryKey) {
+                    return "Otro manga o recomendación"
+                }
+            } else if (!DIRECT_IMAGE_URL_RE.containsMatchIn(viewerUrl) &&
+                !viewerHost.contains("imgur") &&
+                !viewerHost.contains("imgchest")
+            ) {
+                return "Enlace promocional externo ($viewerHost)"
+            }
+        }
+        return null
+    }
+
+    private fun deduplicateCapturedImages(draft: WebCaptureDraft): WebCaptureDraft {
+        if (draft.images.size <= 1) return draft
+        val coverHintRe = Regex("""(?:^|\b|/)(?:cover|thumb)(?:\.(?:jpe?g|png|webp|avif)|\b)""", RegexOption.IGNORE_CASE)
+        val bestByViewer = linkedMapOf<String, Int>()
+        val bestByStem = linkedMapOf<String, Int>()
+        val kept = mutableListOf<ExtractedWebImage>()
+
+        fun scoreImage(img: ExtractedWebImage): Int {
+            var sc = 0
+            if (img.selected) sc += 500
+            if (!img.isLowQuality) sc += 300
+            if (!img.highResUrl.isNullOrBlank()) sc += 200
+            if (!isLikelyThumbnailUrl(img.highResUrl ?: img.url)) sc += 150
+            if (!coverHintRe.containsMatchIn("${img.id} ${img.url} ${img.alt}")) sc += 100
+            if (img.width > 0 && img.height > 0) sc += minOf(img.width * img.height / 1000, 400)
+            return sc
+        }
+
+        fun mergePair(winner: ExtractedWebImage, other: ExtractedWebImage): ExtractedWebImage {
+            val mergedCands = (listOfNotNull(winner.highResUrl) + winner.candidateUrls +
+                listOfNotNull(other.highResUrl, other.url) + other.candidateUrls)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(10)
+            return winner.copy(
+                width = maxOf(winner.width, other.width),
+                height = maxOf(winner.height, other.height),
+                candidateUrls = mergedCands,
+                selected = winner.selected || other.selected
+            )
+        }
+
+        for (img in draft.images) {
+            val viewerKey = img.viewerPageUrl?.trim()?.takeIf { it.isNotBlank() }?.let {
+                WebSeriesCrawler.normalizeChapterUrl(it).ifBlank { it }
+            }
+            val effectiveUrl = (img.highResUrl ?: img.url).trim()
+            val stemKey = canonicalImageStemKey(effectiveUrl)
+            val rawStemKey = canonicalImageStemKey(img.url.trim())
+
+            val existingIdx = viewerKey?.let { bestByViewer[it] }
+                ?: bestByStem[stemKey]
+                ?: bestByStem[rawStemKey]
+
+            if (existingIdx != null) {
+                val cur = kept[existingIdx]
+                val winner = if (scoreImage(img) > scoreImage(cur)) mergePair(img, cur) else mergePair(cur, img)
+                kept[existingIdx] = winner
+            } else {
+                val newIdx = kept.size
+                kept.add(img)
+                if (viewerKey != null) bestByViewer[viewerKey] = newIdx
+                if (stemKey.isNotBlank()) bestByStem[stemKey] = newIdx
+                if (rawStemKey.isNotBlank()) bestByStem[rawStemKey] = newIdx
+            }
+        }
+        return if (kept.size == draft.images.size) draft else draft.copy(images = kept)
+    }
+
+    /**
+     * Post-capture filter applied to parsed manga image drafts to exclude unrelated mangas,
+     * recommendations, ads, external covers, avatars, banners, and duplicates,
+     * while protecting legitimate smaller chapter pages inside the main chapter/gallery cluster.
+     */
+    fun filterRelevantMangaDraft(draft: WebCaptureDraft): WebCaptureDraft {
+        if (draft.images.isEmpty()) return draft
+        val pageHost = extractUrlHost(draft.pageUrl)
+        val pageGalleryKey = extractGalleryOrSeriesKey(draft.pageUrl)
+
+        val preliminaryKept = mutableListOf<ExtractedWebImage>()
+        val nonJunkBackup = mutableListOf<ExtractedWebImage>()
+
+        for (img in draft.images) {
+            val reason = img.qualityReason
+            val isNoiseContainer = reason.contains("fuera del visor", ignoreCase = true)
+            val explicitJunk = classifyExplicitJunkReason(img, draft.pageUrl, pageHost, pageGalleryKey)
+            if (explicitJunk != null || isNoiseContainer) {
+                continue
+            }
+            nonJunkBackup.add(img)
+            preliminaryKept.add(img)
+        }
+
+        if (preliminaryKept.isEmpty()) {
+            return deduplicateCapturedImages(draft)
+        }
+
+        // Cluster non-junk images by their CDN directory path to identify the true chapter/gallery cluster
+        val clusterCounts = LinkedHashMap<String, Int>()
+        val clusterNumberedCounts = LinkedHashMap<String, Int>()
+        for (img in preliminaryKept) {
+            val eff = (img.highResUrl ?: img.url).trim()
+            val ck = extractImageDirClusterKey(eff) ?: extractImageDirClusterKey(img.url) ?: continue
+            clusterCounts[ck] = (clusterCounts[ck] ?: 0) + 1
+            if (isNumberedChapterPageUrl(eff) || isNumberedChapterPageUrl(img.url)) {
+                clusterNumberedCounts[ck] = (clusterNumberedCounts[ck] ?: 0) + 1
+            }
+        }
+        val dominantCluster = clusterCounts.entries
+            .filter { (k, count) -> count >= 3 || (clusterNumberedCounts[k] ?: 0) >= 2 }
+            .maxByOrNull { (k, count) -> (clusterNumberedCounts[k] ?: 0) * 10 + count }
+            ?.key
+
+        val matchingGalleryCount = if (pageGalleryKey != null) {
+            preliminaryKept.count { extractGalleryOrSeriesKey(it.viewerPageUrl) == pageGalleryKey }
+        } else 0
+
+        val filtered = preliminaryKept.mapNotNull { img ->
+            val eff = (img.highResUrl ?: img.url).trim()
+            val ck = extractImageDirClusterKey(eff) ?: extractImageDirClusterKey(img.url)
+            val viewerGalleryKey = extractGalleryOrSeriesKey(img.viewerPageUrl)
+            val inDominantCluster = dominantCluster != null && ck == dominantCluster
+            val matchesPageGallery = pageGalleryKey != null && viewerGalleryKey == pageGalleryKey
+            val isCoverOrThumbStem = COVER_STEM_RE.containsMatchIn(eff) || COVER_STEM_RE.containsMatchIn(img.url)
+
+            if (dominantCluster != null && !inDominantCluster && !matchesPageGallery && !img.isCanvasDataUri && !img.url.startsWith("file:", true)) {
+                val itemDirCount = ck?.let { clusterCounts[it] } ?: 0
+                val maxDim = maxOf(img.width, img.height)
+                val isLargeNumberedPage = isNumberedChapterPageUrl(eff) && !isLikelyThumbnailUrl(eff) && (maxDim == 0 || maxDim >= 550)
+                val hasForeignViewer = pageGalleryKey != null && viewerGalleryKey != null && viewerGalleryKey != pageGalleryKey
+                val looksLikeForeignCard = hasForeignViewer ||
+                    isCoverOrThumbStem ||
+                    (!isLargeNumberedPage && itemDirCount <= 1) ||
+                    (maxDim in 1..520 && !isNumberedChapterPageUrl(eff)) ||
+                    (matchingGalleryCount >= 2 && pageGalleryKey != null && viewerGalleryKey != pageGalleryKey)
+                if (looksLikeForeignCard) {
+                    return@mapNotNull null
+                }
+            }
+
+            // Protect legitimate smaller chapter pages that belong to the verified chapter/gallery cluster
+            if ((inDominantCluster || matchesPageGallery) && img.isLowQuality && !isCoverOrThumbStem) {
+                val minDim = minOf(img.width, img.height)
+                val maxDim = maxOf(img.width, img.height)
+                val hasKnownTiny = img.width > 0 && img.height > 0 && maxDim < 120 && minDim < 100
+                if (!hasKnownTiny) {
+                    return@mapNotNull img.copy(
+                        selected = true,
+                        isLowQuality = false,
+                        qualityReason = ""
+                    )
+                }
+            }
+            img
+        }
+
+        val finalImages = if (filtered.isNotEmpty()) filtered else nonJunkBackup
+        return deduplicateCapturedImages(draft.copy(images = finalImages))
     }
 
     fun parseScannedImagesJson(
@@ -1999,21 +2308,38 @@ object WebPageImageScanner {
                         inNoiseContainer = inNoise,
                         isDirectExtracted = isDirectExtracted
                     )
-                    add(
-                        ExtractedWebImage(
-                            id = "webimg_${i}_${imgUrl.hashCode()}",
-                            url = imgUrl,
-                            width = w,
-                            height = h,
-                            alt = item.str("alt", ""),
-                            isCanvasDataUri = isCanvas,
-                            selected = !quality.isLowQuality,
-                            highResUrl = highResUrl,
-                            viewerPageUrl = viewerPageUrl,
-                            isLowQuality = quality.isLowQuality,
-                            qualityReason = quality.reason,
-                            candidateUrls = (listOfNotNull(highResUrl) + parsedCandidates + derivedCandidates).distinct()
+                    val baseImg = ExtractedWebImage(
+                        id = "webimg_${i}_${imgUrl.hashCode()}",
+                        url = imgUrl,
+                        width = w,
+                        height = h,
+                        alt = item.str("alt", ""),
+                        isCanvasDataUri = isCanvas,
+                        selected = !quality.isLowQuality,
+                        highResUrl = highResUrl,
+                        viewerPageUrl = viewerPageUrl,
+                        isLowQuality = quality.isLowQuality,
+                        qualityReason = quality.reason,
+                        candidateUrls = (listOfNotNull(highResUrl) + parsedCandidates + derivedCandidates).distinct()
+                    )
+                    val junkReason = if (!quality.isLowQuality) {
+                        classifyExplicitJunkReason(
+                            img = baseImg,
+                            pageUrl = url,
+                            pageHost = extractUrlHost(url),
+                            pageGalleryKey = extractGalleryOrSeriesKey(url)
                         )
+                    } else null
+                    add(
+                        if (junkReason != null) {
+                            baseImg.copy(
+                                selected = false,
+                                isLowQuality = true,
+                                qualityReason = junkReason
+                            )
+                        } else {
+                            baseImg
+                        }
                     )
                 }
             }
