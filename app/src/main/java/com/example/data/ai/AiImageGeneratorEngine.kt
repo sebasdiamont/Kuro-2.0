@@ -147,7 +147,7 @@ object AiImageGeneratorEngine {
                 if (!keepGoing) {
                     return@withContext Result.failure(Exception("Generación cancelada por el usuario."))
                 }
-                delay(120L)
+                delay(35L)
             }
 
             val genId = UUID.randomUUID().toString()
