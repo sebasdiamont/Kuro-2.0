@@ -144,7 +144,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -202,9 +201,12 @@ import com.example.data.web.DeviceDownloadExporter
 import com.example.data.web.DocumentWebTranslatorEngine
 import com.example.data.web.ExternalDownloadDestination
 import com.example.data.web.InPageWebTranslator
+import com.example.data.web.InteractiveImageSelectionState
+import com.example.data.web.InteractiveSelectionChapter
 import com.example.data.web.KuroWebTranslatorBridge
 import com.example.data.web.SniffedVideoStream
 import com.example.data.web.WebBlobChunkAssembler
+import com.example.data.web.WebInteractiveImageSelector
 import com.example.data.web.WebNovelExtractor
 import com.example.data.web.WebPageVideoScanner
 import com.example.data.web.WebSeriesCrawler
@@ -260,6 +262,11 @@ class PersistentKuroWebHolder(
     var onBlobDownloadError: ((String) -> Unit)? = null
     var onManualBlobImagesResolved: ((String) -> Unit)? = null
     var onManualExtractionProgress: ((done: Int, total: Int) -> Unit)? = null
+    var onInteractiveToggleImage: ((String) -> Unit)? = null
+    var onInteractiveSelectAll: ((String) -> Unit)? = null
+    var onInteractiveDeselectAll: (() -> Unit)? = null
+    var onInteractiveDetectedCount: ((Int) -> Unit)? = null
+    var onInteractiveAssetsPrepared: ((String) -> Unit)? = null
 
     fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
         val list = sniffedVideosByTab.getOrPut(tabId) {
@@ -515,6 +522,33 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(manualBlobBridge, "__kuroManualBlobBridge")
+        val selectBridge = object {
+            @JavascriptInterface
+            fun onToggleImage(rawJson: String) {
+                wv.post { onInteractiveToggleImage?.invoke(rawJson) }
+            }
+
+            @JavascriptInterface
+            fun onSelectAll(rawJson: String) {
+                wv.post { onInteractiveSelectAll?.invoke(rawJson) }
+            }
+
+            @JavascriptInterface
+            fun onDeselectAll() {
+                wv.post { onInteractiveDeselectAll?.invoke() }
+            }
+
+            @JavascriptInterface
+            fun onDetectedCountChanged(count: Int) {
+                wv.post { onInteractiveDetectedCount?.invoke(count) }
+            }
+
+            @JavascriptInterface
+            fun onAssetsPrepared(resolvedMapJson: String) {
+                wv.post { onInteractiveAssetsPrepared?.invoke(resolvedMapJson) }
+            }
+        }
+        wv.addJavascriptInterface(selectBridge, WebInteractiveImageSelector.JS_BRIDGE_NAME)
         return wv
     }
 }
@@ -601,7 +635,15 @@ fun WebBrowserScreen(
     onTogglePauseAutoPilot: () -> Unit = {},
     onSkipAutoPilotChapter: () -> Unit = {},
     onMinimizeAutoPilot: () -> Unit = {},
-    onCancelAutoPilot: () -> Unit = {}
+    onCancelAutoPilot: () -> Unit = {},
+    isCreatingWebManga: Boolean = false,
+    webCreateProgress: Pair<Int, Int>? = null,
+    onDownloadInteractiveChapters: (
+        mangaTitle: String,
+        chapters: List<StagedWebChapter>,
+        onFinished: (Boolean) -> Unit
+    ) -> Unit = { _, _, cb -> cb(false) },
+    onCancelInteractiveDownload: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -635,7 +677,9 @@ fun WebBrowserScreen(
     var extractionProgressText by remember { mutableStateOf<String?>(null) }
     var activeCaptureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showCaptureMenu by remember { mutableStateOf(false) }
-    val captureMangaMenuActionRef = remember { mutableStateOf<(() -> Unit)?>(null) }
+    var interactiveSelection by remember { mutableStateOf(InteractiveImageSelectionState()) }
+    val interactiveSelectionLatest by rememberUpdatedState(interactiveSelection)
+    val isInteractiveSelectionActive by rememberUpdatedState(interactiveSelection.isActive)
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
     var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
     var pilotPageFinishedSeq by remember { mutableIntStateOf(0) }
@@ -794,6 +838,225 @@ fun WebBrowserScreen(
         }
     }
 
+    fun syncInteractiveSelectionToWebView(
+        state: InteractiveImageSelectionState,
+        activateIfNeeded: Boolean = false
+    ) {
+        val jsonArg = JSONObject.quote(WebInteractiveImageSelector.buildSyncStateJson(state))
+        webView.post {
+            if (activateIfNeeded) {
+                webView.evaluateJavascript(WebInteractiveImageSelector.SELECTOR_RUNTIME_JS, null)
+                webView.evaluateJavascript(
+                    "window.__kuroSelectMode && window.__kuroSelectMode.activate($jsonArg);",
+                    null
+                )
+            } else {
+                webView.evaluateJavascript(
+                    "window.__kuroSelectMode && window.__kuroSelectMode.syncState($jsonArg);",
+                    null
+                )
+            }
+        }
+    }
+
+    fun closeInteractiveSelection(cleanWebView: Boolean = true) {
+        interactiveSelection = InteractiveImageSelectionState()
+        webHolder.onInteractiveAssetsPrepared = null
+        if (cleanWebView) {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__kuroSelectMode && window.__kuroSelectMode.destroy();",
+                    null
+                )
+            }
+        }
+    }
+
+    fun triggerInteractiveSelectionDownload() {
+        val snapshot = interactiveSelectionLatest
+        if (!snapshot.isActive || snapshot.isPreparingDownload || isCreatingWebManga) return
+        val nonEmptyChapters = snapshot.chapters.filter { it.items.isNotEmpty() }
+        if (nonEmptyChapters.isEmpty()) {
+            onShowMessage("Selecciona al menos una imagen para descargar.")
+            return
+        }
+
+        interactiveSelection = snapshot.copy(
+            isPreparingDownload = true,
+            prepareStatusText = "Preparando imágenes seleccionadas…"
+        )
+
+        ioScope.launch {
+            try {
+                val liveUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl }
+                val liveUa = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
+                val liveCookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
+
+                // 1. Materialize any canvas:// or blob: items via live WebView before downloading
+                val specialKeys = nonEmptyChapters.flatMap { it.items }
+                    .filter {
+                        it.isCanvasDataUri ||
+                            it.url.startsWith("canvas://", ignoreCase = true) ||
+                            it.url.startsWith("blob:", ignoreCase = true) ||
+                            it.highResUrl?.startsWith("blob:", ignoreCase = true) == true
+                    }
+                    .map { it.key }
+                    .distinct()
+
+                val resolvedLocalMap = if (specialKeys.isNotEmpty()) {
+                    val keysJsonArg = JSONObject.quote(JSONArray(specialKeys).toString())
+                    val rawResolved = withTimeoutOrNull(18_000L) {
+                        suspendCancellableCoroutine<String> { cont ->
+                            webHolder.onInteractiveAssetsPrepared = { resJson ->
+                                webHolder.onInteractiveAssetsPrepared = null
+                                if (cont.isActive) cont.resume(resJson)
+                            }
+                            cont.invokeOnCancellation {
+                                webHolder.onInteractiveAssetsPrepared = null
+                            }
+                            webView.post {
+                                webView.evaluateJavascript(
+                                    "window.__kuroSelectMode && window.__kuroSelectMode.prepareAssets($keysJsonArg);",
+                                    null
+                                )
+                            }
+                        }
+                    }.orEmpty()
+                    webHolder.onInteractiveAssetsPrepared = null
+                    runCatching {
+                        val obj = JSONObject(rawResolved)
+                        buildMap {
+                            val keys = obj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = obj.optString(k).trim()
+                                if (v.isNotBlank()) put(k, v)
+                            }
+                        }
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+
+                val materializedChapters = nonEmptyChapters.map { ch ->
+                    ch.copy(
+                        items = ch.items.map { item ->
+                            val localFileUri = resolvedLocalMap[item.key]
+                            if (!localFileUri.isNullOrBlank()) {
+                                item.copy(
+                                    url = localFileUri,
+                                    highResUrl = localFileUri,
+                                    isCanvasDataUri = false,
+                                    candidateUrls = listOf(localFileUri)
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    )
+                }
+
+                // 2. Build StagedWebChapter list preserving chapter order and user names
+                val rawStaged = WebInteractiveImageSelector.buildStagedChapters(
+                    chapters = materializedChapters,
+                    fallbackPageUrl = liveUrl,
+                    fallbackUa = liveUa,
+                    fallbackCookies = liveCookies
+                )
+
+                // 3. Resolve any gallery viewer links (e.g., 3hentai thumbnails -> original full-res URL) invisibly
+                val finalStaged = mutableListOf<StagedWebChapter>()
+                for ((idx, ch) in rawStaged.withIndex()) {
+                    val hasUnresolvedViewer = ch.images.any { !it.viewerPageUrl.isNullOrBlank() }
+                    val resolvedCh = if (hasUnresolvedViewer) {
+                        val draft = WebCaptureDraft(
+                            pageUrl = ch.pageUrl,
+                            pageTitle = ch.title,
+                            userAgent = ch.userAgent,
+                            cookies = ch.cookies,
+                            images = ch.images
+                        )
+                        val upgraded = resolveDraftViewerLinksInvisibly(
+                            draft = draft,
+                            webView = webView,
+                            webHolder = webHolder,
+                            liveUrl = ch.pageUrl.ifBlank { liveUrl },
+                            adGuardEnabled = adGuardEnabledState,
+                            onProgress = { done, total ->
+                                interactiveSelection = interactiveSelection.copy(
+                                    prepareStatusText = if (rawStaged.size > 1) {
+                                        "Resolviendo originales Cap. ${idx + 1}: $done/$total…"
+                                    } else {
+                                        "Resolviendo originales ($done/$total)…"
+                                    }
+                                )
+                            }
+                        )
+                        // Preserve every manually selected image (never auto-deselect user picks)
+                        ch.copy(
+                            cookies = upgraded.cookies.ifBlank { ch.cookies },
+                            images = upgraded.images.map { it.copy(selected = true) }
+                        )
+                    } else {
+                        ch
+                    }
+                    if (resolvedCh.images.isNotEmpty()) {
+                        finalStaged.add(resolvedCh)
+                    }
+                }
+
+                withContext(Dispatchers.Main) {
+                    interactiveSelection = interactiveSelection.copy(
+                        isPreparingDownload = false,
+                        prepareStatusText = null
+                    )
+                    if (finalStaged.isEmpty()) {
+                        onShowMessage("No quedaron imágenes válidas para descargar.")
+                        return@withContext
+                    }
+                    // Strip DOM badges cleanly before background CBZ download while keeping progress HUD visible
+                    webView.evaluateJavascript(
+                        "window.__kuroSelectMode && window.__kuroSelectMode.destroy();",
+                        null
+                    )
+                    onDownloadInteractiveChapters(
+                        snapshot.mangaTitle.ifBlank { "Manga Web" },
+                        finalStaged
+                    ) { created ->
+                        if (created) {
+                            closeInteractiveSelection(cleanWebView = true)
+                        } else if (interactiveSelectionLatest.isActive) {
+                            syncInteractiveSelectionToWebView(
+                                interactiveSelectionLatest,
+                                activateIfNeeded = true
+                            )
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    interactiveSelection = interactiveSelection.copy(
+                        isPreparingDownload = false,
+                        prepareStatusText = null
+                    )
+                    onShowMessage(e.message ?: "Error al preparar imágenes seleccionadas.")
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(currentUrl) {
+        if (currentUrl == null && interactiveSelectionLatest.isActive) {
+            closeInteractiveSelection(cleanWebView = true)
+        }
+    }
+
+    LaunchedEffect(activeWebTabId) {
+        if (interactiveSelectionLatest.isActive) {
+            interactiveSelection = InteractiveImageSelectionState()
+        }
+    }
+
     DisposableEffect(webView, activeWebTabId) {
         val blobHookJs = DocumentWebTranslatorEngine.buildInteractiveBlobHooksJs("__kuroBrowserDl")
         webHolder.onBlobDownloadCaptured = { file, rawName, mime ->
@@ -813,6 +1076,74 @@ fun WebBrowserScreen(
         }
         webHolder.onBlobDownloadError = { msg ->
             showMessageState(msg)
+        }
+        webHolder.onInteractiveToggleImage = { rawJson ->
+            val cur = interactiveSelectionLatest
+            if (cur.isActive && !cur.isPreparingDownload && !isCreatingWebManga) {
+                val pageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrlState
+                val ua = webView.settings.userAgentString.orEmpty()
+                val cookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                val item = WebInteractiveImageSelector.parseSingleItem(rawJson, pageUrl, cookies, ua)
+                if (item != null) {
+                    val targetChId = cur.activeChapter?.id ?: cur.chapters.firstOrNull()?.id.orEmpty()
+                    val updatedChapters = cur.chapters.map { ch ->
+                        if (ch.id != targetChId) {
+                            ch
+                        } else {
+                            val exists = ch.items.any { it.key == item.key }
+                            val nextItems = if (exists) {
+                                ch.items.filterNot { it.key == item.key }
+                            } else {
+                                ch.items + item
+                            }
+                            ch.copy(items = nextItems)
+                        }
+                    }
+                    val nextState = cur.copy(chapters = updatedChapters)
+                    interactiveSelection = nextState
+                    syncInteractiveSelectionToWebView(nextState, activateIfNeeded = false)
+                }
+            }
+        }
+        webHolder.onInteractiveSelectAll = { rawJson ->
+            val cur = interactiveSelectionLatest
+            if (cur.isActive && !cur.isPreparingDownload && !isCreatingWebManga) {
+                val pageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrlState
+                val ua = webView.settings.userAgentString.orEmpty()
+                val cookies = runCatching { CookieManager.getInstance().getCookie(pageUrl).orEmpty() }.getOrDefault("")
+                val parsed = WebInteractiveImageSelector.parseItemsArray(rawJson, pageUrl, cookies, ua)
+                val targetChId = cur.activeChapter?.id ?: cur.chapters.firstOrNull()?.id.orEmpty()
+                val updatedChapters = cur.chapters.map { ch ->
+                    if (ch.id != targetChId) {
+                        ch
+                    } else {
+                        val existingKeys = ch.items.map { it.key }.toHashSet()
+                        val toAppend = parsed.filter { it.key !in existingKeys }
+                        ch.copy(items = ch.items + toAppend)
+                    }
+                }
+                val nextState = cur.copy(chapters = updatedChapters)
+                interactiveSelection = nextState
+                syncInteractiveSelectionToWebView(nextState, activateIfNeeded = false)
+            }
+        }
+        webHolder.onInteractiveDeselectAll = {
+            val cur = interactiveSelectionLatest
+            if (cur.isActive && !cur.isPreparingDownload && !isCreatingWebManga) {
+                val targetChId = cur.activeChapter?.id ?: cur.chapters.firstOrNull()?.id.orEmpty()
+                val updatedChapters = cur.chapters.map { ch ->
+                    if (ch.id == targetChId) ch.copy(items = emptyList()) else ch
+                }
+                val nextState = cur.copy(chapters = updatedChapters)
+                interactiveSelection = nextState
+                syncInteractiveSelectionToWebView(nextState, activateIfNeeded = false)
+            }
+        }
+        webHolder.onInteractiveDetectedCount = { count ->
+            val cur = interactiveSelectionLatest
+            if (cur.isActive) {
+                interactiveSelection = cur.copy(detectedOnPageCount = count)
+            }
         }
 
         webView.setDownloadListener { dlUrl, userAgent, contentDisposition, mimetype, contentLength ->
@@ -870,6 +1201,14 @@ fun WebBrowserScreen(
                         }
                     }
                     return true
+                }
+                if (isInteractiveSelectionActive && request?.isForMainFrame == true) {
+                    val hitType = view?.hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                    if (hitType == WebView.HitTestResult.IMAGE_TYPE ||
+                        hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                    ) {
+                        return true
+                    }
                 }
                 if (reqUrl.startsWith("blob:", ignoreCase = true) ||
                     reqUrl.startsWith("data:", ignoreCase = true) ||
@@ -1000,6 +1339,15 @@ fun WebBrowserScreen(
                             applyInPageTranslationState(true, webTranslationTargetLangState)
                         }
                     }, 280L)
+                }
+
+                if (isInteractiveSelectionActive && !autoPilotActiveState && url != null && url != "about:blank" && blockedMainHost == null) {
+                    view?.postDelayed({
+                        val latest = interactiveSelectionLatest
+                        if (latest.isActive && !latest.isPreparingDownload) {
+                            syncInteractiveSelectionToWebView(latest, activateIfNeeded = true)
+                        }
+                    }, 220L)
                 }
             }
         }
@@ -1195,6 +1543,12 @@ fun WebBrowserScreen(
             webHolder.onBlobDownloadError = null
             webHolder.onManualBlobImagesResolved = null
             webHolder.onManualExtractionProgress = null
+            webHolder.onInteractiveToggleImage = null
+            webHolder.onInteractiveSelectAll = null
+            webHolder.onInteractiveDeselectAll = null
+            webHolder.onInteractiveDetectedCount = null
+            webHolder.onInteractiveAssetsPrepared = null
+            webView.evaluateJavascript("window.__kuroSelectMode && window.__kuroSelectMode.destroy();", null)
             (webView.parent as? ViewGroup)?.removeView(webView)
         }
     }
@@ -1241,6 +1595,7 @@ fun WebBrowserScreen(
     val autoPilotFailedCb by rememberUpdatedState(onAutoPilotChapterFailed)
     val autoPilotTogglePauseCb by rememberUpdatedState(onTogglePauseAutoPilot)
     val autoPilotLatestState by rememberUpdatedState(autoPilotState)
+    val imagesCapturedCb by rememberUpdatedState(onImagesCaptured)
     val isScanningLatest by rememberUpdatedState(isScanning)
     val activeCaptureJobLatest by rememberUpdatedState(activeCaptureJob)
     val extractionProgressLatest by rememberUpdatedState(extractionProgressText)
@@ -1361,13 +1716,7 @@ fun WebBrowserScreen(
             delay(200L)
             if (!isActive) return@LaunchedEffect
 
-            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Abriendo Capturar Novela (EPUB)…")
-            withContext(Dispatchers.Main) { showCaptureMenu = true }
-            delay(260L)
-            if (!isActive) {
-                withContext(Dispatchers.Main) { showCaptureMenu = false }
-                return@LaunchedEffect
-            }
+            autoPilotStatusCb("Cap. ${chapterIdx + 1}/$totalChapters: Reconociendo texto…")
 
             val liveUrl: String
             val liveTitle: String
@@ -1435,56 +1784,83 @@ fun WebBrowserScreen(
             return@LaunchedEffect
         }
 
-        // UI Automation for Manga: open the capture menu visibly and invoke the existing "Capturar Imágenes (Manga)" button without modifying its internals
+        // Captura automática completamente invisible para Manga por URL (sin abrir menús ni simular botones)
         while (isActive && (isScanningLatest || activeCaptureJobLatest?.isActive == true)) {
             delay(150L)
         }
         if (!isActive) return@LaunchedEffect
 
-        // Paso: Abrir el menú desplegable de captura tal como lo haría el usuario
-        autoPilotStepCb(
-            MangaAutoPilotStep.ABRIENDO_MENU,
-            "Cap. ${chapterIdx + 1}/$totalChapters: Abriendo menú de captura…"
-        )
-        withContext(Dispatchers.Main) {
-            showCaptureMenu = true
-        }
-        delay(340L)
-        var menuWaitMs = 0L
-        while (isActive && captureMangaMenuActionRef.value == null && menuWaitMs < 1500L) {
-            delay(80L)
-            menuWaitMs += 80L
-        }
-        if (!isActive) {
-            withContext(Dispatchers.Main) { showCaptureMenu = false }
-            return@LaunchedEffect
-        }
-
-        val triggerExistingCaptureButton = captureMangaMenuActionRef.value
-        if (triggerExistingCaptureButton == null) {
-            withContext(Dispatchers.Main) { showCaptureMenu = false }
-            autoPilotFailedCb(
-                autoPilotState.taskId,
-                chapterIdx,
-                "No se pudo activar el botón 'Capturar Imágenes (Manga)' en pantalla."
-            )
-            return@LaunchedEffect
-        }
-
-        // Paso: Pulsar el botón real 'Capturar Imágenes (Manga)' (su lógica interna permanece intacta)
         autoPilotStepCb(
             MangaAutoPilotStep.ACTIVANDO_CAPTURA,
-            "Cap. ${chapterIdx + 1}/$totalChapters: Pulsando 'Capturar Imágenes (Manga)'…"
+            "Cap. ${chapterIdx + 1}/$totalChapters: Reconociendo imágenes…"
         )
-        withContext(Dispatchers.Main) {
-            triggerExistingCaptureButton()
-        }
-        delay(150L)
+        val capturedPageUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: targetUrl }
+        val capturedPageTitle = withContext(Dispatchers.Main) { webView.title?.takeIf { it.isNotBlank() } ?: chapter.title }
+        val useAutoScroll = settings.webCaptureAutoScrollEnabled
 
-        // Paso: Esperar a que termine la captura real de 'Capturar Imágenes (Manga)'
+        withContext(Dispatchers.Main) {
+            showCaptureMenu = false
+            isScanning = true
+            extractionProgressText = "Reconociendo imágenes…"
+            activeCaptureJob?.cancel()
+            activeCaptureJob = ioScope.launch {
+                try {
+                    val draft = scanWebViewImagesWithHydration(
+                        webView = webView,
+                        webHolder = webHolder,
+                        fallbackUrl = capturedPageUrl,
+                        fallbackTitle = capturedPageTitle,
+                        autoScrollEnabled = useAutoScroll,
+                        adGuardEnabled = settings.adGuardDnsEnabled,
+                        onProgress = { done, total ->
+                            extractionProgressText = if (total > 0) {
+                                "Reconociendo imágenes ($done/$total)…"
+                            } else {
+                                "Reconociendo imágenes…"
+                            }
+                        }
+                    )
+                    withContext(Dispatchers.Main) {
+                        isScanning = false
+                        extractionProgressText = null
+                        activeCaptureJob = null
+                        if (draft == null || draft.images.isEmpty()) {
+                            autoPilotFailedCb(
+                                autoPilotState.taskId,
+                                chapterIdx,
+                                "No se encontraron imágenes descargables en este capítulo."
+                            )
+                        } else {
+                            imagesCapturedCb(draft)
+                        }
+                    }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    withContext(Dispatchers.Main) {
+                        isScanning = false
+                        extractionProgressText = null
+                        activeCaptureJob = null
+                    }
+                    throw ce
+                } catch (e: Throwable) {
+                    withContext(Dispatchers.Main) {
+                        isScanning = false
+                        extractionProgressText = null
+                        activeCaptureJob = null
+                        autoPilotFailedCb(
+                            autoPilotState.taskId,
+                            chapterIdx,
+                            e.message ?: "Error al reconocer imágenes de este capítulo."
+                        )
+                    }
+                }
+            }
+        }
+        delay(120L)
+
+        // Esperar a que finalice la captura interna antes de pasar al siguiente capítulo
         autoPilotStepCb(
             MangaAutoPilotStep.ESPERANDO_CAPTURA,
-            "Cap. ${chapterIdx + 1}/$totalChapters: Esperando resultado de Capturar Imágenes…"
+            "Cap. ${chapterIdx + 1}/$totalChapters: Reconociendo imágenes…"
         )
         val captureStartMono = SystemClock.elapsedRealtime()
         var lastReportedCaptureProgress = ""
@@ -1507,14 +1883,14 @@ fun WebBrowserScreen(
                 autoPilotFailedCb(
                     autoPilotState.taskId,
                     chapterIdx,
-                    "Tiempo de espera agotado al capturar imágenes de este capítulo."
+                    "Tiempo de espera agotado al reconocer imágenes de este capítulo."
                 )
                 return@LaunchedEffect
             }
             delay(150L)
         }
 
-        // Esperar brevemente a que KuroViewModel.openWebCaptureDraft procese la entrega del borrador
+        // Esperar brevemente a que KuroViewModel procese la entrega del capítulo extraído
         var settleWaitMs = 0L
         while (isActive && settleWaitMs < 900L) {
             val curPilot = autoPilotLatestState
@@ -1542,12 +1918,18 @@ fun WebBrowserScreen(
             autoPilotFailedCb(
                 autoPilotState.taskId,
                 chapterIdx,
-                "Capturar Imágenes (Manga) no encontró imágenes descargables en este capítulo."
+                "No se encontraron imágenes descargables en este capítulo."
             )
         }
     }
 
-    BackHandler(enabled = currentUrl != null) {
+    BackHandler(enabled = interactiveSelection.isActive) {
+        if (!interactiveSelection.isPreparingDownload && !isCreatingWebManga) {
+            closeInteractiveSelection(cleanWebView = true)
+        }
+    }
+
+    BackHandler(enabled = currentUrl != null && !interactiveSelection.isActive) {
         if (webView.canGoBack()) {
             webView.goBack()
         } else {
@@ -2240,7 +2622,63 @@ fun WebBrowserScreen(
                     }
                 }
 
-                // Compact Draggable Floating Capture Action Pill
+                // Interactive In-Page Image Selection HUD
+                if (interactiveSelection.isActive) {
+                    WebImageSelectionHud(
+                        state = interactiveSelection,
+                        isDownloading = isCreatingWebManga,
+                        downloadProgress = webCreateProgress,
+                        onSelectAll = {
+                            webView.evaluateJavascript(
+                                "window.__kuroSelectMode && window.__kuroSelectMode.selectAll();",
+                                null
+                            )
+                        },
+                        onDeselectAll = {
+                            webView.evaluateJavascript(
+                                "window.__kuroSelectMode && window.__kuroSelectMode.deselectAll();",
+                                null
+                            )
+                        },
+                        onSwitchChapter = { targetId ->
+                            val nextState = interactiveSelection.copy(activeChapterId = targetId)
+                            interactiveSelection = nextState
+                            syncInteractiveSelectionToWebView(nextState, activateIfNeeded = false)
+                        },
+                        onAddChapter = {
+                            val nextNum = interactiveSelection.chapters.size + 1
+                            val newId = "sel_ch_${System.currentTimeMillis()}_$nextNum"
+                            val newCh = InteractiveSelectionChapter(
+                                id = newId,
+                                title = "Capítulo $nextNum"
+                            )
+                            val nextState = interactiveSelection.copy(
+                                chapters = interactiveSelection.chapters + newCh,
+                                activeChapterId = newId
+                            )
+                            interactiveSelection = nextState
+                            syncInteractiveSelectionToWebView(nextState, activateIfNeeded = false)
+                        },
+                        onRenameChapter = { chapterId, newTitle ->
+                            val nextState = interactiveSelection.copy(
+                                chapters = interactiveSelection.chapters.map { ch ->
+                                    if (ch.id == chapterId) ch.copy(title = newTitle) else ch
+                                }
+                            )
+                            interactiveSelection = nextState
+                            syncInteractiveSelectionToWebView(nextState, activateIfNeeded = false)
+                        },
+                        onRenameMangaTitle = { newTitle ->
+                            interactiveSelection = interactiveSelection.copy(mangaTitle = newTitle)
+                        },
+                        onDownload = { triggerInteractiveSelectionDownload() },
+                        onCancelDownload = { onCancelInteractiveDownload() },
+                        onClose = { closeInteractiveSelection(cleanWebView = true) }
+                    )
+                }
+
+                // Compact Draggable Floating Capture Action Pill (hidden during interactive selection HUD)
+                if (!interactiveSelection.isActive) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -2360,80 +2798,26 @@ fun WebBrowserScreen(
                             },
                             modifier = Modifier.testTag("capture_mode_video")
                         )
-                        val highlightMangaCapture = autoPilotState.isActive &&
-                            !autoPilotState.isPaused &&
-                            autoPilotState.targetType == CrawlTargetType.MANGA
                         val highlightNovelCapture = autoPilotState.isActive &&
                             !autoPilotState.isPaused &&
                             autoPilotState.targetType == CrawlTargetType.NOVEL
-                        val captureMangaImagesAction: () -> Unit = {
-                            showCaptureMenu = false
-                            isScanning = true
-                            extractionProgressText = "Escaneando imágenes…"
-                            val capturedPageUrl = webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl
-                            val capturedPageTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
-                            val useAutoScroll = settings.webCaptureAutoScrollEnabled
-                            activeCaptureJob?.cancel()
-                            activeCaptureJob = ioScope.launch {
-                                try {
-                                    val draft = scanWebViewImagesWithHydration(
-                                        webView = webView,
-                                        webHolder = webHolder,
-                                        fallbackUrl = capturedPageUrl,
-                                        fallbackTitle = capturedPageTitle,
-                                        autoScrollEnabled = useAutoScroll,
-                                        adGuardEnabled = settings.adGuardDnsEnabled,
-                                        onProgress = { done, total ->
-                                            extractionProgressText = if (total > 0) {
-                                                "Resolviendo $done/$total…"
-                                            } else {
-                                                "Escaneando…"
-                                            }
-                                        }
-                                    )
-                                    withContext(Dispatchers.Main) {
-                                        isScanning = false
-                                        extractionProgressText = null
-                                        activeCaptureJob = null
-                                        if (draft == null || draft.images.isEmpty()) {
-                                            onShowMessage(s.captureNoImages)
-                                        } else {
-                                            onImagesCaptured(draft)
-                                        }
-                                    }
-                                } catch (ce: kotlinx.coroutines.CancellationException) {
-                                    withContext(Dispatchers.Main) {
-                                        isScanning = false
-                                        extractionProgressText = null
-                                        activeCaptureJob = null
-                                    }
-                                    throw ce
-                                } catch (e: Throwable) {
-                                    withContext(Dispatchers.Main) {
-                                        isScanning = false
-                                        extractionProgressText = null
-                                        activeCaptureJob = null
-                                        onShowMessage(e.message ?: s.captureNoImages)
-                                    }
-                                }
-                            }
-                        }
-                        SideEffect {
-                            captureMangaMenuActionRef.value = captureMangaImagesAction
-                        }
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    "Capturar Imágenes (Manga)",
-                                    color = if (highlightMangaCapture) kuro.accent else kuro.textPrimary,
-                                    fontWeight = if (highlightMangaCapture) FontWeight.Bold else FontWeight.Medium
+                                    "Seleccionar imágenes",
+                                    color = kuro.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             },
                             leadingIcon = { Icon(Icons.Default.Collections, null, tint = kuro.accent) },
-                            onClick = captureMangaImagesAction,
-                            modifier = Modifier
-                                .let { if (highlightMangaCapture) it.background(kuro.accentSubtle.copy(alpha = 0.65f)) else it }
-                                .testTag("capture_mode_images")
+                            onClick = {
+                                showCaptureMenu = false
+                                val curTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
+                                val initState = WebInteractiveImageSelector.createInitialState(curTitle)
+                                interactiveSelection = initState
+                                syncInteractiveSelectionToWebView(initState, activateIfNeeded = true)
+                            },
+                            modifier = Modifier.testTag("capture_mode_images")
                         )
                         DropdownMenuItem(
                             text = {
@@ -2572,6 +2956,7 @@ fun WebBrowserScreen(
                             modifier = Modifier.testTag("capture_mode_auto_crawl")
                         )
                     }
+                }
                 }
             }
         }

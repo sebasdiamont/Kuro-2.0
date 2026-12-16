@@ -985,7 +985,7 @@ fun AutoMangaPipelineModal(
                                         ) {
                                             Icon(Icons.Default.SwapVert, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
                                             Text(
-                                                text = "Define el orden (↑ / ↓) y qué capítulos incluir. Kuro entrará capítulo a capítulo, pulsará «Capturar Imágenes (Manga)» y al terminar abrirá la revisión final antes de guardar.",
+                                                text = "Define el orden (↑ / ↓) y qué capítulos incluir. Kuro entrará capítulo a capítulo, reconocerá las imágenes automáticamente y al terminar abrirá la revisión final antes de guardar.",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = kuro.textSecondary
                                             )

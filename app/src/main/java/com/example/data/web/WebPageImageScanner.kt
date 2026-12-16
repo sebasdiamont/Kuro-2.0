@@ -2,6 +2,7 @@ package com.example.data.web
 
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.WebCaptureDraft
+import com.example.data.system.KuroDiagnostics
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -422,6 +423,9 @@ object WebPageImageScanner {
             function isInsideNoiseContainer(el) {
               if (!el || !el.closest) return false;
               try {
+                if (el.closest('#_imageList, ._images, .viewer_img, #image-container, .reading-content, #readerarea, .container-chapter-reader, #comic-img')) {
+                  return false;
+                }
                 return !!el.closest(
                   'header, nav, footer, aside, #sidebar, .sidebar, #comments, .comments, ' +
                   '.comment-list, .related, .related-posts, #related-container, #related, #more-like-this, .similar-galleries, ' +
@@ -732,7 +736,7 @@ object WebPageImageScanner {
               }
 
               var noscripts = doc.querySelectorAll('noscript');
-              for (var nsi = 0; nsi < noscripts.length && results.length < 260; nsi++) {
+              for (var nsi = 0; nsi < noscripts.length && results.length < 700; nsi++) {
                 var ns = noscripts[nsi];
                 if (isInsideNoiseContainer(ns)) continue;
                 var nsHtml = ns.textContent || ns.innerHTML || '';
@@ -768,7 +772,7 @@ object WebPageImageScanner {
               var rawJsonUrlRe = /(?:https?:)?(?:\\\/\\\/|\/\/)[^\s"'<>]+\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?[^\s"'<>]*)?/gi;
               var relJsonPathRe = /["'](\/(?!\/)[^\s"'<>]+\.(?:jpe?g|png|webp|avif|gif|bmp)(?:\?[^\s"'<>]*)?)["']/gi;
               var readerScriptKeyRe = /(ts_reader|chapterImages|chapter_data|pageList|imageList|image_list|img_list|slides|chapter_pages|__NEXT_DATA__|"images"\s*:|"pages"\s*:|"high_res"\s*:)/i;
-              for (var si = 0; si < scripts.length && results.length < 260; si++) {
+              for (var si = 0; si < scripts.length && results.length < 700; si++) {
                 var txt = scripts[si].textContent || '';
                 if (txt.length < 30 || txt.length > 500000) continue;
                 var hasReaderKey = readerScriptKeyRe.test(txt);
@@ -777,12 +781,12 @@ object WebPageImageScanner {
                 var matched = normalizedTxt.match(rawJsonUrlRe) || [];
                 if (hasReaderKey && matched.length < 2) {
                   var rm;
-                  while ((rm = relJsonPathRe.exec(normalizedTxt)) !== null && matched.length < 260) {
+                  while ((rm = relJsonPathRe.exec(normalizedTxt)) !== null && matched.length < 700) {
                     if (rm[1]) matched.push(rm[1]);
                   }
                 }
                 if (matched.length >= 2) {
-                  for (var mi = 0; mi < matched.length && results.length < 260; mi++) {
+                  for (var mi = 0; mi < matched.length && results.length < 700; mi++) {
                     var candUrl = matched[mi].replace(/\\+$/, '');
                     if (!isNoiseImage(candUrl, 800, 1200, null) && !isLikelyThumbToken(candUrl) && !/cover|avatar|banner|poster/i.test(candUrl)) {
                       addItem(candUrl, candUrl, '', 800, 1200, 0, 0, 'Page ' + (results.length + 1), 1000000 + results.length, 0, false, false, null, baseHref);
@@ -824,7 +828,7 @@ object WebPageImageScanner {
               title: document.title || '',
               url: window.location.href || '',
               ua: navigator.userAgent || '',
-              images: results.slice(0, 260)
+              images: results.slice(0, 700)
             });
           } catch (e) {
             return JSON.stringify({ title: document.title || '', url: window.location.href || '', ua: '', images: [] });
@@ -937,7 +941,11 @@ object WebPageImageScanner {
             val maxDim = maxOf(width, height)
             val minDim = minOf(width, height)
             val isTinyIcon = width <= 96 && height <= 96
-            if ((width < 320 && height < 420) || maxDim < 360 || (minDim < 180 && maxDim < 750)) {
+            val isWebtoonStripSlice = width >= 440 && height >= 72
+            val isTallNarrowPanel = height >= 440 && width >= 160
+            if (!isWebtoonStripSlice && !isTallNarrowPanel &&
+                ((width < 320 && height < 420) || maxDim < 360 || (minDim < 180 && maxDim < 750))
+            ) {
                 if (hasDirectHighRes || (hasHighResUpgrade && !isTinyIcon)) {
                     return ImageQualityAssessment(false, "")
                 }
@@ -2097,7 +2105,10 @@ object WebPageImageScanner {
         }
         if (img.width > 0 && img.height > 0) {
             val ratio = img.width.toFloat() / img.height.toFloat()
-            if (ratio >= 2.65f && img.height <= 280) {
+            // Proteger tiras horizontales legítimas de Webtoon/cómics (ej. 800×180, 720×220),
+            // descartando solo banners angostos o barras decorativas finas.
+            val looksLikeWebtoonPanelStrip = img.width >= 440 && img.height >= 72
+            if (ratio >= 2.65f && img.height <= 280 && (!looksLikeWebtoonPanelStrip || img.height < 72)) {
                 return "Banner horizontal (${img.width}×${img.height})"
             }
             if (img.width <= 180 && img.height >= 400 && (img.height.toFloat() / img.width.toFloat()) >= 2.8f) {
@@ -2131,6 +2142,7 @@ object WebPageImageScanner {
     private fun deduplicateCapturedImages(draft: WebCaptureDraft): WebCaptureDraft {
         if (draft.images.size <= 1) return draft
         val coverHintRe = Regex("""(?:^|\b|/)(?:cover|thumb)(?:\.(?:jpe?g|png|webp|avif)|\b)""", RegexOption.IGNORE_CASE)
+        val dedupedList = mutableListOf<String>()
         val bestByViewer = linkedMapOf<String, Int>()
         val bestByStem = linkedMapOf<String, Int>()
         val kept = mutableListOf<ExtractedWebImage>()
@@ -2175,8 +2187,18 @@ object WebPageImageScanner {
 
             if (existingIdx != null) {
                 val cur = kept[existingIdx]
-                val winner = if (scoreImage(img) > scoreImage(cur)) mergePair(img, cur) else mergePair(cur, img)
+                val incomingWins = scoreImage(img) > scoreImage(cur)
+                val loser = if (incomingWins) cur else img
+                val winner = if (incomingWins) mergePair(img, cur) else mergePair(cur, img)
                 kept[existingIdx] = winner
+                val reason = if (viewerKey != null && bestByViewer[viewerKey] == existingIdx) {
+                    "Duplicado de enlace visor"
+                } else {
+                    "Duplicado de URL/ruta canónica"
+                }
+                if (dedupedList.size < 12) {
+                    dedupedList.add("$reason -> ${KuroDiagnostics.sanitizeUrl((loser.highResUrl ?: loser.url).take(90))}")
+                }
             } else {
                 val newIdx = kept.size
                 kept.add(img)
@@ -2185,13 +2207,20 @@ object WebPageImageScanner {
                 if (rawStemKey.isNotBlank()) bestByStem[rawStemKey] = newIdx
             }
         }
+        if (dedupedList.isNotEmpty()) {
+            KuroDiagnostics.record(
+                operation = "image_filter",
+                stage = "URL_DEDUP",
+                message = "Deduplicadas ${draft.images.size - kept.size} imágenes en ${KuroDiagnostics.sanitizeUrl(draft.pageUrl)}: ${dedupedList.joinToString(" | ")}"
+            )
+        }
         return if (kept.size == draft.images.size) draft else draft.copy(images = kept)
     }
 
     /**
      * Post-capture filter applied to parsed manga image drafts to exclude unrelated mangas,
      * recommendations, ads, external covers, avatars, banners, and duplicates,
-     * while protecting legitimate smaller chapter pages inside the main chapter/gallery cluster.
+     * while protecting legitimate smaller chapter pages and Webtoon strips inside the main chapter/gallery cluster.
      */
     fun filterRelevantMangaDraft(draft: WebCaptureDraft): WebCaptureDraft {
         if (draft.images.isEmpty()) return draft
@@ -2200,12 +2229,17 @@ object WebPageImageScanner {
 
         val preliminaryKept = mutableListOf<ExtractedWebImage>()
         val nonJunkBackup = mutableListOf<ExtractedWebImage>()
+        val discardLog = mutableListOf<String>()
 
         for (img in draft.images) {
             val reason = img.qualityReason
             val isNoiseContainer = reason.contains("fuera del visor", ignoreCase = true)
             val explicitJunk = classifyExplicitJunkReason(img, draft.pageUrl, pageHost, pageGalleryKey)
             if (explicitJunk != null || isNoiseContainer) {
+                val why = explicitJunk ?: reason.ifBlank { "Fuera del visor principal" }
+                if (discardLog.size < 15) {
+                    discardLog.add("[$why] ${KuroDiagnostics.sanitizeUrl((img.highResUrl ?: img.url).take(90))}")
+                }
                 continue
             }
             nonJunkBackup.add(img)
@@ -2213,6 +2247,13 @@ object WebPageImageScanner {
         }
 
         if (preliminaryKept.isEmpty()) {
+            if (discardLog.isNotEmpty()) {
+                KuroDiagnostics.record(
+                    operation = "image_filter",
+                    stage = "RECOVERED_BACKUP",
+                    message = "Todas descartadas preliminarmente en ${KuroDiagnostics.sanitizeUrl(draft.pageUrl)}, conservando respaldo (${draft.images.size}): ${discardLog.take(6).joinToString(" | ")}"
+                )
+            }
             return deduplicateCapturedImages(draft)
         }
 
@@ -2270,6 +2311,7 @@ object WebPageImageScanner {
             val matchesPageGallery = pageGalleryKey != null &&
                 (viewerGalleryKey == pageGalleryKey || (viewerGalleryKey == null && mediaGalleryToken == pageGalleryKey))
             val isCoverOrThumbStem = COVER_STEM_RE.containsMatchIn(eff) || COVER_STEM_RE.containsMatchIn(img.url)
+            val isWideWebtoonPanel = img.width >= 440 && img.height >= 72
 
             if (dominantCluster != null && !inDominantCluster && !matchesPageGallery && !img.isCanvasDataUri && !img.url.startsWith("file:", true)) {
                 val itemDirCount = ck?.let { clusterCounts[it] } ?: 0
@@ -2279,16 +2321,19 @@ object WebPageImageScanner {
                 val looksLikeForeignCard = hasForeignViewer ||
                     isCoverOrThumbStem ||
                     isLikelyThumbnailUrl(eff) ||
-                    (!isLargeNumberedPage && itemDirCount <= 2) ||
-                    (maxDim in 1..520 && !isNumberedChapterPageUrl(eff)) ||
+                    (!isLargeNumberedPage && !isWideWebtoonPanel && itemDirCount <= 2) ||
+                    (maxDim in 1..520 && !isNumberedChapterPageUrl(eff) && !isWideWebtoonPanel) ||
                     (matchingGalleryCount >= 2 && pageGalleryKey != null && viewerGalleryKey != pageGalleryKey)
                 if (looksLikeForeignCard) {
+                    if (discardLog.size < 15) {
+                        discardLog.add("[Fuera de clúster principal (${img.width}×${img.height})] ${KuroDiagnostics.sanitizeUrl(eff.take(90))}")
+                    }
                     return@mapNotNull null
                 }
             }
 
             // Protect legitimate smaller chapter pages that belong to the verified chapter/gallery cluster
-            if ((inDominantCluster || matchesPageGallery) && !isCoverOrThumbStem) {
+            if ((inDominantCluster || matchesPageGallery || isWideWebtoonPanel) && !isCoverOrThumbStem) {
                 val minDim = minOf(img.width, img.height)
                 val maxDim = maxOf(img.width, img.height)
                 val hasKnownTiny = img.width > 0 && img.height > 0 && maxDim < 64 && minDim < 64
@@ -2301,6 +2346,14 @@ object WebPageImageScanner {
                 }
             }
             img
+        }
+
+        if (discardLog.isNotEmpty()) {
+            KuroDiagnostics.record(
+                operation = "image_filter",
+                stage = "DRAFT_FILTER",
+                message = "Filtrado en ${KuroDiagnostics.sanitizeUrl(draft.pageUrl)}: conservadas ${filtered.size}/${draft.images.size}. Descartes: ${discardLog.joinToString(" | ")}"
+            )
         }
 
         val finalImages = if (filtered.isNotEmpty()) filtered else nonJunkBackup

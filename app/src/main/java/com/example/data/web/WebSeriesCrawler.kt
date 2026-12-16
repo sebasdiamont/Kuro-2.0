@@ -1121,23 +1121,55 @@ object WebSeriesCrawler {
         }.getOrDefault(emptyList())
 
     internal fun parseWebtoonsChapterImages(html: String, chapterUrl: String): List<ExtractedWebImage> {
+        val scopedHtml = extractBalancedBlockByMarker(html, listOf("_imageList", "viewer_img")) ?: html
         val imageTagRegex = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
         val attrRegex = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+        val uiPlaceholderRe = Regex("""(?:blank\.|loading|spinner|loader|placeholder|watermark|btn_|/icon|/static/|\.svg(?:\?|$))""", RegexOption.IGNORE_CASE)
+        val webtoonCdnRe = Regex("""(?:webtoon-phinf\.pstatic\.net|swebtoon-phinf\.pstatic\.net|phinf\.pstatic\.net|img\.webtoons\.com)""", RegexOption.IGNORE_CASE)
         val seen = linkedSetOf<String>()
-        return buildList {
-            for (tag in imageTagRegex.findAll(html)) {
+        val discarded = mutableListOf<String>()
+        val result = buildList {
+            for (tag in imageTagRegex.findAll(scopedHtml)) {
                 val attrs = attrRegex.findAll(tag.groupValues[1])
                     .associate { match ->
                         match.groupValues[1].lowercase() to
                             (match.groupValues[2].ifBlank { match.groupValues[3] })
                     }
                 val classes = attrs["class"].orEmpty().split(Regex("""\s+"""))
-                if ("_images" !in classes && !attrs["data-url"].orEmpty().contains("webtoon-phinf.pstatic.net")) continue
-                val rawImageUrl = attrs["data-url"]?.takeIf { it.isNotBlank() }
-                    ?: attrs["src"]?.takeIf { it.contains("webtoon-phinf.pstatic.net") }
-                    ?: continue
+                val candidateAttrs = listOfNotNull(
+                    attrs["data-url"]?.takeIf { it.isNotBlank() },
+                    attrs["data-original"]?.takeIf { it.isNotBlank() },
+                    attrs["data-src"]?.takeIf { it.isNotBlank() },
+                    attrs["src"]?.takeIf { it.isNotBlank() }
+                )
+                val rawImageUrl = candidateAttrs.firstOrNull { !uiPlaceholderRe.containsMatchIn(it) }
+                    ?: candidateAttrs.firstOrNull()
+                if (rawImageUrl.isNullOrBlank()) continue
+
+                val hasWebtoonClass = "_images" in classes || "viewer_img" in classes
+                val isCdnUrl = webtoonCdnRe.containsMatchIn(rawImageUrl)
+                if (!hasWebtoonClass && !isCdnUrl) {
+                    if (discarded.size < 10) {
+                        discarded.add("[Sin clase _images ni CDN Webtoon] ${KuroDiagnostics.sanitizeUrl(rawImageUrl.take(90))}")
+                    }
+                    continue
+                }
+                if (uiPlaceholderRe.containsMatchIn(rawImageUrl)) {
+                    if (discarded.size < 10) {
+                        discarded.add("[Placeholder/UI Webtoon] ${KuroDiagnostics.sanitizeUrl(rawImageUrl.take(90))}")
+                    }
+                    continue
+                }
                 val imageUrl = resolveAbsUrl(chapterUrl, decodeHtmlEntitiesSafely(rawImageUrl)) ?: continue
-                if (!imageUrl.startsWith("https://", ignoreCase = true) || !seen.add(imageUrl)) continue
+                if (!imageUrl.startsWith("https://", ignoreCase = true) && !imageUrl.startsWith("http://", ignoreCase = true)) {
+                    continue
+                }
+                if (!seen.add(imageUrl)) {
+                    if (discarded.size < 10) {
+                        discarded.add("[URL repetida HTML] ${KuroDiagnostics.sanitizeUrl(imageUrl.take(90))}")
+                    }
+                    continue
+                }
                 add(
                     ExtractedWebImage(
                         id = "webtoon_${size}",
@@ -1148,6 +1180,14 @@ object WebSeriesCrawler {
                 )
             }
         }
+        if (discarded.isNotEmpty()) {
+            KuroDiagnostics.record(
+                operation = "image_filter",
+                stage = "WEBTOON_HTML",
+                message = "Webtoon HTML (${KuroDiagnostics.sanitizeUrl(chapterUrl)}): conservadas ${result.size}, descartadas: ${discarded.joinToString(" | ")}"
+            )
+        }
+        return result
     }
 
     private fun httpGetWebtoonsText(
@@ -2505,7 +2545,14 @@ object WebSeriesCrawler {
                 accept = "text/html,application/xhtml+xml"
             ) ?: return null
             val images = parseWebtoonsChapterImages(html, url)
-            if (images.isEmpty()) return null
+            if (images.size < 3) {
+                KuroDiagnostics.record(
+                    operation = "image_filter",
+                    stage = "WEBTOON_HTTP_FALLBACK",
+                    message = "HTML rápido solo obtuvo ${images.size} imagen(es) en ${KuroDiagnostics.sanitizeUrl(url)}; delegando a WebView real."
+                )
+                return null
+            }
             return CrawledChapterMangaResult(
                 stagedChapter = StagedWebChapter(
                     id = "crawl_webtoon_${chapterLink.index}_${System.currentTimeMillis()}",
@@ -2769,11 +2816,11 @@ object WebSeriesCrawler {
         if (chapterLink.isLocked) {
             return CrawledChapterMangaResult(null, chapterLink.lockReason.ifBlank { "Capítulo bloqueado/VIP" })
         }
-        onStatus?.invoke("Extrayendo imágenes del capítulo ${chapterLink.index}…")
+        onStatus?.invoke("Reconociendo imágenes (Cap. ${chapterLink.index})…")
         KuroDiagnostics.record(
             operation = "manga_extract",
             stage = "WEBVIEW_UNIFIED_SCAN",
-            message = "Escaneando capítulo ${chapterLink.index} con WebView real (Capturar Imágenes): ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
+            message = "Reconociendo imágenes en capítulo ${chapterLink.index} con WebView real: ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
         )
         val outcome = runOffscreenScriptWithRetryOutcome(
             context = context,
@@ -2848,13 +2895,14 @@ object WebSeriesCrawler {
             }
         }
 
-        val capturedImages = draft?.images
+        val filteredDraft = draft?.let { WebPageImageScanner.filterRelevantMangaDraft(it) }
+        val capturedImages = filteredDraft?.images
             ?.filter { img ->
                 img.selected ||
                     (!img.highResUrl.isNullOrBlank() && !img.qualityReason.contains("fuera del visor", ignoreCase = true)) ||
                     (img.width == 0 && img.height == 0 && !img.qualityReason.contains("fuera del visor", ignoreCase = true) && !img.qualityReason.contains("miniatura", ignoreCase = true))
             }
-            ?.ifEmpty { draft.images }
+            ?.ifEmpty { filteredDraft.images }
             ?.mapIndexed { idx, img ->
                 img.copy(
                     id = "cimg_${chapterLink.index}_$idx",

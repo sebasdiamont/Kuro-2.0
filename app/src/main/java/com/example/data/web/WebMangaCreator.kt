@@ -139,6 +139,16 @@ object WebMangaCreator {
         return crc.value
     }
 
+    internal fun sanitizeCbzFolderName(chapterTitle: String, chapterNum: Int): String {
+        val cleaned = chapterTitle.trim()
+            .replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]+"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '.', '_')
+            .take(48)
+            .ifBlank { "Capitulo_$chapterNum" }
+        return String.format(java.util.Locale.US, "%03d_%s", chapterNum, cleaned)
+    }
+
     private fun getCachedHostCookies(urlStr: String): String {
         val hostKey = runCatching {
             val u = URL(urlStr)
@@ -232,7 +242,8 @@ object WebMangaCreator {
         val height: Int,
         val isThumbnailWarning: Boolean,
         val candidatesTested: Int,
-        val crc32: Long = computeCrc32(bytes)
+        val crc32: Long = computeCrc32(bytes),
+        val visualFingerprint: ImageVisualHash.VisualFingerprint? = null
     )
 
     private data class FetchAttemptResult(
@@ -352,6 +363,7 @@ object WebMangaCreator {
             val height: Int = 0,
             val byteSize: Int = 0,
             val crc32: Long = -1L,
+            val visualFingerprint: ImageVisualHash.VisualFingerprint? = null,
             val isThumbnailWarning: Boolean = false,
             val candidatesTested: Int = 0,
             val error: String? = null
@@ -399,7 +411,8 @@ object WebMangaCreator {
                 val height: Int,
                 val isThumbnailWarning: Boolean,
                 val candidatesTested: Int,
-                val crc32: Long
+                val crc32: Long,
+                val visualFingerprint: ImageVisualHash.VisualFingerprint?
             )
 
             val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<FetchAttemptResult>>()
@@ -600,7 +613,8 @@ object WebMangaCreator {
                                                         height = snap.height,
                                                         isThumbnailWarning = snap.isThumbnailWarning,
                                                         candidatesTested = snap.candidatesTested,
-                                                        crc32 = snap.crc32
+                                                        crc32 = snap.crc32,
+                                                        visualFingerprint = snap.visualFingerprint
                                                     )
                                                 )
                                             } else null
@@ -617,25 +631,33 @@ object WebMangaCreator {
                                             try {
                                                 val res = downloadOne()
                                                 val p = res.payload
-                                                if (p != null && p.bytes.isNotEmpty() && (urlOccurrences[dedupeKey] ?: 0) > 1) {
+                                                val fp = if (p != null && p.bytes.isNotEmpty()) {
+                                                    p.visualFingerprint ?: ImageVisualHash.computeFromBytes(p.bytes, p.crc32)
+                                                } else null
+                                                val finalRes = if (p != null && fp != null && p.visualFingerprint == null) {
+                                                    res.copy(payload = p.copy(visualFingerprint = fp))
+                                                } else res
+                                                val fpPayload = finalRes.payload
+                                                if (fpPayload != null && fpPayload.bytes.isNotEmpty() && (urlOccurrences[dedupeKey] ?: 0) > 1) {
                                                     runCatching {
                                                         if (!stageDir.exists()) stageDir.mkdirs()
-                                                        val snapFile = File(stageDir, "dup_${dedupeKey.hashCode()}.${p.ext}")
-                                                        FileOutputStream(snapFile).buffered(64 * 1024).use { it.write(p.bytes) }
+                                                        val snapFile = File(stageDir, "dup_${dedupeKey.hashCode()}.${fpPayload.ext}")
+                                                        FileOutputStream(snapFile).buffered(64 * 1024).use { it.write(fpPayload.bytes) }
                                                         completedSnapshots[dedupeKey] = CompletedUrlSnapshot(
                                                             file = snapFile,
-                                                            ext = p.ext,
-                                                            urlUsed = p.urlUsed,
-                                                            width = p.width,
-                                                            height = p.height,
-                                                            isThumbnailWarning = p.isThumbnailWarning,
-                                                            candidatesTested = p.candidatesTested,
-                                                            crc32 = p.crc32
+                                                            ext = fpPayload.ext,
+                                                            urlUsed = fpPayload.urlUsed,
+                                                            width = fpPayload.width,
+                                                            height = fpPayload.height,
+                                                            isThumbnailWarning = fpPayload.isThumbnailWarning,
+                                                            candidatesTested = fpPayload.candidatesTested,
+                                                            crc32 = fpPayload.crc32,
+                                                            visualFingerprint = fpPayload.visualFingerprint
                                                         )
                                                     }
                                                 }
-                                                own.complete(res)
-                                                res
+                                                own.complete(finalRes)
+                                                finalRes
                                             } catch (t: Throwable) {
                                                 own.complete(FetchAttemptResult(error = t.message))
                                                 throw t
@@ -649,7 +671,10 @@ object WebMangaCreator {
                                 }
 
                                 coroutineContext.ensureActive()
-                                val payload = out.payload
+                                val rawPayload = out.payload
+                                val payload = if (rawPayload != null && rawPayload.bytes.isNotEmpty() && rawPayload.visualFingerprint == null) {
+                                    rawPayload.copy(visualFingerprint = ImageVisualHash.computeFromBytes(rawPayload.bytes, rawPayload.crc32))
+                                } else rawPayload
                                 val done = processedCounter.incrementAndGet()
                                 onProgress(done, totalToDownload)
                                 val pageResult = if (payload != null && payload.bytes.isNotEmpty()) {
@@ -677,6 +702,7 @@ object WebMangaCreator {
                                                 height = payload.height,
                                                 byteSize = sz,
                                                 crc32 = payload.crc32,
+                                                visualFingerprint = payload.visualFingerprint,
                                                 isThumbnailWarning = payload.isThumbnailWarning,
                                                 candidatesTested = payload.candidatesTested
                                             )
@@ -692,6 +718,7 @@ object WebMangaCreator {
                                                 height = payload.height,
                                                 byteSize = sz,
                                                 crc32 = payload.crc32,
+                                                visualFingerprint = payload.visualFingerprint,
                                                 isThumbnailWarning = payload.isThumbnailWarning,
                                                 candidatesTested = payload.candidatesTested
                                             )
@@ -708,6 +735,7 @@ object WebMangaCreator {
                                             height = payload.height,
                                             byteSize = sz,
                                             crc32 = payload.crc32,
+                                            visualFingerprint = payload.visualFingerprint,
                                             isThumbnailWarning = payload.isThumbnailWarning,
                                             candidatesTested = payload.candidatesTested
                                         )
@@ -745,6 +773,7 @@ object WebMangaCreator {
                         var currentChIdx = 0
                         var chStartPage = 1
                         var chPageCount = 0
+                        val chapterVisualFingerprints = mutableListOf<ImageVisualHash.VisualFingerprint>()
 
                         fun flushChapterMeta(finishedChIdx: Int) {
                             if (chPageCount > 0 && finishedChIdx in normalizedChapters.indices) {
@@ -774,6 +803,7 @@ object WebMangaCreator {
                                 currentChIdx = res.chIdx
                                 chStartPage = totalSaved + 1
                                 chPageCount = 0
+                                chapterVisualFingerprints.clear()
                             }
 
                             val memBytes = res.bytes
@@ -781,6 +811,27 @@ object WebMangaCreator {
                             val hasData = (memBytes != null && memBytes.isNotEmpty()) ||
                                 (spillFile != null && spillFile.exists() && spillFile.length() > 0L)
                             if (hasData) {
+                                val fp = res.visualFingerprint
+                                val dupMatch = if (fp != null) {
+                                    chapterVisualFingerprints.firstNotNullOfOrNull { prevFp ->
+                                        ImageVisualHash.isDuplicate(prevFp, fp).takeIf { it.isDuplicate }
+                                    }
+                                } else null
+                                if (dupMatch != null) {
+                                    if (memBytes != null) {
+                                        heapBytesBudget.addAndGet(-memBytes.size.toLong())
+                                    } else if (spillFile != null) {
+                                        runCatching { spillFile.delete() }
+                                    }
+                                    KuroDiagnostics.record(
+                                        operation = "image_dedup",
+                                        stage = "VISUAL_DEDUP",
+                                        message = "Descartado duplicado en Cap. ${res.chIdx + 1}: ${dupMatch.reason} (${KuroDiagnostics.sanitizeUrl(res.urlUsed)})"
+                                    )
+                                    continue
+                                }
+                                if (fp != null) chapterVisualFingerprints.add(fp)
+
                                 totalSaved++
                                 chPageCount++
                                 if (res.isThumbnailWarning) smallOnlyCount++ else originalResCount++
@@ -810,11 +861,9 @@ object WebMangaCreator {
                                     firstImageBytes = memBytes ?: spillFile?.let { runCatching { it.readBytes() }.getOrNull() }
                                 }
                                 val chNum = res.chIdx + 1
-                                val entryName = if (normalizedChapters.size > 1) {
-                                    String.format("ch_%03d/%04d.%s", chNum, chPageCount, res.ext)
-                                } else {
-                                    String.format("%04d.%s", chPageCount, res.ext)
-                                }
+                                val chTitle = normalizedChapters.getOrNull(res.chIdx)?.title ?: "Capítulo $chNum"
+                                val folderName = sanitizeCbzFolderName(chTitle, chNum)
+                                val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", folderName, chPageCount, res.ext)
                                 if (memBytes != null) {
                                     putCompressedZipEntry(zos, entryName, memBytes)
                                     heapBytesBudget.addAndGet(-memBytes.size.toLong())
@@ -1524,11 +1573,28 @@ object WebMangaCreator {
                     val chNum = chIdx + 1
                     val chStartPage = totalSaved + 1
                     var chPageCount = 0
-                    val folderPrefix = String.format("ch_%03d", chNum)
+                    val folderPrefix = sanitizeCbzFolderName(spec.title, chNum)
+                    val chapterVisualFingerprints = mutableListOf<ImageVisualHash.VisualFingerprint>()
 
                     spec.pages.forEach { page ->
                         if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
                         if (!page.imageFile.exists() || page.imageFile.length() == 0L) return@forEach
+                        val pageFp = ImageVisualHash.computeFromFile(page.imageFile, page.precomputedCrc32)
+                        val dupMatch = if (pageFp != null) {
+                            chapterVisualFingerprints.firstNotNullOfOrNull { prevFp ->
+                                ImageVisualHash.isDuplicate(prevFp, pageFp).takeIf { it.isDuplicate }
+                            }
+                        } else null
+                        if (dupMatch != null) {
+                            KuroDiagnostics.record(
+                                operation = "image_dedup",
+                                stage = "DISK_CBZ_DEDUP",
+                                message = "Descartado duplicado en Cap. $chNum (${spec.title}): ${dupMatch.reason} (${KuroDiagnostics.sanitizeUrl(page.urlUsed)})"
+                            )
+                            return@forEach
+                        }
+                        if (pageFp != null) chapterVisualFingerprints.add(pageFp)
+
                         totalSaved++
                         chPageCount++
                         if (page.isThumbnailWarning) smallOnlyCount++ else originalResCount++
@@ -1552,11 +1618,7 @@ object WebMangaCreator {
                             )
                         )
 
-                        val entryName = if (validChapters.size > 1) {
-                            String.format("%s/%04d.%s", folderPrefix, chPageCount, page.ext)
-                        } else {
-                            String.format("%04d.%s", chPageCount, page.ext)
-                        }
+                        val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", folderPrefix, chPageCount, page.ext)
                         putCompressedZipEntryFromFile(
                             zos = zos,
                             entryName = entryName,

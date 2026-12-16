@@ -1,0 +1,491 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RemoveDone
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.web.InteractiveImageSelectionState
+import com.example.data.web.InteractiveSelectionChapter
+import com.example.ui.theme.KuroMonoFont
+import com.example.ui.theme.LocalKuroColors
+
+@Composable
+fun BoxScope.WebImageSelectionHud(
+    state: InteractiveImageSelectionState,
+    isDownloading: Boolean,
+    downloadProgress: Pair<Int, Int>?,
+    onSelectAll: () -> Unit,
+    onDeselectAll: () -> Unit,
+    onSwitchChapter: (String) -> Unit,
+    onAddChapter: () -> Unit,
+    onRenameChapter: (chapterId: String, newTitle: String) -> Unit,
+    onRenameMangaTitle: (newTitle: String) -> Unit,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onClose: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var renamingChapter by remember { mutableStateOf<InteractiveSelectionChapter?>(null) }
+    var renameChapterText by remember { mutableStateOf("") }
+    var editingMangaTitle by remember { mutableStateOf(false) }
+    var mangaTitleDraft by remember { mutableStateOf("") }
+
+    val busy = state.isPreparingDownload || isDownloading
+
+    // Top compact HUD: title, counts, chapter switcher/creator + rename pencil + Cerrar
+    Surface(
+        color = kuro.bgCard.copy(alpha = 0.95f),
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+            .testTag("web_sel_hud")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Collections,
+                    contentDescription = null,
+                    tint = kuro.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !busy) {
+                            mangaTitleDraft = state.mangaTitle
+                            editingMangaTitle = true
+                        }
+                        .padding(vertical = 2.dp, horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = state.mangaTitle.ifBlank { "Manga Web" },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Editar título del manga",
+                        tint = kuro.textMuted,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(kuro.accentSubtle)
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (state.chapters.size > 1) {
+                            "${state.activeChapterCount} cap · ${state.totalSelectedCount} tot"
+                        } else {
+                            "${state.totalSelectedCount} sel."
+                        },
+                        fontFamily = KuroMonoFont,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.accent,
+                        maxLines = 1
+                    )
+                }
+
+                TextButton(
+                    onClick = onClose,
+                    enabled = !busy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .heightIn(min = 32.dp)
+                        .testTag("web_sel_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Cerrar selección",
+                        tint = if (busy) kuro.textMuted else kuro.danger,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "Cerrar",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (busy) kuro.textMuted else kuro.danger,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // Chapter organizer row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                state.chapters.forEach { ch ->
+                    val isSelectedCh = ch.id == state.activeChapterId
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isSelectedCh) kuro.accent.copy(alpha = 0.20f) else kuro.bgElevated
+                            )
+                            .border(
+                                width = if (isSelectedCh) 1.3.dp else 0.8.dp,
+                                color = if (isSelectedCh) kuro.accent else kuro.border,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable(enabled = !busy) { onSwitchChapter(ch.id) }
+                            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Text(
+                            text = "${ch.title} (${ch.items.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelectedCh) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelectedCh) kuro.accent else kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !busy) {
+                                    renamingChapter = ch
+                                    renameChapterText = ch.title
+                                }
+                                .testTag("web_sel_rename_chapter_${ch.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Renombrar ${ch.title}",
+                                tint = if (isSelectedCh) kuro.accent else kuro.textMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(kuro.bgInput)
+                        .border(1.dp, kuro.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .clickable(enabled = !busy) { onAddChapter() }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("web_sel_add_chapter")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Agregar capítulo",
+                        tint = kuro.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "Agregar capítulo",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.accent,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
+    // Bottom discrete action strip: Seleccionar todo, Deseleccionar todo, Descargar + real progress
+    Surface(
+        color = kuro.bgCard.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 10.dp,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            if (busy) {
+                val done = downloadProgress?.first ?: 0
+                val total = downloadProgress?.second ?: 0
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CircularProgressIndicator(
+                        color = kuro.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                state.isPreparingDownload -> state.prepareStatusText ?: "Preparando imágenes seleccionadas…"
+                                total > 0 && done >= total -> "Empaquetando .cbz ($done/$total págs.)…"
+                                total > 0 -> "Descargando imágenes: $done / $total"
+                                else -> "Descargando y empaquetando .cbz…"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        if (total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                    if (isDownloading) {
+                        TextButton(
+                            onClick = onCancelDownload,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) {
+                            Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = onSelectAll,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .testTag("web_sel_select_all")
+                    ) {
+                        Icon(Icons.Default.SelectAll, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Seleccionar todo",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onDeselectAll,
+                        enabled = state.activeChapterCount > 0,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .testTag("web_sel_deselect_all")
+                    ) {
+                        Icon(Icons.Default.RemoveDone, null, tint = kuro.textSecondary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Deseleccionar todo",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (state.activeChapterCount > 0) kuro.textPrimary else kuro.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Button(
+                        onClick = onDownload,
+                        enabled = state.totalSelectedCount > 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .testTag("web_sel_download")
+                    ) {
+                        Icon(Icons.Default.CloudDownload, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Descargar (${state.totalSelectedCount})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val targetChapter = renamingChapter
+    if (targetChapter != null) {
+        AlertDialog(
+            onDismissRequest = { renamingChapter = null },
+            containerColor = kuro.bgCard,
+            title = {
+                Text("Renombrar capítulo", color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                OutlinedTextField(
+                    value = renameChapterText,
+                    onValueChange = { renameChapterText = it },
+                    singleLine = true,
+                    label = { Text("Nombre del capítulo") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = renameChapterText.trim()
+                        if (cleaned.isNotBlank()) {
+                            onRenameChapter(targetChapter.id, cleaned)
+                        }
+                        renamingChapter = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) {
+                    Text("Guardar", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingChapter = null }) {
+                    Text("Cancelar", color = kuro.textMuted)
+                }
+            }
+        )
+    }
+
+    if (editingMangaTitle) {
+        AlertDialog(
+            onDismissRequest = { editingMangaTitle = false },
+            containerColor = kuro.bgCard,
+            title = {
+                Text("Nombre del manga (.cbz)", color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                OutlinedTextField(
+                    value = mangaTitleDraft,
+                    onValueChange = { mangaTitleDraft = it },
+                    singleLine = true,
+                    label = { Text("Título") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = mangaTitleDraft.trim()
+                        if (cleaned.isNotBlank()) {
+                            onRenameMangaTitle(cleaned)
+                        }
+                        editingMangaTitle = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                ) {
+                    Text("Guardar", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingMangaTitle = false }) {
+                    Text("Cancelar", color = kuro.textMuted)
+                }
+            }
+        )
+    }
+}

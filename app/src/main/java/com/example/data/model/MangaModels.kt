@@ -720,7 +720,7 @@ data class CrawlExtractionReport(
 @Serializable
 enum class ChapterDownloadStatus(val labelEs: String) {
     @SerialName("queued") QUEUED("En cola"),
-    @SerialName("detecting") DETECTING_IMAGES("Detectando imágenes"),
+    @SerialName("detecting") DETECTING_IMAGES("Reconociendo imágenes"),
     @SerialName("downloading") DOWNLOADING("Descargando"),
     @SerialName("paused") PAUSED("Pausado"),
     @SerialName("completed") COMPLETED("Completado"),
@@ -917,9 +917,9 @@ enum class MangaAutoPilotStep(val labelEs: String) {
     PREPARANDO_CAPITULOS("Preparando capítulos"),
     NAVEGANDO("Navegando al capítulo"),
     ESPERANDO_PAGINA("Esperando carga completa"),
-    ABRIENDO_MENU("Abriendo menú de captura"),
-    ACTIVANDO_CAPTURA("Pulsando Capturar imágenes"),
-    ESPERANDO_CAPTURA("Esperando fin de captura"),
+    ABRIENDO_MENU("Preparando captura"),
+    ACTIVANDO_CAPTURA("Reconociendo imágenes"),
+    ESPERANDO_CAPTURA("Reconociendo imágenes"),
     REGISTRANDO_RESULTADO("Registrando resultado"),
     SIGUIENTE_CAPITULO("Pasando al siguiente capítulo"),
     REVISION_FINAL("Revisión final"),

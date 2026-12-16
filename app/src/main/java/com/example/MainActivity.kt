@@ -130,7 +130,6 @@ import com.example.ui.modals.LibraryTranslateModal
 import com.example.ui.modals.MangaDetailsModal
 import com.example.ui.modals.WebCaptureFinalizeDialog
 import com.example.ui.modals.WebCaptureRetryDialog
-import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.modals.WebTextEditorModal
 import com.example.ui.editor.VideoEditorScreen
@@ -763,7 +762,17 @@ fun KuroLibraryApp(
                                             onTogglePauseAutoPilot = viewModel::togglePauseMangaAutoPilot,
                                             onSkipAutoPilotChapter = viewModel::skipCurrentAutoPilotChapter,
                                             onMinimizeAutoPilot = viewModel::minimizeMangaAutoPilot,
-                                            onCancelAutoPilot = viewModel::cancelMangaAutoPilot
+                                            onCancelAutoPilot = viewModel::cancelMangaAutoPilot,
+                                            isCreatingWebManga = uiState.isCreatingWebManga,
+                                            webCreateProgress = uiState.webCreateProgress,
+                                            onDownloadInteractiveChapters = { title, chapters, onDone ->
+                                                viewModel.downloadInteractiveWebChapters(
+                                                    title = title,
+                                                    chapters = chapters,
+                                                    onFinished = onDone
+                                                )
+                                            },
+                                            onCancelInteractiveDownload = viewModel::cancelWebMangaCreation
                                         )
                                     }
                                 }
@@ -1269,31 +1278,6 @@ fun KuroLibraryApp(
         }
 
         // Modals
-        val captureDraft = uiState.webCaptureDraft
-        if (captureDraft != null) {
-            WebCaptureReviewModal(
-                draft = captureDraft,
-                stagedChapters = uiState.stagedWebChapters,
-                initialMangaTitle = uiState.stagedMangaTitle,
-                initialMangaAuthor = uiState.stagedMangaAuthor,
-                initialDirection = uiState.stagedMangaDirection,
-                initialSeriesId = uiState.stagedMangaSeriesId,
-                seriesList = seriesList,
-                defaultDirection = settings.defaultReadingDirection,
-                isCreating = uiState.isCreatingWebManga,
-                progress = uiState.webCreateProgress,
-                onConfirmAndAddChapter = { title, author, dir, sid, chTitle, imgs ->
-                    viewModel.confirmChapterAndAddMore(title, author, dir, sid, chTitle, imgs, closeModalToContinue = true)
-                },
-                onRemoveStagedChapter = viewModel::removeStagedWebChapter,
-                onCreate = { title, author, dir, sid, chTitle, imgs, openAfter ->
-                    viewModel.createMangaFromWebCapture(title, author, dir, sid, imgs, chTitle, openAfter)
-                },
-                onCancelCreate = viewModel::cancelWebMangaCreation,
-                onDismiss = viewModel::dismissWebCaptureDraft
-            )
-        }
-
         if (uiState.showStagedMangaReviewDialog && uiState.stagedWebChapters.isNotEmpty()) {
             WebCaptureFinalizeDialog(
                 stagedChapters = uiState.stagedWebChapters,

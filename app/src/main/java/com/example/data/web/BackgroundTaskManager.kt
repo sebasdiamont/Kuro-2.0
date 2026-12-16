@@ -2646,7 +2646,7 @@ class BackgroundTaskManager(
                                                     discoveryOrder = link?.discoveryOrder ?: idx,
                                                     isLocked = false
                                                 )
-                                                liveStepDetail.set("Entrando a Cap. ${idx + 1}/$totalChapters (${prevState.title})…")
+                                                liveStepDetail.set("Cap. ${idx + 1}/$totalChapters: Reconociendo imágenes (${prevState.title})…")
                                                 flushTaskChapterProgress(forcePersist = false)
                                                 val res = WebSeriesCrawler.extractSingleMangaChapterFast(
                                                     context = context,
