@@ -689,7 +689,6 @@ fun VideoPlayerScreen(
                 (LayoutInflater.from(ctx).inflate(R.layout.kuro_player_view, null) as PlayerView).apply {
                     useController = false
                     player = exoPlayer
-                    keepContentOnPlayerReset = false
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -701,8 +700,6 @@ fun VideoPlayerScreen(
                 if (view.player !== exoPlayer) {
                     view.player = exoPlayer
                 }
-                view.keepContentOnPlayerReset = false
-                view.setShutterBackgroundColor(android.graphics.Color.BLACK)
                 view.resizeMode = aspectMode.resizeMode
                 view.subtitleView?.apply {
                     setApplyEmbeddedStyles(false)
