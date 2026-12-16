@@ -756,7 +756,7 @@ object MangaVisualBubbleSegmenter {
             val vOverlap = max(0, overlapBottom - overlapTop)
             val minH = min(rA.height, rB.height).coerceAtLeast(1)
             val maxH = max(rA.height, rB.height).coerceAtLeast(1)
-            val centerDiffY = abs(rA.centerY - b.centerY)
+            val centerDiffY = abs(rA.centerY - rB.centerY)
             val vOverlapRatio = vOverlap.toFloat() / minH.toFloat()
             val alignedVertically = vOverlapRatio >= (if (strictBubbleSplit) 0.34f else 0.24f) ||
                 (centerDiffY.toFloat() <= maxH * 0.32f)

@@ -1572,9 +1572,12 @@ fun WebBrowserScreen(
                         }
                     }
                 }
-                transport.webView = popup
-                resultMsg.sendToTarget()
-                return true
+                if (transport != null && resultMsg != null) {
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
+                }
+                return false
             }
         }
 
@@ -3791,38 +3794,57 @@ fun WebBrowserScreen(
                 )
                 Spacer(modifier = Modifier.height(20.dp))
 
-                ListItem(
-                    headlineContent = { Text(if (s.isEnglish) "Copy link URL" else "Copiar dirección de enlace", color = kuro.textPrimary) },
-                    leadingContent = { Icon(Icons.Default.ContentCopy, null, tint = kuro.accent) },
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             cm?.setPrimaryClip(ClipData.newPlainText("Kuro Link", pendingLinkUrl))
                             Toast.makeText(context, if (s.isEnglish) "Link copied to clipboard" else "Enlace copiado al portapapeles", Toast.LENGTH_SHORT).show()
                             showLinkContextModal = false
                         }
-                )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, null, tint = kuro.accent)
+                        Text(if (s.isEnglish) "Copy link URL" else "Copiar dirección de enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                    }
+                }
 
-                ListItem(
-                    headlineContent = { Text(if (s.isEnglish) "Open link" else "Abrir enlace", color = kuro.textPrimary) },
-                    leadingContent = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             webHolder.webView.loadUrl(pendingLinkUrl)
                             showLinkContextModal = false
                         }
-                )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent)
+                        Text(if (s.isEnglish) "Open link" else "Abrir enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                    }
+                }
 
-                ListItem(
-                    headlineContent = { Text(if (s.isEnglish) "Share link" else "Compartir enlace", color = kuro.textPrimary) },
-                    leadingContent = { Icon(Icons.Default.Share, null, tint = kuro.accent) },
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             runCatching {
                                 val sendIntent = Intent().apply {
@@ -3837,7 +3859,16 @@ fun WebBrowserScreen(
                             }
                             showLinkContextModal = false
                         }
-                )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Icon(Icons.Default.Share, null, tint = kuro.accent)
+                        Text(if (s.isEnglish) "Share link" else "Compartir enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(24.dp))
             }
