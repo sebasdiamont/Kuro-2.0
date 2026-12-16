@@ -216,15 +216,14 @@ fun MangaPageTranslationOverlay(
                     .coerceIn(bounds.leftPx, (boundsRight - targetW).coerceAtLeast(bounds.leftPx))
                 val maxW = targetW.coerceAtMost(boundsRight - adjL).coerceAtLeast(minBubbleW)
                 val preInnerW = (maxW - padPx * 2f).roundToInt().coerceAtLeast(16)
-                val preInnerH = (rawH - padPx * 2f).roundToInt().coerceAtLeast(12)
                 val preFit = computeFittedTextLayout(
                     textMeasurer = textMeasurer,
                     text = block.translatedText,
                     maxWidthPx = preInnerW,
-                    maxHeightPx = preInnerH,
+                    maxHeightPx = 10000,
                     fontScale = clampedFontScale
                 )
-                val desiredH = max(rawH, (preFit.measuredHeightPx + padPx * 2f).coerceAtMost(bounds.heightPx * 0.45f))
+                val desiredH = max(rawH, preFit.measuredHeightPx + padPx * 2f)
                     .coerceAtLeast(minBubbleH)
                 val centerY = rawT + rawH * 0.5f
                 val adjT = (centerY - desiredH * 0.5f)
@@ -349,7 +348,7 @@ fun MangaPageTranslationOverlay(
                         text = item.block.translatedText,
                         color = item.baseFg,
                         fontSize = item.fontSizeSp.sp,
-                        lineHeight = (item.fontSizeSp * 1.13f).sp,
+                        lineHeight = (item.fontSizeSp * 1.30f).sp,
                         fontWeight = if (item.block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
                             FontWeight.ExtraBold
                         } else {
@@ -429,7 +428,7 @@ private fun computeFittedTextLayout(
                 text = text,
                 style = TextStyle(
                     fontSize = spSize.sp,
-                    lineHeight = (spSize * 1.13f).sp,
+                    lineHeight = (spSize * 1.30f).sp,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
                 ),

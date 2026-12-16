@@ -274,6 +274,7 @@ class PersistentKuroWebHolder(
     var onInteractiveDetectedCount: ((Int) -> Unit)? = null
     var onInteractiveAssetsPrepared: ((String) -> Unit)? = null
     var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
+    var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
 
     fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
         val list = sniffedVideosByTab.getOrPut(tabId) {
@@ -556,22 +557,61 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(selectBridge, WebInteractiveImageSelector.JS_BRIDGE_NAME)
+        var lastTouchX = 0f
+        var lastTouchY = 0f
+        wv.setOnTouchListener { _, event ->
+            if (event.action == android.view.MotionEvent.ACTION_DOWN || event.action == android.view.MotionEvent.ACTION_POINTER_DOWN) {
+                lastTouchX = event.x
+                lastTouchY = event.y
+            }
+            false
+        }
         wv.setOnLongClickListener {
             val hit = wv.hitTestResult
             val type = hit.type
             val extra = hit.extra.orEmpty()
-            if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
-                type == WebView.HitTestResult.IMAGE_TYPE ||
-                type == WebView.HitTestResult.EMAIL_TYPE ||
-                type == WebView.HitTestResult.PHONE_TYPE ||
-                extra.isNotBlank()
-            ) {
-                onLongPressLink?.invoke(extra, type)
-                true
-            } else {
-                false
+            val scale = wv.scale.let { if (it > 0f) it else 1.0f }
+            val jsX = (lastTouchX / scale).toInt()
+            val jsY = (lastTouchY / scale).toInt()
+
+            val js = """
+                (function() {
+                    var el = document.elementFromPoint($jsX, $jsY);
+                    var anchor = el ? el.closest('a') : null;
+                    var img = el && el.tagName === 'IMG' ? el : (anchor ? anchor.querySelector('img') : null);
+                    return JSON.stringify({
+                        linkUrl: anchor ? anchor.href : (el && el.tagName === 'A' ? el.href : ''),
+                        linkText: anchor ? (anchor.innerText || anchor.textContent || '') : (el ? (el.innerText || el.textContent || '') : ''),
+                        imgUrl: img ? img.src : ''
+                    });
+                })();
+            """.trimIndent()
+
+            wv.evaluateJavascript(js) { res ->
+                var resolvedUrl = extra
+                var resolvedText = ""
+                var resolvedImg = ""
+                runCatching {
+                    val clean = res?.removeSurrounding("\"")?.replace("\\\"", "\"")?.replace("\\\\", "\\") ?: "{}"
+                    val obj = org.json.JSONObject(clean)
+                    val u = obj.optString("linkUrl", "").trim()
+                    val t = obj.optString("linkText", "").trim()
+                    val im = obj.optString("imgUrl", "").trim()
+                    if (u.isNotBlank()) resolvedUrl = u
+                    if (t.isNotBlank()) resolvedText = t
+                    if (im.isNotBlank()) resolvedImg = im
+                }
+                wv.post {
+                    if (resolvedUrl.isNotBlank() || resolvedText.isNotBlank() || resolvedImg.isNotBlank() || type != WebView.HitTestResult.UNKNOWN_TYPE) {
+                        onLongPressLinkDetails?.invoke(resolvedUrl, resolvedText, resolvedImg, type)
+                        onLongPressLink?.invoke(resolvedUrl.ifBlank { extra }, type)
+                    } else if (extra.isNotBlank()) {
+                        onLongPressLinkDetails?.invoke(extra, "", "", type)
+                        onLongPressLink?.invoke(extra, type)
+                    }
+                }
             }
+            true
         }
         return wv
     }
@@ -726,11 +766,22 @@ fun WebBrowserScreen(
     var pendingExternalDownload by remember { mutableStateOf<ExternalWebDownloadRequest?>(null) }
     var showLinkContextModal by remember { mutableStateOf(false) }
     var pendingLinkUrl by remember { mutableStateOf("") }
+    var pendingLinkText by remember { mutableStateOf("") }
+    var pendingLinkImgUrl by remember { mutableStateOf("") }
     var pendingLinkType by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(webHolder) {
+        webHolder.onLongPressLinkDetails = { url, text, img, type ->
+            pendingLinkUrl = url
+            pendingLinkText = text
+            pendingLinkImgUrl = img
+            pendingLinkType = type
+            if (url.isNotBlank() || text.isNotBlank() || img.isNotBlank()) {
+                showLinkContextModal = true
+            }
+        }
         webHolder.onLongPressLink = { url, type ->
-            if (url.isNotBlank()) {
+            if (url.isNotBlank() && pendingLinkUrl.isBlank()) {
                 pendingLinkUrl = url
                 pendingLinkType = type
                 showLinkContextModal = true
@@ -3775,6 +3826,7 @@ fun WebBrowserScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp)
             ) {
                 Text(
@@ -3784,89 +3836,181 @@ fun WebBrowserScreen(
                     color = kuro.textPrimary
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = pendingLinkUrl,
-                    fontFamily = KuroMonoFont,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = kuro.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (pendingLinkUrl.isNotBlank()) {
+                    Text(
+                        text = pendingLinkUrl,
+                        fontFamily = KuroMonoFont,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (pendingLinkText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "\"$pendingLinkText\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.accent,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(modifier = Modifier.height(20.dp))
 
-                Surface(
-                    color = kuro.bgElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("Kuro Link", pendingLinkUrl))
-                            Toast.makeText(context, if (s.isEnglish) "Link copied to clipboard" else "Enlace copiado al portapapeles", Toast.LENGTH_SHORT).show()
-                            showLinkContextModal = false
-                        }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(14.dp)
-                    ) {
-                        Icon(Icons.Default.ContentCopy, null, tint = kuro.accent)
-                        Text(if (s.isEnglish) "Copy link URL" else "Copiar dirección de enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Surface(
-                    color = kuro.bgElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            webHolder.webView.loadUrl(pendingLinkUrl)
-                            showLinkContextModal = false
-                        }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(14.dp)
-                    ) {
-                        Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent)
-                        Text(if (s.isEnglish) "Open link" else "Abrir enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Surface(
-                    color = kuro.bgElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            runCatching {
-                                val sendIntent = Intent().apply {
-                                    action = Intent.ACTION_SEND
-                                    putExtra(Intent.EXTRA_TEXT, pendingLinkUrl)
-                                    type = "text/plain"
-                                }
-                                val shareIntent = Intent.createChooser(sendIntent, null).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(shareIntent)
+                // 1. Open in new tab
+                if (pendingLinkUrl.isNotBlank()) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onNewTab(pendingLinkUrl)
+                                showLinkContextModal = false
                             }
-                            showLinkContextModal = false
-                        }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(14.dp)
                     ) {
-                        Icon(Icons.Default.Share, null, tint = kuro.accent)
-                        Text(if (s.isEnglish) "Share link" else "Compartir enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.Tab, null, tint = kuro.accent)
+                            Text(if (s.isEnglish) "Open in new tab" else "Abrir en nueva pestaña", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 2. Open in Incognito tab
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onNewTab(pendingLinkUrl)
+                                Toast.makeText(context, if (s.isEnglish) "Opened in private tab" else "Abierto en pestaña privada", Toast.LENGTH_SHORT).show()
+                                showLinkContextModal = false
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, null, tint = kuro.accent)
+                            Text(if (s.isEnglish) "Open in Incognito tab" else "Abrir en pestaña de incógnito", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // 3. Copy link address
+                if (pendingLinkUrl.isNotBlank()) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Kuro Link URL", pendingLinkUrl))
+                                Toast.makeText(context, if (s.isEnglish) "Link URL copied" else "Dirección de enlace copiada", Toast.LENGTH_SHORT).show()
+                                showLinkContextModal = false
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, null, tint = kuro.accent)
+                            Text(if (s.isEnglish) "Copy link address" else "Copiar dirección de enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // 4. Copy link text
+                if (pendingLinkText.isNotBlank()) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Kuro Link Text", pendingLinkText))
+                                Toast.makeText(context, if (s.isEnglish) "Link text copied" else "Texto del enlace copiado", Toast.LENGTH_SHORT).show()
+                                showLinkContextModal = false
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, null, tint = kuro.accent)
+                            Text(if (s.isEnglish) "Copy link text" else "Copiar texto del enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // 5. Download link
+                if (pendingLinkUrl.isNotBlank()) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                queueExternalHttpDownload(pendingLinkUrl)
+                                showLinkContextModal = false
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.CloudDownload, null, tint = kuro.accent)
+                            Text(if (s.isEnglish) "Download link" else "Descargar enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
+                // 6. Share link
+                if (pendingLinkUrl.isNotBlank()) {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                runCatching {
+                                    val sendIntent = Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        putExtra(Intent.EXTRA_TEXT, pendingLinkUrl)
+                                        type = "text/plain"
+                                    }
+                                    val shareIntent = Intent.createChooser(sendIntent, null).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(shareIntent)
+                                }
+                                showLinkContextModal = false
+                            }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Icon(Icons.Default.Share, null, tint = kuro.accent)
+                            Text(if (s.isEnglish) "Share link" else "Compartir enlace", color = kuro.textPrimary, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
 
