@@ -33,3 +33,13 @@
 # org.slf4j.impl.StaticLoggerBinder inside a NoClassDefFoundError try/catch
 # and falls back to NOPLoggerFactory when no SLF4J binding is present.
 -dontwarn org.slf4j.impl.StaticLoggerBinder
+
+# Google ML Kit (OCR Latin/JA/KO/ZH, Language ID, On-Device Translate)
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn javax.annotation.**
+

@@ -47,14 +47,18 @@ object DashMediaMuxer {
         outputFile.parentFile?.mkdirs()
         val tmpOut = File(outputFile.parentFile, "${outputFile.name}.mux.tmp")
         runCatching { tmpOut.delete() }
+        var isWebmOutput = false
 
         val nativeOk = withContext(Dispatchers.IO) {
             runCatching {
-                muxWithAndroidMediaMuxer(videoFile, audioFile, tmpOut, isCancelled)
+                val (ok, webm) = muxWithAndroidMediaMuxer(videoFile, audioFile, tmpOut, isCancelled)
+                isWebmOutput = webm
+                ok
             }.getOrDefault(false)
         }
 
         if (!nativeOk) {
+            isWebmOutput = false
             runCatching { tmpOut.delete() }
             if (isCancelled()) throw CancellationException("Descarga cancelada")
             muxWithMedia3Transformer(context.applicationContext, videoFile, audioFile, tmpOut, isCancelled)
@@ -64,12 +68,18 @@ object DashMediaMuxer {
             runCatching { tmpOut.delete() }
             throw IOException("No se pudo combinar el vídeo y el audio en un archivo MP4 válido.")
         }
-        if (outputFile.exists()) outputFile.delete()
-        if (!tmpOut.renameTo(outputFile)) {
-            tmpOut.copyTo(outputFile, overwrite = true)
+        val finalOutput = if (isWebmOutput) {
+            File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.webm")
+        } else {
+            outputFile
+        }
+        if (finalOutput.exists()) finalOutput.delete()
+        if (finalOutput != outputFile && outputFile.exists()) outputFile.delete()
+        if (!tmpOut.renameTo(finalOutput)) {
+            tmpOut.copyTo(finalOutput, overwrite = true)
             tmpOut.delete()
         }
-        return outputFile
+        return finalOutput
     }
 
     private fun muxWithAndroidMediaMuxer(
@@ -77,7 +87,7 @@ object DashMediaMuxer {
         audioFile: File,
         outFile: File,
         isCancelled: () -> Boolean
-    ): Boolean {
+    ): Pair<Boolean, Boolean> {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -86,23 +96,32 @@ object DashMediaMuxer {
             videoExtractor.setDataSource(videoFile.absolutePath)
             audioExtractor.setDataSource(audioFile.absolutePath)
 
-            val videoTrackIdx = findTrackIndex(videoExtractor, "video/") ?: return false
-            val audioTrackIdx = findTrackIndex(audioExtractor, "audio/") ?: return false
+            val videoTrackIdx = findTrackIndex(videoExtractor, "video/") ?: return false to false
+            val audioTrackIdx = findTrackIndex(audioExtractor, "audio/") ?: return false to false
 
             val videoFormat = videoExtractor.getTrackFormat(videoTrackIdx)
             val audioFormat = audioExtractor.getTrackFormat(audioTrackIdx)
 
             val vMime = videoFormat.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
             val aMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty().lowercase()
-            // MediaMuxer MUXER_OUTPUT_MPEG_4 cleanly accepts AVC/HEVC/MP4V/AV1 + AAC/MP3/AC3; VP9/Opus go to Transformer
-            if (vMime.contains("vp8") || vMime.contains("vp9") || aMime.contains("opus") || aMime.contains("vorbis")) {
-                return false
+            val isWebmVideo = vMime.contains("vp8") || vMime.contains("vp9")
+            val isWebmAudio = aMime.contains("opus") || aMime.contains("vorbis")
+
+            val useWebmContainer = when {
+                isWebmVideo && isWebmAudio -> true
+                !isWebmVideo && !isWebmAudio -> false
+                else -> return false to false
             }
 
             videoExtractor.selectTrack(videoTrackIdx)
             audioExtractor.selectTrack(audioTrackIdx)
 
-            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outFmt = if (useWebmContainer) {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+            } else {
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+            }
+            muxer = MediaMuxer(outFile.absolutePath, outFmt)
             val outVideoTrack = muxer.addTrack(videoFormat)
             val outAudioTrack = muxer.addTrack(audioFormat)
             muxer.start()
@@ -115,7 +134,7 @@ object DashMediaMuxer {
 
             copyExtractorSamples(videoExtractor, muxer, outVideoTrack, maxVSize, isCancelled)
             copyExtractorSamples(audioExtractor, muxer, outAudioTrack, maxASize, isCancelled)
-            return outFile.exists() && outFile.length() > 0L
+            return (outFile.exists() && outFile.length() > 0L) to useWebmContainer
         } finally {
             if (muxerStarted) {
                 runCatching { muxer?.stop() }

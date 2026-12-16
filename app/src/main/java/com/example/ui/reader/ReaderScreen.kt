@@ -89,6 +89,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,6 +102,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -112,6 +114,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -134,6 +137,8 @@ import com.example.data.model.SupportedFormat
 import com.example.data.parser.FileParserService
 import com.example.data.parser.ReaderDocumentSession
 import com.example.data.parser.ReaderPageDecodeResult
+import com.example.data.reader.MangaChapterTranslationCoordinator
+import com.example.data.reader.PageTranslationResult
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -166,6 +171,7 @@ fun ReaderScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val density = LocalDensity.current
     val kuro = LocalKuroColors.current
     val scope = rememberCoroutineScope()
 
@@ -180,6 +186,9 @@ fun ReaderScreen(
     var showThumbnailsSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showTranslationSheet by remember { mutableStateOf(false) }
+    var isTranslationEnabled by remember(manga.id) { mutableStateOf(false) }
+    var bottomHudHeightPx by remember { mutableIntStateOf(0) }
     var isZoomed by remember { mutableStateOf(false) }
     var webtoonScale by remember(manga.id) { mutableFloatStateOf(1f) }
     var webtoonOffset by remember(manga.id) { mutableStateOf(Offset.Zero) }
@@ -189,8 +198,22 @@ fun ReaderScreen(
     var cascadeAutoScrollPaused by remember(manga.id) { mutableStateOf(false) }
     var autoPageAdvancePaused by remember(manga.id) { mutableStateOf(false) }
 
+    val translationCoordinator = remember(manga.id) {
+        MangaChapterTranslationCoordinator(context.applicationContext)
+    }
+    DisposableEffect(translationCoordinator) {
+        onDispose { translationCoordinator.release() }
+    }
+    val translatedPages by translationCoordinator.pageResults.collectAsState()
+    val translationProgress by translationCoordinator.progress.collectAsState()
+    val translationModelStatuses by translationCoordinator.modelStatuses.collectAsState()
+
     BackHandler {
-        onClose(currentPage)
+        if (showTranslationSheet) {
+            showTranslationSheet = false
+        } else {
+            onClose(currentPage)
+        }
     }
 
     // Ensure Cascade-only auto-scroll is strictly stopped whenever direction leaves WEBTOON
@@ -258,8 +281,25 @@ fun ReaderScreen(
     }
 
     // Auto-hide controls after inactivity
-    LaunchedEffect(showControls, readerSettings.autoHideControls, showSettingsSheet, showBookmarksSheet, showThumbnailsSheet, showChaptersSheet, showJumpDialog) {
-        if (showControls && readerSettings.autoHideControls && !showSettingsSheet && !showBookmarksSheet && !showThumbnailsSheet && !showChaptersSheet && !showJumpDialog) {
+    LaunchedEffect(
+        showControls,
+        readerSettings.autoHideControls,
+        showSettingsSheet,
+        showBookmarksSheet,
+        showThumbnailsSheet,
+        showChaptersSheet,
+        showJumpDialog,
+        showTranslationSheet
+    ) {
+        if (showControls &&
+            readerSettings.autoHideControls &&
+            !showSettingsSheet &&
+            !showBookmarksSheet &&
+            !showThumbnailsSheet &&
+            !showChaptersSheet &&
+            !showJumpDialog &&
+            !showTranslationSheet
+        ) {
             delay(3600)
             showControls = false
         }
@@ -382,6 +422,45 @@ fun ReaderScreen(
                 val activeChapterIndex = remember(sortedChapters, currentPage, totalPages) {
                     resolveActiveChapterIndex(sortedChapters, currentPage, totalPages)
                 }
+                val activeChapterScope = remember(sortedChapters, activeChapterIndex, totalPages, manga.id, manga.title) {
+                    val ch = sortedChapters.getOrNull(activeChapterIndex)
+                    if (ch != null) {
+                        val sP = chapterStartPage(ch).coerceIn(1, totalPages)
+                        val eP = chapterEndPage(ch, sortedChapters.getOrNull(activeChapterIndex + 1), totalPages).coerceIn(sP, totalPages)
+                        Triple(
+                            "${manga.id}_ch_${ch.id}_${sP}_$eP",
+                            "Cap. ${ch.chapterNumber} · ${ch.title}",
+                            sP..eP
+                        )
+                    } else {
+                        Triple("${manga.id}_single_1_$totalPages", manga.title, 1..totalPages)
+                    }
+                }
+
+                LaunchedEffect(
+                    activeSession,
+                    activeChapterScope,
+                    isTranslationEnabled,
+                    readerSettings.mangaTranslationAutoEnabled,
+                    readerSettings.mangaTranslationSourceLang,
+                    readerSettings.mangaTranslationTargetLang
+                ) {
+                    translationCoordinator.syncState(
+                        session = activeSession,
+                        chapterKey = activeChapterScope.first,
+                        chapterTitle = activeChapterScope.second,
+                        chapterPages = activeChapterScope.third,
+                        currentPage = currentPage,
+                        sourceLang = readerSettings.mangaTranslationSourceLang,
+                        targetLang = readerSettings.mangaTranslationTargetLang,
+                        isEnabled = isTranslationEnabled,
+                        autoTranslate = readerSettings.mangaTranslationAutoEnabled
+                    )
+                }
+
+                LaunchedEffect(currentPage) {
+                    translationCoordinator.onVisiblePageChanged(currentPage)
+                }
 
                 if (readerSettings.readingDirection == ReadingDirection.WEBTOON) {
                     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentPage - 1).coerceAtLeast(0))
@@ -417,10 +496,11 @@ fun ReaderScreen(
                         showSettingsSheet,
                         showChaptersSheet,
                         showThumbnailsSheet,
-                        showBookmarksSheet
+                        showBookmarksSheet,
+                        showTranslationSheet
                     ) {
                         if (!readerSettings.cascadeAutoScrollEnabled || cascadeAutoScrollPaused ||
-                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
+                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet || showTranslationSheet
                         ) {
                             return@LaunchedEffect
                         }
@@ -506,7 +586,15 @@ fun ReaderScreen(
                                                 }
                                             }
                                         },
-                                        onTap = { showControls = !showControls }
+                                        onTap = { tapOffset ->
+                                            val w = size.width.toFloat().coerceAtLeast(1f)
+                                            val h = size.height.toFloat().coerceAtLeast(1f)
+                                            val nx = tapOffset.x / w
+                                            val ny = tapOffset.y / h
+                                            if (nx in 0.22f..0.78f && ny in 0.16f..0.84f) {
+                                                showControls = !showControls
+                                            }
+                                        }
                                     )
                                 }
                         ) {
@@ -525,9 +613,12 @@ fun ReaderScreen(
                                     isWebtoon = true,
                                     doubleTapZoom = false,
                                     resetZoomSignal = resetZoomSignal,
+                                    translationResult = translatedPages[pageNum],
+                                    showTranslationOverlay = isTranslationEnabled && pageNum in activeChapterScope.third,
+                                    onRetryTranslation = { translationCoordinator.translateCurrentPageNow(pageNum) },
                                     onToggleControls = { showControls = !showControls },
-                                    onTapLeft = { showControls = !showControls },
-                                    onTapRight = { showControls = !showControls },
+                                    onTapLeft = {},
+                                    onTapRight = {},
                                     onZoomChanged = {}
                                 )
                             }
@@ -570,11 +661,12 @@ fun ReaderScreen(
                         showChaptersSheet,
                         showThumbnailsSheet,
                         showBookmarksSheet,
+                        showTranslationSheet,
                         pagerState.currentPage,
                         totalSlots
                     ) {
                         if (!readerSettings.autoPageAdvanceEnabled || autoPageAdvancePaused || isZoomed ||
-                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
+                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet || showTranslationSheet
                         ) {
                             return@LaunchedEffect
                         }
@@ -626,6 +718,10 @@ fun ReaderScreen(
                                             isWebtoon = false,
                                             doubleTapZoom = readerSettings.doubleTapZoom,
                                             resetZoomSignal = resetZoomSignal,
+                                            translationResult = translatedPages[leftPage],
+                                            showTranslationOverlay = isTranslationEnabled && leftPage in activeChapterScope.third,
+                                            onRetryTranslation = { translationCoordinator.translateCurrentPageNow(leftPage) },
+                                            tapMode = ReaderSlotTapMode.DOUBLE_LEFT,
                                             onToggleControls = { showControls = !showControls },
                                             onTapLeft = { if (isRtl) goNext() else goPrev() },
                                             onTapRight = { if (isRtl) goPrev() else goNext() },
@@ -644,6 +740,10 @@ fun ReaderScreen(
                                             isWebtoon = false,
                                             doubleTapZoom = readerSettings.doubleTapZoom,
                                             resetZoomSignal = resetZoomSignal,
+                                            translationResult = translatedPages[rightPage],
+                                            showTranslationOverlay = isTranslationEnabled && rightPage in activeChapterScope.third,
+                                            onRetryTranslation = { translationCoordinator.translateCurrentPageNow(rightPage) },
+                                            tapMode = ReaderSlotTapMode.DOUBLE_RIGHT,
                                             onToggleControls = { showControls = !showControls },
                                             onTapLeft = { if (isRtl) goNext() else goPrev() },
                                             onTapRight = { if (isRtl) goPrev() else goNext() },
@@ -653,15 +753,20 @@ fun ReaderScreen(
                                 }
                             }
                         } else {
+                            val singlePage = slot + 1
                             ReaderPageSlot(
                                 session = activeSession,
-                                pageNumber = slot + 1,
+                                pageNumber = singlePage,
                                 scaleMode = readerSettings.scaleMode,
                                 colorFilter = imageColorFilter,
                                 rotationDeg = readerSettings.mangaRotationDeg,
                                 isWebtoon = false,
                                 doubleTapZoom = readerSettings.doubleTapZoom,
                                 resetZoomSignal = resetZoomSignal,
+                                translationResult = translatedPages[singlePage],
+                                showTranslationOverlay = isTranslationEnabled && singlePage in activeChapterScope.third,
+                                onRetryTranslation = { translationCoordinator.translateCurrentPageNow(singlePage) },
+                                tapMode = ReaderSlotTapMode.SINGLE_PAGE,
                                 onToggleControls = { showControls = !showControls },
                                 onTapLeft = { if (isRtl) goNext() else goPrev() },
                                 onTapRight = { if (isRtl) goPrev() else goNext() },
@@ -671,6 +776,12 @@ fun ReaderScreen(
                     }
                 }
 
+                val translateFabBottomOffset = if (showControls && bottomHudHeightPx > 0) {
+                    with(density) { bottomHudHeightPx.toDp() } + 10.dp
+                } else {
+                    14.dp
+                }
+
                 // Floating Zoom Reset badge when zoomed in
                 if (isZoomed) {
                     Box(
@@ -678,7 +789,7 @@ fun ReaderScreen(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .navigationBarsPadding()
-                            .padding(start = 14.dp, bottom = if (showControls) 168.dp else 14.dp)
+                            .padding(start = 14.dp, bottom = translateFabBottomOffset + 58.dp)
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black.copy(alpha = 0.84f))
@@ -721,7 +832,7 @@ fun ReaderScreen(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 14.dp, bottom = if (showControls) 168.dp else 52.dp)
+                            .padding(end = 14.dp, bottom = translateFabBottomOffset + 58.dp)
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(18.dp))
                             .background(Color.Black.copy(alpha = 0.84f))
@@ -899,12 +1010,25 @@ fun ReaderScreen(
                     }
                 }
 
+                // Persistent floating bottom button: «Traducir manga»
+                MangaTranslateFloatingButton(
+                    isEnabled = isTranslationEnabled,
+                    progress = translationProgress,
+                    onClick = { showTranslationSheet = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = translateFabBottomOffset)
+                )
+
                 // Bottom HUD
                 AnimatedVisibility(
                     visible = showControls,
                     enter = fadeIn(),
                     exit = fadeOut(),
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .onSizeChanged { bottomHudHeightPx = it.height }
                 ) {
                     Surface(
                         color = kuro.bgBase.copy(alpha = 0.90f),
@@ -1303,9 +1427,45 @@ fun ReaderScreen(
                         onDismiss = { showSettingsSheet = false }
                     )
                 }
+
+                // Overlaid Manga Translation Configuration Sheet
+                if (showTranslationSheet) {
+                    MangaTranslationConfigSheet(
+                        isEnabled = isTranslationEnabled,
+                        autoTranslate = readerSettings.mangaTranslationAutoEnabled,
+                        sourceLang = readerSettings.mangaTranslationSourceLang,
+                        targetLang = readerSettings.mangaTranslationTargetLang,
+                        currentPage = currentPage,
+                        progress = translationProgress,
+                        modelStatuses = translationModelStatuses,
+                        onSetEnabled = { enabled -> isTranslationEnabled = enabled },
+                        onSetAutoTranslate = { auto ->
+                            onUpdateReaderSettings { it.copy(mangaTranslationAutoEnabled = auto) }
+                        },
+                        onSelectSourceLang = { code ->
+                            onUpdateReaderSettings { it.copy(mangaTranslationSourceLang = code) }
+                        },
+                        onSelectTargetLang = { code ->
+                            onUpdateReaderSettings { it.copy(mangaTranslationTargetLang = code) }
+                        },
+                        onDownloadModel = { code -> translationCoordinator.downloadLanguageModel(code) },
+                        onDeleteModel = { code -> translationCoordinator.deleteLanguageModel(code) },
+                        onRefreshModels = { scope.launch { translationCoordinator.refreshDownloadedModels() } },
+                        onTranslateCurrentPage = { p -> translationCoordinator.translateCurrentPageNow(p) },
+                        onRetryErrors = { translationCoordinator.retryChapterOrErrors(onlyFailed = true) },
+                        onReprocessChapter = { translationCoordinator.retryChapterOrErrors(onlyFailed = false) },
+                        onDismiss = { showTranslationSheet = false }
+                    )
+                }
             }
         }
     }
+}
+
+private enum class ReaderSlotTapMode {
+    SINGLE_PAGE,
+    DOUBLE_LEFT,
+    DOUBLE_RIGHT
 }
 
 @Composable
@@ -1318,6 +1478,10 @@ private fun ReaderPageSlot(
     isWebtoon: Boolean,
     doubleTapZoom: Boolean,
     resetZoomSignal: Int,
+    translationResult: PageTranslationResult? = null,
+    showTranslationOverlay: Boolean = false,
+    onRetryTranslation: () -> Unit = {},
+    tapMode: ReaderSlotTapMode = ReaderSlotTapMode.SINGLE_PAGE,
     onToggleControls: () -> Unit,
     onTapLeft: () -> Unit,
     onTapRight: () -> Unit,
@@ -1484,14 +1648,29 @@ private fun ReaderPageSlot(
                                 }
                             },
                             onTap = { tapOffset ->
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val nx = tapOffset.x / w
+                                val ny = tapOffset.y / h
                                 if (scale > 1.05f) {
-                                    onToggleControls()
+                                    if (nx in 0.22f..0.78f && ny in 0.16f..0.84f) {
+                                        onToggleControls()
+                                    }
                                 } else {
-                                    val w = size.width.toFloat()
-                                    when {
-                                        tapOffset.x < w * 0.28f -> onTapLeft()
-                                        tapOffset.x > w * 0.72f -> onTapRight()
-                                        else -> onToggleControls()
+                                    when (tapMode) {
+                                        ReaderSlotTapMode.SINGLE_PAGE -> when {
+                                            nx < 0.24f -> onTapLeft()
+                                            nx > 0.76f -> onTapRight()
+                                            ny in 0.16f..0.84f -> onToggleControls()
+                                        }
+                                        ReaderSlotTapMode.DOUBLE_LEFT -> when {
+                                            nx < 0.45f -> onTapLeft()
+                                            ny in 0.16f..0.84f -> onToggleControls()
+                                        }
+                                        ReaderSlotTapMode.DOUBLE_RIGHT -> when {
+                                            nx > 0.55f -> onTapRight()
+                                            ny in 0.16f..0.84f -> onToggleControls()
+                                        }
                                     }
                                 }
                             }
@@ -1530,14 +1709,11 @@ private fun ReaderPageSlot(
                 } else Modifier
             )
     ) {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = "Página $pageNumber",
-            contentScale = if (isWebtoon) ContentScale.FillWidth else contentScale,
-            filterQuality = FilterQuality.High,
-            colorFilter = colorFilter,
+        val effectiveContentScale = if (isWebtoon) ContentScale.FillWidth else contentScale
+        Box(
             modifier = Modifier
                 .fillMaxSize()
+                .clipToBounds()
                 .graphicsLayer(
                     scaleX = scale,
                     scaleY = scale,
@@ -1545,7 +1721,27 @@ private fun ReaderPageSlot(
                     translationY = offset.y,
                     rotationZ = rotationDeg.toFloat()
                 )
-        )
+        ) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "Página $pageNumber",
+                contentScale = effectiveContentScale,
+                filterQuality = FilterQuality.High,
+                colorFilter = colorFilter,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (showTranslationOverlay) {
+                MangaPageTranslationOverlay(
+                    pageResult = translationResult,
+                    containerSize = containerSize,
+                    bitmapWidth = bitmap.width,
+                    bitmapHeight = bitmap.height,
+                    contentScale = effectiveContentScale,
+                    onRetryPage = onRetryTranslation,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
     }
 }
 

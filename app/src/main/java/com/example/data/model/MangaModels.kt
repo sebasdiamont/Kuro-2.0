@@ -285,7 +285,10 @@ data class ReaderSettings(
     val epubCustomFontPath: String? = null,
     val savedCustomFonts: List<SavedCustomFont> = emptyList(),
     val activeBookProfileId: String = "book_comodo",
-    val activeMangaProfileId: String = "manga_comodo"
+    val activeMangaProfileId: String = "manga_comodo",
+    val mangaTranslationSourceLang: String = "auto",
+    val mangaTranslationTargetLang: String = "es",
+    val mangaTranslationAutoEnabled: Boolean = true
 )
 
 @Serializable

@@ -6109,7 +6109,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             suspend fun runDashMuxedDownload(): FastDownloadResult {
-                val videoTrackExt = if (option.mimeType.contains("webm", true)) "webm" else "mp4"
+                val isWebmVideo = option.mimeType.contains("webm", true) ||
+                    option.downloadUrl.contains("mime=video%2Fwebm", true) ||
+                    option.downloadUrl.contains("mime=video/webm", true)
+                val videoTrackExt = if (isWebmVideo) "webm" else "mp4"
                 val audioTrackExt = if (option.auxiliaryAudioMimeType.contains("webm", true)) "webm" else "m4a"
                 val stageVideoFile = File(stageDir, "dash_v_${stamp}.$videoTrackExt")
                 val stageAudioFile = File(stageDir, "dash_a_${stamp}.$audioTrackExt")
@@ -6161,7 +6164,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 return try {
-                    val effectiveReferer = option.referer.ifBlank { video.sourcePageUrl }
+                    val effectiveReferer = if (option.id.startsWith("yt_")) {
+                        option.referer
+                    } else {
+                        option.referer.ifBlank { video.sourcePageUrl }
+                    }
                     val audioHeaders = option.auxiliaryAudioHeaders.ifEmpty { option.headers }
                     coroutineScope {
                         val videoDeferred = async {
@@ -6235,10 +6242,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         outputFile = stageFile,
                         isCancelled = { videoDownloadCancelled }
                     )
+                    val muxedExt = muxedFile.extension.ifBlank { "mp4" }
                     FastDownloadResult(
                         file = muxedFile,
                         filename = muxedFile.name,
-                        mimeType = "video/mp4",
+                        mimeType = if (muxedExt.equals("webm", true)) "video/webm" else "video/mp4",
                         byteCount = muxedFile.length(),
                         usedMultiStream = true,
                         peakSpeedBytesPerSec = 0L
@@ -6279,13 +6287,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+                val singleReferer = if (option.id.startsWith("yt_")) {
+                    option.referer
+                } else {
+                    option.referer.ifBlank { video.sourcePageUrl }
+                }
                 return if (option.isHls) {
                     HighSpeedDownloadEngine.downloadHlsToFileFast(
                         m3u8Url = option.downloadUrl,
                         destFile = stageFile,
                         initialCookies = option.cookies,
                         userAgent = option.userAgent,
-                        referer = option.referer.ifBlank { video.sourcePageUrl },
+                        referer = singleReferer,
                         extraHeaders = option.headers,
                         isCancelled = { videoDownloadCancelled },
                         isPaused = { videoDownloadPaused },
@@ -6299,7 +6312,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         destFile = stageFile,
                         initialCookies = option.cookies,
                         userAgent = option.userAgent,
-                        referer = option.referer.ifBlank { video.sourcePageUrl },
+                        referer = singleReferer,
                         extraHeaders = option.headers,
                         isCancelled = { videoDownloadCancelled },
                         isPaused = { videoDownloadPaused },
@@ -6333,19 +6346,13 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    val resolvedExt = when {
-                        option.isDashMuxedPair -> "mp4"
-                        else -> dlRes.filename.substringAfterLast('.', ext).ifBlank { ext }
-                    }
+                    val resolvedExt = dlRes.filename.substringAfterLast('.', ext).ifBlank { ext }
                     val finalDisplayName = if (safeTitle.contains('.') && safeTitle.substringAfterLast('.').length in 2..5) {
                         safeTitle
                     } else {
                         "$safeTitle.$resolvedExt"
                     }
-                    val exportMimeType = when {
-                        option.isDashMuxedPair -> "video/mp4"
-                        else -> dlRes.mimeType ?: option.mimeType
-                    }
+                    val exportMimeType = dlRes.mimeType ?: option.mimeType
 
                     var deviceLoc: String? = null
                     var deviceUriStr: String? = null

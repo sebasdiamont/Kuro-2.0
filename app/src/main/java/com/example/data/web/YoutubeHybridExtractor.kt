@@ -46,18 +46,30 @@ import kotlin.coroutines.resume
 object YoutubeHybridExtractor {
 
     private const val DESKTOP_UA =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
     private const val VR_UA =
-        "com.google.android.apps.youtube.vr.oculus/1.59.24 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val VR_UA_ALT =
+        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+    private const val TV_UA =
+        "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36"
+
+    private const val YTDLP_PREFS = "kuro_ytdlp_prefs"
+    private const val KEY_LAST_YTDLP_UPDATE_MS = "last_ytdlp_update_ms"
+    private const val YTDLP_UPDATE_INTERVAL_MS = 12L * 60L * 60L * 1000L
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val initMutex = Mutex()
+    private val updateMutex = Mutex()
 
     @Volatile
     private var ytdlpInitialized = false
 
     @Volatile
     private var ffmpegInitialized = false
+
+    @Volatile
+    private var ytdlpNightlyCheckedThisSession = false
 
     private fun JsonElement?.asObj(): JsonObject? = this as? JsonObject
     private fun JsonElement?.asArr(): JsonArray? = this as? JsonArray
@@ -111,6 +123,35 @@ object YoutubeHybridExtractor {
         }
     }
 
+    suspend fun ensureYtdlpUpdated(context: Context, forceNightly: Boolean = false): Boolean = updateMutex.withLock {
+        if (!ensureYtdlpInitialized(context)) return@withLock false
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(YTDLP_PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val lastMs = prefs.getLong(KEY_LAST_YTDLP_UPDATE_MS, 0L)
+        if (!forceNightly && now - lastMs < YTDLP_UPDATE_INTERVAL_MS) {
+            return@withLock true
+        }
+        if (forceNightly && ytdlpNightlyCheckedThisSession) {
+            return@withLock true
+        }
+        withContext(Dispatchers.IO) {
+            withTimeoutOrNull(25_000L) {
+                runCatching {
+                    val channel = if (forceNightly) {
+                        ytdlpNightlyCheckedThisSession = true
+                        YoutubeDL.UpdateChannel._NIGHTLY
+                    } else {
+                        YoutubeDL.UpdateChannel._STABLE
+                    }
+                    YoutubeDL.getInstance().updateYoutubeDL(appCtx, channel)
+                    prefs.edit().putLong(KEY_LAST_YTDLP_UPDATE_MS, System.currentTimeMillis()).apply()
+                    true
+                }.getOrDefault(false)
+            } ?: false
+        }
+    }
+
     suspend fun resolveYoutubeHybridWithDiagnostic(
         context: Context,
         cleanUrl: String,
@@ -121,11 +162,11 @@ object YoutubeHybridExtractor {
         var diagnosticReason: String? = null
         val ytCookies = HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/")
 
-        // 1. Tier 1A: Fast Innertube clients (ANDROID_VR delivers unencrypted 1080p/4K DASH + audio on most videos)
+        // 1. Tier 1A: Fast Innertube clients (native app clients MUST stay cookie-free to avoid SABR/403)
         val clients = listOf(
             InnertubeClientSpec(
                 name = "ANDROID_VR",
-                version = "1.59.24",
+                version = "1.65.10",
                 ua = VR_UA,
                 extraClientFields = mapOf(
                     "deviceMake" to "Oculus",
@@ -133,36 +174,55 @@ object YoutubeHybridExtractor {
                     "osName" to "Android",
                     "osVersion" to "12L",
                     "androidSdkVersion" to 32
-                )
+                ),
+                isNativeAppClient = true
             ),
             InnertubeClientSpec(
-                name = "IOS",
-                version = "19.45.4",
-                ua = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
-            ),
-            InnertubeClientSpec(
-                name = "ANDROID",
-                version = "19.45.38",
-                ua = "com.google.android.youtube/19.45.38 (Linux; U; Android 14) gzip",
-                extraClientFields = mapOf("androidSdkVersion" to 34)
+                name = "ANDROID_VR",
+                version = "1.60.19",
+                ua = VR_UA_ALT,
+                extraClientFields = mapOf(
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "osName" to "Android",
+                    "osVersion" to "12L",
+                    "androidSdkVersion" to 32
+                ),
+                isNativeAppClient = true
             ),
             InnertubeClientSpec(
                 name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
                 version = "2.0",
-                ua = DESKTOP_UA,
-                isThirdPartyEmbed = true
+                ua = TV_UA,
+                isThirdPartyEmbed = true,
+                isNativeAppClient = false
+            ),
+            InnertubeClientSpec(
+                name = "IOS",
+                version = "20.10.4",
+                ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                isNativeAppClient = true
+            ),
+            InnertubeClientSpec(
+                name = "ANDROID",
+                version = "20.10.38",
+                ua = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                extraClientFields = mapOf("androidSdkVersion" to 34),
+                isNativeAppClient = true
             )
         )
 
         for (spec in clients) {
+            val clientCookies = if (spec.isNativeAppClient) "" else ytCookies
+            val clientReferer = if (spec.isNativeAppClient) "" else "https://www.youtube.com/watch?v=$videoId"
             val payload = buildInnertubePayload(videoId, spec)
             val resp = withContext(Dispatchers.IO) {
                 httpPostJson(
                     targetUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
                     jsonBody = payload,
                     userAgent = spec.ua,
-                    referer = "https://www.youtube.com/watch?v=$videoId",
-                    cookies = ytCookies
+                    referer = clientReferer,
+                    cookies = clientCookies
                 )
             } ?: continue
 
@@ -171,8 +231,9 @@ object YoutubeHybridExtractor {
                 playerJson = resp,
                 watchHtml = null,
                 sourceUrl = cleanUrl,
+                streamReferer = clientReferer,
                 userAgent = spec.ua,
-                cookies = ytCookies
+                cookies = clientCookies
             )
             if (resolved != null && hasReachableMediaOption(resolved)) {
                 return resolved to null
@@ -200,6 +261,7 @@ object YoutubeHybridExtractor {
                     playerJson = playerJson,
                     watchHtml = watchHtml,
                     sourceUrl = cleanUrl,
+                    streamReferer = cleanUrl,
                     userAgent = DESKTOP_UA,
                     cookies = ytCookies
                 )
@@ -232,25 +294,40 @@ object YoutubeHybridExtractor {
         ytCookies: String
     ): ResolvedVideoSource? {
         if (!ensureYtdlpInitialized(context)) return null
-        val cookieFile = writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com")
-        return try {
-            val info: VideoInfo = withContext(Dispatchers.IO) {
-                val req = YoutubeDLRequest(cleanUrl).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-warnings")
-                    addOption("--extractor-args", "youtube:player_client=android_vr,ios,web")
-                    if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
+        ensureYtdlpUpdated(context, forceNightly = false)
+        val attempts = listOf(
+            "android_vr,tv" to false,
+            "tv,web_safari,android_vr" to true
+        )
+        for ((playerClients, useCookies) in attempts) {
+            val cookieFile = if (useCookies) writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com") else null
+            try {
+                val info: VideoInfo = withContext(Dispatchers.IO) {
+                    val req = YoutubeDLRequest(cleanUrl).apply {
+                        addOption("--no-playlist")
+                        addOption("--no-warnings")
+                        addOption("--no-update")
+                        addOption("--force-ipv4")
+                        addOption("--extractor-args", "youtube:player_client=$playerClients")
+                        if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
+                    }
+                    YoutubeDL.getInstance().getInfo(req)
                 }
-                YoutubeDL.getInstance().getInfo(req)
+                val mapped = mapYtdlpVideoInfoToResolved(
+                    info = info,
+                    sourceUrl = cleanUrl,
+                    cookies = if (useCookies) ytCookies else ""
+                )
+                if (mapped != null) return mapped
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Try next strategy
+            } finally {
+                runCatching { cookieFile?.delete() }
             }
-            mapYtdlpVideoInfoToResolved(info, cleanUrl, ytCookies)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            null
-        } finally {
-            runCatching { cookieFile?.delete() }
         }
+        return null
     }
 
     internal fun mapYtdlpVideoInfoToResolved(
@@ -319,6 +396,7 @@ object YoutubeHybridExtractor {
             candidates = candidates,
             hlsManifestUrl = info.manifestUrl?.trim().orEmpty(),
             sourceUrl = sourceUrl,
+            streamReferer = if (cookies.isBlank()) "" else sourceUrl,
             userAgent = defaultUa,
             cookies = cookies,
             ytdlpSourceUrl = sourceUrl,
@@ -359,7 +437,8 @@ object YoutubeHybridExtractor {
         userAgent: String,
         cookies: String = "",
         decipheredUrls: Map<String, String> = emptyMap(),
-        serviceUsedLabel: String = "Extractor YouTube directo"
+        serviceUsedLabel: String = "Extractor YouTube directo",
+        streamReferer: String = sourceUrl
     ): ResolvedVideoSource? {
         val streaming = root["streamingData"].asObj() ?: return null
         val details = root["videoDetails"].asObj()
@@ -424,6 +503,7 @@ object YoutubeHybridExtractor {
             candidates = candidates,
             hlsManifestUrl = hlsManifest,
             sourceUrl = sourceUrl,
+            streamReferer = streamReferer,
             userAgent = userAgent,
             cookies = cookies,
             ytdlpSourceUrl = sourceUrl,
@@ -457,7 +537,8 @@ object YoutubeHybridExtractor {
         userAgent: String,
         cookies: String,
         ytdlpSourceUrl: String,
-        preferYtdlpDownload: Boolean
+        preferYtdlpDownload: Boolean,
+        streamReferer: String = sourceUrl
     ): List<VideoQualityOption> {
         val scored = mutableListOf<Pair<Int, VideoQualityOption>>()
         val seenKeys = hashSetOf<String>()
@@ -487,7 +568,7 @@ object YoutubeHybridExtractor {
                     ext = ext,
                     mimeType = c.mimeType,
                     downloadUrl = c.url,
-                    referer = sourceUrl,
+                    referer = streamReferer,
                     userAgent = userAgent,
                     cookies = cookies,
                     headers = c.headers,
@@ -555,7 +636,7 @@ object YoutubeHybridExtractor {
                     ext = "mp4",
                     mimeType = "video/mp4",
                     downloadUrl = chosenVideo.url,
-                    referer = sourceUrl,
+                    referer = streamReferer,
                     userAgent = userAgent,
                     cookies = cookies,
                     headers = chosenVideo.headers,
@@ -581,7 +662,7 @@ object YoutubeHybridExtractor {
                     ext = "mp4",
                     mimeType = "application/x-mpegURL",
                     downloadUrl = hlsManifestUrl,
-                    referer = sourceUrl,
+                    referer = streamReferer,
                     userAgent = userAgent,
                     cookies = cookies,
                     isHls = true,
@@ -607,7 +688,7 @@ object YoutubeHybridExtractor {
                         ext = audioExt,
                         mimeType = aud.mimeType,
                         downloadUrl = aud.url,
-                        referer = sourceUrl,
+                        referer = streamReferer,
                         userAgent = userAgent,
                         cookies = cookies,
                         headers = aud.headers,
@@ -625,6 +706,8 @@ object YoutubeHybridExtractor {
 
     /**
      * Downloads & muxes a YouTube video using lazy-initialized yt-dlp + FFmpeg (`youtubedl-android`).
+     * Automatically updates yt-dlp if outdated and rotates player_client strategies (android_vr, tv,
+     * web_safari) without WebView cookie poisoning to prevent YouTube SABR & HTTP 403 failures.
      */
     suspend fun downloadWithYtdlp(
         context: Context,
@@ -638,94 +721,182 @@ object YoutubeHybridExtractor {
         if (!ensureYtdlpInitialized(context)) {
             throw IOException("No se pudo inicializar el motor yt-dlp en este dispositivo.")
         }
-        val ytCookies = HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/")
-        val cookieFile = writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com")
-        val processId = "kuro_yt_${UUID.randomUUID()}"
+        val isYoutube = videoUrl.contains("youtube.com", ignoreCase = true) ||
+            videoUrl.contains("youtu.be", ignoreCase = true)
+
+        if (isYoutube) {
+            onProgress(0f, "Verificando motor YouTube…")
+            ensureYtdlpUpdated(context, forceNightly = false)
+        }
+
+        val ytCookies = if (isYoutube) HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/") else ""
         val outDir = (destFile.parentFile ?: context.cacheDir).apply { mkdirs() }
         val baseStamp = "ytdlp_${System.currentTimeMillis()}"
         val outTemplate = File(outDir, "$baseStamp.%(ext)s").absolutePath
         val wantedExt = if (isAudioOnly) "m4a" else "mp4"
 
-        return try {
-            withContext(Dispatchers.IO) {
-                val req = YoutubeDLRequest(videoUrl).apply {
-                    addOption("--no-playlist")
-                    addOption("--newline")
-                    addOption("--concurrent-fragments", "24")
-                    addOption("--buffer-size", "16k")
-                    if (formatSelector.isNotBlank()) {
-                        addOption("-f", formatSelector)
-                    } else if (isAudioOnly) {
-                        addOption("-f", "bestaudio[ext=m4a]/bestaudio")
-                    } else {
-                        addOption("-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best")
-                    }
-                    if (!isAudioOnly) {
-                        addOption("--merge-output-format", "mp4")
-                    }
-                    if (cookieFile != null) {
-                        addOption("--cookies", cookieFile.absolutePath)
-                    }
-                    addOption("-o", outTemplate)
+        val relaxedFormat = if (isAudioOnly) {
+            "bestaudio[ext=m4a]/bestaudio/best"
+        } else {
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        }
+        val primaryFormat = when {
+            formatSelector.isBlank() -> relaxedFormat
+            formatSelector.endsWith("/best") && !isAudioOnly ->
+                "${formatSelector.removeSuffix("/best")}/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            else -> formatSelector
+        }
+
+        val attempts = if (isYoutube) {
+            buildList {
+                add(YtdlpAttempt("android_vr,tv", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
+                add(YtdlpAttempt("tv,web_safari,android_vr", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
+                if (ytCookies.isNotBlank()) {
+                    add(YtdlpAttempt("tv_simply,web_safari,mweb", useCookies = true, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
+                }
+            }
+        } else {
+            listOf(YtdlpAttempt("", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
+        }
+
+        var lastError: Throwable? = null
+        try {
+            for ((idx, attempt) in attempts.withIndex()) {
+                if (isCancelled()) throw CancellationException("Descarga cancelada")
+                if (attempt.tryNightlyUpdateFirst) {
+                    onProgress(0f, "Actualizando extractor YouTube…")
+                    ensureYtdlpUpdated(context, forceNightly = true)
                 }
 
-                // Monitor cancellation from caller coroutine
-                val watchCancel = Thread {
-                    while (!Thread.currentThread().isInterrupted) {
-                        if (isCancelled()) {
-                            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                            break
-                        }
-                        try {
-                            Thread.sleep(250L)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                    }
-                }.apply { isDaemon = true; start() }
+                // Clean leftover partials from any previous failed attempt
+                runCatching {
+                    outDir.listFiles()?.filter { it.name.startsWith(baseStamp) && it != destFile }?.forEach { it.delete() }
+                }
+
+                val cookieFile = if (attempt.useCookies && ytCookies.isNotBlank()) {
+                    writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com")
+                } else null
+                val processId = "kuro_yt_${UUID.randomUUID()}"
 
                 try {
-                    YoutubeDL.getInstance().execute(req, processId) { progress, etaSec, line ->
-                        if (isCancelled()) {
-                            runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-                        } else {
-                            val pct = progress.coerceIn(0f, 100f)
-                            val detail = if (etaSec > 0) "${pct.toInt()}% · ETA ${etaSec}s" else line.take(60)
-                            onProgress(pct, detail)
+                    withContext(Dispatchers.IO) {
+                        val req = YoutubeDLRequest(videoUrl).apply {
+                            addOption("--no-playlist")
+                            addOption("--no-update")
+                            addOption("--no-warnings")
+                            addOption("--newline")
+                            addOption("--force-ipv4")
+                            addOption("--concurrent-fragments", if (idx == 0) "6" else "4")
+                            addOption("--retries", "3")
+                            addOption("--fragment-retries", "3")
+                            addOption("--buffer-size", "16k")
+                            if (attempt.clearCache) {
+                                addOption("--rm-cache-dir")
+                            }
+                            if (attempt.playerClients.isNotBlank()) {
+                                addOption("--extractor-args", "youtube:player_client=${attempt.playerClients}")
+                            }
+                            addOption("-f", attempt.formatExpr)
+                            if (!isAudioOnly) {
+                                addOption("--merge-output-format", "mp4")
+                            }
+                            if (cookieFile != null) {
+                                addOption("--cookies", cookieFile.absolutePath)
+                            }
+                            addOption("-o", outTemplate)
+                        }
+
+                        val watchCancel = Thread {
+                            while (!Thread.currentThread().isInterrupted) {
+                                if (isCancelled()) {
+                                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                                    break
+                                }
+                                try {
+                                    Thread.sleep(250L)
+                                } catch (_: InterruptedException) {
+                                    break
+                                }
+                            }
+                        }.apply { isDaemon = true; start() }
+
+                        try {
+                            YoutubeDL.getInstance().execute(req, processId) { progress, etaSec, line ->
+                                if (isCancelled()) {
+                                    runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+                                } else {
+                                    val pct = progress.coerceIn(0f, 100f)
+                                    val detail = if (etaSec > 0) "${pct.toInt()}% · ETA ${etaSec}s" else line.take(60)
+                                    onProgress(pct, detail)
+                                }
+                            }
+                        } finally {
+                            watchCancel.interrupt()
                         }
                     }
+
+                    if (isCancelled()) throw CancellationException("Descarga cancelada")
+                    val produced = outDir.listFiles()
+                        ?.firstOrNull { f ->
+                            f.isFile && f.name.startsWith(baseStamp) && f.length() > 0L &&
+                                !f.name.endsWith(".part") && !f.name.endsWith(".ytdl")
+                        }
+                        ?: throw IOException("yt-dlp no generó un archivo de salida válido.")
+
+                    if (destFile.exists()) destFile.delete()
+                    if (!produced.renameTo(destFile)) {
+                        produced.copyTo(destFile, overwrite = true)
+                        produced.delete()
+                    }
+                    val finalExt = destFile.extension.ifBlank { wantedExt }
+                    val finalMime = when (finalExt.lowercase(Locale.ROOT)) {
+                        "m4a" -> "audio/mp4"
+                        "mp3" -> "audio/mpeg"
+                        "webm" -> if (isAudioOnly) "audio/webm" else "video/webm"
+                        "mkv" -> "video/x-matroska"
+                        else -> if (isAudioOnly) "audio/mp4" else "video/$finalExt"
+                    }
+                    return FastDownloadResult(
+                        file = destFile,
+                        filename = destFile.name,
+                        mimeType = finalMime,
+                        byteCount = destFile.length(),
+                        usedMultiStream = true,
+                        peakSpeedBytesPerSec = 0L
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    lastError = t
                 } finally {
-                    watchCancel.interrupt()
+                    runCatching { cookieFile?.delete() }
                 }
             }
-
-            if (isCancelled()) throw CancellationException("Descarga cancelada")
-            val produced = outDir.listFiles()
-                ?.firstOrNull { f ->
-                    f.isFile && f.name.startsWith(baseStamp) && f.length() > 0L &&
-                        !f.name.endsWith(".part") && !f.name.endsWith(".ytdl")
-                }
-                ?: throw IOException("yt-dlp no generó un archivo de salida válido.")
-
-            if (destFile.exists()) destFile.delete()
-            if (!produced.renameTo(destFile)) {
-                produced.copyTo(destFile, overwrite = true)
-                produced.delete()
-            }
-            val finalExt = destFile.extension.ifBlank { wantedExt }
-            FastDownloadResult(
-                file = destFile,
-                filename = destFile.name,
-                mimeType = if (isAudioOnly) "audio/mp4" else "video/$finalExt",
-                byteCount = destFile.length(),
-                usedMultiStream = true,
-                peakSpeedBytesPerSec = 0L
-            )
+            throw IOException(formatYtdlpFailureMessage(lastError))
         } finally {
-            runCatching { cookieFile?.delete() }
             runCatching {
                 outDir.listFiles()?.filter { it.name.startsWith(baseStamp) && it != destFile }?.forEach { it.delete() }
             }
+        }
+    }
+
+    private fun formatYtdlpFailureMessage(err: Throwable?): String {
+        val raw = err?.message.orEmpty()
+        val errorLines = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("WARNING: Your yt-dlp version") && !it.startsWith("It is strongly recommended") && !it.startsWith("Run \"yt-dlp") && !it.startsWith("To suppress this warning") }
+            .toList()
+        val core = errorLines.lastOrNull { it.startsWith("ERROR:", ignoreCase = true) }
+            ?: errorLines.lastOrNull()
+            ?: raw
+        val lower = core.lowercase(Locale.ROOT)
+        return when {
+            lower.contains("403") ->
+                "YouTube bloqueó la descarga temporalmente (HTTP 403). Intenta bajar un nivel de calidad (ej. 1080p) o reintenta de nuevo."
+            lower.contains("sign in") || lower.contains("bot") || lower.contains("login_required") ->
+                "YouTube exige verificación de sesión en este vídeo. Inicia sesión en YouTube dentro de la pestaña Web de Kuro y vuelve a intentarlo."
+            core.isNotBlank() -> core.take(260)
+            else -> "No se pudo descargar el vídeo de YouTube."
         }
     }
 
@@ -735,7 +906,8 @@ object YoutubeHybridExtractor {
         watchHtml: String?,
         sourceUrl: String,
         userAgent: String,
-        cookies: String
+        cookies: String,
+        streamReferer: String = sourceUrl
     ): Pair<ResolvedVideoSource?, String?> {
         val root = runCatching { json.parseToJsonElement(playerJson).asObj() }.getOrNull()
             ?: return null to null
@@ -761,7 +933,8 @@ object YoutubeHybridExtractor {
             sourceUrl = sourceUrl,
             userAgent = userAgent,
             cookies = cookies,
-            decipheredUrls = decipheredMap
+            decipheredUrls = decipheredMap,
+            streamReferer = streamReferer
         )
         if (resolved != null) return resolved to null
 
@@ -883,12 +1056,21 @@ object YoutubeHybridExtractor {
         return out
     }
 
+    private data class YtdlpAttempt(
+        val playerClients: String,
+        val useCookies: Boolean,
+        val formatExpr: String,
+        val clearCache: Boolean,
+        val tryNightlyUpdateFirst: Boolean
+    )
+
     private data class InnertubeClientSpec(
         val name: String,
         val version: String,
         val ua: String,
         val extraClientFields: Map<String, Any> = emptyMap(),
-        val isThirdPartyEmbed: Boolean = false
+        val isThirdPartyEmbed: Boolean = false,
+        val isNativeAppClient: Boolean = false
     )
 
     private fun buildInnertubePayload(videoId: String, spec: InnertubeClientSpec): String =
