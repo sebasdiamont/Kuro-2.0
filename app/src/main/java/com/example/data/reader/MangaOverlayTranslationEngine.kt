@@ -251,6 +251,15 @@ object MangaTranslationCatalog {
     }
 }
 
+data class BlockExtraction(
+    val rawBlock: Text.TextBlock?,
+    val rect: Rect,
+    val cleanedText: String,
+    val rotationDeg: Float,
+    val isVertical: Boolean,
+    val isDarkBackground: Boolean = false
+)
+
 object MangaTranslationTextUtils {
 
     fun computePagePriorityOrder(pages: IntRange, anchorPage: Int): List<Int> {
@@ -399,6 +408,192 @@ object MangaTranslationTextUtils {
         }
         if (samples == 0) return false
         return (sumLum / samples) < 118.0
+    }
+
+    fun shouldMergeMangaBlocks(
+        a: BlockExtraction,
+        b: BlockExtraction,
+        bitmapWidth: Int,
+        bitmapHeight: Int
+    ): Boolean {
+        // Both blocks must share the same background tone (both white speech bubbles or both dark bubbles)
+        if (a.isDarkBackground != b.isDarkBackground) return false
+
+        // Blocks must have roughly similar rotation angles
+        if (kotlin.math.abs(a.rotationDeg - b.rotationDeg) > 18f) return false
+
+        val rA = a.rect
+        val rB = b.rect
+
+        // Overlapping or touching rectangles are merged
+        if (Rect.intersects(rA, rB)) return true
+
+        // Vertical stacking test (speech bubbles in horizontal text & English/Spanish dialogue)
+        val overlapLeft = kotlin.math.max(rA.left, rB.left)
+        val overlapRight = kotlin.math.min(rA.right, rB.right)
+        val horizontalOverlap = kotlin.math.max(0, overlapRight - overlapLeft)
+        val minW = kotlin.math.min(rA.width(), rB.width()).coerceAtLeast(1)
+        val centerDiffX = kotlin.math.abs(rA.centerX() - rB.centerX())
+        val maxW = kotlin.math.max(rA.width(), rB.width()).coerceAtLeast(1)
+
+        val isHorizontallyAligned = (horizontalOverlap.toFloat() / minW.toFloat() >= 0.20f) ||
+            (centerDiffX <= maxW * 0.72f)
+
+        val verticalGap = if (rA.bottom < rB.top) {
+            rB.top - rA.bottom
+        } else if (rB.bottom < rA.top) {
+            rA.top - rB.bottom
+        } else {
+            0
+        }
+
+        val avgH = (rA.height() + rB.height()) / 2f
+        val maxVerticalGap = kotlin.math.max(avgH * 1.9f, bitmapHeight * 0.048f)
+
+        if (isHorizontallyAligned && verticalGap <= maxVerticalGap) {
+            return true
+        }
+
+        // Horizontal adjacency test (for vertical Japanese/CJK manga columns)
+        val overlapTop = kotlin.math.max(rA.top, rB.top)
+        val overlapBottom = kotlin.math.min(rA.bottom, rB.bottom)
+        val verticalOverlap = kotlin.math.max(0, overlapBottom - overlapTop)
+        val minH = kotlin.math.min(rA.height(), rB.height()).coerceAtLeast(1)
+        val isVerticallyAligned = (verticalOverlap.toFloat() / minH.toFloat() >= 0.32f)
+
+        val horizontalGap = if (rA.right < rB.left) {
+            rB.left - rA.right
+        } else if (rB.right < rA.left) {
+            rA.left - rB.right
+        } else {
+            0
+        }
+
+        val avgW = (rA.width() + rB.width()) / 2f
+        val maxHorizontalGap = kotlin.math.max(avgW * 2.2f, bitmapWidth * 0.048f)
+
+        if (isVerticallyAligned && horizontalGap <= maxHorizontalGap) {
+            return true
+        }
+
+        return false
+    }
+
+    fun clusterMangaTextBlocks(
+        blocks: List<BlockExtraction>,
+        bitmapWidth: Int,
+        bitmapHeight: Int
+    ): List<BlockExtraction> {
+        if (blocks.size <= 1) return blocks
+
+        val n = blocks.size
+        val parent = IntArray(n) { it }
+
+        fun find(i: Int): Int {
+            var root = i
+            while (root != parent[root]) {
+                root = parent[root]
+            }
+            var curr = i
+            while (curr != root) {
+                val next = parent[curr]
+                parent[curr] = root
+                curr = next
+            }
+            return root
+        }
+
+        fun union(i: Int, j: Int) {
+            val rootI = find(i)
+            val rootJ = find(j)
+            if (rootI != rootJ) {
+                parent[rootI] = rootJ
+            }
+        }
+
+        for (i in 0 until n) {
+            for (j in i + 1 until n) {
+                if (shouldMergeMangaBlocks(blocks[i], blocks[j], bitmapWidth, bitmapHeight)) {
+                    union(i, j)
+                }
+            }
+        }
+
+        val groups = LinkedHashMap<Int, MutableList<BlockExtraction>>()
+        for (i in 0 until n) {
+            val root = find(i)
+            groups.getOrPut(root) { ArrayList() }.add(blocks[i])
+        }
+
+        val result = ArrayList<BlockExtraction>(groups.size)
+        for (group in groups.values) {
+            if (group.size == 1) {
+                result.add(group[0])
+                continue
+            }
+
+            val isAnyCjk = group.any {
+                it.isVertical || detectScriptFromText(it.cleanedText) != MangaOcrScript.LATIN
+            }
+
+            val sorted = if (isAnyCjk && group.all { it.isVertical }) {
+                group.sortedWith(
+                    compareByDescending<BlockExtraction> { it.rect.centerX() }
+                        .thenBy { it.rect.top }
+                )
+            } else {
+                group.sortedWith(
+                    compareBy<BlockExtraction> { it.rect.top }
+                        .thenBy { it.rect.left }
+                )
+            }
+
+            val sb = StringBuilder()
+            for (item in sorted) {
+                val text = item.cleanedText.trim()
+                if (text.isEmpty()) continue
+                if (sb.isNotEmpty()) {
+                    if (isAnyCjk) {
+                        val lastChar = sb.last()
+                        val firstChar = text.first()
+                        if (!isCjkChar(lastChar) && !isCjkChar(firstChar)) {
+                            sb.append(" ")
+                        }
+                    } else {
+                        if (sb.endsWith("-") && text.firstOrNull()?.isLetter() == true) {
+                            sb.deleteCharAt(sb.length - 1)
+                        } else {
+                            sb.append(" ")
+                        }
+                    }
+                }
+                sb.append(text)
+            }
+            val combinedText = sb.toString().replace(Regex("\\s+"), " ").trim()
+
+            val minL = sorted.minOf { it.rect.left }
+            val minT = sorted.minOf { it.rect.top }
+            val maxR = sorted.maxOf { it.rect.right }
+            val maxB = sorted.maxOf { it.rect.bottom }
+            val unionRect = Rect(minL, minT, maxR, maxB)
+
+            val avgAngle = sorted.map { it.rotationDeg }.average().toFloat()
+            val isVertical = isAnyCjk && unionRect.height() > unionRect.width() * 1.35f
+            val isDark = sorted.first().isDarkBackground
+
+            result.add(
+                BlockExtraction(
+                    rawBlock = sorted.first().rawBlock,
+                    rect = unionRect,
+                    cleanedText = combinedText,
+                    rotationDeg = avgAngle,
+                    isVertical = isVertical,
+                    isDarkBackground = isDark
+                )
+            )
+        }
+
+        return result
     }
 }
 
@@ -758,7 +953,7 @@ class MangaChapterTranslationCoordinator(
 
                     if (chapterKeyAtStart != activeChapterKey || !activeEnabled) return@withPermit
 
-                    val candidateBlocks = visionText.textBlocks.mapNotNull { block ->
+                    val rawCandidateBlocks = visionText.textBlocks.mapNotNull { block ->
                         val rect = block.boundingBox ?: return@mapNotNull null
                         if (rect.width() <= 6 || rect.height() <= 6) return@mapNotNull null
                         val isCjkGuess = ocrScript != MangaOcrScript.LATIN ||
@@ -769,14 +964,22 @@ class MangaChapterTranslationCoordinator(
                         }
                         val lineAngle = averageLineAngle(block)
                         val isVertical = isCjkGuess && rect.height() > rect.width() * 1.42f
+                        val isDark = MangaTranslationTextUtils.sampleBlockIsDark(workingBitmap, rect)
                         BlockExtraction(
                             rawBlock = block,
                             rect = rect,
                             cleanedText = cleaned,
                             rotationDeg = lineAngle,
-                            isVertical = isVertical
+                            isVertical = isVertical,
+                            isDarkBackground = isDark
                         )
                     }
+
+                    val candidateBlocks = MangaTranslationTextUtils.clusterMangaTextBlocks(
+                        blocks = rawCandidateBlocks,
+                        bitmapWidth = workingBitmap.width,
+                        bitmapHeight = workingBitmap.height
+                    )
 
                     if (candidateBlocks.isEmpty()) {
                         if (chapterKeyAtStart == activeChapterKey && activeEnabled) {
@@ -999,11 +1202,19 @@ class MangaChapterTranslationCoordinator(
         val w = bitmap.width.coerceAtLeast(1).toFloat()
         val h = bitmap.height.coerceAtLeast(1).toFloat()
         val rect = extraction.rect
-        val nL = (rect.left / w).coerceIn(0f, 0.98f)
-        val nT = (rect.top / h).coerceIn(0f, 0.98f)
-        val nR = (rect.right / w).coerceIn(nL + 0.02f, 1f)
-        val nB = (rect.bottom / h).coerceIn(nT + 0.02f, 1f)
-        val isDark = MangaTranslationTextUtils.sampleBlockIsDark(bitmap, rect)
+        // Inpainting padding to cleanly encompass speech bubble dialogue without edge clipping
+        val padX = (rect.width() * 0.14f).coerceIn(4f, w * 0.038f).toInt()
+        val padY = (rect.height() * 0.12f).coerceIn(4f, h * 0.032f).toInt()
+        val left = (rect.left - padX).coerceAtLeast(0)
+        val top = (rect.top - padY).coerceAtLeast(0)
+        val right = (rect.right + padX).coerceAtMost(bitmap.width)
+        val bottom = (rect.bottom + padY).coerceAtMost(bitmap.height)
+
+        val nL = (left / w).coerceIn(0f, 0.98f)
+        val nT = (top / h).coerceIn(0f, 0.98f)
+        val nR = (right / w).coerceIn(nL + 0.02f, 1f)
+        val nB = (bottom / h).coerceIn(nT + 0.02f, 1f)
+        val isDark = extraction.isDarkBackground
         return TranslatedTextBlockOverlay(
             id = "p${pageNumber}_b$index",
             originalText = extraction.cleanedText,
@@ -1116,14 +1327,6 @@ class MangaChapterTranslationCoordinator(
         runCatching { languageIdentifier.close() }
         _pageResults.value = emptyMap()
     }
-
-    private data class BlockExtraction(
-        val rawBlock: Text.TextBlock,
-        val rect: Rect,
-        val cleanedText: String,
-        val rotationDeg: Float,
-        val isVertical: Boolean
-    )
 
     private suspend fun <T> awaitTask(task: Task<T>): T = suspendCancellableCoroutine { cont ->
         task.addOnSuccessListener { result ->

@@ -145,17 +145,19 @@ fun MangaPageTranslationOverlay(
 
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         if (pageResult != null && pageResult.blocks.isNotEmpty()) {
-            val minVerticalBoxW = with(density) { 54.dp.toPx() }
-            val padPx = with(density) { 4.dp.toPx() }
+            val minBubbleW = with(density) { 56.dp.toPx() }
+            val minBubbleH = with(density) { 26.dp.toPx() }
+            val padPx = with(density) { 6.dp.toPx() }
 
             pageResult.blocks.forEach { block ->
                 val rawL = bounds.leftPx + block.normLeft * bounds.widthPx
                 val rawT = bounds.topPx + block.normTop * bounds.heightPx
-                val rawW = ((block.normRight - block.normLeft) * bounds.widthPx).coerceAtLeast(16f)
-                val rawH = ((block.normBottom - block.normTop) * bounds.heightPx).coerceAtLeast(14f)
+                val rawW = ((block.normRight - block.normLeft) * bounds.widthPx).coerceAtLeast(minBubbleW)
+                val rawH = ((block.normBottom - block.normTop) * bounds.heightPx).coerceAtLeast(minBubbleH)
 
-                val targetW = if (block.isVerticalRegion && rawW < minVerticalBoxW) {
-                    min(minVerticalBoxW, bounds.widthPx * 0.42f)
+                // When narrow vertical speech bubble has horizontal translation, expand width comfortably
+                val targetW = if (rawW < minBubbleW * 1.25f) {
+                    min(minBubbleW * 1.35f, bounds.widthPx * 0.45f)
                 } else {
                     rawW
                 }
@@ -163,13 +165,13 @@ fun MangaPageTranslationOverlay(
                 val maxRight = bounds.leftPx + bounds.widthPx
                 val adjustedL = (centerX - targetW / 2f)
                     .coerceIn(bounds.leftPx, (maxRight - targetW).coerceAtLeast(bounds.leftPx))
-                val maxW = targetW.coerceAtMost(maxRight - adjustedL).coerceAtLeast(16f)
+                val maxW = targetW.coerceAtMost(maxRight - adjustedL).coerceAtLeast(minBubbleW)
 
-                val innerW = (maxW - padPx * 2f).roundToInt().coerceAtLeast(12)
-                val innerH = (rawH - padPx * 2f).roundToInt().coerceAtLeast(10)
+                val innerW = (maxW - padPx * 2f).roundToInt().coerceAtLeast(20)
+                val innerH = (rawH - padPx * 2f).roundToInt().coerceAtLeast(16)
 
-                val fittedFontSp = remember(block.id, block.translatedText, innerW, innerH) {
-                    computeFittedFontSizeSp(
+                val fitResult = remember(block.id, block.translatedText, innerW, innerH) {
+                    computeFittedTextLayout(
                         textMeasurer = textMeasurer,
                         text = block.translatedText,
                         maxWidthPx = innerW,
@@ -177,43 +179,47 @@ fun MangaPageTranslationOverlay(
                     )
                 }
 
+                // Dynamically adapt height if text requires a tiny bit more room so it NEVER clips
+                val adjustedH = max(rawH, fitResult.measuredHeightPx + padPx * 2f)
+                    .coerceAtMost(bounds.heightPx * 0.65f)
+                val centerY = rawT + rawH / 2f
+                val maxBottom = bounds.topPx + bounds.heightPx
+                val adjustedT = (centerY - adjustedH / 2f)
+                    .coerceIn(bounds.topPx, (maxBottom - adjustedH).coerceAtLeast(bounds.topPx))
+
+                // Solid opaque inpainting like Google Lens (no transparent bleed-through, no ugly borders)
                 val patchBg = if (block.isDarkBackground) {
-                    Color(0xFF131318).copy(alpha = 0.92f)
+                    Color(0xFF131318)
                 } else {
-                    Color(0xFFF8F8FB).copy(alpha = 0.94f)
+                    Color.White
                 }
-                val patchFg = if (block.isDarkBackground) Color(0xFFF8FAFC) else Color(0xFF141418)
-                val patchBorder = if (block.isDarkBackground) {
-                    Color.White.copy(alpha = 0.20f)
-                } else {
-                    Color.Black.copy(alpha = 0.14f)
-                }
+                val patchFg = if (block.isDarkBackground) Color(0xFFF8FAFC) else Color(0xFF111116)
 
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .offset { IntOffset(adjustedL.roundToInt(), rawT.roundToInt()) }
+                        .offset { IntOffset(adjustedL.roundToInt(), adjustedT.roundToInt()) }
                         .size(
                             width = with(density) { maxW.toDp() },
-                            height = with(density) { rawH.toDp() }
+                            height = with(density) { adjustedH.toDp() }
                         )
                         .graphicsLayer {
                             rotationZ = block.rotationDeg
                         }
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(patchBg)
-                        .border(0.75.dp, patchBorder, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = block.translatedText,
                         color = patchFg,
-                        fontSize = fittedFontSp.sp,
-                        lineHeight = (fittedFontSp * 1.16f).sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = fitResult.fontSizeSp.sp,
+                        lineHeight = (fitResult.fontSizeSp * 1.15f).sp,
+                        fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(letterSpacing = (-0.1).sp)
+                        overflow = TextOverflow.Clip,
+                        softWrap = true,
+                        style = TextStyle(letterSpacing = (-0.15).sp)
                     )
                 }
             }
@@ -275,30 +281,50 @@ fun MangaPageTranslationOverlay(
     }
 }
 
-private fun computeFittedFontSizeSp(
+data class FittedTextResult(
+    val fontSizeSp: Float,
+    val measuredHeightPx: Float
+)
+
+private fun computeFittedTextLayout(
     textMeasurer: androidx.compose.ui.text.TextMeasurer,
     text: String,
     maxWidthPx: Int,
     maxHeightPx: Int
-): Float {
-    val candidates = floatArrayOf(14f, 12.5f, 11f, 9.8f, 8.8f, 7.8f, 7f, 6.2f)
+): FittedTextResult {
+    // Step down smoothly from prominent dialogue font size down to compact readable sizes
+    val candidates = floatArrayOf(
+        15f, 14f, 13f, 12f, 11.2f, 10.4f, 9.6f, 8.8f, 8.0f, 7.4f, 6.8f, 6.2f
+    )
+    var fallback: FittedTextResult? = null
+
     for (spSize in candidates) {
         val result = runCatching {
             textMeasurer.measure(
                 text = text,
                 style = TextStyle(
                     fontSize = spSize.sp,
-                    lineHeight = (spSize * 1.16f).sp,
-                    fontWeight = FontWeight.Medium
+                    lineHeight = (spSize * 1.15f).sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    letterSpacing = (-0.15).sp
                 ),
                 constraints = Constraints(maxWidth = maxWidthPx)
             )
         }.getOrNull() ?: continue
-        if (result.size.height <= maxHeightPx && !result.hasVisualOverflow) {
-            return spSize
+
+        val h = result.size.height.toFloat()
+        if (fallback == null) {
+            fallback = FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
         }
+
+        if (h <= maxHeightPx && !result.hasVisualOverflow) {
+            return FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
+        }
+        fallback = FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
     }
-    return 6.2f
+
+    return fallback ?: FittedTextResult(fontSizeSp = 7.5f, measuredHeightPx = maxHeightPx.toFloat())
 }
 
 @Composable
