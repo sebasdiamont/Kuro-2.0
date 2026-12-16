@@ -128,9 +128,7 @@ object WebMangaCreator {
     ): Boolean {
         val maxDim = maxOf(w, h)
         val minDim = minOf(w, h)
-        if (domWidth >= 600 && w < (domWidth / 2)) return true
-        if (WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) && (maxDim < 750 || minDim < 420)) return true
-        return minDim < 180 || (maxDim < 450 && minDim < 320)
+        return minDim < 120 || maxDim < 180
     }
 
     private fun computeCrc32(bytes: ByteArray): Long {
