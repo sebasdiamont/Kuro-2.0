@@ -73,6 +73,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -186,93 +188,104 @@ fun MangaPageTranslationOverlay(
         } else {
             val minBubbleW = with(density) { 40.dp.toPx() }
             val minBubbleH = with(density) { 18.dp.toPx() }
-            val padPx = with(density) { 3.5.dp.toPx() }
+            val padPx = with(density) { 3.0.dp.toPx() }
             val boundsRight = bounds.leftPx + bounds.widthPx
             val boundsBottom = bounds.topPx + bounds.heightPx
 
-            // Step A: Build original-ink cleanup masks AND initial typesetting rectangles
-            val cleanRects = ArrayList<OverlayLayoutRect>(blocks.size)
-            val desiredTextRects = ArrayList<OverlayLayoutRect>(blocks.size)
-
-            blocks.forEach { block ->
+            blocks.map { block ->
                 val cleanL = (bounds.leftPx + block.cleanLeft * bounds.widthPx).coerceIn(bounds.leftPx, boundsRight - 4f)
                 val cleanT = (bounds.topPx + block.cleanTop * bounds.heightPx).coerceIn(bounds.topPx, boundsBottom - 4f)
                 val cleanR = (bounds.leftPx + block.cleanRight * bounds.widthPx).coerceIn(cleanL + 4f, boundsRight)
                 val cleanB = (bounds.topPx + block.cleanBottom * bounds.heightPx).coerceIn(cleanT + 4f, boundsBottom)
-                cleanRects += OverlayLayoutRect(cleanL, cleanT, cleanR, cleanB)
+                val cleanRect = OverlayLayoutRect(cleanL, cleanT, cleanR, cleanB)
 
-                val rawL = bounds.leftPx + block.normLeft * bounds.widthPx
-                val rawT = bounds.topPx + block.normTop * bounds.heightPx
-                val rawW = ((block.normRight - block.normLeft) * bounds.widthPx).coerceAtLeast(minBubbleW)
-                val rawH = ((block.normBottom - block.normTop) * bounds.heightPx).coerceAtLeast(minBubbleH)
+                val origL = bounds.leftPx + block.normLeft * bounds.widthPx
+                val origT = bounds.topPx + block.normTop * bounds.heightPx
+                val origR = bounds.leftPx + block.normRight * bounds.widthPx
+                val origB = bounds.topPx + block.normBottom * bounds.heightPx
+                val origW = (origR - origL).coerceAtLeast(8f)
+                val origH = (origB - origT).coerceAtLeast(8f)
 
-                val targetW = if (rawW < minBubbleW * 1.4f && block.isVerticalRegion) {
-                    min(max(rawW * 1.55f, minBubbleW * 1.4f), bounds.widthPx * 0.44f)
+                // EXACT geometric center of the original dialogue text: NEVER shifted sideways
+                val centerX = (origL + origR) * 0.5f
+                val centerY = (origT + origB) * 0.5f
+
+                val words = block.translatedText.split(Regex("[\\s\\n\r]+")).filter { it.isNotBlank() }
+
+                // Measure the widest individual word at minimum legible scale to guarantee it never splits in half
+                val minWordSp = (6.5f * clampedFontScale).coerceAtLeast(3.2f)
+                val maxSingleWordWidth = words.maxOfOrNull { word ->
+                    textMeasurer.measure(
+                        text = word,
+                        style = TextStyle(
+                            fontSize = minWordSp.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            hyphens = Hyphens.None
+                        )
+                    ).size.width
+                } ?: 0
+
+                val minRequiredInnerW = max(origW - padPx * 2f, (maxSingleWordWidth + 4).toFloat()).coerceAtLeast(16f)
+
+                // If original text was vertical CJK, adapt width symmetrically around centerX so Spanish horizontal words fit comfortably
+                val targetW = if (block.isVerticalRegion && origW < origH * 0.75f) {
+                    min(max(minRequiredInnerW + padPx * 2f, origH * 0.80f), bounds.widthPx * 0.45f)
                 } else {
-                    rawW
+                    max(origW, minRequiredInnerW + padPx * 2f)
                 }
-                val centerX = rawL + rawW * 0.5f
-                val adjL = (centerX - targetW * 0.5f)
-                    .coerceIn(bounds.leftPx, (boundsRight - targetW).coerceAtLeast(bounds.leftPx))
-                val maxW = targetW.coerceAtMost(boundsRight - adjL).coerceAtLeast(minBubbleW)
-                val preInnerW = (maxW - padPx * 2f).roundToInt().coerceAtLeast(16)
-                val preFit = computeFittedTextLayout(
-                    textMeasurer = textMeasurer,
-                    text = block.translatedText,
-                    maxWidthPx = preInnerW,
-                    maxHeightPx = 10000,
-                    fontScale = clampedFontScale
-                )
-                val desiredH = max(rawH, preFit.measuredHeightPx + padPx * 2f)
-                    .coerceAtLeast(minBubbleH)
-                val centerY = rawT + rawH * 0.5f
-                val adjT = (centerY - desiredH * 0.5f)
-                    .coerceIn(bounds.topPx, (boundsBottom - desiredH).coerceAtLeast(bounds.topPx))
-                val maxH = desiredH.coerceAtMost(boundsBottom - adjT).coerceAtLeast(minBubbleH)
 
-                desiredTextRects += OverlayLayoutRect(adjL, adjT, adjL + maxW, adjT + maxH)
-            }
+                val clampedW = targetW.coerceAtMost(bounds.widthPx - 8f)
+                val innerW = (clampedW - padPx * 2f).roundToInt().coerceAtLeast(16)
+                val preInnerH = (origH - padPx * 2f).roundToInt().coerceAtLeast(14)
 
-            // Step B: Eliminate all 2D box collisions cleanly so text blocks NEVER overlap each other
-            val nonOverlappingRects = MangaOverlayCollisionSolver.resolveCollisions(
-                desiredRects = desiredTextRects,
-                containerLeft = bounds.leftPx,
-                containerTop = bounds.topPx,
-                containerRight = boundsRight,
-                containerBottom = boundsBottom,
-                minGapPx = with(density) { 4.dp.toPx() },
-                minBoxW = with(density) { 26.dp.toPx() },
-                minBoxH = with(density) { 14.dp.toPx() }
-            )
-
-            // Step C: Auto-fit font size strictly inside the guaranteed non-overlapping dimensions
-            blocks.mapIndexed { idx, block ->
-                val textBox = nonOverlappingRects[idx]
-                val innerW = (textBox.width - padPx * 2f).roundToInt().coerceAtLeast(16)
-                val innerH = (textBox.height - padPx * 2f).roundToInt().coerceAtLeast(12)
                 val fitResult = computeFittedTextLayout(
                     textMeasurer = textMeasurer,
                     text = block.translatedText,
                     maxWidthPx = innerW,
-                    maxHeightPx = innerH,
+                    maxHeightPx = preInnerH,
                     fontScale = clampedFontScale
                 )
+
+                val neededH = fitResult.measuredHeightPx + padPx * 2f
+                val targetH = if (neededH > origH) {
+                    min(neededH, max(origH * 1.30f, with(density) { 24.dp.toPx() }))
+                } else {
+                    origH
+                }
+                val clampedH = targetH.coerceAtMost(bounds.heightPx - 8f)
+
+                // Anchor box centered STRICTLY on (centerX, centerY) directly over the original text
+                val adjL = (centerX - clampedW * 0.5f).coerceIn(bounds.leftPx, (boundsRight - clampedW).coerceAtLeast(bounds.leftPx))
+                val adjT = (centerY - clampedH * 0.5f).coerceIn(bounds.topPx, (boundsBottom - clampedH).coerceAtLeast(bounds.topPx))
+                val textBox = OverlayLayoutRect(adjL, adjT, adjL + clampedW, adjT + clampedH)
 
                 val (baseBg, baseFg, borderCol) = when (colorMode) {
                     "light_box" -> Triple(Color.White, Color(0xFF111116), Color(0x33000000))
                     "dark_box" -> Triple(Color(0xFF13131A), Color(0xFFF8FAFC), Color(0x44FFFFFF))
                     "violet_accent" -> Triple(Color(0xFF1F1633), Color(0xFFF3EEFF), kuro.accent.copy(alpha = 0.7f))
                     else -> {
-                        val bg = if (block.isDarkBackground) Color(0xFF131318) else Color.White
-                        val fg = if (block.isDarkBackground) Color(0xFFF8FAFC) else Color(0xFF111116)
-                        val bd = if (block.isDarkBackground) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
+                        val parsedHex = block.backgroundColorHex?.let { hex ->
+                            runCatching {
+                                val cleanHex = hex.trim().removePrefix("#")
+                                if (cleanHex.length == 6) {
+                                    val r = cleanHex.substring(0, 2).toInt(16)
+                                    val g = cleanHex.substring(2, 4).toInt(16)
+                                    val b = cleanHex.substring(4, 6).toInt(16)
+                                    Color(r, g, b)
+                                } else null
+                            }.getOrNull()
+                        }
+                        val bg = parsedHex ?: if (block.isDarkBackground) Color(0xFF131318) else Color.White
+                        val isActuallyDark = block.isDarkBackground || (parsedHex != null && (0.299 * parsedHex.red + 0.587 * parsedHex.green + 0.114 * parsedHex.blue) < 0.5)
+                        val fg = if (isActuallyDark) Color(0xFFF8FAFC) else Color(0xFF111116)
+                        val bd = if (isActuallyDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
                         Triple(bg, fg, bd)
                     }
                 }
 
                 ResolvedOverlayRenderItem(
                     block = block,
-                    cleanRect = cleanRects[idx],
+                    cleanRect = cleanRect,
                     textRect = textBox,
                     baseBg = baseBg,
                     baseFg = baseFg,
@@ -348,15 +361,19 @@ fun MangaPageTranslationOverlay(
                         text = item.block.translatedText,
                         color = item.baseFg,
                         fontSize = item.fontSizeSp.sp,
-                        lineHeight = (item.fontSizeSp * 1.30f).sp,
+                        lineHeight = (item.fontSizeSp * 1.25f).sp,
                         fontWeight = if (item.block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
                             FontWeight.ExtraBold
                         } else {
                             FontWeight.SemiBold
                         },
                         textAlign = TextAlign.Center,
-                        overflow = TextOverflow.Clip,
+                        overflow = TextOverflow.Visible,
                         softWrap = true,
+                        style = TextStyle(
+                            lineBreak = LineBreak.Paragraph,
+                            hyphens = Hyphens.None
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -416,22 +433,36 @@ private fun computeFittedTextLayout(
     maxHeightPx: Int,
     fontScale: Float = 1.0f
 ): FittedTextResult {
+    val words = text.split(Regex("[\\s\\n\r]+")).filter { it.isNotBlank() }
     val baseCandidates = floatArrayOf(
-        15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 10.6f, 9.8f, 9.0f, 8.2f, 7.5f, 6.8f, 6.2f, 5.6f, 5.0f
+        15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 10.6f, 9.8f, 9.0f, 8.2f, 7.5f, 6.8f, 6.2f, 5.6f, 5.0f, 4.5f, 4.0f, 3.6f, 3.2f, 2.8f
     )
     var fallback: FittedTextResult? = null
 
     for (rawSp in baseCandidates) {
-        val spSize = (rawSp * fontScale).coerceIn(4.8f, 22f)
+        val spSize = (rawSp * fontScale).coerceIn(2.8f, 22f)
+        val style = TextStyle(
+            fontSize = spSize.sp,
+            lineHeight = (spSize * 1.25f).sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            lineBreak = LineBreak.Paragraph,
+            hyphens = Hyphens.None
+        )
+
+        // Ensure NO single word exceeds maxWidthPx so no word is ever broken across lines
+        val maxWordWidth = words.maxOfOrNull { word ->
+            textMeasurer.measure(word, style = style).size.width
+        } ?: 0
+
+        if (maxWordWidth > maxWidthPx) {
+            continue
+        }
+
         val result = runCatching {
             textMeasurer.measure(
                 text = text,
-                style = TextStyle(
-                    fontSize = spSize.sp,
-                    lineHeight = (spSize * 1.30f).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center
-                ),
+                style = style,
                 softWrap = true,
                 constraints = Constraints(maxWidth = maxWidthPx)
             )
@@ -439,9 +470,7 @@ private fun computeFittedTextLayout(
 
         val h = result.size.height.toFloat()
         val w = result.size.width.toFloat()
-        if (fallback == null) {
-            fallback = FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
-        }
+        fallback = FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
 
         if (h <= maxHeightPx &&
             w <= maxWidthPx &&
@@ -451,10 +480,9 @@ private fun computeFittedTextLayout(
         ) {
             return FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
         }
-        fallback = FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
     }
 
-    return fallback ?: FittedTextResult(fontSizeSp = 6.2f * fontScale, measuredHeightPx = maxHeightPx.toFloat())
+    return fallback ?: FittedTextResult(fontSizeSp = 4.0f * fontScale, measuredHeightPx = maxHeightPx.toFloat())
 }
 
 @Composable

@@ -24,7 +24,8 @@ data class CachedTranslatedBlock(
     val cleanLeft: Float? = null,
     val cleanTop: Float? = null,
     val cleanRight: Float? = null,
-    val cleanBottom: Float? = null
+    val cleanBottom: Float? = null,
+    val backgroundColorHex: String? = null
 )
 
 @Serializable
@@ -135,7 +136,8 @@ class MangaTranslationCache(
                 cleanLeft = cb.cleanLeft ?: cb.normLeft,
                 cleanTop = cb.cleanTop ?: cb.normTop,
                 cleanRight = cb.cleanRight ?: cb.normRight,
-                cleanBottom = cb.cleanBottom ?: cb.normBottom
+                cleanBottom = cb.cleanBottom ?: cb.normBottom,
+                backgroundColorHex = cb.backgroundColorHex
             )
         }
         return PageTranslationResult(
@@ -181,7 +183,8 @@ class MangaTranslationCache(
                     cleanLeft = cb.cleanLeft ?: cb.normLeft,
                     cleanTop = cb.cleanTop ?: cb.normTop,
                     cleanRight = cb.cleanRight ?: cb.normRight,
-                    cleanBottom = cb.cleanBottom ?: cb.normBottom
+                    cleanBottom = cb.cleanBottom ?: cb.normBottom,
+                    backgroundColorHex = cb.backgroundColorHex
                 )
             }
             out[entry.pageNumber] = PageTranslationResult(
@@ -246,7 +249,8 @@ class MangaTranslationCache(
                     cleanLeft = blk.cleanLeft,
                     cleanTop = blk.cleanTop,
                     cleanRight = blk.cleanRight,
-                    cleanBottom = blk.cleanBottom
+                    cleanBottom = blk.cleanBottom,
+                    backgroundColorHex = blk.backgroundColorHex
                 )
             }
         )

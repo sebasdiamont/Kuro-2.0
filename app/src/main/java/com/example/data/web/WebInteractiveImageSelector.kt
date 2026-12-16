@@ -148,10 +148,17 @@ object WebInteractiveImageSelector {
             if (!highRes.isNullOrBlank() && highRes !in this) add(0, highRes)
             if (url !in this) add(url)
         }
+        val derivedCandidates = if (!isCanvas && !url.startsWith("data:", true) && !url.startsWith("file:", true)) {
+            val probeUrl = highRes ?: url
+            WebMangaCreator.deriveFullResolutionCandidates(probeUrl, includeSpeculative = false)
+        } else emptyList()
+        val allCands = (listOfNotNull(highRes) + cands + derivedCandidates).distinct()
+        val nonThumbHighRes = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+        val bestUrl = nonThumbHighRes ?: highRes ?: cands.firstOrNull() ?: url
         return InteractiveSelectedImageItem(
             key = key,
-            url = url,
-            highResUrl = highRes ?: url,
+            url = bestUrl,
+            highResUrl = nonThumbHighRes ?: highRes ?: bestUrl,
             viewerPageUrl = viewer,
             alt = alt,
             width = width,
@@ -160,7 +167,7 @@ object WebInteractiveImageSelector {
             pageUrl = pageUrl,
             cookies = cookies,
             userAgent = userAgent,
-            candidateUrls = cands
+            candidateUrls = allCands
         )
     }
 
@@ -347,6 +354,27 @@ object WebInteractiveImageSelector {
             return okSize;
           }
 
+          function deriveMangaHighRes(u) {
+            if (!u) return '';
+            var s = ('' + u).trim();
+            if (/cdn\.3hentai\.net\/d\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
+              return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+            }
+            if (/t\d*\.nhentai\.net\/galleries\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
+              return s.replace(/t(\d*)\.nhentai\.net/i, 'i$1.nhentai.net').replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+            }
+            if (/\/\d+t\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s)) {
+              return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+            }
+            if (/-\d+x\d+\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s)) {
+              return s.replace(/-\d+x\d+\.(jpe?g|png|webp|avif)/i, '.$1');
+            }
+            if (/[?&](?:w|width|resize|fit|quality|q)=\d+/i.test(s)) {
+              return s.replace(/[?&](?:w|width|resize|fit|quality|q)=\d+[^&#]*/gi, '');
+            }
+            return '';
+          }
+
           function extractImgBestAttrs(img) {
             var cands = [];
             var seen = {};
@@ -389,9 +417,19 @@ object WebInteractiveImageSelector {
                 }
               }
             }
+            var bestHighRes = cands[0] || '';
+            for (var ci = 0; ci < cands.length; ci++) {
+              var derived = deriveMangaHighRes(cands[ci]);
+              if (derived && !seen[derived]) {
+                seen[derived] = true;
+                cands.unshift(derived);
+                bestHighRes = derived;
+                break;
+              }
+            }
             return {
-              url: cands[cands.length - 1] || cands[0] || '',
-              highResUrl: cands[0] || '',
+              url: bestHighRes || cands[0] || '',
+              highResUrl: bestHighRes || cands[0] || '',
               viewerPageUrl: viewerUrl,
               candidates: cands
             };
