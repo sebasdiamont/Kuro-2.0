@@ -116,7 +116,7 @@ object AiImageGeneratorCatalog {
             defaultHeight = 768,
             description = "Modelo FLUX optimizado para generación rápida de texto integrado, iluminación cinematográfica y fotorrealismo superior."
         )
-    ]
+    )
 }
 
 object AiImageGeneratorEngine {
@@ -132,7 +132,7 @@ object AiImageGeneratorEngine {
         steps: Int,
         seed: Long,
         onProgress: (Float, String) -> Boolean
-    ): Result<GeneratedImageItem> = withContext(Dispatchers.IO {
+    ): Result<GeneratedImageItem> = withContext(Dispatchers.IO) {
         try {
             val totalSteps = steps.coerceIn(4, 50)
             for (step in 1..totalSteps) {
@@ -160,7 +160,7 @@ object AiImageGeneratorEngine {
             val canvas = android.graphics.Canvas(bitmap)
             val paint = android.graphics.Paint().apply {
                 color = android.graphics.Color.rgb(45, 27, 78)
-                style = android.graphics.Paint.Style.FILL
+                this.style = android.graphics.Paint.Style.FILL
             }
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
 
@@ -173,10 +173,10 @@ object AiImageGeneratorEngine {
             canvas.drawText("Modelo: ${model.displayName}", 40f, 170f, paint)
             canvas.drawText("Estilo: $style | Semilla: $seed", 40f, 210f, paint)
 
-            val fos = java.io.FileOutputStream(outFile)
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, fos)
-            fos.flush()
-            fos.close()
+            java.io.FileOutputStream(outFile).use { fos ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, fos)
+                fos.flush()
+            }
 
             val item = GeneratedImageItem(
                 id = genId,
@@ -196,5 +196,5 @@ object AiImageGeneratorEngine {
         } catch (e: Throwable) {
             Result.failure(e)
         }
-    })
+    }
 }

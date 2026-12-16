@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,7 +24,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,7 +37,7 @@ import kotlin.random.Random
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-val AiImageGeneratorScreen: @Composable (Context) -> Unit = { context ->
+fun AiImageGeneratorScreen(context: Context) {
     val scope = rememberCoroutineScope()
     var models by remember { mutableStateOf(AiImageGeneratorCatalog.MODELS) }
     var selectedModel by remember { mutableStateOf(models.first()) }
