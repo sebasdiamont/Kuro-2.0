@@ -1451,7 +1451,7 @@ object WebMangaCreator {
             targetFile = destFile,
             validateStaging = { f -> f.exists() && f.length() > 0L }
         ) { tmp ->
-            BufferedOutputStream(FileOutputStream(tmp), 512 * 1024).use { bos ->
+            BufferedOutputStream(FileOutputStream(tmp), 1024 * 1024).use { bos ->
                 bos.write(payload.bytes)
                 bos.flush()
             }
@@ -1567,7 +1567,7 @@ object WebMangaCreator {
         val ioBuffer = ByteArray(512 * 1024)
 
         try {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 512 * 1024)).use { zos ->
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 1024 * 1024)).use { zos ->
                 validChapters.forEachIndexed { chIdx, spec ->
                     if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
                     val chNum = chIdx + 1
