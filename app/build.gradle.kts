@@ -16,12 +16,26 @@ android {
         versionCode = 1
         versionName = "2.5.0"
         ndk {
-            abiFilters += listOf("x86", "x86_64", "armeabi-v7a", "arm64-v8a")
+            abiFilters += listOf("arm64-v8a")
         }
+    }
+
+    androidResources {
+        localeFilters += listOf("es", "en")
     }
 
     packaging {
         jniLibs.useLegacyPackaging = true
+        resources {
+            excludes += listOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/DEPENDENCIES",
+                "META-INF/INDEX.LIST",
+                "DebugProbesKt.bin"
+            )
+        }
     }
 
     signingConfigs {
@@ -49,7 +63,8 @@ android {
             signingConfig = signingConfigs.getByName("debugConfig")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

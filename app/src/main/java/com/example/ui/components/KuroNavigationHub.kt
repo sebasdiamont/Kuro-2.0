@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FolderSpecial
@@ -92,6 +93,7 @@ fun KuroBottomNavigationBar(
     val primaryItems = listOf(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
         Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
+        Triple(NavTab.AI_GENERATOR, if (s.isEnglish) "AI Gen" else "IA Gen", Icons.Default.AutoAwesome),
         Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary),
         Triple(NavTab.WEB, "Web", Icons.Default.Public)
     )
@@ -256,6 +258,13 @@ fun KuroNavigationRail(
                     label = "Web",
                     onClick = { onSelectTab(NavTab.WEB) },
                     tag = "rail_tab_web"
+                )
+                RailItem(
+                    selected = currentTab == NavTab.AI_GENERATOR,
+                    icon = Icons.Default.AutoAwesome,
+                    label = s.tabAiGenerator,
+                    onClick = { onSelectTab(NavTab.AI_GENERATOR) },
+                    tag = "rail_tab_ai_generator"
                 )
                 HorizontalDivider(
                     color = kuro.border,

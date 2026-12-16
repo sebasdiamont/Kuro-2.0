@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Favorite
@@ -300,6 +301,16 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("home_empty_web")
+                    )
+                    KuroActionTile(
+                        icon = Icons.Default.AutoAwesome,
+                        title = s.tabAiGenerator,
+                        subtitle = if (s.isEnglish) "Offline local AI" else "Imágenes IA local",
+                        accent = kuro.accent,
+                        onClick = { onNavigateTab(NavTab.AI_GENERATOR) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_empty_ai_generator")
                     )
                 }
             }
@@ -641,6 +652,15 @@ fun HomeScreen(
                             accent = kuro.accent,
                             onClick = { onNavigateTab(NavTab.VIDEOS) },
                             testTag = "home_quick_videos"
+                        )
+                    }
+                    item {
+                        HomeQuickActionChip(
+                            icon = Icons.Default.AutoAwesome,
+                            label = s.tabAiGenerator,
+                            accent = kuro.accentSecondary,
+                            onClick = { onNavigateTab(NavTab.AI_GENERATOR) },
+                            testTag = "home_quick_ai_generator"
                         )
                     }
                 }

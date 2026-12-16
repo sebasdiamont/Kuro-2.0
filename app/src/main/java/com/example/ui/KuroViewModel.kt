@@ -173,7 +173,8 @@ enum class NavTab(val label: String) {
     SERIES("Series"),
     COLLECTIONS("Colecciones"),
     HISTORY("Historial"),
-    SETTINGS("Ajustes")
+    SETTINGS("Ajustes"),
+    AI_GENERATOR("Generador IA")
 }
 
 data class KuroUiState(

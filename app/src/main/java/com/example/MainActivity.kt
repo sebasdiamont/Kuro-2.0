@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FolderSpecial
@@ -133,6 +134,8 @@ import com.example.ui.modals.WebCaptureReviewModal
 import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.modals.WebTextEditorModal
 import com.example.ui.editor.VideoEditorScreen
+import com.example.ui.gen.AiGeneratorScreen
+import com.example.ui.gen.GenViewModel
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
 import com.example.ui.reader.VideoPlayerScreen
@@ -214,6 +217,7 @@ private fun NavTab.icon(): ImageVector = when (this) {
     NavTab.COLLECTIONS -> Icons.Default.FolderSpecial
     NavTab.HISTORY -> Icons.Default.History
     NavTab.SETTINGS -> Icons.Default.Settings
+    NavTab.AI_GENERATOR -> Icons.Default.AutoAwesome
 }
 
 @Composable
@@ -221,7 +225,8 @@ fun KuroLibraryApp(
     widthSizeClass: WindowWidthSizeClass,
     pendingLaunchTab: NavTab? = null,
     onConsumeLaunchTab: () -> Unit = {},
-    viewModel: KuroViewModel = viewModel()
+    viewModel: KuroViewModel = viewModel(),
+    genViewModel: GenViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val mangas by viewModel.mangas.collectAsStateWithLifecycle()
@@ -567,7 +572,7 @@ fun KuroLibraryApp(
                             .fillMaxSize()
                             .background(kuro.bgBase)
                     ) {
-                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.VIDEOS, NavTab.EDITOR, NavTab.PRIVATE)) {
+                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.VIDEOS, NavTab.EDITOR, NavTab.PRIVATE, NavTab.AI_GENERATOR)) {
                             HeaderAndFilters(
                                 currentTab = uiState.currentTab,
                                 totalCount = mangas.size,
@@ -980,6 +985,10 @@ fun KuroLibraryApp(
                                             }
 
                                             NavTab.WEB -> Unit
+
+                                            NavTab.AI_GENERATOR -> AiGeneratorScreen(
+                                                genViewModel = genViewModel
+                                            )
 
                                             NavTab.SERIES -> SeriesScreen(
                                                 seriesList = seriesList,

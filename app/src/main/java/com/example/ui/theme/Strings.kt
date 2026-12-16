@@ -26,6 +26,7 @@ data class KuroStrings(
     val tabCollections: String,
     val tabHistory: String,
     val tabSettings: String,
+    val tabAiGenerator: String,
     // Header & Search
     val readerSubtitle: String,
     val titleSingular: String,
@@ -156,6 +157,7 @@ val SpanishKuroStrings = KuroStrings(
     tabCollections = "Colecciones",
     tabHistory = "Historial",
     tabSettings = "Ajustes",
+    tabAiGenerator = "Generador IA",
     readerSubtitle = "讀 LECTOR",
     titleSingular = "título",
     titlePlural = "títulos",
@@ -280,6 +282,7 @@ val EnglishKuroStrings = KuroStrings(
     tabCollections = "Collections",
     tabHistory = "History",
     tabSettings = "Settings",
+    tabAiGenerator = "AI Generator",
     readerSubtitle = "讀 READER",
     titleSingular = "title",
     titlePlural = "titles",
@@ -420,6 +423,7 @@ fun NavTab.localizedLabel(s: KuroStrings): String = when (this) {
     NavTab.COLLECTIONS -> s.tabCollections
     NavTab.HISTORY -> s.tabHistory
     NavTab.SETTINGS -> s.tabSettings
+    NavTab.AI_GENERATOR -> s.tabAiGenerator
 }
 
 fun ReadingDirection.localizedLabel(s: KuroStrings): String = if (!s.isEnglish) label else when (this) {
