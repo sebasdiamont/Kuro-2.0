@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -10,6 +13,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.widget.Toast
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -83,6 +87,8 @@ import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
@@ -267,6 +273,7 @@ class PersistentKuroWebHolder(
     var onInteractiveDeselectAll: (() -> Unit)? = null
     var onInteractiveDetectedCount: ((Int) -> Unit)? = null
     var onInteractiveAssetsPrepared: ((String) -> Unit)? = null
+    var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
 
     fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
         val list = sniffedVideosByTab.getOrPut(tabId) {
@@ -549,6 +556,23 @@ class PersistentKuroWebHolder(
             }
         }
         wv.addJavascriptInterface(selectBridge, WebInteractiveImageSelector.JS_BRIDGE_NAME)
+        wv.setOnLongClickListener {
+            val hit = wv.hitTestResult
+            val type = hit.type
+            val extra = hit.extra.orEmpty()
+            if (type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                type == WebView.HitTestResult.IMAGE_TYPE ||
+                type == WebView.HitTestResult.EMAIL_TYPE ||
+                type == WebView.HitTestResult.PHONE_TYPE ||
+                extra.isNotBlank()
+            ) {
+                onLongPressLink?.invoke(extra, type)
+                true
+            } else {
+                false
+            }
+        }
         return wv
     }
 }
@@ -700,6 +724,19 @@ fun WebBrowserScreen(
     var blockedMainHost by remember { mutableStateOf<String?>(null) }
     var allowOnceHost by remember { mutableStateOf<String?>(null) }
     var pendingExternalDownload by remember { mutableStateOf<ExternalWebDownloadRequest?>(null) }
+    var showLinkContextModal by remember { mutableStateOf(false) }
+    var pendingLinkUrl by remember { mutableStateOf("") }
+    var pendingLinkType by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(webHolder) {
+        webHolder.onLongPressLink = { url, type ->
+            if (url.isNotBlank()) {
+                pendingLinkUrl = url
+                pendingLinkType = type
+                showLinkContextModal = true
+            }
+        }
+    }
 
     val adGuardEnabledState by rememberUpdatedState(settings.adGuardDnsEnabled)
     val blockPopupsState by rememberUpdatedState(settings.adGuardBlockPopups)
@@ -1384,18 +1421,27 @@ fun WebBrowserScreen(
                 isUserGesture: Boolean,
                 resultMsg: Message?
             ): Boolean {
+                val hitResult = view?.hitTestResult
+                val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+                val hitExtra = hitResult?.extra.orEmpty()
+                if (hitExtra.isNotBlank() && (hitExtra.startsWith("http://", true) || hitExtra.startsWith("https://", true))) {
+                    view?.loadUrl(hitExtra)
+                    return true
+                }
+                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                if (transport != null && view != null) {
+                    transport.webView = view
+                    resultMsg?.sendToTarget()
+                    return true
+                }
                 // Block automated background popups immediately
                 if (blockPopupsState && !isUserGesture) {
                     onIncrementBlocked()
                     return false
                 }
-                val hitResult = view?.hitTestResult
-                val hitType = hitResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
-                val hitExtra = hitResult?.extra.orEmpty()
                 val sourceUrl = activeLoadedUrlState
                 val sourceHost = AdGuardDnsBlocker.extractHost(sourceUrl).orEmpty()
 
-                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                 val popupBlocked = AtomicBoolean(false)
                 val popup = WebView(context).apply {
                     this.settings.javaScriptEnabled = true
@@ -3713,6 +3759,89 @@ fun WebBrowserScreen(
             },
             onDismiss = { showSavePageDialog = false }
         )
+    }
+
+    if (showLinkContextModal) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showLinkContextModal = false },
+            sheetState = sheetState,
+            containerColor = kuro.bgCard,
+            contentColor = kuro.textPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp)
+            ) {
+                Text(
+                    text = if (s.isEnglish) "Link Options" else "Opciones de Enlace",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = pendingLinkUrl,
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+
+                ListItem(
+                    headlineContent = { Text(if (s.isEnglish) "Copy link URL" else "Copiar dirección de enlace", color = kuro.textPrimary) },
+                    leadingContent = { Icon(Icons.Default.ContentCopy, null, tint = kuro.accent) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("Kuro Link", pendingLinkUrl))
+                            Toast.makeText(context, if (s.isEnglish) "Link copied to clipboard" else "Enlace copiado al portapapeles", Toast.LENGTH_SHORT).show()
+                            showLinkContextModal = false
+                        }
+                )
+
+                ListItem(
+                    headlineContent = { Text(if (s.isEnglish) "Open link" else "Abrir enlace", color = kuro.textPrimary) },
+                    leadingContent = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            webHolder.webView.loadUrl(pendingLinkUrl)
+                            showLinkContextModal = false
+                        }
+                )
+
+                ListItem(
+                    headlineContent = { Text(if (s.isEnglish) "Share link" else "Compartir enlace", color = kuro.textPrimary) },
+                    leadingContent = { Icon(Icons.Default.Share, null, tint = kuro.accent) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            runCatching {
+                                val sendIntent = Intent().apply {
+                                    action = Intent.ACTION_SEND
+                                    putExtra(Intent.EXTRA_TEXT, pendingLinkUrl)
+                                    type = "text/plain"
+                                }
+                                val shareIntent = Intent.createChooser(sendIntent, null).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(shareIntent)
+                            }
+                            showLinkContextModal = false
+                        }
+                )
+
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
     }
 
     if (showTranslateLangPicker) {
