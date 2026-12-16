@@ -17,16 +17,27 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,6 +48,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,8 +61,12 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.theme.LocalKuroColors
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
 import androidx.core.view.WindowCompat
@@ -91,11 +107,13 @@ fun VideoPlayerScreen(
     onSelectVideo: (VideoItem) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val kuro = LocalKuroColors.current
     val activity = context as? Activity
     val componentActivity = context as? ComponentActivity
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val latestOnSavePosition by rememberUpdatedState(onSavePosition)
 
     val pipSupported = remember(context) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -107,6 +125,9 @@ fun VideoPlayerScreen(
     var isControlsLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
+    var isFirstFrameRendered by remember(video.id) { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var lastProcessedVideoId by remember { mutableStateOf<String?>(null) }
     var currentPosMs by remember { mutableLongStateOf(video.lastPositionMs) }
     var totalDurationMs by remember { mutableLongStateOf(video.durationMs) }
     var bufferedRatio by remember { mutableFloatStateOf(0f) }
@@ -188,14 +209,18 @@ fun VideoPlayerScreen(
         }
     }
 
-    val exoPlayer = remember(video.id) {
+    val exoPlayer = remember {
         ExoPlayer.Builder(context).build()
     }
 
-    fun buildMediaItem(subUri: Uri?): MediaItem {
+    fun buildMediaItem(targetVideo: VideoItem, subUri: Uri?): MediaItem {
         val sourceUri = when {
-            !video.internalPath.isNullOrBlank() -> Uri.fromFile(File(video.internalPath))
-            !video.fileUri.isNullOrBlank() -> Uri.parse(video.fileUri)
+            !targetVideo.internalPath.isNullOrBlank() && File(targetVideo.internalPath).exists() ->
+                Uri.fromFile(File(targetVideo.internalPath))
+            !targetVideo.fileUri.isNullOrBlank() ->
+                Uri.parse(targetVideo.fileUri)
+            !targetVideo.internalPath.isNullOrBlank() ->
+                Uri.fromFile(File(targetVideo.internalPath))
             else -> Uri.EMPTY
         }
         val builder = MediaItem.Builder().setUri(sourceUri)
@@ -216,11 +241,38 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(video.id, externalSubUri) {
-        val resumeAt = exoPlayer.currentPosition.takeIf { it > 0L } ?: video.lastPositionMs
-        exoPlayer.setMediaItem(buildMediaItem(externalSubUri))
+        // If switching from another video, persist position of the previous video first
+        if (lastProcessedVideoId != null && lastProcessedVideoId != video.id) {
+            latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+        }
+        lastProcessedVideoId = video.id
+
+        // Reset video-specific display and playback state
+        isFirstFrameRendered = false
+        isBuffering = true
+        currentPosMs = video.lastPositionMs
+        totalDurationMs = video.durationMs
+        bufferedRatio = 0f
+        playbackErrorMsg = null
+        videoScale = 1.0f
+        videoOffsetX = 0f
+        videoOffsetY = 0f
+        hudZoomRatio = null
+        loopStartMs = null
+        loopEndMs = null
+
+        // Stop current media and clear old video frames completely from player pipeline
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        exoPlayer.setMediaItem(buildMediaItem(video, externalSubUri))
         exoPlayer.prepare()
         exoPlayer.setPlaybackSpeed(speed)
-        if (resumeAt > 1_500L) exoPlayer.seekTo(resumeAt)
+        val resumeAt = video.lastPositionMs
+        if (resumeAt > 1_500L) {
+            exoPlayer.seekTo(resumeAt)
+        } else {
+            exoPlayer.seekTo(0L)
+        }
         exoPlayer.playWhenReady = true
     }
 
@@ -241,10 +293,15 @@ fun VideoPlayerScreen(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                isFirstFrameRendered = true
+                isBuffering = false
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (!playing) {
-                    onSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                    latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
                 }
             }
 
@@ -252,10 +309,21 @@ fun VideoPlayerScreen(
                 currentTracks = tracks
                 videoFormat = exoPlayer.videoFormat
                 audioFormat = exoPlayer.audioFormat
+                val hasVideoTrack = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                if (!hasVideoTrack && tracks.groups.isNotEmpty()) {
+                    isFirstFrameRendered = true
+                    isBuffering = false
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) {
+                isBuffering = (playbackState == Player.STATE_BUFFERING)
+                if (playbackState == Player.STATE_READY) {
+                    val hasVideoTrack = currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                    if (!hasVideoTrack && currentTracks.groups.isNotEmpty()) {
+                        isFirstFrameRendered = true
+                    }
+                } else if (playbackState == Player.STATE_ENDED) {
                     if (sleepAtEndOfVideo) {
                         sleepAtEndOfVideo = false
                         exoPlayer.pause()
@@ -263,6 +331,7 @@ fun VideoPlayerScreen(
                         exoPlayer.seekTo(loopStartMs!!)
                         exoPlayer.play()
                     } else if (autoPlayNext && resolvedHasNext) {
+                        latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
                         if (currentPlaylistIndex + 1 < effectivePlaylist.size) {
                             onSelectVideo(effectivePlaylist[currentPlaylistIndex + 1])
                         } else {
@@ -273,14 +342,17 @@ fun VideoPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
                 KuroDiagnostics.recordError("video_player", "EXO_PLAYBACK", error)
                 playbackErrorMsg = "No se pudo reproducir este archivo o códec (${error.errorCodeName}). ${error.localizedMessage.orEmpty()}"
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
-            onSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+            latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
             exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             exoPlayer.release()
         }
     }
@@ -410,7 +482,10 @@ fun VideoPlayerScreen(
         }
     }
 
-    BackHandler(onBack = onClose)
+    BackHandler(onBack = {
+        latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+        onClose()
+    })
 
     val containerGestureModifier = Modifier
         .onSizeChanged { containerSize = it }
@@ -614,6 +689,8 @@ fun VideoPlayerScreen(
                 (LayoutInflater.from(ctx).inflate(R.layout.kuro_player_view, null) as PlayerView).apply {
                     useController = false
                     player = exoPlayer
+                    keepContentOnPlayerReset = false
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -621,6 +698,11 @@ fun VideoPlayerScreen(
                 }
             },
             update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
+                view.keepContentOnPlayerReset = false
+                view.setShutterBackgroundColor(android.graphics.Color.BLACK)
                 view.resizeMode = aspectMode.resizeMode
                 view.subtitleView?.apply {
                     setApplyEmbeddedStyles(false)
@@ -641,6 +723,62 @@ fun VideoPlayerScreen(
             },
             modifier = playerModifier
         )
+
+        // Shutter & loading transition between videos: guarantees previous frozen frame is NEVER shown
+        AnimatedVisibility(
+            visible = !isFirstFrameRendered,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = kuro.accent,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(42.dp)
+                    )
+                    Text(
+                        text = video.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = Color.White.copy(alpha = 0.75f),
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 32.dp)
+                    )
+                }
+            }
+        }
+
+        // In-video buffering indicator (when video has started but is re-buffering)
+        if (isFirstFrameRendered && isBuffering && !isPlaying) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.45f),
+                    shape = CircleShape
+                ) {
+                    CircularProgressIndicator(
+                        color = kuro.accent,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier
+                            .padding(14.dp)
+                            .size(36.dp)
+                    )
+                }
+            }
+        }
 
         if (!isInPipMode) {
             VideoGestureFeedbackOverlay(
@@ -694,7 +832,10 @@ fun VideoPlayerScreen(
                 hasPreviousVideo = hasPrev,
                 hasNextVideo = resolvedHasNext,
                 pipSupported = pipSupported,
-                onClose = onClose,
+                onClose = {
+                    latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                    onClose()
+                },
                 onTogglePlayPause = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
                 onSeekTo = { target ->
                     currentPosMs = target
@@ -703,11 +844,13 @@ fun VideoPlayerScreen(
                 onStepBackward = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
                 onStepForward = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) },
                 onPreviousVideo = {
+                    latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
                     if (currentPlaylistIndex > 0) {
                         onSelectVideo(effectivePlaylist[currentPlaylistIndex - 1])
                     }
                 },
                 onNextVideo = {
+                    latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
                     if (currentPlaylistIndex + 1 < effectivePlaylist.size) {
                         onSelectVideo(effectivePlaylist[currentPlaylistIndex + 1])
                     } else {
@@ -834,7 +977,10 @@ fun VideoPlayerScreen(
             currentVideoId = video.id,
             autoPlayNext = autoPlayNext,
             onToggleAutoPlayNext = { autoPlayNext = it },
-            onSelectVideo = onSelectVideo,
+            onSelectVideo = { target ->
+                latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+                onSelectVideo(target)
+            },
             onDismiss = { showPlaylistSheet = false }
         )
     }

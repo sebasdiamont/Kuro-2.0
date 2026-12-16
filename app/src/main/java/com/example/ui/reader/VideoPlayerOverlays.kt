@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -424,124 +425,210 @@ internal fun VideoPlayerHudOverlay(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Black.copy(alpha = 0.86f), Color.Transparent)
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.92f),
+                                Color.Black.copy(alpha = 0.50f),
+                                Color.Transparent
+                            )
                         )
                     )
                     .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
                     .align(Alignment.TopCenter)
             ) {
                 IconButton(
                     onClick = onClose,
                     modifier = Modifier
-                        .defaultMinSize(48.dp, 48.dp)
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                         .testTag("video_player_back")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Volver", tint = Color.White)
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Volver",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
 
-                Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
+                Column(modifier = Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(
                         text = title,
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (!subtitleLabel.isNullOrBlank()) {
-                        Text(
-                            text = subtitleLabel,
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(kuro.accentSubtle)
+                                    .border(0.5.dp, kuro.accent.copy(alpha = 0.40f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = subtitleLabel,
+                                    color = kuro.accent,
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HudTopCircleButton(
+                        icon = Icons.Default.Lock,
+                        description = "Bloquear pantalla",
+                        onClick = onToggleLockControls,
+                        testTag = "video_player_lock_button"
+                    )
+                    if (pipSupported) {
+                        HudTopCircleButton(
+                            icon = Icons.Default.PictureInPictureAlt,
+                            description = "Imagen en imagen (PiP)",
+                            onClick = onEnterPip,
+                            testTag = "video_player_pip_button"
                         )
                     }
-                }
-
-                IconButton(
-                    onClick = onToggleLockControls,
-                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_lock_button")
-                ) {
-                    Icon(Icons.Default.Lock, "Bloquear pantalla", tint = Color.White)
-                }
-
-                if (pipSupported) {
-                    IconButton(
-                        onClick = onEnterPip,
-                        modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_pip_button")
-                    ) {
-                        Icon(Icons.Default.PictureInPictureAlt, "Imagen en imagen (PiP)", tint = Color.White)
-                    }
-                }
-
-                IconButton(
-                    onClick = onOpenPlaylistSheet,
-                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_playlist_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, "Lista de reproducción", tint = Color.White)
-                }
-
-                IconButton(
-                    onClick = onOpenInfoSheet,
-                    modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("video_player_info_button")
-                ) {
-                    Icon(Icons.Default.Info, "Información del archivo", tint = Color.White)
+                    HudTopCircleButton(
+                        icon = Icons.AutoMirrored.Filled.PlaylistPlay,
+                        description = "Lista de reproducción",
+                        onClick = onOpenPlaylistSheet,
+                        testTag = "video_player_playlist_button"
+                    )
+                    HudTopCircleButton(
+                        icon = Icons.Default.Info,
+                        description = "Información del archivo",
+                        onClick = onOpenInfoSheet,
+                        testTag = "video_player_info_button"
+                    )
                 }
             }
 
-            // Center Transport Controls
+            // Center Symmetrical Transport Controls
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.align(Alignment.Center)
             ) {
-                if (hasPreviousVideo) {
-                    IconButton(
-                        onClick = onPreviousVideo,
-                        modifier = Modifier.size(52.dp)
-                    ) {
-                        Icon(Icons.Default.SkipPrevious, "Vídeo anterior", tint = Color.White, modifier = Modifier.size(30.dp))
-                    }
+                // Previous Video
+                IconButton(
+                    onClick = onPreviousVideo,
+                    enabled = hasPreviousVideo,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = if (hasPreviousVideo) 0.55f else 0.20f))
+                        .border(
+                            1.dp,
+                            if (hasPreviousVideo) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                            CircleShape
+                        )
+                        .testTag("video_player_prev_video")
+                ) {
+                    Icon(
+                        Icons.Default.SkipPrevious,
+                        contentDescription = "Vídeo anterior",
+                        tint = if (hasPreviousVideo) Color.White else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
+
+                // Step -10s
                 IconButton(
                     onClick = onStepBackward,
-                    modifier = Modifier.size(56.dp)
-                ) {
-                    Icon(Icons.Default.Replay10, "-10s", tint = Color.White, modifier = Modifier.size(36.dp))
-                }
-                Surface(
-                    color = Color.Black.copy(alpha = 0.56f),
-                    shape = CircleShape,
                     modifier = Modifier
-                        .size(72.dp)
-                        .border(1.5.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .testTag("video_player_rewind_10")
+                ) {
+                    Icon(
+                        Icons.Default.Replay10,
+                        contentDescription = "-10s",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                // Main Play / Pause Button
+                Surface(
+                    color = Color(0xFF14131F).copy(alpha = 0.90f),
+                    shape = CircleShape,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .size(76.dp)
+                        .border(2.dp, kuro.accent.copy(alpha = 0.85f), CircleShape)
+                        .clip(CircleShape)
                         .clickable(onClick = onTogglePlayPause)
                         .testTag("video_player_play_pause")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Reproducir / Pausar",
+                            contentDescription = if (isPlaying) "Pausar" else "Reproducir",
                             tint = Color.White,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(42.dp)
                         )
                     }
                 }
+
+                // Step +10s
                 IconButton(
                     onClick = onStepForward,
-                    modifier = Modifier.size(56.dp)
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .testTag("video_player_forward_10")
                 ) {
-                    Icon(Icons.Default.Forward10, "+10s", tint = Color.White, modifier = Modifier.size(36.dp))
+                    Icon(
+                        Icons.Default.Forward10,
+                        contentDescription = "+10s",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
                 }
-                if (hasNextVideo) {
-                    IconButton(
-                        onClick = onNextVideo,
-                        modifier = Modifier.size(52.dp)
-                    ) {
-                        Icon(Icons.Default.SkipNext, "Siguiente vídeo", tint = Color.White, modifier = Modifier.size(30.dp))
-                    }
+
+                // Next Video
+                IconButton(
+                    onClick = onNextVideo,
+                    enabled = hasNextVideo,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = if (hasNextVideo) 0.55f else 0.20f))
+                        .border(
+                            1.dp,
+                            if (hasNextVideo) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                            CircleShape
+                        )
+                        .testTag("video_player_next_video")
+                ) {
+                    Icon(
+                        Icons.Default.SkipNext,
+                        contentDescription = "Siguiente vídeo",
+                        tint = if (hasNextVideo) Color.White else Color.White.copy(alpha = 0.35f),
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
 
@@ -551,18 +638,23 @@ internal fun VideoPlayerHudOverlay(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.60f),
+                                Color.Black.copy(alpha = 0.94f)
+                            )
                         )
                     )
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .align(Alignment.BottomCenter),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Active mode badges (Zoom, A-B Loop, Sleep Timer)
                 if (zoomScale > 1.02f || loopStartMs != null || sleepSecondsLeft != null || sleepAtEndOfVideo) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(bottom = 4.dp)
+                        modifier = Modifier.padding(bottom = 2.dp)
                     ) {
                         if (zoomScale > 1.02f) {
                             Box(
@@ -598,91 +690,120 @@ internal fun VideoPlayerHudOverlay(
                     }
                 }
 
-                val safeTotal = totalDurationMs.coerceAtLeast(1L)
-                Slider(
-                    value = (currentPosMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f),
-                    onValueChange = { frac -> onSeekTo((frac * safeTotal).toLong()) },
-                    colors = SliderDefaults.colors(
-                        thumbColor = kuro.accent,
-                        activeTrackColor = kuro.accent,
-                        inactiveTrackColor = Color.White.copy(alpha = (0.24f + bufferedRatio * 0.25f).coerceIn(0.24f, 0.5f))
+                // Timeline: Scrubber Slider + Dedicated Time Labels
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val safeTotal = totalDurationMs.coerceAtLeast(1L)
+                    Slider(
+                        value = (currentPosMs.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f),
+                        onValueChange = { frac -> onSeekTo((frac * safeTotal).toLong()) },
+                        colors = SliderDefaults.colors(
+                            thumbColor = kuro.accent,
+                            activeTrackColor = kuro.accent,
+                            inactiveTrackColor = Color.White.copy(alpha = (0.24f + bufferedRatio * 0.25f).coerceIn(0.24f, 0.5f))
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(26.dp)
                     )
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "${formatVideoDuration(currentPosMs)} / ${formatVideoDuration(totalDurationMs)}",
-                        fontFamily = KuroMonoFont,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
                     ) {
-                        HudMiniChipButton(
-                            icon = Icons.Default.Speed,
-                            label = if (speed == 1.0f) "1x" else "${speed}x",
-                            active = speed != 1.0f,
-                            onClick = onOpenSpeedSheet
+                        Text(
+                            text = formatVideoDuration(currentPosMs),
+                            fontFamily = KuroMonoFont,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        HudMiniChipButton(
-                            icon = Icons.Default.ZoomIn,
-                            label = if (zoomScale > 1.02f) String.format(Locale.US, "%.1fx", zoomScale) else "Zoom",
-                            active = zoomScale > 1.02f,
-                            onClick = onOpenZoomSheet
+                        val remainingMs = (totalDurationMs - currentPosMs).coerceAtLeast(0L)
+                        Text(
+                            text = "-${formatVideoDuration(remainingMs)}  ·  ${formatVideoDuration(totalDurationMs)}",
+                            fontFamily = KuroMonoFont,
+                            color = Color.White.copy(alpha = 0.70f),
+                            style = MaterialTheme.typography.labelSmall
                         )
-                        HudMiniChipButton(
-                            icon = Icons.Default.AspectRatio,
-                            label = aspectMode.labelEs,
-                            active = aspectMode != VideoAspectMode.FIT,
-                            onClick = onCycleAspectMode
-                        )
-                        HudMiniChipButton(
-                            icon = Icons.Default.Repeat,
-                            label = if (loopEndMs != null) "A-B" else if (loopStartMs != null) "A…" else "A-B",
-                            active = loopStartMs != null,
-                            onClick = onToggleAbLoop
-                        )
-                        IconButton(
-                            onClick = onOpenSleepSheet,
-                            modifier = Modifier.defaultMinSize(44.dp, 44.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Bedtime,
-                                "Temporizador",
-                                tint = if (sleepSecondsLeft != null || sleepAtEndOfVideo) kuro.accent else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenTracksSheet,
-                            modifier = Modifier.defaultMinSize(44.dp, 44.dp)
-                        ) {
-                            Icon(Icons.Default.Subtitles, "Audio y subtítulos", tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(
-                            onClick = onToggleOrientationLock,
-                            modifier = Modifier.defaultMinSize(44.dp, 44.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.ScreenLockRotation,
-                                "Rotación",
-                                tint = if (isLandscapeLocked) kuro.accent else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
                     }
+                }
+
+                // Scrollable Quick Utility Bar (Comfortable touch targets, never squished!)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 2.dp, bottom = 4.dp)
+                ) {
+                    HudQuickPill(
+                        icon = Icons.Default.Speed,
+                        label = if (speed == 1.0f) "Velocidad" else "${speed}x",
+                        active = speed != 1.0f,
+                        onClick = onOpenSpeedSheet
+                    )
+                    HudQuickPill(
+                        icon = Icons.Default.AspectRatio,
+                        label = aspectMode.labelEs,
+                        active = aspectMode != VideoAspectMode.FIT,
+                        onClick = onCycleAspectMode
+                    )
+                    HudQuickPill(
+                        icon = Icons.Default.ZoomIn,
+                        label = if (zoomScale > 1.02f) String.format(Locale.US, "%.1fx", zoomScale) else "Zoom",
+                        active = zoomScale > 1.02f,
+                        onClick = onOpenZoomSheet
+                    )
+                    HudQuickPill(
+                        icon = Icons.Default.Repeat,
+                        label = if (loopEndMs != null) "Bucle A-B" else if (loopStartMs != null) "Punto A…" else "Bucle A-B",
+                        active = loopStartMs != null,
+                        onClick = onToggleAbLoop
+                    )
+                    HudQuickPill(
+                        icon = Icons.Default.Bedtime,
+                        label = if (sleepSecondsLeft != null || sleepAtEndOfVideo) "Sueño activo" else "Temporizador",
+                        active = sleepSecondsLeft != null || sleepAtEndOfVideo,
+                        onClick = onOpenSleepSheet
+                    )
+                    HudQuickPill(
+                        icon = Icons.Default.Subtitles,
+                        label = "Pistas",
+                        active = false,
+                        onClick = onOpenTracksSheet
+                    )
+                    HudQuickPill(
+                        icon = Icons.Default.ScreenLockRotation,
+                        label = if (isLandscapeLocked) "Horizontal" else "Rotación",
+                        active = isLandscapeLocked,
+                        onClick = onToggleOrientationLock
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HudTopCircleButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    testTag: String = ""
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+            .then(if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = Color.White,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -698,36 +819,50 @@ private fun HudStatusBadge(text: String, color: Color) {
             color = color,
             fontFamily = KuroMonoFont,
             style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
 }
 
 @Composable
-private fun HudMiniChipButton(
+private fun HudQuickPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     Surface(
-        color = if (active) kuro.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.1f),
-        shape = RoundedCornerShape(10.dp),
-        modifier = Modifier
-            .heightIn(min = 38.dp)
+        color = if (active) kuro.accentSubtle else Color.Black.copy(alpha = 0.50f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .border(
+                1.dp,
+                if (active) kuro.accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
+                RoundedCornerShape(12.dp)
+            )
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            Icon(icon, null, tint = if (active) kuro.accent else Color.White, modifier = Modifier.size(15.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) kuro.accent else Color.White,
+                modifier = Modifier.size(16.dp)
+            )
             Text(
                 text = label,
                 color = if (active) kuro.accent else Color.White,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 softWrap = false
             )
