@@ -179,7 +179,10 @@ object GeminiTranslationClient {
             return@withContext Result.failure(IllegalStateException("Configura tu clave API de Gemini en los ajustes para traducir con Gemini."))
         }
 
-        val effectiveModel = modelId.trim().ifBlank { DEFAULT_MODELS.first().id }
+        val effectiveModel = modelId.trim()
+        if (effectiveModel.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Introduce manualmente el identificador del modelo Gemini a utilizar."))
+        }
         val targetLabel = languageDisplayName(targetLang)
         val sourceLabel = if (sourceLang.isBlank() || sourceLang.equals("auto", ignoreCase = true)) {
             "detectado automáticamente según cada bloque"
@@ -241,7 +244,10 @@ object GeminiTranslationClient {
             return@withContext Result.failure(IllegalStateException("Introduce una clave API de Gemini válida para traducir el capítulo."))
         }
 
-        val effectiveModel = modelId.trim().ifBlank { DEFAULT_MODELS.first().id }
+        val effectiveModel = modelId.trim()
+        if (effectiveModel.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Introduce manualmente el identificador del modelo Gemini a utilizar."))
+        }
         val targetLabel = languageDisplayName(targetLang)
         val sourceLabel = if (sourceLang.isBlank() || sourceLang.equals("auto", ignoreCase = true)) {
             "automático"
@@ -292,7 +298,7 @@ object GeminiTranslationClient {
         userPrompt: String,
         expectedIds: Set<String>
     ): Result<Map<String, String>> {
-        val url = "$BASE_URL/models/${modelId.removePrefix("models/")}:generateContent?key=$apiKey"
+        val url = "$BASE_URL/models/${modelId.removePrefix("models/")}:generateContent"
         val requestJson = JSONObject().apply {
             put(
                 "systemInstruction",
@@ -320,6 +326,7 @@ object GeminiTranslationClient {
 
         val req = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", apiKey)
             .post(requestJson.toRequestBody(JSON_MEDIA))
             .build()
 

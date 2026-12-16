@@ -53,21 +53,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
 import com.example.data.model.MangaReadingProfile
 import com.example.data.model.ReaderBackgroundColor
 import com.example.data.model.ReaderSettings
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ScaleMode
 import com.example.data.model.SwipeSensitivity
+import com.example.data.model.TranslationProviderProfile
 import com.example.data.reader.ChapterTranslationProgress
-import com.example.data.reader.GeminiConnectionStatus
-import com.example.data.reader.GeminiModelOption
-import com.example.data.reader.GeminiTranslationClient
 import com.example.data.reader.LanguageModelStatus
 import com.example.data.reader.MangaCacheInventorySummary
+import com.example.data.reader.ProviderAvailabilityState
+import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
+import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -80,14 +82,15 @@ fun ReaderSettingsSheet(
     onSaveCustomProfile: (String) -> Unit,
     onDeleteCustomProfile: (String) -> Unit,
     onDismiss: () -> Unit,
-    geminiApiKey: String = "",
-    connectionStatus: GeminiConnectionStatus = GeminiConnectionStatus.OFFLINE,
-    geminiModels: List<GeminiModelOption> = GeminiTranslationClient.DEFAULT_MODELS,
+    translationProviders: List<TranslationProviderProfile> = DEFAULT_TRANSLATION_PROVIDERS,
+    credentialStore: SecureTranslationCredentialStore? = null,
+    providerAvailability: ProviderAvailabilityState = ProviderAvailabilityState.READY_FREE,
     modelStatuses: Map<String, LanguageModelStatus> = emptyMap(),
     cacheInventory: MangaCacheInventorySummary = MangaCacheInventorySummary(0L, 0, 0, emptyList()),
     translationProgress: ChapterTranslationProgress = ChapterTranslationProgress(),
-    onUpdateGeminiApiKey: (String) -> Unit = {},
-    onRefreshGeminiModels: () -> Unit = {},
+    onSelectTranslationProvider: (String) -> Unit = {},
+    onSaveTranslationProvider: (TranslationProviderProfile, String?) -> Unit = { _, _ -> },
+    onDeleteTranslationProvider: (String) -> Unit = {},
     onRefreshModels: () -> Unit = {},
     onDownloadModel: (String) -> Unit = {},
     onDeleteModel: (String) -> Unit = {},
@@ -97,6 +100,10 @@ fun ReaderSettingsSheet(
     onReprocessChapter: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val resolvedCredStore = remember(credentialStore, context) {
+        credentialStore ?: SecureTranslationCredentialStore(context.applicationContext)
+    }
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Perfiles", "Modo", "Visual", "Pantalla", "Avanzado", "Traductor")
     var showNewProfileDialog by remember { mutableStateOf(false) }
@@ -491,15 +498,16 @@ fun ReaderSettingsSheet(
                 5 -> {
                     MangaTranslatorSettingsContent(
                         settings = settings,
-                        geminiApiKey = geminiApiKey,
-                        connectionStatus = connectionStatus,
-                        geminiModels = geminiModels,
+                        providers = translationProviders,
+                        credentialStore = resolvedCredStore,
+                        providerAvailability = providerAvailability,
                         modelStatuses = modelStatuses,
                         cacheInventory = cacheInventory,
                         progress = translationProgress,
                         onUpdateReaderSettings = onUpdate,
-                        onUpdateGeminiApiKey = onUpdateGeminiApiKey,
-                        onRefreshGeminiModels = onRefreshGeminiModels,
+                        onSelectProvider = onSelectTranslationProvider,
+                        onSaveProvider = onSaveTranslationProvider,
+                        onDeleteProvider = onDeleteTranslationProvider,
                         onRefreshModels = onRefreshModels,
                         onDownloadModel = onDownloadModel,
                         onDeleteModel = onDeleteModel,

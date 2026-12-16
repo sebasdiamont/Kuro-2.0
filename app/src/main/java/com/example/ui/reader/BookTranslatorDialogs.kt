@@ -1,5 +1,6 @@
 package com.example.ui.reader
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,30 +19,29 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,16 +55,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationProviderProfile
+import com.example.data.reader.BookChapterTranslationRun
 import com.example.data.reader.ChapterTranslationProgressInfo
-import com.example.data.reader.GeminiConnectionStatus
-import com.example.data.reader.GeminiModelOption
 import com.example.data.reader.MangaTranslationCatalog
+import com.example.data.reader.ProviderAvailabilityState
+import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 
@@ -76,22 +77,29 @@ fun BookChapterTranslationDialog(
     totalChapters: Int,
     sourceLang: String,
     targetLang: String,
-    geminiApiKey: String,
-    selectedModelId: String,
-    availableModels: List<GeminiModelOption>,
-    connectionStatus: GeminiConnectionStatus,
+    providers: List<TranslationProviderProfile>,
+    selectedProviderId: String,
+    modelOverride: String,
+    advancedUi: Boolean,
+    credentialStore: SecureTranslationCredentialStore,
+    availability: ProviderAvailabilityState,
     isTranslating: Boolean,
     progressInfo: ChapterTranslationProgressInfo?,
     errorMessage: String?,
+    partialFailure: BookChapterTranslationRun.PartialFailure?,
     hasSavedReplacement: Boolean,
     isViewingOriginalOfReplaced: Boolean,
     hasTemporarySessionTranslation: Boolean,
     onSourceLangChange: (String) -> Unit,
     onTargetLangChange: (String) -> Unit,
-    onModelSelect: (String) -> Unit,
-    onApiKeyChange: (String) -> Unit,
-    onRefreshModels: () -> Unit,
+    onSelectProvider: (String) -> Unit,
+    onModelOverrideChange: (String) -> Unit,
+    onToggleAdvancedUi: (Boolean) -> Unit,
+    onSaveProvider: (TranslationProviderProfile, String?) -> Unit,
+    onDeleteProvider: (String) -> Unit,
     onStartTranslation: () -> Unit,
+    onRetryFailedChunks: () -> Unit,
+    onAcceptPartialTranslation: () -> Unit,
     onCancelTranslation: () -> Unit,
     onToggleViewOriginalReplaced: () -> Unit,
     onRestoreOriginalChapter: () -> Unit,
@@ -100,8 +108,17 @@ fun BookChapterTranslationDialog(
 ) {
     val kuro = LocalKuroColors.current
     val targetLanguages = remember { MangaTranslationCatalog.getAllAvailableLanguages().take(12) }
-    var showKey by remember { mutableStateOf(false) }
-    var apiKeyDraft by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+    val mergedProviders = remember(providers) {
+        SecureTranslationCredentialStore.ensureBuiltInProviders(providers)
+            .filter { it.format != TranslationApiFormat.MLKIT_OFFLINE }
+    }
+    val activeProvider = remember(mergedProviders, selectedProviderId) {
+        SecureTranslationCredentialStore.resolveProvider(mergedProviders, selectedProviderId)
+    }
+
+    var showProviderManager by remember { mutableStateOf(false) }
+    var showApiExplainer by remember { mutableStateOf(false) }
+    var modelOverrideDraft by remember(modelOverride) { mutableStateOf(modelOverride) }
 
     Dialog(onDismissRequest = { if (!isTranslating) onDismiss() }) {
         Surface(
@@ -146,10 +163,14 @@ fun BookChapterTranslationDialog(
                             )
                         }
                     }
-                    val statusColor = when (connectionStatus) {
-                        GeminiConnectionStatus.ONLINE_READY -> Color(0xFF10B981)
-                        GeminiConnectionStatus.ONLINE_NO_KEY -> kuro.warning
-                        GeminiConnectionStatus.OFFLINE -> kuro.danger
+                    val statusColor = when (availability) {
+                        ProviderAvailabilityState.READY_FREE,
+                        ProviderAvailabilityState.READY_EXTERNAL,
+                        ProviderAvailabilityState.READY_OFFLINE -> Color(0xFF10B981)
+                        ProviderAvailabilityState.MISSING_KEY,
+                        ProviderAvailabilityState.MISSING_MODEL,
+                        ProviderAvailabilityState.BAD_URL -> kuro.warning
+                        ProviderAvailabilityState.NO_INTERNET -> kuro.danger
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -160,16 +181,20 @@ fun BookChapterTranslationDialog(
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(
-                            if (connectionStatus == GeminiConnectionStatus.OFFLINE) Icons.Default.WifiOff else Icons.Default.Wifi,
+                            if (availability == ProviderAvailabilityState.NO_INTERNET) Icons.Default.WifiOff else Icons.Default.Wifi,
                             null,
                             tint = statusColor,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = when (connectionStatus) {
-                                GeminiConnectionStatus.ONLINE_READY -> "Listo"
-                                GeminiConnectionStatus.ONLINE_NO_KEY -> "Sin clave"
-                                GeminiConnectionStatus.OFFLINE -> "Sin red"
+                            text = when (availability) {
+                                ProviderAvailabilityState.READY_FREE -> "Gratis listo"
+                                ProviderAvailabilityState.READY_EXTERNAL -> "Listo"
+                                ProviderAvailabilityState.READY_OFFLINE -> "Local"
+                                ProviderAvailabilityState.MISSING_KEY -> "Sin clave"
+                                ProviderAvailabilityState.MISSING_MODEL -> "Falta modelo"
+                                ProviderAvailabilityState.BAD_URL -> "URL inválida"
+                                ProviderAvailabilityState.NO_INTERNET -> "Sin red"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = statusColor,
@@ -240,58 +265,131 @@ fun BookChapterTranslationDialog(
                     }
                 }
 
-                // Gemini API key input + refresh
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = apiKeyDraft,
-                        onValueChange = {
-                            apiKeyDraft = it
-                            onApiKeyChange(it.trim())
-                        },
-                        enabled = !isTranslating,
-                        label = { Text("Clave API de Gemini") },
-                        placeholder = { Text("AIza...") },
-                        leadingIcon = { Icon(Icons.Default.Key, null, tint = kuro.accent) },
-                        trailingIcon = {
-                            IconButton(onClick = { showKey = !showKey }) {
-                                Icon(
-                                    if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    "Mostrar u ocultar"
-                                )
+                // Active Motor Card (Simple by default: Built-in Free ready with 0 keys)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(kuro.bgElevated)
+                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Motor: ${activeProvider.name}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = if (activeProvider.id == FREE_BUILTIN_PROVIDER_ID) {
+                                    "Funciona sin API Key ni cuentas. En capítulos largos divide en fragmentos con pausas si hay límite de frecuencia."
+                                } else {
+                                    "Proveedor externo configurado opcionalmente."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                        if (activeProvider.id != FREE_BUILTIN_PROVIDER_ID) {
+                            TextButton(
+                                enabled = !isTranslating,
+                                onClick = { onSelectProvider(FREE_BUILTIN_PROVIDER_ID) }
+                            ) {
+                                Text("Usar gratuito", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
                             }
-                        },
-                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onRefreshModels, enabled = !isTranslating) {
-                        Icon(Icons.Default.Refresh, "Actualizar modelos", tint = kuro.accent)
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isTranslating) { onToggleAdvancedUi(!advancedUi) }
+                            .padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "Modo avanzado (APIs externas y modelos)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = kuro.textSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = advancedUi,
+                            enabled = !isTranslating,
+                            onCheckedChange = onToggleAdvancedUi,
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                        )
                     }
                 }
 
-                Text("Modelo Gemini", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    availableModels.take(6).forEach { model ->
-                        val sel = selectedModelId == model.id
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isTranslating) { onModelSelect(model.id) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                AnimatedVisibility(visible = advancedUi) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.bgElevated)
+                            .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                color = if (sel) kuro.accent else kuro.textPrimary
+                                text = "Opciones avanzadas (opcional)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
                             )
+                            TextButton(onClick = { showApiExplainer = !showApiExplainer }) {
+                                Icon(Icons.Default.HelpOutline, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("¿Qué es?", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showApiExplainer) {
+                            Text(
+                                text = "Si quieres traducir con tu propia cuenta de OpenAI, Gemini o servidor propio, configúralo aquí. El traductor gratuito no necesita clave.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
+                            )
+                        }
+
+                        if (activeProvider.format != TranslationApiFormat.FREE_BUILTIN) {
+                            OutlinedTextField(
+                                value = modelOverrideDraft,
+                                onValueChange = { raw ->
+                                    modelOverrideDraft = raw
+                                    onModelOverrideChange(raw.trim())
+                                },
+                                enabled = !isTranslating,
+                                label = { Text("Nombre o ID del modelo (opcional)") },
+                                placeholder = { Text(activeProvider.modelId.ifBlank { "Ej. modelo configurado" }) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("book_manual_model_input")
+                            )
+                        }
+
+                        OutlinedButton(
+                            enabled = !isTranslating,
+                            onClick = { showProviderManager = true },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("book_open_provider_manager_button")
+                        ) {
+                            Icon(Icons.Default.Tune, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Gestionar proveedores y APIs (${mergedProviders.size})", color = kuro.accent)
                         }
                     }
                 }
@@ -392,13 +490,59 @@ fun BookChapterTranslationDialog(
                     }
                 }
 
-                if (!errorMessage.isNullOrBlank()) {
+                if (partialFailure != null && !isTranslating) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(kuro.danger.copy(alpha = 0.10f))
+                            .border(1.dp, kuro.danger.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .padding(12.dp)
+                    ) {
+                        Text(
+                            text = "Traducción parcial: ${partialFailure.completedChunks}/${partialFailure.totalChunks} bloques completados",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.danger
+                        )
+                        Text(
+                            text = partialFailure.summaryError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = onRetryFailedChunks,
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).testTag("book_retry_failed_chunks_button")
+                            ) {
+                                Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reintentar (${partialFailure.failedChunks})", maxLines = 1, softWrap = false)
+                            }
+                            if (partialFailure.completedChunks > 0) {
+                                OutlinedButton(
+                                    onClick = onAcceptPartialTranslation,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Aplicar parcial", color = kuro.textPrimary, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                } else if (!errorMessage.isNullOrBlank()) {
                     Text(
                         text = errorMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = kuro.danger
                     )
                 }
+
+                val isReadyToTranslate = availability == ProviderAvailabilityState.READY_FREE ||
+                    availability == ProviderAvailabilityState.READY_EXTERNAL
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -420,7 +564,7 @@ fun BookChapterTranslationDialog(
                         }
                         Button(
                             onClick = onStartTranslation,
-                            enabled = connectionStatus == GeminiConnectionStatus.ONLINE_READY,
+                            enabled = isReadyToTranslate,
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("book_translate_start_button")
@@ -433,6 +577,21 @@ fun BookChapterTranslationDialog(
                 }
             }
         }
+    }
+
+    if (showProviderManager) {
+        TranslationProviderManagerSheet(
+            providers = providers,
+            mangaProviderId = activeProvider.id,
+            bookProviderId = activeProvider.id,
+            moduleScope = ProviderModuleTarget.BOOKS,
+            credentialStore = credentialStore,
+            onSelectMangaProvider = {},
+            onSelectBookProvider = onSelectProvider,
+            onSaveProvider = onSaveProvider,
+            onDeleteProvider = onDeleteProvider,
+            onDismiss = { showProviderManager = false }
+        )
     }
 }
 

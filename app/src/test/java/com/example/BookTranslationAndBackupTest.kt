@@ -1,7 +1,11 @@
 package com.example
 
 import com.example.data.reader.BookChapterTranslator
+import com.example.data.reader.BookChunkStatus
+import com.example.data.reader.BookChunkWorkItem
 import com.example.data.reader.BookOriginalBackupManager
+import com.example.data.reader.BookPartialTranslationState
+import com.example.data.reader.BookSegmentTranslationInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,6 +65,78 @@ class BookTranslationAndBackupTest {
             assertTrue(part.endsWith(".") || part.endsWith("!") || part.endsWith("?"))
         }
         assertEquals(longText, parts.joinToString(" "))
+    }
+
+    @Test
+    fun buildTranslationChunks_respectsProviderMaxSegmentsAndCharsWithoutLosingBlocks() {
+        val html = buildString {
+            append("<html><body>")
+            repeat(10) { i ->
+                append("<p>Paragraph number $i contains enough sample English prose to test chunking boundaries cleanly.</p>")
+            }
+            append("</body></html>")
+        }
+        val parsed = BookChapterTranslator.extractTranslatableBlocks(html)
+        assertEquals(10, parsed.blocks.size)
+
+        val chunks = BookChapterTranslator.buildTranslationChunks(
+            blocks = parsed.blocks,
+            maxChunkChars = 900,
+            maxSegmentsPerChunk = 3
+        )
+        assertTrue(chunks.size >= 4)
+        chunks.forEach { chunk -> assertTrue(chunk.size <= 3) }
+        assertEquals(parsed.blocks.map { it.id }, chunks.flatten().map { it.id })
+    }
+
+    @Test
+    fun finalizePartialTranslation_preservesCompletedChunksAndFallsBackCleanlyForFailedChunks() {
+        val html = """
+            <html><body>
+              <h1>Title One</h1>
+              <p>First translated paragraph.</p>
+              <p>Second paragraph remains original on failure.</p>
+            </body></html>
+        """.trimIndent()
+        val parsed = BookChapterTranslator.extractTranslatableBlocks(html)
+        assertEquals(3, parsed.blocks.size)
+
+        val chunkDone = BookChunkWorkItem(
+            chunkIndex = 0,
+            segments = listOf(
+                BookSegmentTranslationInput(parsed.blocks[0].id, parsed.blocks[0].plainWithInlineMarkers, parsed.blocks[0].tag),
+                BookSegmentTranslationInput(parsed.blocks[1].id, parsed.blocks[1].plainWithInlineMarkers, parsed.blocks[1].tag)
+            ),
+            status = BookChunkStatus.DONE,
+            translatedMap = mapOf(
+                parsed.blocks[0].id to "Título Uno",
+                parsed.blocks[1].id to "Primer párrafo traducido."
+            )
+        )
+        val chunkFailed = BookChunkWorkItem(
+            chunkIndex = 1,
+            segments = listOf(
+                BookSegmentTranslationInput(parsed.blocks[2].id, parsed.blocks[2].plainWithInlineMarkers, parsed.blocks[2].tag)
+            ),
+            status = BookChunkStatus.FAILED,
+            errorMessage = "Timeout"
+        )
+
+        val partialState = BookPartialTranslationState(
+            parsed = parsed,
+            chunks = listOf(chunkDone, chunkFailed),
+            providerName = "Servicio gratuito de Kuro",
+            effectiveModel = "Integrado"
+        )
+
+        val finalized = BookChapterTranslator.finalizePartialTranslation(partialState)
+        assertTrue(finalized.isSuccess)
+        val outcome = finalized.getOrThrow()
+        assertEquals(2, outcome.translatedSegmentsCount)
+        assertEquals(3, outcome.totalSegmentsCount)
+        assertTrue(outcome.translatedHtml.contains("<h1>Título Uno</h1>"))
+        assertTrue(outcome.translatedHtml.contains("<p>Primer párrafo traducido.</p>"))
+        assertTrue(outcome.translatedHtml.contains("<p>Second paragraph remains original on failure.</p>"))
     }
 
     @Test

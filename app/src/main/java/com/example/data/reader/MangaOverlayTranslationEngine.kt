@@ -4,6 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
+import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.FileParserService
 import com.example.data.parser.ReaderDocumentSession
 import com.google.android.gms.tasks.Task
@@ -46,6 +50,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -75,11 +80,20 @@ enum class MangaTextRegionType(val labelEs: String) {
 enum class MangaTranslationStage(val labelEs: String) {
     IDLE("En espera"),
     ANALYZING_PAGE("Analizando página"),
+    HANDLING_INCOMPATIBLE_IMAGE("Procesando imagen grande o compleja"),
     DETECTING_TEXT_REGIONS("Detectando regiones de texto"),
     SEPARATING_DIALOGUES("Separando diálogos"),
     SENDING_TEXTS("Enviando textos para traducción"),
     RECEIVING_TRANSLATIONS("Recibiendo traducciones"),
+    RETRYING_TASK("Reintentando tarea"),
     APPLYING_TRANSLATIONS("Aplicando traducciones a la página")
+}
+
+enum class MangaProgressUiVisibility {
+    EXPANDED_MODAL,
+    COMPACT_TOP_BAR,
+    HIDDEN_INDICATOR,
+    CANCELLED_SUMMARY
 }
 
 data class MangaTranslationLanguageOption(
@@ -93,7 +107,8 @@ enum class PageTranslationStatus {
     PENDING,
     PROCESSING,
     DONE,
-    ERROR
+    ERROR,
+    SKIPPED
 }
 
 data class TranslatedTextBlockOverlay(
@@ -129,22 +144,26 @@ data class ChapterTranslationProgress(
     val processingPages: Int = 0,
     val completedPages: Int = 0,
     val errorPages: Int = 0,
+    val skippedPages: Int = 0,
     val analyzedPages: Int = 0,
     val detectedBlocksCount: Int = 0,
     val translatedBlocksCount: Int = 0,
     val currentStage: MangaTranslationStage = MangaTranslationStage.IDLE,
     val isActivelyWorking: Boolean = false,
-    val activeProviderLabel: String = "Gemini",
+    val isCancelled: Boolean = false,
+    val activeProviderId: String = FREE_BUILTIN_PROVIDER_ID,
+    val activeProviderLabel: String = "Traductor gratuito Kuro",
+    val activeConcurrency: Int = 1,
     val activePageNumbers: Set<Int> = emptySet(),
     val detectedChapterLanguage: String? = null,
     val missingModelCodes: List<String> = emptyList(),
     val lastError: String? = null
 ) {
     val processedCount: Int
-        get() = (completedPages + errorPages).coerceIn(0, totalPages.coerceAtLeast(0))
+        get() = (completedPages + errorPages + skippedPages).coerceIn(0, totalPages.coerceAtLeast(0))
 
     val progressFraction: Float
-        get() = if (totalPages <= 0) 0f else (completedPages.toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
+        get() = if (totalPages <= 0) 0f else ((completedPages + skippedPages).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
 
     val percentProgress: Int
         get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
@@ -995,7 +1014,7 @@ class MangaChapterTranslationCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val isLowRam = FileParserService.isLowRamDevice(context)
-    private val workerSemaphore = Semaphore(if (isLowRam) 1 else 2)
+    private val workerSemaphore = Semaphore(if (isLowRam) 2 else 3)
     private val clientMutex = Mutex()
     private val cacheMutex = Mutex()
     private val diskCache = MangaTranslationCache(context)
@@ -1020,11 +1039,11 @@ class MangaChapterTranslationCoordinator(
     private val _modelStatuses = MutableStateFlow<Map<String, LanguageModelStatus>>(emptyMap())
     val modelStatuses: StateFlow<Map<String, LanguageModelStatus>> = _modelStatuses.asStateFlow()
 
-    private val _connectionStatus = MutableStateFlow(GeminiConnectionStatus.OFFLINE)
-    val connectionStatus: StateFlow<GeminiConnectionStatus> = _connectionStatus.asStateFlow()
+    private val _providerAvailability = MutableStateFlow(ProviderAvailabilityState.READY_FREE)
+    val providerAvailability: StateFlow<ProviderAvailabilityState> = _providerAvailability.asStateFlow()
 
-    private val _geminiModels = MutableStateFlow(GeminiTranslationClient.DEFAULT_MODELS)
-    val geminiModels: StateFlow<List<GeminiModelOption>> = _geminiModels.asStateFlow()
+    private val _progressUiVisibility = MutableStateFlow(MangaProgressUiVisibility.EXPANDED_MODAL)
+    val progressUiVisibility: StateFlow<MangaProgressUiVisibility> = _progressUiVisibility.asStateFlow()
 
     private val _cacheInventory = MutableStateFlow(MangaCacheInventorySummary(0L, 0, 0, emptyList()))
     val cacheInventory: StateFlow<MangaCacheInventorySummary> = _cacheInventory.asStateFlow()
@@ -1036,20 +1055,25 @@ class MangaChapterTranslationCoordinator(
     private var activeChapterRange: IntRange = 1..1
     private var activeSourceLang: String = "auto"
     private var activeTargetLang: String = "es"
-    private var activeProvider: String = "gemini"
-    private var activeGeminiApiKey: String = ""
-    private var activeGeminiModel: String = GeminiTranslationClient.DEFAULT_MODELS.first().id
+    private var activeProviderProfile: TranslationProviderProfile = DEFAULT_TRANSLATION_PROVIDERS.first()
+    private var activeApiKey: String = ""
+    private var activeModelOverride: String = ""
     private var activeStrictBubbleSplit: Boolean = true
     private var activeTranslateSfx: Boolean = true
     private var activeFallbackOffline: Boolean = true
     private var activeOfflineCacheEnabled: Boolean = false
     private var activeEnabled: Boolean = false
     private var activeAutoTranslate: Boolean = true
+    private var wasExplicitlyCancelled: Boolean = false
     private var currentAnchorPage: Int = 1
     private var detectedChapterScript: MangaOcrScript? = null
     private var detectedChapterLangCode: String? = null
     private var activeJob: Job? = null
     private var activeSessionRef: ReaderDocumentSession? = null
+    private var concurrencyController = AdaptiveConcurrencyController(
+        maxUpperBound = if (isLowRam) 1 else 2,
+        initialWorkers = if (isLowRam) 1 else 2
+    )
 
     private val currentStage = MutableStateFlow(MangaTranslationStage.IDLE)
     private val analyzedPagesCounter = AtomicInteger(0)
@@ -1090,14 +1114,72 @@ class MangaChapterTranslationCoordinator(
         }
     }
 
-    fun refreshConnectionAndModels(apiKey: String) {
-        _connectionStatus.value = GeminiTranslationClient.checkConnectionStatus(context, apiKey)
-        if (_connectionStatus.value == GeminiConnectionStatus.ONLINE_READY) {
-            scope.launch {
-                val models = GeminiTranslationClient.fetchAvailableModels(apiKey)
-                _geminiModels.value = models
+    fun refreshAvailability() {
+        _providerAvailability.value = UnifiedTranslationClient.checkAvailability(
+            context = context,
+            profile = activeProviderProfile,
+            apiKey = activeApiKey,
+            modelOverride = activeModelOverride
+        )
+    }
+
+    /** Hides ONLY the modal dialog while keeping active background translation running. */
+    fun closeProgressModal() {
+        if (_progress.value.isActivelyWorking || _progress.value.processedCount > 0) {
+            _progressUiVisibility.value = MangaProgressUiVisibility.COMPACT_TOP_BAR
+        }
+    }
+
+    /** Collapses the compact top bar into a discreet corner pill without stopping translation. */
+    fun hideCompactTopBar() {
+        _progressUiVisibility.value = MangaProgressUiVisibility.HIDDEN_INDICATOR
+    }
+
+    /** Brings back the modal window or compact bar without restarting translation work. */
+    fun restoreProgressUi(toExpandedModal: Boolean = true) {
+        _progressUiVisibility.value = if (toExpandedModal) {
+            MangaProgressUiVisibility.EXPANDED_MODAL
+        } else {
+            MangaProgressUiVisibility.COMPACT_TOP_BAR
+        }
+    }
+
+    /**
+     * Cancels pending/in-flight translation jobs while KEEPING all already translated pages
+     * visible and preserving any saved offline cache.
+     */
+    fun cancelTranslationPreservingCompleted() {
+        wasExplicitlyCancelled = true
+        activeJob?.cancel()
+        activeJob = null
+        _pageResults.update { cur ->
+            cur.filterValues {
+                it.status == PageTranslationStatus.DONE || it.status == PageTranslationStatus.SKIPPED
             }
         }
+        currentStage.value = MangaTranslationStage.IDLE
+        _progressUiVisibility.value = MangaProgressUiVisibility.CANCELLED_SUMMARY
+        recomputeProgress(lastError = null)
+    }
+
+    fun resumeAfterCancellation() {
+        if (!activeEnabled || activeSessionRef == null) return
+        wasExplicitlyCancelled = false
+        _progressUiVisibility.value = MangaProgressUiVisibility.EXPANDED_MODAL
+        startChapterWorker(onlyAnchorPage = !activeAutoTranslate)
+    }
+
+    fun skipFailedPage(pageNumber: Int) {
+        _pageResults.update { cur ->
+            val next = cur.toMutableMap()
+            next[pageNumber] = PageTranslationResult(
+                pageNumber = pageNumber,
+                status = PageTranslationStatus.SKIPPED,
+                providerLabel = activeProviderProfile.name
+            )
+            next
+        }
+        recomputeProgress(lastError = null)
     }
 
     suspend fun refreshDownloadedModels() {
@@ -1169,6 +1251,12 @@ class MangaChapterTranslationCoordinator(
         }
     }
 
+    private suspend fun isLanguageModelAlreadyDownloaded(mlCode: String): Boolean {
+        if (_modelStatuses.value[mlCode]?.isDownloaded == true) return true
+        val model = TranslateRemoteModel.Builder(mlCode).build()
+        return runCatching { awaitTask(remoteModelManager.isModelDownloaded(model)) }.getOrDefault(false)
+    }
+
     private fun updateModelStatus(code: String, isDownloaded: Boolean, isDownloading: Boolean, error: String?) {
         val label = MangaTranslationCatalog.labelForCode(code)
         _modelStatuses.update { cur ->
@@ -1196,9 +1284,9 @@ class MangaChapterTranslationCoordinator(
         targetLang: String,
         isEnabled: Boolean,
         autoTranslate: Boolean,
-        provider: String = "gemini",
-        geminiApiKey: String = "",
-        geminiModel: String = GeminiTranslationClient.DEFAULT_MODELS.first().id,
+        providerProfile: TranslationProviderProfile,
+        apiKey: String = "",
+        modelOverride: String = "",
         strictBubbleSplit: Boolean = true,
         translateSfx: Boolean = true,
         fallbackOffline: Boolean = true,
@@ -1206,13 +1294,19 @@ class MangaChapterTranslationCoordinator(
     ) {
         val cleanSource = sourceLang.trim().ifBlank { "auto" }
         val cleanTarget = MangaTranslationCatalog.normalizeMlKitCode(targetLang) ?: "es"
-        val cleanProvider = provider.trim().lowercase().let { if (it == "mlkit") "mlkit" else "gemini" }
-        val cleanModel = geminiModel.trim().ifBlank { GeminiTranslationClient.DEFAULT_MODELS.first().id }
+        val cleanModelOverride = modelOverride.trim()
+        val cleanKey = apiKey.trim()
+
         val chapterChanged = chapterKey != activeChapterKey || mangaId != activeMangaId
+        val providerOrConfigChanged = providerProfile.id != activeProviderProfile.id ||
+            providerProfile.format != activeProviderProfile.format ||
+            providerProfile.modelId != activeProviderProfile.modelId ||
+            providerProfile.baseUrl != activeProviderProfile.baseUrl ||
+            cleanModelOverride != activeModelOverride ||
+            cleanKey != activeApiKey
         val langsOrRulesChanged = cleanSource != activeSourceLang ||
             cleanTarget != activeTargetLang ||
-            cleanProvider != activeProvider ||
-            cleanModel != activeGeminiModel ||
+            providerOrConfigChanged ||
             strictBubbleSplit != activeStrictBubbleSplit ||
             translateSfx != activeTranslateSfx
 
@@ -1220,15 +1314,26 @@ class MangaChapterTranslationCoordinator(
         activeMangaId = mangaId
         activeMangaTitle = mangaTitle
         currentAnchorPage = currentPage.coerceIn(chapterPages.first, chapterPages.last)
-        activeGeminiApiKey = geminiApiKey
         activeFallbackOffline = fallbackOffline
         activeOfflineCacheEnabled = offlineCacheEnabled
 
-        refreshConnectionAndModels(geminiApiKey)
+        val maxConc = UnifiedTranslationClient.recommendedMaxConcurrency(providerProfile, isLowRam)
+        if (providerOrConfigChanged || chapterChanged) {
+            concurrencyController = AdaptiveConcurrencyController(
+                maxUpperBound = maxConc,
+                initialWorkers = maxConc
+            )
+        }
+
+        activeProviderProfile = providerProfile
+        activeApiKey = cleanKey
+        activeModelOverride = cleanModelOverride
+        refreshAvailability()
 
         if (chapterChanged || langsOrRulesChanged) {
             activeJob?.cancel()
             activeJob = null
+            wasExplicitlyCancelled = false
             detectedChapterScript = null
             detectedChapterLangCode = null
             activeChapterKey = chapterKey
@@ -1236,8 +1341,6 @@ class MangaChapterTranslationCoordinator(
             activeChapterRange = chapterPages
             activeSourceLang = cleanSource
             activeTargetLang = cleanTarget
-            activeProvider = cleanProvider
-            activeGeminiModel = cleanModel
             activeStrictBubbleSplit = strictBubbleSplit
             activeTranslateSfx = translateSfx
             analyzedPagesCounter.set(0)
@@ -1245,6 +1348,9 @@ class MangaChapterTranslationCoordinator(
             translatedBlocksCounter.set(0)
             currentStage.value = MangaTranslationStage.IDLE
             _pageResults.value = emptyMap()
+            if (isEnabled) {
+                _progressUiVisibility.value = MangaProgressUiVisibility.EXPANDED_MODAL
+            }
             recomputeProgress(missingModels = emptyList(), lastError = null)
         } else {
             activeChapterTitle = chapterTitle
@@ -1258,6 +1364,15 @@ class MangaChapterTranslationCoordinator(
 
         if (!isEnabled || session == null) {
             stopAndClearSession()
+            return
+        }
+
+        if (!wasEnabled && isEnabled) {
+            wasExplicitlyCancelled = false
+            _progressUiVisibility.value = MangaProgressUiVisibility.EXPANDED_MODAL
+        }
+
+        if (wasExplicitlyCancelled && !chapterChanged && !langsOrRulesChanged && wasEnabled) {
             return
         }
 
@@ -1288,9 +1403,9 @@ class MangaChapterTranslationCoordinator(
                     }
                     recomputeProgress()
                 }
-                if (activeEnabled && activeAutoTranslate && activeJob?.isActive != true) {
+                if (activeEnabled && activeAutoTranslate && activeJob?.isActive != true && !wasExplicitlyCancelled) {
                     startChapterWorker(onlyAnchorPage = false)
-                } else if (activeEnabled && !activeAutoTranslate && _pageResults.value[currentAnchorPage]?.status != PageTranslationStatus.DONE) {
+                } else if (activeEnabled && !activeAutoTranslate && _pageResults.value[currentAnchorPage]?.status != PageTranslationStatus.DONE && !wasExplicitlyCancelled) {
                     startChapterWorker(onlyAnchorPage = true)
                 }
             }
@@ -1306,13 +1421,15 @@ class MangaChapterTranslationCoordinator(
 
     /**
      * Immediately stops active translation coroutines, dismisses progress indicators,
-     * removes session overlays, and releases temporary resources cleanly.
+     * removes session overlays, and releases temporary resources cleanly (second tap on FAB).
      */
     fun stopAndClearSession() {
         activeEnabled = false
+        wasExplicitlyCancelled = false
         activeJob?.cancel()
         activeJob = null
         currentStage.value = MangaTranslationStage.IDLE
+        _progressUiVisibility.value = MangaProgressUiVisibility.EXPANDED_MODAL
         analyzedPagesCounter.set(0)
         detectedBlocksCounter.set(0)
         translatedBlocksCounter.set(0)
@@ -1323,7 +1440,7 @@ class MangaChapterTranslationCoordinator(
     fun onVisiblePageChanged(pageNumber: Int) {
         val clamped = pageNumber.coerceIn(activeChapterRange.first, activeChapterRange.last)
         currentAnchorPage = clamped
-        if (activeEnabled && activeSessionRef != null) {
+        if (activeEnabled && activeSessionRef != null && !wasExplicitlyCancelled) {
             val currentStatus = _pageResults.value[clamped]?.status
             if (currentStatus == null || currentStatus == PageTranslationStatus.PENDING) {
                 if (activeJob?.isActive != true) {
@@ -1337,6 +1454,7 @@ class MangaChapterTranslationCoordinator(
         val session = activeSessionRef ?: return
         currentAnchorPage = pageNumber.coerceIn(activeChapterRange.first, activeChapterRange.last)
         if (!activeEnabled) return
+        wasExplicitlyCancelled = false
         scope.launch {
             cacheMutex.withLock {
                 _pageResults.update { cur ->
@@ -1351,11 +1469,14 @@ class MangaChapterTranslationCoordinator(
 
     fun retryChapterOrErrors(onlyFailed: Boolean = false) {
         if (!activeEnabled || activeSessionRef == null) return
+        wasExplicitlyCancelled = false
         scope.launch {
             cacheMutex.withLock {
                 _pageResults.update { cur ->
                     if (onlyFailed) {
-                        cur.filterValues { it.status == PageTranslationStatus.DONE }
+                        cur.filterValues {
+                            it.status == PageTranslationStatus.DONE || it.status == PageTranslationStatus.SKIPPED
+                        }
                     } else {
                         analyzedPagesCounter.set(0)
                         detectedBlocksCounter.set(0)
@@ -1364,6 +1485,7 @@ class MangaChapterTranslationCoordinator(
                     }
                 }
             }
+            recomputeProgress(lastError = null)
             startChapterWorker(onlyAnchorPage = !activeAutoTranslate)
         }
     }
@@ -1374,46 +1496,64 @@ class MangaChapterTranslationCoordinator(
         val launchChapterKey = activeChapterKey
         val launchSource = activeSourceLang
         val launchTarget = activeTargetLang
-        val launchProvider = activeProvider
+        val launchProfile = activeProviderProfile
+        val launchKey = activeApiKey
+        val launchModelOverride = activeModelOverride
         val range = activeChapterRange
 
         activeJob?.cancel()
         activeJob = scope.launch {
-            val connStatus = GeminiTranslationClient.checkConnectionStatus(context, activeGeminiApiKey)
-            _connectionStatus.value = connStatus
-            val canUseGemini = launchProvider == "gemini" && connStatus == GeminiConnectionStatus.ONLINE_READY
+            val avail = UnifiedTranslationClient.checkAvailability(
+                context = context,
+                profile = launchProfile,
+                apiKey = launchKey,
+                modelOverride = launchModelOverride
+            )
+            _providerAvailability.value = avail
 
-            if (!canUseGemini) {
-                val needOfflineMlKit = launchProvider == "mlkit" || activeFallbackOffline
-                if (!needOfflineMlKit) {
-                    val msg = when (connStatus) {
-                        GeminiConnectionStatus.ONLINE_NO_KEY -> "Configura tu clave API de Gemini en Ajustes del lector → Traductor."
-                        GeminiConnectionStatus.OFFLINE -> "Sin conexión a internet para Gemini."
-                        GeminiConnectionStatus.ONLINE_READY -> null
+            val isOnlineReady = avail == ProviderAvailabilityState.READY_FREE ||
+                avail == ProviderAvailabilityState.READY_EXTERNAL
+            val isOfflineSelected = launchProfile.format == TranslationApiFormat.MLKIT_OFFLINE
+
+            if (!isOfflineSelected && !isOnlineReady) {
+                val canOfflineBackup = activeFallbackOffline &&
+                    avail == ProviderAvailabilityState.NO_INTERNET &&
+                    isLanguageModelAlreadyDownloaded(launchTarget)
+                if (!canOfflineBackup) {
+                    val msg = when (avail) {
+                        ProviderAvailabilityState.MISSING_KEY ->
+                            "Falta clave API para «${launchProfile.name}». Configúrala en Ajustes → Traductor o usa el servicio gratuito integrado."
+                        ProviderAvailabilityState.MISSING_MODEL ->
+                            "Falta escribir el identificador del modelo manual para «${launchProfile.name}»."
+                        ProviderAvailabilityState.BAD_URL ->
+                            "La URL del proveedor «${launchProfile.name}» no es válida."
+                        ProviderAvailabilityState.NO_INTERNET ->
+                            "Sin conexión a internet para «${launchProfile.name}»."
+                        else -> avail.labelEs
                     }
-                    if (msg != null) {
-                        recomputeProgress(lastError = msg)
-                        return@launch
-                    }
-                } else {
-                    val targetReady = ensureLanguageModelDownloaded(launchTarget)
-                    if (!targetReady) {
+                    recomputeProgress(lastError = msg)
+                    return@launch
+                }
+            }
+
+            if (isOfflineSelected) {
+                val targetReady = ensureLanguageModelDownloaded(launchTarget)
+                if (!targetReady) {
+                    recomputeProgress(
+                        missingModels = listOf(launchTarget),
+                        lastError = "Descarga el modelo de ${MangaTranslationCatalog.labelForCode(launchTarget)} para traducir sin conexión."
+                    )
+                    return@launch
+                }
+                val explicitSrc = MangaTranslationCatalog.normalizeMlKitCode(launchSource)
+                if (explicitSrc != null && explicitSrc != launchTarget) {
+                    val srcReady = ensureLanguageModelDownloaded(explicitSrc)
+                    if (!srcReady) {
                         recomputeProgress(
-                            missingModels = listOf(launchTarget),
-                            lastError = "Descarga el modelo de ${MangaTranslationCatalog.labelForCode(launchTarget)} para traducir sin conexión."
+                            missingModels = listOf(explicitSrc),
+                            lastError = "Descarga el modelo de ${MangaTranslationCatalog.labelForCode(explicitSrc)} para traducir."
                         )
                         return@launch
-                    }
-                    val explicitSrc = MangaTranslationCatalog.normalizeMlKitCode(launchSource)
-                    if (explicitSrc != null && explicitSrc != launchTarget) {
-                        val srcReady = ensureLanguageModelDownloaded(explicitSrc)
-                        if (!srcReady) {
-                            recomputeProgress(
-                                missingModels = listOf(explicitSrc),
-                                lastError = "Descarga el modelo de ${MangaTranslationCatalog.labelForCode(explicitSrc)} para traducir."
-                            )
-                            return@launch
-                        }
                     }
                 }
             }
@@ -1424,11 +1564,14 @@ class MangaChapterTranslationCoordinator(
                     launchChapterKey != activeChapterKey ||
                     launchSource != activeSourceLang ||
                     launchTarget != activeTargetLang ||
-                    !activeEnabled
+                    launchProfile.id != activeProviderProfile.id ||
+                    !activeEnabled ||
+                    wasExplicitlyCancelled
                 ) {
                     return@launch
                 }
 
+                concurrencyController.awaitCooldownIfNeeded()
                 val nextBatch = pickNextPendingPages(range, onlyAnchorPage)
                 if (nextBatch.isEmpty()) break
 
@@ -1456,7 +1599,7 @@ class MangaChapterTranslationCoordinator(
         } else {
             MangaTranslationTextUtils.computePagePriorityOrder(range, currentAnchorPage)
         }
-        val batchLimit = if (isLowRam) 1 else 2
+        val batchLimit = concurrencyController.currentConcurrency().coerceIn(1, 3)
         return ordered.filter { pageNum ->
             val st = snapshot[pageNum]?.status
             st == null || st == PageTranslationStatus.PENDING
@@ -1478,13 +1621,18 @@ class MangaChapterTranslationCoordinator(
         val sourceAtStart = activeSourceLang
         val targetAtStart = activeTargetLang
         val cacheEnabledAtStart = activeOfflineCacheEnabled
+        val profileAtStart = activeProviderProfile
+        val apiKeyAtStart = activeApiKey
+        val modelOverrideAtStart = activeModelOverride
 
         workerSemaphore.withPermit {
-            if (chapterKeyAtStart != activeChapterKey || !activeEnabled) return@withPermit
+            if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@withPermit
 
             val existing = _pageResults.value[pageNumber]
             if (!bypassCacheRead &&
-                (existing?.status == PageTranslationStatus.DONE || existing?.status == PageTranslationStatus.PROCESSING)
+                (existing?.status == PageTranslationStatus.DONE ||
+                    existing?.status == PageTranslationStatus.PROCESSING ||
+                    existing?.status == PageTranslationStatus.SKIPPED)
             ) {
                 return@withPermit
             }
@@ -1493,12 +1641,14 @@ class MangaChapterTranslationCoordinator(
                 val next = cur.toMutableMap()
                 next[pageNumber] = PageTranslationResult(
                     pageNumber = pageNumber,
-                    status = PageTranslationStatus.PROCESSING
+                    status = PageTranslationStatus.PROCESSING,
+                    providerLabel = profileAtStart.name
                 )
                 next
             }
             updateStage(MangaTranslationStage.ANALYZING_PAGE)
 
+            var prepared: PreparedMangaAnalysisBitmap? = null
             try {
                 // Step 0: Check offline persistent cache when enabled (returns immediately offline!)
                 if (!bypassCacheRead && cacheEnabledAtStart) {
@@ -1506,7 +1656,7 @@ class MangaChapterTranslationCoordinator(
                         diskCache.loadCachedPage(mangaIdAtStart, chapterKeyAtStart, targetAtStart, pageNumber)
                     }
                     if (cached != null) {
-                        if (chapterKeyAtStart == activeChapterKey && activeEnabled) {
+                        if (chapterKeyAtStart == activeChapterKey && activeEnabled && !wasExplicitlyCancelled) {
                             analyzedPagesCounter.incrementAndGet()
                             detectedBlocksCounter.addAndGet(cached.blocks.size)
                             translatedBlocksCounter.addAndGet(cached.blocks.size)
@@ -1521,293 +1671,131 @@ class MangaChapterTranslationCoordinator(
                     }
                 }
 
-                // Step 1: Decode and analyze full page visually
-                val rawBitmap = session.loadPage(pageNumber)
-                    ?: throw IllegalStateException("No se pudo decodificar la página $pageNumber.")
+                // Step 1: Decode and inspect dimensions/ratio without altering original image
+                val rawBitmap = withTimeout(18_000L) {
+                    session.loadPage(pageNumber)
+                } ?: throw TranslationFailureException(
+                    category = TranslationErrorCategory.IMAGE_INCOMPATIBLE,
+                    userMessageEs = "No se pudo decodificar la página $pageNumber.",
+                    retryable = true
+                )
                 if (rawBitmap.isRecycled || rawBitmap.width <= 0 || rawBitmap.height <= 0) {
-                    throw IllegalStateException("Imagen de página inválida.")
+                    throw TranslationFailureException(
+                        category = TranslationErrorCategory.IMAGE_INCOMPATIBLE,
+                        userMessageEs = "La imagen de la página $pageNumber no es válida.",
+                        retryable = false
+                    )
                 }
 
-                val workingBitmap = ensureSoftwareBitmap(rawBitmap)
-                val needsRecycleWorking = workingBitmap !== rawBitmap
+                prepared = withContext(Dispatchers.Default) {
+                    AdaptiveMangaImageProcessor.prepareAnalysisBitmap(rawBitmap)
+                }
+                val workingBitmap = prepared.bitmap
+                val inspection = prepared.inspection
 
-                try {
-                    val sampler = BitmapLuminanceSampler(workingBitmap)
+                if (inspection.needsTiling) {
+                    updateStage(MangaTranslationStage.HANDLING_INCOMPATIBLE_IMAGE)
+                }
 
-                    // Step 2: Detect all text regions & lines using ML Kit OCR on the entire page
-                    updateStage(MangaTranslationStage.DETECTING_TEXT_REGIONS)
+                val sampler = BitmapLuminanceSampler(workingBitmap)
+
+                // Step 2: Detect all text regions & lines using ML Kit OCR (adaptive tiled or single pass)
+                updateStage(MangaTranslationStage.DETECTING_TEXT_REGIONS)
+
+                val allRawCandidates = ArrayList<RawTextLineCandidate>()
+                var primaryScript = MangaOcrScript.JAPANESE
+
+                if (inspection.needsTiling) {
+                    for (tile in inspection.tiles) {
+                        if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
+                            return@withPermit
+                        }
+                        var tileBmp: Bitmap? = null
+                        try {
+                            tileBmp = withContext(Dispatchers.Default) {
+                                AdaptiveMangaImageProcessor.createTileBitmap(workingBitmap, tile)
+                            }
+                            val inputImage = withContext(Dispatchers.Default) {
+                                InputImage.fromBitmap(tileBmp, 0)
+                            }
+                            val (visionText, ocrScript) = withTimeout(14_000L) {
+                                runOcrWithAutoSelection(inputImage, sourceAtStart)
+                            }
+                            primaryScript = ocrScript
+                            val tileCandidates = extractCandidatesFromVisionText(
+                                visionText = visionText,
+                                ocrScript = ocrScript,
+                                sampler = sampler,
+                                translateSfx = activeTranslateSfx,
+                                tileSpec = tile,
+                                analysisWidth = workingBitmap.width,
+                                analysisHeight = workingBitmap.height
+                            )
+                            allRawCandidates.addAll(tileCandidates)
+                        } finally {
+                            if (tileBmp != null && !tileBmp.isRecycled) {
+                                tileBmp.recycle()
+                            }
+                        }
+                    }
+                } else {
                     val inputImage = withContext(Dispatchers.Default) {
                         InputImage.fromBitmap(workingBitmap, 0)
                     }
-
-                    val (visionText, ocrScript) = runOcrWithAutoSelection(
-                        inputImage = inputImage,
-                        sourceSetting = sourceAtStart
-                    )
-
-                    if (chapterKeyAtStart != activeChapterKey || !activeEnabled) return@withPermit
-
-                    // Step 3: Decompose blocks to lines & segment bubbles strictly with visual barriers
-                    updateStage(MangaTranslationStage.SEPARATING_DIALOGUES)
-
-                    val rawLineCandidates = ArrayList<RawTextLineCandidate>()
-                    for (block in visionText.textBlocks) {
-                        val lines = block.lines
-                        if (lines.isEmpty()) {
-                            val rect = block.boundingBox ?: continue
-                            if (rect.width() <= 6 || rect.height() <= 6) continue
-                            val mBox = MangaBox(rect.left, rect.top, rect.right, rect.bottom)
-                            val isCjkGuess = ocrScript != MangaOcrScript.LATIN ||
-                                MangaTranslationTextUtils.detectScriptFromText(block.text) != MangaOcrScript.LATIN
-                            val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(block.text, isCjkGuess)
-                            if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
-                            val lineAngle = averageLineAngle(block)
-                            val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
-                            val regionType = MangaVisualBubbleSegmenter.classifyRegionType(
-                                sampler = sampler,
-                                box = mBox,
-                                text = cleaned,
-                                angleDeg = lineAngle,
-                                isCjk = isCjkGuess,
-                                isDark = isDark
-                            )
-                            if (!activeTranslateSfx && regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) continue
-                            rawLineCandidates += RawTextLineCandidate(
-                                box = mBox,
-                                text = cleaned,
-                                angleDeg = lineAngle,
-                                isCjk = isCjkGuess,
-                                isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
-                                isDarkBackground = isDark,
-                                regionType = regionType
-                            )
-                        } else {
-                            for (line in lines) {
-                                val rect = line.boundingBox ?: continue
-                                if (rect.width() <= 5 || rect.height() <= 5) continue
-                                val mBox = MangaBox(rect.left, rect.top, rect.right, rect.bottom)
-                                val isCjkGuess = ocrScript != MangaOcrScript.LATIN ||
-                                    MangaTranslationTextUtils.detectScriptFromText(line.text) != MangaOcrScript.LATIN
-                                val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(line.text, isCjkGuess)
-                                if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
-                                val angle = if (line.angle.isFinite()) line.angle else 0f
-                                val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
-                                val regionType = MangaVisualBubbleSegmenter.classifyRegionType(
-                                    sampler = sampler,
-                                    box = mBox,
-                                    text = cleaned,
-                                    angleDeg = angle,
-                                    isCjk = isCjkGuess,
-                                    isDark = isDark
-                                )
-                                if (!activeTranslateSfx && regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) continue
-                                rawLineCandidates += RawTextLineCandidate(
-                                    box = mBox,
-                                    text = cleaned,
-                                    angleDeg = angle,
-                                    isCjk = isCjkGuess,
-                                    isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
-                                    isDarkBackground = isDark,
-                                    regionType = regionType
-                                )
-                            }
-                        }
+                    val (visionText, ocrScript) = withTimeout(16_000L) {
+                        runOcrWithAutoSelection(inputImage, sourceAtStart)
                     }
-
-                    val segmentedBlocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
-                        candidates = rawLineCandidates,
-                        pageWidth = workingBitmap.width,
-                        pageHeight = workingBitmap.height,
-                        sampler = sampler,
-                        strictBubbleSplit = activeStrictBubbleSplit
-                    ).let { list ->
-                        if (activeTranslateSfx) list else list.filter { it.regionType != MangaTextRegionType.SFX_ONOMATOPOEIA }
-                    }
-
-                    analyzedPagesCounter.incrementAndGet()
-                    detectedBlocksCounter.addAndGet(segmentedBlocks.size)
-
-                    if (segmentedBlocks.isEmpty()) {
-                        val emptyDone = PageTranslationResult(
-                            pageNumber = pageNumber,
-                            status = PageTranslationStatus.DONE,
-                            blocks = emptyList(),
-                            detectedLanguageCode = detectedChapterLangCode,
-                            providerLabel = activeProvider
+                    primaryScript = ocrScript
+                    allRawCandidates.addAll(
+                        extractCandidatesFromVisionText(
+                            visionText = visionText,
+                            ocrScript = ocrScript,
+                            sampler = sampler,
+                            translateSfx = activeTranslateSfx,
+                            tileSpec = null,
+                            analysisWidth = workingBitmap.width,
+                            analysisHeight = workingBitmap.height
                         )
-                        if (chapterKeyAtStart == activeChapterKey && activeEnabled) {
-                            _pageResults.update { cur ->
-                                val next = cur.toMutableMap()
-                                next[pageNumber] = emptyDone
-                                next
-                            }
-                            if (cacheEnabledAtStart) {
-                                withContext(Dispatchers.IO) {
-                                    diskCache.savePage(
-                                        mangaId = mangaIdAtStart,
-                                        mangaTitle = activeMangaTitle,
-                                        chapterKey = chapterKeyAtStart,
-                                        chapterTitle = activeChapterTitle,
-                                        targetLang = targetAtStart,
-                                        totalPages = (activeChapterRange.last - activeChapterRange.first + 1).coerceAtLeast(1),
-                                        result = emptyDone
-                                    )
-                                    _cacheInventory.value = diskCache.getCacheInventory()
-                                }
-                            }
-                            recomputeProgress()
-                        }
-                        return@withPermit
-                    }
-
-                    // Step 4: Detect original language when possible & assign unique block IDs
-                    val resolvedSourceCode = resolveSourceLanguageCode(
-                        sourceSetting = sourceAtStart,
-                        ocrScript = ocrScript,
-                        sampleTexts = segmentedBlocks.map { it.cleanedText }
                     )
-                    if (resolvedSourceCode != null && sourceAtStart == "auto") {
-                        detectedChapterLangCode = resolvedSourceCode
-                        detectedChapterScript = MangaTranslationCatalog.scriptForLanguageCode(resolvedSourceCode)
-                    }
+                }
 
-                    val effectiveSource = resolvedSourceCode ?: when (ocrScript) {
-                        MangaOcrScript.JAPANESE -> "ja"
-                        MangaOcrScript.KOREAN -> "ko"
-                        MangaOcrScript.CHINESE -> "zh"
-                        MangaOcrScript.LATIN -> "en"
-                    }
+                if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
+                    return@withPermit
+                }
 
-                    val indexedInputs = segmentedBlocks.mapIndexed { idx, extraction ->
-                        "p${pageNumber}_b$idx" to extraction
-                    }
+                // Step 3: Deduplicate tile overlap seams & segment bubbles strictly with visual barriers
+                updateStage(MangaTranslationStage.SEPARATING_DIALOGUES)
+                val deduplicatedCandidates = if (inspection.needsTiling) {
+                    AdaptiveMangaImageProcessor.deduplicateTileCandidates(allRawCandidates)
+                } else {
+                    allRawCandidates
+                }
 
-                    val blocksOut = ArrayList<TranslatedTextBlockOverlay>(segmentedBlocks.size)
-                    var usedProviderLabel = "gemini"
+                val segmentedBlocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
+                    candidates = deduplicatedCandidates,
+                    pageWidth = workingBitmap.width,
+                    pageHeight = workingBitmap.height,
+                    sampler = sampler,
+                    strictBubbleSplit = activeStrictBubbleSplit
+                ).let { list ->
+                    if (activeTranslateSfx) list else list.filter { it.regionType != MangaTextRegionType.SFX_ONOMATOPOEIA }
+                }
 
-                    if (effectiveSource == targetAtStart) {
-                        indexedInputs.forEach { (id, item) ->
-                            blocksOut += buildOverlayBlock(
-                                blockId = id,
-                                extraction = item,
-                                translatedText = item.cleanedText,
-                                detectedLang = effectiveSource,
-                                bitmap = workingBitmap
-                            )
-                        }
-                    } else {
-                        val connNow = GeminiTranslationClient.checkConnectionStatus(context, activeGeminiApiKey)
-                        val shouldTryGemini = activeProvider == "gemini" && connNow == GeminiConnectionStatus.ONLINE_READY
+                analyzedPagesCounter.incrementAndGet()
+                detectedBlocksCounter.addAndGet(segmentedBlocks.size)
 
-                        var geminiMap: Map<String, String>? = null
-                        var geminiError: Throwable? = null
-
-                        if (shouldTryGemini) {
-                            // Step 8: Send ID-tagged texts to Gemini (content only, NEVER coordinates)
-                            updateStage(MangaTranslationStage.SENDING_TEXTS)
-                            val payloadInputs = indexedInputs.map { (id, item) ->
-                                MangaBlockTranslationInput(
-                                    id = id,
-                                    text = item.cleanedText,
-                                    regionType = item.regionType.name,
-                                    detectedSourceLang = effectiveSource
-                                )
-                            }
-                            val gemRes = GeminiTranslationClient.translateMangaBlocks(
-                                apiKey = activeGeminiApiKey,
-                                modelId = activeGeminiModel,
-                                sourceLang = sourceAtStart,
-                                targetLang = targetAtStart,
-                                blocks = payloadInputs
-                            )
-                            if (chapterKeyAtStart != activeChapterKey || !activeEnabled) return@withPermit
-                            updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-                            gemRes.onSuccess { map ->
-                                geminiMap = map
-                                usedProviderLabel = "gemini"
-                            }.onFailure { err ->
-                                geminiError = err
-                            }
-                        }
-
-                        if (geminiMap != null) {
-                            // Step 9 & 10: Associate translations back strictly by unique block ID
-                            val resolvedMap = geminiMap!!
-                            indexedInputs.forEach { (id, item) ->
-                                val translated = resolvedMap[id]?.trim()
-                                if (!translated.isNullOrBlank()) {
-                                    blocksOut += buildOverlayBlock(
-                                        blockId = id,
-                                        extraction = item,
-                                        translatedText = translated,
-                                        detectedLang = effectiveSource,
-                                        bitmap = workingBitmap
-                                    )
-                                }
-                            }
-                        } else if (activeProvider == "mlkit" || activeFallbackOffline) {
-                            // Fallback / Offline provider via on-device ML Kit
-                            usedProviderLabel = "mlkit"
-                            updateStage(MangaTranslationStage.SENDING_TEXTS)
-                            val ready = ensureLanguageModelDownloaded(effectiveSource)
-                            if (!ready) {
-                                val missing = listOf(effectiveSource)
-                                _pageResults.update { cur ->
-                                    val next = cur.toMutableMap()
-                                    next[pageNumber] = PageTranslationResult(
-                                        pageNumber = pageNumber,
-                                        status = PageTranslationStatus.ERROR,
-                                        errorMessage = geminiError?.message
-                                            ?: "Falta modelo sin conexión (${MangaTranslationCatalog.labelForCode(effectiveSource)})"
-                                    )
-                                    next
-                                }
-                                recomputeProgress(missingModels = missing, lastError = geminiError?.message)
-                                return@withPermit
-                            }
-
-                            val translator = getOrCreateTranslator(effectiveSource, targetAtStart)
-                            val conditions = DownloadConditions.Builder().build()
-                            awaitTask(translator.downloadModelIfNeeded(conditions))
-                            updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
-
-                            for ((id, item) in indexedInputs) {
-                                if (chapterKeyAtStart != activeChapterKey || !activeEnabled) return@withPermit
-                                val translated = runCatching {
-                                    awaitTask(translator.translate(item.cleanedText)).trim()
-                                }.getOrNull().orEmpty()
-                                if (translated.isNotBlank()) {
-                                    blocksOut += buildOverlayBlock(
-                                        blockId = id,
-                                        extraction = item,
-                                        translatedText = translated,
-                                        detectedLang = effectiveSource,
-                                        bitmap = workingBitmap
-                                    )
-                                }
-                            }
-                        } else {
-                            throw geminiError ?: IllegalStateException(connNow.labelEs)
-                        }
-                    }
-
-                    // Step 10: Apply translations to page & optionally persist to cache
-                    updateStage(MangaTranslationStage.APPLYING_TRANSLATIONS)
-                    translatedBlocksCounter.addAndGet(blocksOut.size)
-
-                    val pageDone = PageTranslationResult(
+                if (segmentedBlocks.isEmpty()) {
+                    val emptyDone = PageTranslationResult(
                         pageNumber = pageNumber,
                         status = PageTranslationStatus.DONE,
-                        blocks = blocksOut,
-                        detectedLanguageCode = effectiveSource,
-                        fromCache = false,
-                        providerLabel = usedProviderLabel
+                        blocks = emptyList(),
+                        detectedLanguageCode = detectedChapterLangCode,
+                        providerLabel = profileAtStart.name
                     )
-
-                    if (chapterKeyAtStart == activeChapterKey && activeEnabled) {
+                    if (chapterKeyAtStart == activeChapterKey && activeEnabled && !wasExplicitlyCancelled) {
                         _pageResults.update { cur ->
                             val next = cur.toMutableMap()
-                            next[pageNumber] = pageDone
+                            next[pageNumber] = emptyDone
                             next
                         }
                         if (cacheEnabledAtStart) {
@@ -1819,34 +1807,349 @@ class MangaChapterTranslationCoordinator(
                                     chapterTitle = activeChapterTitle,
                                     targetLang = targetAtStart,
                                     totalPages = (activeChapterRange.last - activeChapterRange.first + 1).coerceAtLeast(1),
-                                    result = pageDone
+                                    result = emptyDone
                                 )
                                 _cacheInventory.value = diskCache.getCacheInventory()
                             }
                         }
-                        recomputeProgress(lastError = null)
+                        recomputeProgress()
                     }
-                } finally {
-                    if (needsRecycleWorking && !workingBitmap.isRecycled) {
-                        workingBitmap.recycle()
+                    return@withPermit
+                }
+
+                // Step 4: Detect original language when possible & assign unique block IDs
+                val resolvedSourceCode = resolveSourceLanguageCode(
+                    sourceSetting = sourceAtStart,
+                    ocrScript = primaryScript,
+                    sampleTexts = segmentedBlocks.map { it.cleanedText }
+                )
+                if (resolvedSourceCode != null && sourceAtStart == "auto") {
+                    detectedChapterLangCode = resolvedSourceCode
+                    detectedChapterScript = MangaTranslationCatalog.scriptForLanguageCode(resolvedSourceCode)
+                }
+
+                val effectiveSource = resolvedSourceCode ?: when (primaryScript) {
+                    MangaOcrScript.JAPANESE -> "ja"
+                    MangaOcrScript.KOREAN -> "ko"
+                    MangaOcrScript.CHINESE -> "zh"
+                    MangaOcrScript.LATIN -> "en"
+                }
+
+                val indexedInputs = segmentedBlocks.mapIndexed { idx, extraction ->
+                    "p${pageNumber}_b$idx" to extraction
+                }
+
+                val blocksOut = ArrayList<TranslatedTextBlockOverlay>(segmentedBlocks.size)
+                var usedProviderLabel = profileAtStart.name
+
+                if (effectiveSource == targetAtStart) {
+                    indexedInputs.forEach { (id, item) ->
+                        blocksOut += buildOverlayBlock(
+                            blockId = id,
+                            extraction = item,
+                            translatedText = item.cleanedText,
+                            detectedLang = effectiveSource,
+                            bitmap = workingBitmap
+                        )
                     }
+                } else if (profileAtStart.format == TranslationApiFormat.MLKIT_OFFLINE) {
+                    usedProviderLabel = "ML Kit (Sin conexión)"
+                    val translatedOffline = translateWithOfflineMlKit(
+                        chapterKeyAtStart = chapterKeyAtStart,
+                        effectiveSource = effectiveSource,
+                        targetAtStart = targetAtStart,
+                        indexedInputs = indexedInputs,
+                        workingBitmap = workingBitmap,
+                        pageNumber = pageNumber,
+                        primaryError = null
+                    ) ?: return@withPermit
+                    blocksOut.addAll(translatedOffline)
+                } else {
+                    // Step 8: Send ID-tagged texts to active provider (content only, NEVER coordinates)
+                    updateStage(MangaTranslationStage.SENDING_TEXTS)
+                    val payloadInputs = indexedInputs.map { (id, item) ->
+                        MangaBlockTranslationInput(
+                            id = id,
+                            text = item.cleanedText,
+                            regionType = item.regionType.name,
+                            detectedSourceLang = effectiveSource
+                        )
+                    }
+
+                    var providerMap: Map<String, String>? = null
+                    var providerError: Throwable? = null
+
+                    for (attempt in 0..1) {
+                        if (attempt > 0) {
+                            updateStage(MangaTranslationStage.RETRYING_TASK)
+                            concurrencyController.awaitCooldownIfNeeded()
+                        }
+                        val reqStart = System.currentTimeMillis()
+                        val res = UnifiedTranslationClient.translateMangaBlocks(
+                            profile = profileAtStart,
+                            apiKey = apiKeyAtStart,
+                            modelOverride = modelOverrideAtStart,
+                            sourceLang = sourceAtStart,
+                            targetLang = targetAtStart,
+                            blocks = payloadInputs
+                        )
+                        val latencyMs = (System.currentTimeMillis() - reqStart).coerceAtLeast(1L)
+                        if (res.isSuccess) {
+                            concurrencyController.recordSuccess(latencyMs)
+                            providerMap = res.getOrNull()
+                            providerError = null
+                            break
+                        } else {
+                            val err = res.exceptionOrNull()!!
+                            providerError = err
+                            concurrencyController.recordFailure(err)
+                            val txErr = err as? TranslationFailureException
+                            if (txErr == null || !txErr.retryable || attempt >= 1) {
+                                break
+                            }
+                        }
+                    }
+
+                    if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
+                        return@withPermit
+                    }
+
+                    if (providerMap != null) {
+                        updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
+                        usedProviderLabel = profileAtStart.name
+                        indexedInputs.forEach { (id, item) ->
+                            val translated = providerMap[id]?.trim()
+                            if (!translated.isNullOrBlank()) {
+                                blocksOut += buildOverlayBlock(
+                                    blockId = id,
+                                    extraction = item,
+                                    translatedText = translated,
+                                    detectedLang = effectiveSource,
+                                    bitmap = workingBitmap
+                                )
+                            }
+                        }
+                    } else if (activeFallbackOffline && isLanguageModelAlreadyDownloaded(targetAtStart) && isLanguageModelAlreadyDownloaded(effectiveSource)) {
+                        usedProviderLabel = "ML Kit (Respaldo)"
+                        val translatedOffline = translateWithOfflineMlKit(
+                            chapterKeyAtStart = chapterKeyAtStart,
+                            effectiveSource = effectiveSource,
+                            targetAtStart = targetAtStart,
+                            indexedInputs = indexedInputs,
+                            workingBitmap = workingBitmap,
+                            pageNumber = pageNumber,
+                            primaryError = providerError
+                        ) ?: return@withPermit
+                        blocksOut.addAll(translatedOffline)
+                    } else {
+                        throw providerError ?: TranslationFailureException(
+                            category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                            userMessageEs = "No se pudo traducir con «${profileAtStart.name}».",
+                            retryable = true
+                        )
+                    }
+                }
+
+                // Step 10: Apply translations to page & optionally persist to cache
+                updateStage(MangaTranslationStage.APPLYING_TRANSLATIONS)
+                translatedBlocksCounter.addAndGet(blocksOut.size)
+
+                val pageDone = PageTranslationResult(
+                    pageNumber = pageNumber,
+                    status = PageTranslationStatus.DONE,
+                    blocks = blocksOut,
+                    detectedLanguageCode = effectiveSource,
+                    fromCache = false,
+                    providerLabel = usedProviderLabel
+                )
+
+                if (chapterKeyAtStart == activeChapterKey && activeEnabled && !wasExplicitlyCancelled) {
+                    _pageResults.update { cur ->
+                        val next = cur.toMutableMap()
+                        next[pageNumber] = pageDone
+                        next
+                    }
+                    if (cacheEnabledAtStart) {
+                        withContext(Dispatchers.IO) {
+                            diskCache.savePage(
+                                mangaId = mangaIdAtStart,
+                                mangaTitle = activeMangaTitle,
+                                chapterKey = chapterKeyAtStart,
+                                chapterTitle = activeChapterTitle,
+                                targetLang = targetAtStart,
+                                totalPages = (activeChapterRange.last - activeChapterRange.first + 1).coerceAtLeast(1),
+                                result = pageDone
+                            )
+                            _cacheInventory.value = diskCache.getCacheInventory()
+                        }
+                    }
+                    recomputeProgress(lastError = null)
                 }
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
+                val readable = when (t) {
+                    is TranslationFailureException -> t.userMessageEs
+                    is OutOfMemoryError -> "Imagen demasiado pesada en pág. $pageNumber (memoria insuficiente)."
+                    else -> t.message ?: "Error al traducir página $pageNumber"
+                }
                 if (chapterKeyAtStart == activeChapterKey) {
                     _pageResults.update { cur ->
                         val next = cur.toMutableMap()
                         next[pageNumber] = PageTranslationResult(
                             pageNumber = pageNumber,
                             status = PageTranslationStatus.ERROR,
-                            errorMessage = t.message ?: "Error al traducir página $pageNumber"
+                            errorMessage = readable,
+                            providerLabel = profileAtStart.name
                         )
                         next
                     }
-                    recomputeProgress(lastError = t.message)
+                    recomputeProgress(lastError = readable)
+                }
+            } finally {
+                val bmp = prepared?.bitmap
+                if (prepared?.ownsBitmap == true && bmp != null && !bmp.isRecycled) {
+                    bmp.recycle()
                 }
             }
         }
+    }
+
+    private fun extractCandidatesFromVisionText(
+        visionText: Text,
+        ocrScript: MangaOcrScript,
+        sampler: LuminanceSampler,
+        translateSfx: Boolean,
+        tileSpec: TileRegionSpec?,
+        analysisWidth: Int,
+        analysisHeight: Int
+    ): List<RawTextLineCandidate> {
+        val out = ArrayList<RawTextLineCandidate>()
+        for (block in visionText.textBlocks) {
+            val lines = block.lines
+            if (lines.isEmpty()) {
+                val rect = block.boundingBox ?: continue
+                if (rect.width() <= 6 || rect.height() <= 6) continue
+                val rawBox = MangaBox(rect.left, rect.top, rect.right, rect.bottom)
+                val mBox = if (tileSpec != null) {
+                    AdaptiveMangaImageProcessor.mapTileBoxToAnalysisSpace(rawBox, tileSpec, analysisWidth, analysisHeight)
+                } else {
+                    rawBox
+                }
+                val isCjkGuess = ocrScript != MangaOcrScript.LATIN ||
+                    MangaTranslationTextUtils.detectScriptFromText(block.text) != MangaOcrScript.LATIN
+                val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(block.text, isCjkGuess)
+                if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
+                val lineAngle = averageLineAngle(block)
+                val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
+                val regionType = MangaVisualBubbleSegmenter.classifyRegionType(
+                    sampler = sampler,
+                    box = mBox,
+                    text = cleaned,
+                    angleDeg = lineAngle,
+                    isCjk = isCjkGuess,
+                    isDark = isDark
+                )
+                if (!translateSfx && regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) continue
+                out += RawTextLineCandidate(
+                    box = mBox,
+                    text = cleaned,
+                    angleDeg = lineAngle,
+                    isCjk = isCjkGuess,
+                    isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
+                    isDarkBackground = isDark,
+                    regionType = regionType
+                )
+            } else {
+                for (line in lines) {
+                    val rect = line.boundingBox ?: continue
+                    if (rect.width() <= 5 || rect.height() <= 5) continue
+                    val rawBox = MangaBox(rect.left, rect.top, rect.right, rect.bottom)
+                    val mBox = if (tileSpec != null) {
+                        AdaptiveMangaImageProcessor.mapTileBoxToAnalysisSpace(rawBox, tileSpec, analysisWidth, analysisHeight)
+                    } else {
+                        rawBox
+                    }
+                    val isCjkGuess = ocrScript != MangaOcrScript.LATIN ||
+                        MangaTranslationTextUtils.detectScriptFromText(line.text) != MangaOcrScript.LATIN
+                    val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(line.text, isCjkGuess)
+                    if (!MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
+                    val angle = if (line.angle.isFinite()) line.angle else 0f
+                    val isDark = MangaVisualBubbleSegmenter.sampleIsDarkBackground(sampler, mBox)
+                    val regionType = MangaVisualBubbleSegmenter.classifyRegionType(
+                        sampler = sampler,
+                        box = mBox,
+                        text = cleaned,
+                        angleDeg = angle,
+                        isCjk = isCjkGuess,
+                        isDark = isDark
+                    )
+                    if (!translateSfx && regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) continue
+                    out += RawTextLineCandidate(
+                        box = mBox,
+                        text = cleaned,
+                        angleDeg = angle,
+                        isCjk = isCjkGuess,
+                        isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f,
+                        isDarkBackground = isDark,
+                        regionType = regionType
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    private suspend fun translateWithOfflineMlKit(
+        chapterKeyAtStart: String,
+        effectiveSource: String,
+        targetAtStart: String,
+        indexedInputs: List<Pair<String, BlockExtraction>>,
+        workingBitmap: Bitmap,
+        pageNumber: Int,
+        primaryError: Throwable?
+    ): List<TranslatedTextBlockOverlay>? {
+        updateStage(MangaTranslationStage.SENDING_TEXTS)
+        val ready = ensureLanguageModelDownloaded(effectiveSource) && ensureLanguageModelDownloaded(targetAtStart)
+        if (!ready) {
+            val missing = listOf(effectiveSource)
+            val errMsg = (primaryError as? TranslationFailureException)?.userMessageEs
+                ?: primaryError?.message
+                ?: "Falta modelo sin conexión (${MangaTranslationCatalog.labelForCode(effectiveSource)})"
+            _pageResults.update { cur ->
+                val next = cur.toMutableMap()
+                next[pageNumber] = PageTranslationResult(
+                    pageNumber = pageNumber,
+                    status = PageTranslationStatus.ERROR,
+                    errorMessage = errMsg
+                )
+                next
+            }
+            recomputeProgress(missingModels = missing, lastError = errMsg)
+            return null
+        }
+
+        val translator = getOrCreateTranslator(effectiveSource, targetAtStart)
+        val conditions = DownloadConditions.Builder().build()
+        awaitTask(translator.downloadModelIfNeeded(conditions))
+        updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
+
+        val blocksOut = ArrayList<TranslatedTextBlockOverlay>(indexedInputs.size)
+        for ((id, item) in indexedInputs) {
+            if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return null
+            val translated = runCatching {
+                awaitTask(translator.translate(item.cleanedText)).trim()
+            }.getOrNull().orEmpty()
+            if (translated.isNotBlank()) {
+                blocksOut += buildOverlayBlock(
+                    blockId = id,
+                    extraction = item,
+                    translatedText = translated,
+                    detectedLang = effectiveSource,
+                    bitmap = workingBitmap
+                )
+            }
+        }
+        return blocksOut
     }
 
     private suspend fun runOcrWithAutoSelection(
@@ -2030,6 +2333,7 @@ class MangaChapterTranslationCoordinator(
         var completed = 0
         var processing = 0
         var errors = 0
+        var skipped = 0
         val activePages = LinkedHashSet<Int>()
         for (p in range) {
             when (snapshot[p]?.status) {
@@ -2039,12 +2343,15 @@ class MangaChapterTranslationCoordinator(
                     activePages.add(p)
                 }
                 PageTranslationStatus.ERROR -> errors++
+                PageTranslationStatus.SKIPPED -> skipped++
                 else -> Unit
             }
         }
-        val pending = (total - completed - processing - errors).coerceAtLeast(0)
-        val working = activeEnabled && (processing > 0 || activeJob?.isActive == true) && completed < total
-        val stage = if (!activeEnabled) {
+        val pending = (total - completed - processing - errors - skipped).coerceAtLeast(0)
+        val working = activeEnabled && !wasExplicitlyCancelled &&
+            (processing > 0 || activeJob?.isActive == true) &&
+            (completed + skipped) < total
+        val stage = if (!activeEnabled || wasExplicitlyCancelled) {
             MangaTranslationStage.IDLE
         } else if (working && currentStage.value == MangaTranslationStage.IDLE) {
             MangaTranslationStage.ANALYZING_PAGE
@@ -2059,12 +2366,16 @@ class MangaChapterTranslationCoordinator(
             processingPages = processing,
             completedPages = completed,
             errorPages = errors,
+            skippedPages = skipped,
             analyzedPages = analyzedPagesCounter.get().coerceAtLeast(completed),
             detectedBlocksCount = detectedBlocksCounter.get(),
             translatedBlocksCount = translatedBlocksCounter.get(),
             currentStage = stage,
             isActivelyWorking = working,
-            activeProviderLabel = if (activeProvider == "mlkit") "ML Kit (Sin conexión)" else "Gemini ($activeGeminiModel)",
+            isCancelled = wasExplicitlyCancelled,
+            activeProviderId = activeProviderProfile.id,
+            activeProviderLabel = activeProviderProfile.name,
+            activeConcurrency = concurrencyController.currentConcurrency(),
             activePageNumbers = activePages,
             detectedChapterLanguage = detectedChapterLangCode,
             missingModelCodes = missingModels,

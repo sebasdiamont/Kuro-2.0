@@ -2,6 +2,12 @@ package com.example
 
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntSize
+import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
+import com.example.data.model.FREE_DEFAULT_PROVIDER_ID
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationProviderProfile
+import com.example.data.reader.AdaptiveConcurrencyController
+import com.example.data.reader.AdaptiveMangaImageProcessor
 import com.example.data.reader.GeminiTranslationClient
 import com.example.data.reader.LuminanceSampler
 import com.example.data.reader.MangaBox
@@ -14,7 +20,11 @@ import com.example.data.reader.MangaVisualBubbleSegmenter
 import com.example.data.reader.PageTranslationResult
 import com.example.data.reader.PageTranslationStatus
 import com.example.data.reader.RawTextLineCandidate
+import com.example.data.reader.TileRegionSpec
 import com.example.data.reader.TranslatedTextBlockOverlay
+import com.example.data.reader.TranslationErrorCategory
+import com.example.data.reader.TranslationFailureException
+import com.example.data.reader.UnifiedTranslationClient
 import com.example.ui.reader.computeRenderedImageBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -250,5 +260,122 @@ class MangaOverlayTranslationTest {
         } finally {
             tmpRoot.deleteRecursively()
         }
+    }
+
+    @Test
+    fun adaptiveImageProcessor_plansOverlappingTilesForLongWebtoonAndDeduplicatesSeamText() {
+        val inspection = AdaptiveMangaImageProcessor.inspectAndPlanTiles(
+            originalWidth = 1200,
+            originalHeight = 9600
+        )
+        assertTrue(inspection.isExtremeLongStrip)
+        assertTrue(inspection.needsTiling)
+        assertTrue(inspection.tiles.size >= 4)
+        // Adjacent vertical tiles must overlap so boundary text isn't clipped
+        assertTrue(inspection.tiles[1].top < inspection.tiles[0].bottom)
+
+        val tile1 = TileRegionSpec(index = 1, left = 0, top = 1600, right = 1200, bottom = 3600)
+        val mapped = AdaptiveMangaImageProcessor.mapTileBoxToAnalysisSpace(
+            boxInTile = MangaBox(100, 200, 400, 260),
+            tile = tile1,
+            analysisWidth = 1200,
+            analysisHeight = 9600
+        )
+        assertEquals(MangaBox(100, 1800, 400, 1860), mapped)
+
+        val seamCandidateShort = RawTextLineCandidate(
+            box = MangaBox(200, 1780, 440, 1820),
+            text = "¡Alto",
+            angleDeg = 0f,
+            isCjk = false,
+            isVerticalLine = false,
+            isDarkBackground = false,
+            regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+            detectedLangCode = "es"
+        )
+        val seamCandidateFull = seamCandidateShort.copy(
+            box = MangaBox(198, 1778, 470, 1824),
+            text = "¡Alto ahí!"
+        )
+        val distinctCandidate = seamCandidateShort.copy(
+            box = MangaBox(600, 1800, 820, 1840),
+            text = "Corramos"
+        )
+
+        val deduped = AdaptiveMangaImageProcessor.deduplicateTileCandidates(
+            listOf(seamCandidateShort, seamCandidateFull, distinctCandidate)
+        )
+        assertEquals(2, deduped.size)
+        assertTrue(deduped.any { it.text == "¡Alto ahí!" })
+        assertTrue(deduped.any { it.text == "Corramos" })
+    }
+
+    @Test
+    fun unifiedClient_preservesFreeDelimitedIdsTokensManualModelIdAndOpenAiUrls() {
+        val batch = listOf(
+            UnifiedTranslationClient.SegmentEntry(id = "b0", text = "Hello!", tag = "DIALOGUE"),
+            UnifiedTranslationClient.SegmentEntry(id = "b1", text = "Wait!", tag = "DIALOGUE")
+        )
+        val rawResponse = """
+            [[KURO_SEG_0]]
+            ¡Hola!
+            [[KURO_SEG_1]]
+            ¡Espera!
+        """.trimIndent()
+        val split = UnifiedTranslationClient.parseFreeDelimitedBatch(rawResponse, batch, restoreBookMarkers = false)
+        assertNotNull(split)
+        assertEquals("¡Hola!", split!!["b0"])
+        assertEquals("¡Espera!", split["b1"])
+
+        val encoded = UnifiedTranslationClient.encodeMarkersToTokens("She said [[i]]hello[[/i]] and [[b]]stop[[/b]][[br]]now")
+        val decoded = UnifiedTranslationClient.restoreTokensToMarkers(encoded)
+        assertTrue(decoded.contains("[[i]]hello[[/i]]"))
+        assertTrue(decoded.contains("[[b]]stop[[/b]]"))
+        assertTrue(decoded.contains("[[br]]"))
+
+        assertEquals(
+            "https://api.openai.com/v1/chat/completions",
+            UnifiedTranslationClient.resolveOpenAiChatEndpoint("https://api.openai.com/v1", "")
+        )
+        assertEquals(
+            "https://openrouter.ai/api/v1/chat/completions",
+            UnifiedTranslationClient.resolveOpenAiChatEndpoint("https://openrouter.ai/api/v1", "/chat/completions")
+        )
+
+        val customProfile = TranslationProviderProfile(
+            id = "custom_1",
+            name = "Mi Endpoint",
+            format = TranslationApiFormat.OPENAI_COMPATIBLE,
+            baseUrl = "https://example.invalid/v1",
+            modelId = "mi-modelo-exacto-2026"
+        )
+        assertEquals("mi-modelo-exacto-2026", UnifiedTranslationClient.effectiveModelId(customProfile, ""))
+        assertEquals("override-manual-id", UnifiedTranslationClient.effectiveModelId(customProfile, "  override-manual-id  "))
+
+        val defaultFree = DEFAULT_TRANSLATION_PROVIDERS.firstOrNull { it.id == FREE_DEFAULT_PROVIDER_ID }
+        assertNotNull(defaultFree)
+        assertFalse(defaultFree!!.requiresApiKey)
+        assertFalse(defaultFree.requiresManualModelId)
+    }
+
+    @Test
+    fun adaptiveConcurrencyController_scalesDownOnRateLimitAndUpAfterCleanStreak() {
+        val controller = AdaptiveConcurrencyController(maxUpperBound = 3, initialWorkers = 3)
+        assertEquals(3, controller.currentConcurrency())
+
+        controller.recordFailure(
+            TranslationFailureException(
+                category = TranslationErrorCategory.RATE_LIMIT,
+                userMessageEs = "429",
+                retryable = true,
+                suggestedRetryAfterMs = 2000L
+            )
+        )
+        assertEquals(1, controller.currentConcurrency())
+
+        controller.recordSuccess(1200L)
+        controller.recordSuccess(1100L)
+        controller.recordSuccess(950L)
+        assertEquals(2, controller.currentConcurrency())
     }
 }

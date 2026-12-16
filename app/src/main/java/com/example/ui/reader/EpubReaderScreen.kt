@@ -108,18 +108,24 @@ import com.example.data.model.BookBookmark
 import com.example.data.model.BookNote
 import com.example.data.model.BookReadingProfile
 import com.example.data.model.DEFAULT_BOOK_PROFILES
+import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
 import com.example.data.model.MangaItem
 import com.example.data.model.ReaderSettings
 import com.example.data.model.ReadingTimeStats
 import com.example.data.model.SavedCustomFont
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.EpubBookSession
 import com.example.data.parser.FileParserService
 import com.example.data.reader.BookChapterTranslationOutcome
+import com.example.data.reader.BookChapterTranslationRun
 import com.example.data.reader.BookChapterTranslator
 import com.example.data.reader.BookOriginalBackupManager
 import com.example.data.reader.ChapterTranslationProgressInfo
-import com.example.data.reader.GeminiConnectionStatus
-import com.example.data.reader.GeminiTranslationClient
+import com.example.data.reader.ProviderAvailabilityState
+import com.example.data.reader.SecureTranslationCredentialStore
+import com.example.data.reader.UnifiedTranslationClient
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -167,11 +173,15 @@ fun EpubReaderScreen(
     onRelinkFile: () -> Unit,
     onMinimize: ((Int) -> Unit)? = null,
     onClose: (Int) -> Unit,
-    geminiApiKey: String = "",
+    translationProviders: List<TranslationProviderProfile> = DEFAULT_TRANSLATION_PROVIDERS,
+    translationCredentialStore: SecureTranslationCredentialStore? = null,
     bookTranslationTargetLang: String = "es",
-    bookTranslationGeminiModel: String = "gemini-2.5-flash",
-    onUpdateGeminiApiKey: (String) -> Unit = {},
-    onUpdateBookTranslatorPrefs: (targetLang: String, modelId: String) -> Unit = { _, _ -> }
+    bookTranslationProviderId: String = FREE_BUILTIN_PROVIDER_ID,
+    bookTranslationModelOverride: String = "",
+    translatorUiAdvancedMode: Boolean = false,
+    onSaveTranslationProvider: (TranslationProviderProfile, String?) -> Unit = { _, _ -> },
+    onDeleteTranslationProvider: (String) -> Unit = {},
+    onUpdateBookTranslatorPrefs: (targetLang: String, providerId: String, modelOverride: String, advancedUi: Boolean) -> Unit = { _, _, _, _ -> }
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -211,13 +221,32 @@ fun EpubReaderScreen(
     var origPreviewChapterFiles by remember(manga.id) { mutableStateOf<Map<Int, File>>(emptyMap()) }
     var chapterReloadNonce by remember { mutableIntStateOf(0) }
 
+    val resolvedCredStore = remember(translationCredentialStore, context) {
+        translationCredentialStore ?: SecureTranslationCredentialStore(context.applicationContext)
+    }
+    var credentialRevision by remember { mutableIntStateOf(0) }
+    val activeBookProvider = remember(translationProviders, bookTranslationProviderId) {
+        val resolved = SecureTranslationCredentialStore.resolveProvider(translationProviders, bookTranslationProviderId)
+        if (resolved.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            SecureTranslationCredentialStore.resolveProvider(translationProviders, FREE_BUILTIN_PROVIDER_ID)
+        } else {
+            resolved
+        }
+    }
+    val activeBookApiKey = remember(activeBookProvider.id, translationProviders, credentialRevision) {
+        resolvedCredStore.getApiKey(activeBookProvider.id)
+    }
+    val isLowRamDevice = remember(context) {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+    }
+
     var showBookTranslatorDialog by remember { mutableStateOf(false) }
     var bookSourceLang by remember(manga.id) { mutableStateOf("auto") }
-    var bookConnectionStatus by remember { mutableStateOf(GeminiConnectionStatus.OFFLINE) }
-    var bookAvailableModels by remember { mutableStateOf(GeminiTranslationClient.DEFAULT_MODELS) }
+    var bookAvailability by remember { mutableStateOf(ProviderAvailabilityState.READY_FREE) }
     var isTranslatingBookChapter by remember { mutableStateOf(false) }
     var bookTranslationProgress by remember { mutableStateOf<ChapterTranslationProgressInfo?>(null) }
     var bookTranslationError by remember { mutableStateOf<String?>(null) }
+    var pendingPartialBookTranslation by remember(manga.id) { mutableStateOf<BookChapterTranslationRun.PartialFailure?>(null) }
     var bookTranslationJob by remember { mutableStateOf<Job?>(null) }
     var pendingTranslationOutcome by remember { mutableStateOf<PendingBookTranslationOutcome?>(null) }
 
@@ -358,6 +387,7 @@ fun EpubReaderScreen(
 
     // Discard any read-once temporary session translations immediately when switching chapter
     LaunchedEffect(currentChapterIndex) {
+        pendingPartialBookTranslation = null
         val staleTemps = sessionTempChapterFiles.filterKeys { it != currentChapterIndex }
         if (staleTemps.isNotEmpty()) {
             staleTemps.values.forEach { runCatching { it.delete() } }
@@ -375,11 +405,13 @@ fun EpubReaderScreen(
         }
     }
 
-    LaunchedEffect(showBookTranslatorDialog, geminiApiKey) {
-        bookConnectionStatus = GeminiTranslationClient.checkConnectionStatus(context, geminiApiKey)
-        if (showBookTranslatorDialog && bookConnectionStatus == GeminiConnectionStatus.ONLINE_READY) {
-            bookAvailableModels = GeminiTranslationClient.fetchAvailableModels(geminiApiKey)
-        }
+    LaunchedEffect(showBookTranslatorDialog, activeBookProvider, activeBookApiKey, bookTranslationModelOverride) {
+        bookAvailability = UnifiedTranslationClient.checkAvailability(
+            context = context,
+            profile = activeBookProvider,
+            apiKey = activeBookApiKey,
+            modelOverride = bookTranslationModelOverride
+        )
     }
 
     LaunchedEffect(readerSettings.epubAutoScrollEnabled, readerSettings.epubPaginatedMode) {
@@ -1608,73 +1640,151 @@ fun EpubReaderScreen(
     if (showBookTranslatorDialog && session != null) {
         val activeBook = session!!
         val activeCh = activeBook.chapters[currentChapterIndex]
+
+        fun launchBookChapterTranslation(retryPartial: BookChapterTranslationRun.PartialFailure?) {
+            val targetIdx = currentChapterIndex
+            val chSnapshot = activeCh
+            bookTranslationError = null
+            if (retryPartial == null) {
+                pendingPartialBookTranslation = null
+            }
+            bookTranslationJob?.cancel()
+            bookTranslationJob = scope.launch {
+                isTranslatingBookChapter = true
+                bookTranslationProgress = ChapterTranslationProgressInfo(
+                    completedSegments = 0,
+                    totalSegments = retryPartial?.partialState?.parsed?.blocks?.size ?: 1,
+                    stageLabel = if (retryPartial != null) {
+                        "Reintentando fragmentos fallidos..."
+                    } else {
+                        "Extrayendo texto del capítulo..."
+                    }
+                )
+                try {
+                    val origHtml = withContext(Dispatchers.IO) {
+                        backupManager.readOriginalBackup(manga.id, targetIdx)
+                            ?: File(chSnapshot.filePath).readText()
+                    }
+                    val txResult = BookChapterTranslator.translateChapterHtmlWithProvider(
+                        chapterHtml = origHtml,
+                        chapterTitle = chSnapshot.title,
+                        profile = activeBookProvider,
+                        apiKey = activeBookApiKey,
+                        modelOverride = bookTranslationModelOverride,
+                        sourceLang = bookSourceLang,
+                        targetLang = bookTranslationTargetLang,
+                        isLowRamDevice = isLowRamDevice,
+                        existingPartialState = retryPartial?.partialState,
+                        onProgress = { info -> bookTranslationProgress = info }
+                    )
+                    txResult.onSuccess { runResult ->
+                        when (runResult) {
+                            is BookChapterTranslationRun.Completed -> {
+                                pendingPartialBookTranslation = null
+                                showBookTranslatorDialog = false
+                                pendingTranslationOutcome = PendingBookTranslationOutcome(
+                                    chapterIndex = targetIdx,
+                                    chapterTitle = chSnapshot.title,
+                                    originalHtml = origHtml,
+                                    outcome = runResult.outcome
+                                )
+                            }
+                            is BookChapterTranslationRun.PartialFailure -> {
+                                pendingPartialBookTranslation = runResult
+                                bookTranslationError = null
+                            }
+                        }
+                    }.onFailure { err ->
+                        bookTranslationError = err.message ?: "No se pudo completar la traducción."
+                    }
+                } finally {
+                    isTranslatingBookChapter = false
+                }
+            }
+        }
+
         BookChapterTranslationDialog(
             chapterTitle = activeCh.title,
             chapterNumber = currentChapterIndex + 1,
             totalChapters = activeBook.chapters.size,
             sourceLang = bookSourceLang,
             targetLang = bookTranslationTargetLang,
-            geminiApiKey = geminiApiKey,
-            selectedModelId = bookTranslationGeminiModel,
-            availableModels = bookAvailableModels,
-            connectionStatus = bookConnectionStatus,
+            providers = translationProviders,
+            selectedProviderId = activeBookProvider.id,
+            modelOverride = bookTranslationModelOverride,
+            advancedUi = translatorUiAdvancedMode,
+            credentialStore = resolvedCredStore,
+            availability = bookAvailability,
             isTranslating = isTranslatingBookChapter,
             progressInfo = bookTranslationProgress,
             errorMessage = bookTranslationError,
+            partialFailure = pendingPartialBookTranslation,
             hasSavedReplacement = currentChapterIndex in replacedChapterIndices,
             isViewingOriginalOfReplaced = currentChapterIndex in viewingOriginalChapters,
             hasTemporarySessionTranslation = sessionTempChapterFiles.containsKey(currentChapterIndex),
             onSourceLangChange = { bookSourceLang = it },
             onTargetLangChange = { newTarget ->
-                onUpdateBookTranslatorPrefs(newTarget, bookTranslationGeminiModel)
+                onUpdateBookTranslatorPrefs(
+                    newTarget,
+                    bookTranslationProviderId,
+                    bookTranslationModelOverride,
+                    translatorUiAdvancedMode
+                )
             },
-            onModelSelect = { newModel ->
-                onUpdateBookTranslatorPrefs(bookTranslationTargetLang, newModel)
+            onSelectProvider = { newProviderId ->
+                onUpdateBookTranslatorPrefs(
+                    bookTranslationTargetLang,
+                    newProviderId,
+                    bookTranslationModelOverride,
+                    translatorUiAdvancedMode
+                )
             },
-            onApiKeyChange = onUpdateGeminiApiKey,
-            onRefreshModels = {
-                scope.launch {
-                    bookConnectionStatus = GeminiTranslationClient.checkConnectionStatus(context, geminiApiKey)
-                    if (bookConnectionStatus == GeminiConnectionStatus.ONLINE_READY) {
-                        bookAvailableModels = GeminiTranslationClient.fetchAvailableModels(geminiApiKey)
-                    }
-                }
+            onModelOverrideChange = { newOverride ->
+                onUpdateBookTranslatorPrefs(
+                    bookTranslationTargetLang,
+                    bookTranslationProviderId,
+                    newOverride,
+                    translatorUiAdvancedMode
+                )
             },
-            onStartTranslation = {
+            onToggleAdvancedUi = { adv ->
+                onUpdateBookTranslatorPrefs(
+                    bookTranslationTargetLang,
+                    bookTranslationProviderId,
+                    bookTranslationModelOverride,
+                    adv
+                )
+            },
+            onSaveProvider = { profile, keyOrNull ->
+                onSaveTranslationProvider(profile, keyOrNull)
+                credentialRevision++
+            },
+            onDeleteProvider = { id ->
+                onDeleteTranslationProvider(id)
+                credentialRevision++
+            },
+            onStartTranslation = { launchBookChapterTranslation(retryPartial = null) },
+            onRetryFailedChunks = { launchBookChapterTranslation(retryPartial = pendingPartialBookTranslation) },
+            onAcceptPartialTranslation = {
+                val partial = pendingPartialBookTranslation ?: return@BookChapterTranslationDialog
                 val targetIdx = currentChapterIndex
                 val chSnapshot = activeCh
-                bookTranslationError = null
-                bookTranslationJob?.cancel()
-                bookTranslationJob = scope.launch {
-                    isTranslatingBookChapter = true
-                    bookTranslationProgress = ChapterTranslationProgressInfo(0, 1, "Extrayendo texto del capítulo...")
-                    try {
-                        val origHtml = withContext(Dispatchers.IO) {
-                            backupManager.readOriginalBackup(manga.id, targetIdx)
-                                ?: File(chSnapshot.filePath).readText()
-                        }
-                        val txResult = BookChapterTranslator.translateChapterHtml(
-                            chapterHtml = origHtml,
+                scope.launch {
+                    val origHtml = withContext(Dispatchers.IO) {
+                        backupManager.readOriginalBackup(manga.id, targetIdx)
+                            ?: File(chSnapshot.filePath).readText()
+                    }
+                    BookChapterTranslator.finalizePartialTranslation(partial.partialState).onSuccess { outcome ->
+                        pendingPartialBookTranslation = null
+                        showBookTranslatorDialog = false
+                        pendingTranslationOutcome = PendingBookTranslationOutcome(
+                            chapterIndex = targetIdx,
                             chapterTitle = chSnapshot.title,
-                            apiKey = geminiApiKey,
-                            modelId = bookTranslationGeminiModel,
-                            sourceLang = bookSourceLang,
-                            targetLang = bookTranslationTargetLang,
-                            onProgress = { info -> bookTranslationProgress = info }
+                            originalHtml = origHtml,
+                            outcome = outcome
                         )
-                        txResult.onSuccess { outcome ->
-                            showBookTranslatorDialog = false
-                            pendingTranslationOutcome = PendingBookTranslationOutcome(
-                                chapterIndex = targetIdx,
-                                chapterTitle = chSnapshot.title,
-                                originalHtml = origHtml,
-                                outcome = outcome
-                            )
-                        }.onFailure { err ->
-                            bookTranslationError = err.message ?: "No se pudo completar la traducción."
-                        }
-                    } finally {
-                        isTranslatingBookChapter = false
+                    }.onFailure { err ->
+                        bookTranslationError = err.message ?: "No se pudo ensamblar la traducción parcial."
                     }
                 }
             },

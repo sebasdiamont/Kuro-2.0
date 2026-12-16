@@ -127,6 +127,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.data.model.Bookmark
 import com.example.data.model.DEFAULT_MANGA_PROFILES
+import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
 import com.example.data.model.MangaItem
 import com.example.data.model.MangaReadingProfile
 import com.example.data.model.ReaderBackgroundColor
@@ -134,11 +135,15 @@ import com.example.data.model.ReaderSettings
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ScaleMode
 import com.example.data.model.SupportedFormat
+import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.FileParserService
 import com.example.data.parser.ReaderDocumentSession
 import com.example.data.parser.ReaderPageDecodeResult
 import com.example.data.reader.MangaChapterTranslationCoordinator
+import com.example.data.reader.MangaProgressUiVisibility
 import com.example.data.reader.PageTranslationResult
+import com.example.data.reader.PageTranslationStatus
+import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -168,8 +173,11 @@ fun ReaderScreen(
     onRelinkFile: () -> Unit,
     onMinimize: ((Int) -> Unit)? = null,
     onClose: (Int) -> Unit,
-    geminiApiKey: String = "",
-    onUpdateGeminiApiKey: (String) -> Unit = {}
+    translationProviders: List<TranslationProviderProfile> = DEFAULT_TRANSLATION_PROVIDERS,
+    translationCredentialStore: SecureTranslationCredentialStore? = null,
+    onSelectMangaTranslationProvider: (String) -> Unit = {},
+    onSaveTranslationProvider: (TranslationProviderProfile, String?) -> Unit = { _, _ -> },
+    onDeleteTranslationProvider: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -199,6 +207,18 @@ fun ReaderScreen(
     var cascadeAutoScrollPaused by remember(manga.id) { mutableStateOf(false) }
     var autoPageAdvancePaused by remember(manga.id) { mutableStateOf(false) }
 
+    val resolvedCredStore = remember(translationCredentialStore, context) {
+        translationCredentialStore ?: SecureTranslationCredentialStore(context.applicationContext)
+    }
+    var credentialRevision by remember { mutableIntStateOf(0) }
+    val activeMangaProvider = remember(translationProviders, readerSettings.mangaTranslationProviderId, readerSettings.mangaTranslationProvider) {
+        val targetId = readerSettings.mangaTranslationProviderId.ifBlank { readerSettings.mangaTranslationProvider }
+        SecureTranslationCredentialStore.resolveProvider(translationProviders, targetId)
+    }
+    val activeMangaApiKey = remember(activeMangaProvider.id, translationProviders, credentialRevision) {
+        resolvedCredStore.getApiKey(activeMangaProvider.id)
+    }
+
     val translationCoordinator = remember(manga.id) {
         MangaChapterTranslationCoordinator(context.applicationContext)
     }
@@ -208,8 +228,8 @@ fun ReaderScreen(
     val translatedPages by translationCoordinator.pageResults.collectAsState()
     val translationProgress by translationCoordinator.progress.collectAsState()
     val translationModelStatuses by translationCoordinator.modelStatuses.collectAsState()
-    val translationConnectionStatus by translationCoordinator.connectionStatus.collectAsState()
-    val translationGeminiModels by translationCoordinator.geminiModels.collectAsState()
+    val translationAvailability by translationCoordinator.providerAvailability.collectAsState()
+    val progressUiVisibility by translationCoordinator.progressUiVisibility.collectAsState()
     val translationCacheInventory by translationCoordinator.cacheInventory.collectAsState()
 
     BackHandler {
@@ -446,14 +466,17 @@ fun ReaderScreen(
                     readerSettings.mangaTranslationAutoEnabled,
                     readerSettings.mangaTranslationSourceLang,
                     readerSettings.mangaTranslationTargetLang,
-                    readerSettings.mangaTranslationProvider,
-                    geminiApiKey,
+                    activeMangaProvider,
+                    activeMangaApiKey,
+                    readerSettings.mangaTranslationModelOverride,
                     readerSettings.mangaTranslationGeminiModel,
                     readerSettings.mangaTranslationStrictBubbleSplit,
                     readerSettings.mangaTranslationTranslateSfx,
                     readerSettings.mangaTranslationFallbackOffline,
                     readerSettings.mangaTranslationOfflineCacheEnabled
                 ) {
+                    val modelOverride = readerSettings.mangaTranslationModelOverride
+                        .ifBlank { readerSettings.mangaTranslationGeminiModel }
                     translationCoordinator.syncState(
                         session = activeSession,
                         mangaId = manga.id,
@@ -466,9 +489,9 @@ fun ReaderScreen(
                         targetLang = readerSettings.mangaTranslationTargetLang,
                         isEnabled = isTranslationEnabled,
                         autoTranslate = readerSettings.mangaTranslationAutoEnabled,
-                        provider = readerSettings.mangaTranslationProvider,
-                        geminiApiKey = geminiApiKey,
-                        geminiModel = readerSettings.mangaTranslationGeminiModel,
+                        providerProfile = activeMangaProvider,
+                        apiKey = activeMangaApiKey,
+                        modelOverride = modelOverride,
                         strictBubbleSplit = readerSettings.mangaTranslationStrictBubbleSplit,
                         translateSfx = readerSettings.mangaTranslationTranslateSfx,
                         fallbackOffline = readerSettings.mangaTranslationFallbackOffline,
@@ -636,6 +659,7 @@ fun ReaderScreen(
                                     translationColorMode = readerSettings.mangaTranslationColorMode,
                                     translationPresentation = readerSettings.mangaTranslationPresentation,
                                     onRetryTranslation = { translationCoordinator.translateCurrentPageNow(pageNum) },
+                                    onSkipTranslation = { translationCoordinator.skipFailedPage(pageNum) },
                                     onToggleControls = { showControls = !showControls },
                                     onTapLeft = {},
                                     onTapRight = {},
@@ -743,6 +767,7 @@ fun ReaderScreen(
                                             translationColorMode = readerSettings.mangaTranslationColorMode,
                                             translationPresentation = readerSettings.mangaTranslationPresentation,
                                             onRetryTranslation = { translationCoordinator.translateCurrentPageNow(leftPage) },
+                                            onSkipTranslation = { translationCoordinator.skipFailedPage(leftPage) },
                                             tapMode = ReaderSlotTapMode.DOUBLE_LEFT,
                                             onToggleControls = { showControls = !showControls },
                                             onTapLeft = { if (isRtl) goNext() else goPrev() },
@@ -768,6 +793,7 @@ fun ReaderScreen(
                                             translationColorMode = readerSettings.mangaTranslationColorMode,
                                             translationPresentation = readerSettings.mangaTranslationPresentation,
                                             onRetryTranslation = { translationCoordinator.translateCurrentPageNow(rightPage) },
+                                            onSkipTranslation = { translationCoordinator.skipFailedPage(rightPage) },
                                             tapMode = ReaderSlotTapMode.DOUBLE_RIGHT,
                                             onToggleControls = { showControls = !showControls },
                                             onTapLeft = { if (isRtl) goNext() else goPrev() },
@@ -794,6 +820,7 @@ fun ReaderScreen(
                                 translationColorMode = readerSettings.mangaTranslationColorMode,
                                 translationPresentation = readerSettings.mangaTranslationPresentation,
                                 onRetryTranslation = { translationCoordinator.translateCurrentPageNow(singlePage) },
+                                onSkipTranslation = { translationCoordinator.skipFailedPage(singlePage) },
                                 tapMode = ReaderSlotTapMode.SINGLE_PAGE,
                                 onToggleControls = { showControls = !showControls },
                                 onTapLeft = { if (isRtl) goNext() else goPrev() },
@@ -1038,10 +1065,52 @@ fun ReaderScreen(
                     }
                 }
 
+                val hasTranslationStatus = isTranslationEnabled && (
+                    translationProgress.isActivelyWorking ||
+                        translationProgress.errorPages > 0 ||
+                        translationProgress.isCancelled ||
+                        !translationProgress.lastError.isNullOrBlank()
+                    )
+
+                // Compact top progress bar (after closing modal to background)
+                MangaTranslationCompactTopBar(
+                    visible = hasTranslationStatus && progressUiVisibility == MangaProgressUiVisibility.COMPACT_TOP_BAR,
+                    progress = translationProgress,
+                    onExpandModal = { translationCoordinator.restoreProgressUi(toExpandedModal = true) },
+                    onHideBar = { translationCoordinator.hideCompactTopBar() },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = if (showControls) 108.dp else 8.dp)
+                )
+
+                // Discreet corner indicator badge when compact top bar is hidden
+                MangaTranslationHiddenIndicatorPill(
+                    visible = hasTranslationStatus && progressUiVisibility == MangaProgressUiVisibility.HIDDEN_INDICATOR,
+                    progress = translationProgress,
+                    onRestore = { translationCoordinator.restoreProgressUi(toExpandedModal = false) },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = if (showControls) 110.dp else 10.dp, end = 12.dp)
+                )
+
                 // Centered semi-transparent progress window while analyzing and translating
                 MangaTranslationProgressWindow(
-                    visible = isTranslationEnabled && translationProgress.isActivelyWorking,
+                    visible = hasTranslationStatus && (
+                        progressUiVisibility == MangaProgressUiVisibility.EXPANDED_MODAL ||
+                            progressUiVisibility == MangaProgressUiVisibility.CANCELLED_SUMMARY
+                        ),
                     progress = translationProgress,
+                    onCloseModal = { translationCoordinator.closeProgressModal() },
+                    onCancelTranslation = { translationCoordinator.cancelTranslationPreservingCompleted() },
+                    onResumeTranslation = { translationCoordinator.resumeAfterCancellation() },
+                    onRetryFailedPages = { translationCoordinator.retryChapterOrErrors(onlyFailed = true) },
+                    onSkipFailedPages = {
+                        translatedPages.filterValues { it.status == PageTranslationStatus.ERROR }
+                            .keys
+                            .forEach { errPage -> translationCoordinator.skipFailedPage(errPage) }
+                    },
                     modifier = Modifier.align(Alignment.Center)
                 )
 
@@ -1467,14 +1536,23 @@ fun ReaderScreen(
                         onSaveCustomProfile = onSaveCustomMangaProfile,
                         onDeleteCustomProfile = onDeleteCustomMangaProfile,
                         onDismiss = { showSettingsSheet = false },
-                        geminiApiKey = geminiApiKey,
-                        connectionStatus = translationConnectionStatus,
-                        geminiModels = translationGeminiModels,
+                        translationProviders = translationProviders,
+                        credentialStore = resolvedCredStore,
+                        providerAvailability = translationAvailability,
                         modelStatuses = translationModelStatuses,
                         cacheInventory = translationCacheInventory,
                         translationProgress = translationProgress,
-                        onUpdateGeminiApiKey = onUpdateGeminiApiKey,
-                        onRefreshGeminiModels = { translationCoordinator.refreshConnectionAndModels(geminiApiKey) },
+                        onSelectTranslationProvider = { providerId ->
+                            onSelectMangaTranslationProvider(providerId)
+                        },
+                        onSaveTranslationProvider = { profile, keyOrNull ->
+                            onSaveTranslationProvider(profile, keyOrNull)
+                            credentialRevision++
+                        },
+                        onDeleteTranslationProvider = { id ->
+                            onDeleteTranslationProvider(id)
+                            credentialRevision++
+                        },
                         onRefreshModels = { scope.launch { translationCoordinator.refreshDownloadedModels() } },
                         onDownloadModel = { code -> translationCoordinator.downloadLanguageModel(code) },
                         onDeleteModel = { code -> translationCoordinator.deleteLanguageModel(code) },
@@ -1520,6 +1598,7 @@ private fun ReaderPageSlot(
     translationColorMode: String = "auto",
     translationPresentation: String = "inpaint",
     onRetryTranslation: () -> Unit = {},
+    onSkipTranslation: (() -> Unit)? = null,
     tapMode: ReaderSlotTapMode = ReaderSlotTapMode.SINGLE_PAGE,
     onToggleControls: () -> Unit,
     onTapLeft: () -> Unit,
@@ -1780,6 +1859,7 @@ private fun ReaderPageSlot(
                     colorMode = translationColorMode,
                     presentation = translationPresentation,
                     onRetryPage = onRetryTranslation,
+                    onSkipPage = onSkipTranslation,
                     modifier = Modifier.fillMaxSize()
                 )
             }

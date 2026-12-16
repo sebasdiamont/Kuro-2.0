@@ -242,6 +242,118 @@ data class SavedCustomFont(
 )
 
 @Serializable
+enum class TranslationApiFormat(
+    val id: String,
+    val labelEs: String,
+    val descriptionEs: String
+) {
+    @SerialName("free_builtin")
+    FREE_BUILTIN(
+        id = "free_builtin",
+        labelEs = "Servicio gratuito integrado",
+        descriptionEs = "Funciona de inmediato sin clave API ni registro usando el servicio web público de traducción. Sujeto a límites de frecuencia y tamaño de texto."
+    ),
+    @SerialName("mlkit_offline")
+    MLKIT_OFFLINE(
+        id = "mlkit_offline",
+        labelEs = "Sin conexión (ML Kit)",
+        descriptionEs = "Traduce localmente en el dispositivo usando paquetes de idioma descargados."
+    ),
+    @SerialName("openai_compatible")
+    OPENAI_COMPATIBLE(
+        id = "openai_compatible",
+        labelEs = "OpenAI / Compatible",
+        descriptionEs = "Compatible con OpenAI y APIs que implementan /chat/completions (OpenRouter, Groq, DeepSeek, Ollama, etc.)."
+    ),
+    @SerialName("gemini_api")
+    GEMINI_API(
+        id = "gemini_api",
+        labelEs = "Gemini (Google AI)",
+        descriptionEs = "API oficial de Google Gemini con clave API propia y nombre de modelo manual."
+    ),
+    @SerialName("custom_rest_json")
+    CUSTOM_REST_JSON(
+        id = "custom_rest_json",
+        labelEs = "Endpoint REST / JSON personalizado",
+        descriptionEs = "Adaptador flexible POST JSON para endpoints personalizados con cabeceras y autenticación configurables."
+    )
+}
+
+@Serializable
+enum class TranslationAuthMode(val id: String, val labelEs: String) {
+    @SerialName("none") NONE("none", "Sin autenticación"),
+    @SerialName("bearer") BEARER("bearer", "Bearer Token (Authorization)"),
+    @SerialName("header_key") HEADER_KEY("header_key", "Cabecera API personalizada"),
+    @SerialName("query_param") QUERY_PARAM("query_param", "Parámetro URL (?key=)")
+}
+
+@Serializable
+data class TranslationProviderProfile(
+    val id: String,
+    val name: String,
+    val format: TranslationApiFormat,
+    val baseUrl: String = "",
+    val endpointPath: String = "",
+    val modelId: String = "",
+    val authMode: TranslationAuthMode = TranslationAuthMode.BEARER,
+    val authHeaderName: String = "Authorization",
+    val extraHeadersJson: String = "",
+    val timeoutSeconds: Int = 45,
+    val temperature: Float = 0.15f,
+    val isBuiltIn: Boolean = false,
+    val supportsMangaTextTranslation: Boolean = true,
+    val supportsBookTranslation: Boolean = true
+) {
+    val requiresApiKey: Boolean
+        get() = when (format) {
+            TranslationApiFormat.FREE_BUILTIN, TranslationApiFormat.MLKIT_OFFLINE -> false
+            TranslationApiFormat.OPENAI_COMPATIBLE -> authMode != TranslationAuthMode.NONE
+            TranslationApiFormat.GEMINI_API -> true
+            TranslationApiFormat.CUSTOM_REST_JSON -> authMode != TranslationAuthMode.NONE
+        }
+
+    val requiresManualModelId: Boolean
+        get() = format == TranslationApiFormat.OPENAI_COMPATIBLE || format == TranslationApiFormat.GEMINI_API
+}
+
+const val FREE_BUILTIN_PROVIDER_ID = "kuro_free_default"
+const val MLKIT_OFFLINE_PROVIDER_ID = "kuro_mlkit_offline"
+const val MIGRATED_LEGACY_GEMINI_PROVIDER_ID = "kuro_migrated_gemini"
+
+val DEFAULT_TRANSLATION_PROVIDERS: List<TranslationProviderProfile> = listOf(
+    TranslationProviderProfile(
+        id = FREE_BUILTIN_PROVIDER_ID,
+        name = "Traductor gratuito integrado",
+        format = TranslationApiFormat.FREE_BUILTIN,
+        baseUrl = "https://translate.googleapis.com/translate_a/single",
+        endpointPath = "",
+        modelId = "",
+        authMode = TranslationAuthMode.NONE,
+        authHeaderName = "",
+        timeoutSeconds = 24,
+        temperature = 0.0f,
+        isBuiltIn = true,
+        supportsMangaTextTranslation = true,
+        supportsBookTranslation = true
+    ),
+    TranslationProviderProfile(
+        id = MLKIT_OFFLINE_PROVIDER_ID,
+        name = "ML Kit (Sin conexión)",
+        format = TranslationApiFormat.MLKIT_OFFLINE,
+        baseUrl = "",
+        endpointPath = "",
+        modelId = "",
+        authMode = TranslationAuthMode.NONE,
+        authHeaderName = "",
+        timeoutSeconds = 30,
+        temperature = 0.0f,
+        isBuiltIn = true,
+        supportsMangaTextTranslation = true,
+        supportsBookTranslation = false
+    )
+)
+
+@Serializable
 data class ReaderSettings(
     val readingDirection: ReadingDirection = ReadingDirection.WEBTOON,
     val scaleMode: ScaleMode = ScaleMode.FIT_WIDTH,
@@ -289,8 +401,11 @@ data class ReaderSettings(
     val mangaTranslationSourceLang: String = "auto",
     val mangaTranslationTargetLang: String = "es",
     val mangaTranslationAutoEnabled: Boolean = true,
-    val mangaTranslationProvider: String = "gemini", // "gemini" | "mlkit"
-    val mangaTranslationGeminiModel: String = "gemini-2.5-flash",
+    val mangaTranslationProvider: String = "free_builtin", // legacy compat + quick indicator
+    val mangaTranslationProviderId: String = FREE_BUILTIN_PROVIDER_ID,
+    val mangaTranslationModelOverride: String = "",
+    val mangaTranslationGeminiModel: String = "", // deprecated legacy field kept only for JSON schema compatibility
+    val mangaTranslationAdvancedUi: Boolean = false,
     val mangaTranslationFontScale: Float = 1.0f, // 0.75f..1.45f
     val mangaTranslationColorMode: String = "auto", // "auto" | "light_box" | "dark_box" | "violet_accent"
     val mangaTranslationPresentation: String = "inpaint", // "inpaint" | "translucent" | "outline"
@@ -1050,9 +1165,13 @@ data class AppSettings(
     val offscreenWebViewConcurrency: Int = 4,
     val webCaptureAutoScrollEnabled: Boolean = false,
     val aiMaxRamMb: Int = 0,
-    val geminiApiKey: String = "",
+    val geminiApiKey: String = "", // deprecated legacy field; migrated automatically to SecureTranslationCredentialStore
     val bookTranslationTargetLang: String = "es",
-    val bookTranslationGeminiModel: String = "gemini-2.5-flash"
+    val bookTranslationGeminiModel: String = "", // deprecated legacy field kept only for compatibility
+    val translationProviders: List<TranslationProviderProfile> = DEFAULT_TRANSLATION_PROVIDERS,
+    val bookTranslationProviderId: String = FREE_BUILTIN_PROVIDER_ID,
+    val bookTranslationModelOverride: String = "",
+    val translatorUiAdvancedMode: Boolean = false
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

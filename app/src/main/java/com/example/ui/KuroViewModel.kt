@@ -77,6 +77,9 @@ import com.example.data.repository.KuroRepository
 import com.example.data.repository.OfflineCompletenessRecord
 import com.example.data.repository.OfflineStatusStore
 import com.example.data.web.DocumentWebTranslatorEngine
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.TranslationProviderProfile
+import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.repository.RestoreSummary
 import com.example.data.repository.StorageUsageStats
 import com.example.data.system.AdaptiveResourceManager
@@ -285,6 +288,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val crawlBatchStore = CrawlBatchStore(application)
     private val manualMangaStagingStore = ManualMangaStagingStore(application)
     val audiobookController: AudiobookTtsController = AudiobookTtsController.getInstance(application)
+    val translationCredentialStore = SecureTranslationCredentialStore(application)
 
     @OptIn(UnstableApi::class)
     val videoEditorController by lazy { VideoEditorController(application, viewModelScope) }
@@ -481,6 +485,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     init {
         KuroDiagnostics.init(application)
         viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                translationCredentialStore.migrateLegacyPlaintextKeyIfNeeded(settingsStore)
+            }
             val cleaned = AdaptiveResourceManager.purgeOrphanedTempFiles(application)
             if (cleaned.deletedFiles > 0) {
                 KuroDiagnostics.record(
@@ -1195,6 +1202,56 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.updateSettings { it.copy(readerSettings = transform(it.readerSettings)) }
         }
+    }
+
+    fun saveTranslationProvider(profile: TranslationProviderProfile, newApiKeyOrNull: String?) {
+        val cleanProfile = profile.copy(
+            id = profile.id.trim(),
+            name = profile.name.trim(),
+            baseUrl = profile.baseUrl.trim(),
+            endpointPath = profile.endpointPath.trim(),
+            modelId = profile.modelId.trim(),
+            authHeaderName = profile.authHeaderName.trim().ifBlank { "Authorization" }
+        )
+        if (!newApiKeyOrNull.isNullOrBlank()) {
+            translationCredentialStore.saveApiKey(cleanProfile.id, newApiKeyOrNull)
+        }
+        updateSettings { s ->
+            val merged = SecureTranslationCredentialStore.ensureBuiltInProviders(s.translationProviders)
+            val updatedList = if (merged.any { it.id == cleanProfile.id }) {
+                merged.map { if (it.id == cleanProfile.id) cleanProfile else it }
+            } else {
+                merged + cleanProfile
+            }
+            s.copy(translationProviders = updatedList)
+        }
+        showSnackbar("Proveedor «${cleanProfile.name}» guardado")
+    }
+
+    fun deleteTranslationProvider(providerId: String) {
+        translationCredentialStore.deleteApiKey(providerId)
+        updateSettings { s ->
+            val filtered = SecureTranslationCredentialStore
+                .ensureBuiltInProviders(s.translationProviders)
+                .filterNot { it.id == providerId && !it.isBuiltIn }
+            s.copy(
+                translationProviders = filtered,
+                bookTranslationProviderId = if (s.bookTranslationProviderId == providerId) {
+                    FREE_BUILTIN_PROVIDER_ID
+                } else {
+                    s.bookTranslationProviderId
+                },
+                readerSettings = if (s.readerSettings.mangaTranslationProviderId == providerId) {
+                    s.readerSettings.copy(
+                        mangaTranslationProviderId = FREE_BUILTIN_PROVIDER_ID,
+                        mangaTranslationProvider = "free_builtin"
+                    )
+                } else {
+                    s.readerSettings
+                }
+            )
+        }
+        showSnackbar("Proveedor eliminado")
     }
 
     suspend fun verifyVaultPassword(password: CharArray): Boolean =

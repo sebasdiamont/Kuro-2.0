@@ -108,7 +108,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.reader.GeminiTranslationClient
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Tune
+import com.example.ui.reader.ProviderModuleTarget
+import com.example.ui.reader.TranslationProviderManagerSheet
 import com.example.data.ai.LocalAiModelSpec
 import com.example.data.ai.LocalAiModelState
 import com.example.data.audio.AudiobookTtsController
@@ -118,6 +122,7 @@ import com.example.data.model.BackupCustomOptions
 import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.DocumentTranslationProvider
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
 import com.example.data.model.MangaItem
 import com.example.data.model.PRESET_PALETTES
 import com.example.data.model.PrivateVaultItemMeta
@@ -127,7 +132,11 @@ import com.example.data.model.SavedCustomFont
 import com.example.data.model.ScaleMode
 import com.example.data.model.StorageType
 import com.example.data.model.SwipeSensitivity
+import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.FileParserService
+import com.example.data.reader.SecureTranslationCredentialStore
+import com.example.data.reader.resolveBookProvider
+import com.example.data.reader.resolveMangaProvider
 import com.example.data.repository.StorageUsageStats
 import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.DiagnosticEvent
@@ -263,6 +272,9 @@ fun SettingsScreen(
     onDeleteAiModel: (LocalAiModelSpec) -> Unit = {},
     onNavigateTab: (NavTab) -> Unit = {},
     onClearWebCookies: () -> Unit = {},
+    translationCredentialStore: SecureTranslationCredentialStore? = null,
+    onSaveTranslationProvider: (TranslationProviderProfile, String?) -> Unit = { _, _ -> },
+    onDeleteTranslationProvider: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -1165,8 +1177,13 @@ fun SettingsScreen(
 
                         SettingsCategory.TRADUCCION -> {
                             item {
+                                val resolvedStore = translationCredentialStore
+                                    ?: remember(context) { SecureTranslationCredentialStore(context.applicationContext) }
                                 SettingsDocumentTranslatorCard(
                                     settings = settings,
+                                    credentialStore = resolvedStore,
+                                    onSaveTranslationProvider = onSaveTranslationProvider,
+                                    onDeleteTranslationProvider = onDeleteTranslationProvider,
                                     onUpdateSettings = onUpdateSettings,
                                     onShowMessage = onShowMessage
                                 )
@@ -2177,67 +2194,208 @@ private fun SettingsSectionCard(
 @Composable
 private fun SettingsDocumentTranslatorCard(
     settings: AppSettings,
+    credentialStore: SecureTranslationCredentialStore,
+    onSaveTranslationProvider: (TranslationProviderProfile, String?) -> Unit,
+    onDeleteTranslationProvider: (String) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
-    val selectedProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
-    var showGeminiKey by remember { mutableStateOf(false) }
-    var geminiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    val selectedWebProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
+    val mangaProvider = remember(settings.translationProviders, settings.readerSettings.mangaTranslationProviderId) {
+        settings.resolveMangaProvider()
+    }
+    val bookProvider = remember(settings.translationProviders, settings.bookTranslationProviderId) {
+        settings.resolveBookProvider()
+    }
+    var showProviderManager by remember { mutableStateOf(false) }
+    var showApiHelp by remember { mutableStateOf(false) }
+    var mangaModelOverrideDraft by remember(settings.readerSettings.mangaTranslationModelOverride) {
+        mutableStateOf(settings.readerSettings.mangaTranslationModelOverride)
+    }
+    var bookModelOverrideDraft by remember(settings.bookTranslationModelOverride) {
+        mutableStateOf(settings.bookTranslationModelOverride)
+    }
 
     SettingsSectionCard(title = "Traductor de libros, manga y documentos", icon = Icons.Default.Translate) {
-        Text(
-            text = "Configura tu clave de Gemini para traducir burbujas de manga y capítulos completos de libros en tiempo real, o elige el traductor para documentos web.",
-            style = MaterialTheme.typography.bodySmall,
-            color = kuro.textSecondary
-        )
+        // Simple Mode vs Advanced Mode selector
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(kuro.bgElevated)
+                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "Modo avanzado (APIs externas)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+                Text(
+                    text = if (settings.translatorUiAdvancedMode) {
+                        "Configura OpenAI, Gemini, DeepSeek u otros endpoints."
+                    } else {
+                        "Modo simple activo: traductor gratuito listo sin claves."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = kuro.textSecondary
+                )
+            }
+            Switch(
+                checked = settings.translatorUiAdvancedMode,
+                onCheckedChange = { adv ->
+                    onUpdateSettings {
+                        it.copy(
+                            translatorUiAdvancedMode = adv,
+                            readerSettings = it.readerSettings.copy(mangaTranslationAdvancedUi = adv)
+                        )
+                    }
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent),
+                modifier = Modifier.testTag("settings_translator_advanced_switch")
+            )
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
-        OutlinedTextField(
-            value = geminiKeyDraft,
-            onValueChange = {
-                geminiKeyDraft = it
-                onUpdateSettings { s -> s.copy(geminiApiKey = it.trim()) }
-            },
-            label = { Text("Clave API de Gemini (AI Studio)") },
-            placeholder = { Text("AIza...") },
-            leadingIcon = { Icon(Icons.Default.Key, null, tint = kuro.accent) },
-            trailingIcon = {
-                IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
-                    Icon(
-                        if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = "Mostrar u ocultar clave"
+        // Simple mode card: ready out-of-the-box with zero technical steps
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(kuro.bgElevated)
+                .border(1.dp, Color(0xFF10B981).copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                Text(
+                    text = "Servicio gratuito integrado disponible desde el inicio",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF10B981)
+                )
+            }
+            Text(
+                text = "Manga y libros funcionan sin crear cuentas ni introducir API Keys. Límites reales: requiere conexión, procesa bloques acotados y puede aplicar pausas automáticas breves si hay muchas solicitudes seguidas (HTTP 429).",
+                style = MaterialTheme.typography.bodySmall,
+                color = kuro.textSecondary
+            )
+            if (!settings.translatorUiAdvancedMode) {
+                Text(
+                    text = "Motor actual · Manga: ${mangaProvider.name} · Libros: ${bookProvider.name}",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.accent
+                )
+                if (mangaProvider.id != FREE_BUILTIN_PROVIDER_ID || bookProvider.id != FREE_BUILTIN_PROVIDER_ID) {
+                    TextButton(
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    bookTranslationProviderId = FREE_BUILTIN_PROVIDER_ID,
+                                    readerSettings = it.readerSettings.copy(
+                                        mangaTranslationProviderId = FREE_BUILTIN_PROVIDER_ID,
+                                        mangaTranslationProvider = "free_builtin"
+                                    )
+                                )
+                            }
+                            onShowMessage("Restaurado el traductor gratuito integrado para Manga y Libros")
+                        }
+                    ) {
+                        Text("Volver al servicio gratuito predeterminado", color = kuro.accent)
+                    }
+                }
+            }
+        }
+
+        if (settings.translatorUiAdvancedMode) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(kuro.bgElevated)
+                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    .padding(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Motores activos y modelos", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                        Text(
+                            text = "Manga: ${mangaProvider.name}\nLibros: ${bookProvider.name}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.accent
+                        )
+                    }
+                    TextButton(onClick = { showApiHelp = !showApiHelp }) {
+                        Icon(Icons.Default.HelpOutline, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("¿Qué es una API?", color = kuro.accent)
+                    }
+                }
+
+                if (showApiHelp) {
+                    Text(
+                        text = "Una API conecta Kuro con un proveedor externo (OpenAI, Gemini o cualquier endpoint compatible) mediante tu propia clave cifrada en Android Keystore. Escribe manualmente el identificador exacto del modelo si tu proveedor requiere uno.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
                     )
                 }
-            },
-            visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("settings_gemini_api_key_input")
-        )
 
-        Spacer(modifier = Modifier.height(10.dp))
-        Text("Modelo de Gemini para libros y capítulos", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
-        Spacer(modifier = Modifier.height(6.dp))
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            GeminiTranslationClient.DEFAULT_MODELS.forEach { model ->
-                FilterChip(
-                    selected = settings.bookTranslationGeminiModel == model.id,
-                    onClick = {
-                        onUpdateSettings {
-                            it.copy(
-                                bookTranslationGeminiModel = model.id,
-                                readerSettings = it.readerSettings.copy(mangaTranslationGeminiModel = model.id)
-                            )
-                        }
-                        onShowMessage("Modelo Gemini: ${model.displayName}")
-                    },
-                    label = { Text(model.displayName, maxLines = 1, softWrap = false) }
-                )
+                if (!mangaProvider.isBuiltIn) {
+                    OutlinedTextField(
+                        value = mangaModelOverrideDraft,
+                        onValueChange = {
+                            mangaModelOverrideDraft = it
+                            onUpdateSettings { s ->
+                                s.copy(readerSettings = s.readerSettings.copy(mangaTranslationModelOverride = it.trim()))
+                            }
+                        },
+                        label = { Text("Modelo manual para Manga (opcional)") },
+                        placeholder = { Text(mangaProvider.modelId.ifBlank { "Ej: gpt-4o-mini o gemini-2.5-flash" }) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_manga_manual_model_input")
+                    )
+                }
+
+                if (!bookProvider.isBuiltIn) {
+                    OutlinedTextField(
+                        value = bookModelOverrideDraft,
+                        onValueChange = {
+                            bookModelOverrideDraft = it
+                            onUpdateSettings { s ->
+                                s.copy(bookTranslationModelOverride = it.trim())
+                            }
+                        },
+                        label = { Text("Modelo manual para Libros (opcional)") },
+                        placeholder = { Text(bookProvider.modelId.ifBlank { "Ej: gpt-4o-mini o deepseek-chat" }) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_book_manual_model_input")
+                    )
+                }
+
+                Button(
+                    onClick = { showProviderManager = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_manage_providers_button")
+                ) {
+                    Icon(Icons.Default.Tune, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Gestionar proveedores y APIs externas", maxLines = 1, softWrap = false)
+                }
             }
         }
 
@@ -2251,7 +2409,7 @@ private fun SettingsDocumentTranslatorCard(
         ) {
             DocumentTranslationProvider.entries.forEach { provider ->
                 FilterChip(
-                    selected = selectedProvider == provider,
+                    selected = selectedWebProvider == provider,
                     onClick = {
                         onUpdateSettings { it.copy(translatorProviderId = provider.id) }
                         onShowMessage("Traductor predeterminado: ${provider.labelEs}")
@@ -2262,7 +2420,7 @@ private fun SettingsDocumentTranslatorCard(
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = selectedProvider.descriptionEs,
+            text = selectedWebProvider.descriptionEs,
             style = MaterialTheme.typography.bodySmall,
             color = kuro.textMuted
         )
@@ -2282,7 +2440,8 @@ private fun SettingsDocumentTranslatorCard(
                         onUpdateSettings {
                             it.copy(
                                 webTranslationTargetLang = lang.code,
-                                bookTranslationTargetLang = lang.code
+                                bookTranslationTargetLang = lang.code,
+                                readerSettings = it.readerSettings.copy(mangaTranslationTargetLang = lang.code)
                             )
                         }
                     },
@@ -2290,6 +2449,34 @@ private fun SettingsDocumentTranslatorCard(
                 )
             }
         }
+    }
+
+    if (showProviderManager) {
+        TranslationProviderManagerSheet(
+            providers = settings.translationProviders,
+            mangaProviderId = settings.readerSettings.mangaTranslationProviderId,
+            bookProviderId = settings.bookTranslationProviderId,
+            moduleScope = ProviderModuleTarget.BOTH,
+            credentialStore = credentialStore,
+            onSelectMangaProvider = { id ->
+                onUpdateSettings { s ->
+                    s.copy(
+                        readerSettings = s.readerSettings.copy(
+                            mangaTranslationProviderId = id,
+                            mangaTranslationProvider = id
+                        )
+                    )
+                }
+            },
+            onSelectBookProvider = { id ->
+                onUpdateSettings { s ->
+                    s.copy(bookTranslationProviderId = id)
+                }
+            },
+            onSaveProvider = onSaveTranslationProvider,
+            onDeleteProvider = onDeleteTranslationProvider,
+            onDismiss = { showProviderManager = false }
+        )
     }
 }
 

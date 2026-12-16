@@ -23,21 +23,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -73,9 +72,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,16 +80,20 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.MLKIT_OFFLINE_PROVIDER_ID
 import com.example.data.model.ReaderSettings
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationProviderProfile
 import com.example.data.reader.ChapterTranslationProgress
-import com.example.data.reader.GeminiConnectionStatus
-import com.example.data.reader.GeminiModelOption
 import com.example.data.reader.LanguageModelStatus
 import com.example.data.reader.MangaCacheInventorySummary
 import com.example.data.reader.MangaTextRegionType
 import com.example.data.reader.MangaTranslationCatalog
 import com.example.data.reader.PageTranslationResult
 import com.example.data.reader.PageTranslationStatus
+import com.example.data.reader.ProviderAvailabilityState
+import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.util.Locale
@@ -154,6 +154,7 @@ fun MangaPageTranslationOverlay(
     colorMode: String = "auto",
     presentation: String = "inpaint",
     onRetryPage: () -> Unit,
+    onSkipPage: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -277,19 +278,34 @@ fun MangaPageTranslationOverlay(
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black.copy(alpha = 0.82f))
+                    .background(Color.Black.copy(alpha = 0.85f))
                     .border(1.dp, kuro.danger.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
-                    .clickable(onClick = onRetryPage)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                Icon(Icons.Default.Refresh, "Reintentar", tint = kuro.danger, modifier = Modifier.size(14.dp))
-                Text(
-                    text = "Reintentar trad.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.clickable(onClick = onRetryPage)
+                ) {
+                    Icon(Icons.Default.Refresh, "Reintentar", tint = kuro.danger, modifier = Modifier.size(14.dp))
+                    Text(
+                        text = "Reintentar",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                if (onSkipPage != null) {
+                    Text(
+                        text = "· Omitir",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.clickable(onClick = onSkipPage)
+                    )
+                }
             }
         }
     }
@@ -346,6 +362,11 @@ private fun computeFittedTextLayout(
 fun MangaTranslationProgressWindow(
     visible: Boolean,
     progress: ChapterTranslationProgress,
+    onCloseModal: () -> Unit,
+    onCancelTranslation: () -> Unit,
+    onResumeTranslation: () -> Unit = {},
+    onRetryFailedPages: () -> Unit = {},
+    onSkipFailedPages: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -360,18 +381,18 @@ fun MangaTranslationProgressWindow(
             modifier = Modifier.fillMaxSize()
         ) {
             Surface(
-                color = Color(0xFF12121A).copy(alpha = 0.88f),
+                color = Color(0xFF12121A).copy(alpha = 0.90f),
                 shape = RoundedCornerShape(20.dp),
                 shadowElevation = 10.dp,
                 modifier = Modifier
-                    .widthIn(min = 270.dp, max = 336.dp)
+                    .widthIn(min = 280.dp, max = 350.dp)
                     .padding(horizontal = 20.dp)
                     .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                     .testTag("manga_translation_progress_window")
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(18.dp)
+                    modifier = Modifier.padding(16.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -383,13 +404,25 @@ fun MangaTranslationProgressWindow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            CircularProgressIndicator(
-                                color = kuro.accent,
-                                strokeWidth = 2.4.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (progress.isActivelyWorking) {
+                                CircularProgressIndicator(
+                                    color = kuro.accent,
+                                    strokeWidth = 2.4.dp,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Translate,
+                                    contentDescription = null,
+                                    tint = kuro.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                             Text(
-                                text = progress.currentStage.labelEs,
+                                text = when {
+                                    progress.isCancelled -> "Traducción pausada (${progress.completedPages}/${progress.totalPages})"
+                                    else -> progress.currentStage.labelEs
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
@@ -397,13 +430,26 @@ fun MangaTranslationProgressWindow(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = "${progress.percentProgress}%",
-                            fontFamily = KuroMonoFont,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.accent
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "${progress.percentProgress}%",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent
+                            )
+                            IconButton(
+                                onClick = onCloseModal,
+                                modifier = Modifier.size(32.dp).testTag("manga_progress_close_modal_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Minimizar ventana a barra superior",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
 
                     LinearProgressIndicator(
@@ -431,8 +477,14 @@ fun MangaTranslationProgressWindow(
                         )
                         if (progress.activeProviderLabel.isNotBlank()) {
                             ProgressStatRow(
-                                label = "Motor",
-                                value = progress.activeProviderLabel
+                                label = "Motor y tareas",
+                                value = "${progress.activeProviderLabel} · ${progress.activeConcurrency}x"
+                            )
+                        }
+                        if (progress.errorPages > 0) {
+                            ProgressStatRow(
+                                label = "Páginas con fallo",
+                                value = "${progress.errorPages}"
                             )
                         }
                     }
@@ -442,11 +494,212 @@ fun MangaTranslationProgressWindow(
                             text = progress.lastError,
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.danger,
-                            maxLines = 2,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    if (progress.errorPages > 0) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = onRetryFailedPages,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 38.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reintentar (${progress.errorPages})", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            }
+                            OutlinedButton(
+                                onClick = onSkipFailedPages,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 38.dp)
+                            ) {
+                                Text("Omitir", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (progress.isCancelled) {
+                            Button(
+                                onClick = onResumeTranslation,
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reanudar", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onCancelTranslation,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 40.dp).testTag("manga_progress_cancel_button")
+                            ) {
+                                Text("Cancelar pendientes", color = kuro.danger, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        TextButton(
+                            onClick = onCloseModal,
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) {
+                            Text("Segundo plano", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun MangaTranslationCompactTopBar(
+    visible: Boolean,
+    progress: ChapterTranslationProgress,
+    onExpandModal: () -> Unit,
+    onHideBar: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier
+    ) {
+        Surface(
+            color = Color(0xFF12121A).copy(alpha = 0.90f),
+            shape = RoundedCornerShape(14.dp),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .clickable(onClick = onExpandModal)
+                .testTag("manga_translation_compact_bar")
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (progress.isActivelyWorking) {
+                            CircularProgressIndicator(
+                                color = kuro.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                        }
+                        Text(
+                            text = "${progress.currentStage.labelEs} · ${progress.completedPages}/${progress.totalPages} págs.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "${progress.percentProgress}%",
+                            fontFamily = KuroMonoFont,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent
+                        )
+                        IconButton(
+                            onClick = onHideBar,
+                            modifier = Modifier.size(28.dp).testTag("manga_compact_bar_hide_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowUp,
+                                contentDescription = "Ocultar barra de progreso",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { progress.progressFraction.coerceAtLeast(0.03f) },
+                    color = kuro.accent,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MangaTranslationHiddenIndicatorPill(
+    visible: Boolean,
+    progress: ChapterTranslationProgress,
+    onRestore: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier
+    ) {
+        Surface(
+            color = Color(0xFF14141C).copy(alpha = 0.86f),
+            shape = RoundedCornerShape(20.dp),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .border(1.dp, kuro.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(20.dp))
+                .clickable(onClick = onRestore)
+                .testTag("manga_translation_hidden_indicator")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                if (progress.isActivelyWorking) {
+                    CircularProgressIndicator(
+                        color = kuro.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else {
+                    Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
+                }
+                Text(
+                    text = "${progress.percentProgress}%",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
             }
         }
     }
@@ -556,15 +809,16 @@ fun MangaTranslateFloatingButton(
 @Composable
 fun MangaTranslatorSettingsContent(
     settings: ReaderSettings,
-    geminiApiKey: String,
-    connectionStatus: GeminiConnectionStatus,
-    geminiModels: List<GeminiModelOption>,
+    providers: List<TranslationProviderProfile>,
+    credentialStore: SecureTranslationCredentialStore,
+    providerAvailability: ProviderAvailabilityState,
     modelStatuses: Map<String, LanguageModelStatus>,
     cacheInventory: MangaCacheInventorySummary,
     progress: ChapterTranslationProgress,
     onUpdateReaderSettings: ((ReaderSettings) -> ReaderSettings) -> Unit,
-    onUpdateGeminiApiKey: (String) -> Unit,
-    onRefreshGeminiModels: () -> Unit,
+    onSelectProvider: (String) -> Unit,
+    onSaveProvider: (TranslationProviderProfile, String?) -> Unit,
+    onDeleteProvider: (String) -> Unit,
     onRefreshModels: () -> Unit,
     onDownloadModel: (String) -> Unit,
     onDeleteModel: (String) -> Unit,
@@ -575,17 +829,27 @@ fun MangaTranslatorSettingsContent(
 ) {
     val kuro = LocalKuroColors.current
     val allLanguages = remember { MangaTranslationCatalog.getAllAvailableLanguages() }
+    val mergedProviders = remember(providers) {
+        SecureTranslationCredentialStore.ensureBuiltInProviders(providers)
+    }
+    val activeProvider = remember(mergedProviders, settings.mangaTranslationProviderId) {
+        SecureTranslationCredentialStore.resolveProvider(mergedProviders, settings.mangaTranslationProviderId)
+    }
+
     var showAllSourceLangs by remember { mutableStateOf(false) }
     var showAllTargetLangs by remember { mutableStateOf(false) }
     var showAllMlModels by remember { mutableStateOf(false) }
-    var showApiKeyText by remember { mutableStateOf(false) }
-    var apiKeyDraft by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+    var showProviderManager by remember { mutableStateOf(false) }
+    var showApiExplainer by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var expandedMangaIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var manualModelDraft by remember(settings.mangaTranslationModelOverride) {
+        mutableStateOf(settings.mangaTranslationModelOverride)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
 
-        // 1. Live Connection Status & Provider Selector
+        // 1. Built-in Free Status + Simple / Advanced Mode
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -600,11 +864,15 @@ fun MangaTranslatorSettingsContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Estado de conexión", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                val statusColor = when (connectionStatus) {
-                    GeminiConnectionStatus.ONLINE_READY -> Color(0xFF10B981)
-                    GeminiConnectionStatus.ONLINE_NO_KEY -> kuro.warning
-                    GeminiConnectionStatus.OFFLINE -> kuro.danger
+                Text("Motor de traducción", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                val statusColor = when (providerAvailability) {
+                    ProviderAvailabilityState.READY_FREE,
+                    ProviderAvailabilityState.READY_EXTERNAL,
+                    ProviderAvailabilityState.READY_OFFLINE -> Color(0xFF10B981)
+                    ProviderAvailabilityState.MISSING_KEY,
+                    ProviderAvailabilityState.MISSING_MODEL,
+                    ProviderAvailabilityState.BAD_URL -> kuro.warning
+                    ProviderAvailabilityState.NO_INTERNET -> kuro.danger
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -616,13 +884,13 @@ fun MangaTranslatorSettingsContent(
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Icon(
-                        if (connectionStatus == GeminiConnectionStatus.OFFLINE) Icons.Default.WifiOff else Icons.Default.Wifi,
+                        if (providerAvailability == ProviderAvailabilityState.NO_INTERNET) Icons.Default.WifiOff else Icons.Default.Wifi,
                         null,
                         tint = statusColor,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = connectionStatus.labelEs,
+                        text = providerAvailability.labelEs,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = statusColor
@@ -630,116 +898,147 @@ fun MangaTranslatorSettingsContent(
                 }
             }
 
-            Text("Proveedor de traducción", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+            // Simple quick selector between Built-in Free & Offline ML Kit (always accessible without technical setup)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf(
-                    "gemini" to "Gemini (IA en línea)",
-                    "mlkit" to "ML Kit (Sin conexión)"
-                ).forEach { (id, lbl) ->
-                    val sel = settings.mangaTranslationProvider == id
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clickable { onUpdateReaderSettings { it.copy(mangaTranslationProvider = id) } }
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                            .testTag("translator_provider_$id")
-                    ) {
-                        Text(
-                            text = lbl,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                            color = if (sel) kuro.accent else kuro.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                val isFreeSel = activeProvider.id == FREE_BUILTIN_PROVIDER_ID
+                val isOfflineSel = activeProvider.id == MLKIT_OFFLINE_PROVIDER_ID
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isFreeSel) kuro.accentSubtle else kuro.bgCard)
+                        .border(1.dp, if (isFreeSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                        .clickable { onSelectProvider(FREE_BUILTIN_PROVIDER_ID) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("translator_provider_free")
+                ) {
+                    Text(
+                        text = "Gratuito integrado",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isFreeSel) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isFreeSel) kuro.accent else kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isOfflineSel) kuro.accentSubtle else kuro.bgCard)
+                        .border(1.dp, if (isOfflineSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                        .clickable { onSelectProvider(MLKIT_OFFLINE_PROVIDER_ID) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("translator_provider_mlkit")
+                ) {
+                    Text(
+                        text = "ML Kit (Offline)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isOfflineSel) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isOfflineSel) kuro.accent else kuro.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
+
+            if (activeProvider.format == TranslationApiFormat.FREE_BUILTIN) {
+                Text(
+                    text = "Listo sin claves API ni cuentas. Sujeto a límites de frecuencia y tamaño por bloque en línea.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
+            } else if (!activeProvider.isBuiltIn) {
+                Text(
+                    text = "Proveedor externo activo: ${activeProvider.name}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.accent
+                )
+            }
+
+            TranslatorSwitchRow(
+                title = "Modo avanzado (APIs y modelos)",
+                subtitle = "Opcional: añade proveedores OpenAI, Gemini o endpoints REST propios.",
+                checked = settings.mangaTranslationAdvancedUi,
+                onCheckedChange = { adv ->
+                    onUpdateReaderSettings { it.copy(mangaTranslationAdvancedUi = adv) }
+                },
+                testTag = "manga_translator_advanced_toggle"
+            )
         }
 
-        // 2. Gemini API Key & Model Selector
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(kuro.bgElevated)
-                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+        // 2. Advanced Mode: Custom API Manager & Manual Model Override (no preset model chips)
+        AnimatedVisibility(visible = settings.mangaTranslationAdvancedUi) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(kuro.bgElevated)
+                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.Key, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                    Text("Clave API y modelo Gemini", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
-                }
-                IconButton(onClick = onRefreshGeminiModels, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Refresh, "Actualizar modelos Gemini", tint = kuro.accent, modifier = Modifier.size(18.dp))
-                }
-            }
-
-            OutlinedTextField(
-                value = apiKeyDraft,
-                onValueChange = {
-                    apiKeyDraft = it
-                    onUpdateGeminiApiKey(it.trim())
-                },
-                label = { Text("Clave API de Gemini (AI Studio)") },
-                placeholder = { Text("AIza...") },
-                singleLine = true,
-                visualTransformation = if (showApiKeyText) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    IconButton(onClick = { showApiKeyText = !showApiKeyText }) {
-                        Icon(
-                            if (showApiKeyText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Mostrar u ocultar clave",
-                            tint = kuro.textSecondary
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Configuración avanzada (opcional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    TextButton(onClick = { showApiExplainer = !showApiExplainer }) {
+                        Icon(Icons.Default.HelpOutline, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("¿Qué es una API?", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
                     }
-                },
-                modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input")
-            )
+                }
 
-            Text("Modelo de Gemini disponible", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                geminiModels.forEach { model ->
-                    val sel = settings.mangaTranslationGeminiModel == model.id
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) kuro.accentSubtle else kuro.bgCard)
-                            .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clickable { onUpdateReaderSettings { it.copy(mangaTranslationGeminiModel = model.id) } }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Column {
-                            Text(
-                                text = model.displayName,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                color = if (sel) kuro.accent else kuro.textPrimary
-                            )
-                            Text(
-                                text = model.id,
-                                fontFamily = KuroMonoFont,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = kuro.textMuted
-                            )
-                        }
-                    }
+                AnimatedVisibility(visible = showApiExplainer) {
+                    Text(
+                        text = "Una API permite usar servicios externos con tu propia clave si buscas otros modelos o mayores límites. No es obligatoria para usar Kuro.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary
+                    )
+                }
+
+                if (activeProvider.format != TranslationApiFormat.FREE_BUILTIN &&
+                    activeProvider.format != TranslationApiFormat.MLKIT_OFFLINE
+                ) {
+                    OutlinedTextField(
+                        value = manualModelDraft,
+                        onValueChange = { raw ->
+                            manualModelDraft = raw
+                            onUpdateReaderSettings {
+                                it.copy(
+                                    mangaTranslationModelOverride = raw.trim(),
+                                    mangaTranslationGeminiModel = raw.trim()
+                                )
+                            }
+                        },
+                        label = { Text("Modelo manual para este lector (opcional)") },
+                        placeholder = { Text(activeProvider.modelId.ifBlank { "Escribe el ID exacto del modelo" }) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("manga_manual_model_input")
+                    )
+                }
+
+                Button(
+                    onClick = { showProviderManager = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("manga_open_provider_manager_button")
+                ) {
+                    Icon(Icons.Default.Tune, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Gestionar proveedores y APIs (${mergedProviders.size})")
                 }
             }
         }
@@ -913,7 +1212,7 @@ fun MangaTranslatorSettingsContent(
             )
             TranslatorSwitchRow(
                 title = "Respaldo sin conexión con ML Kit",
-                subtitle = "Si Gemini no tiene red, intenta traducir con paquetes locales.",
+                subtitle = "Si el servicio en línea falla, intenta usar paquetes descargados.",
                 checked = settings.mangaTranslationFallbackOffline,
                 onCheckedChange = { v -> onUpdateReaderSettings { it.copy(mangaTranslationFallbackOffline = v) } }
             )
@@ -1187,6 +1486,21 @@ fun MangaTranslatorSettingsContent(
                 color = kuro.accent
             )
         }
+    }
+
+    if (showProviderManager) {
+        TranslationProviderManagerSheet(
+            providers = mergedProviders,
+            mangaProviderId = activeProvider.id,
+            bookProviderId = activeProvider.id,
+            moduleScope = ProviderModuleTarget.MANGA,
+            credentialStore = credentialStore,
+            onSelectMangaProvider = onSelectProvider,
+            onSelectBookProvider = {},
+            onSaveProvider = onSaveProvider,
+            onDeleteProvider = onDeleteProvider,
+            onDismiss = { showProviderManager = false }
+        )
     }
 
     if (confirmClearCache) {

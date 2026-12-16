@@ -1,0 +1,1415 @@
+package com.example.data.reader
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationAuthMode
+import com.example.data.model.TranslationProviderProfile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+enum class TranslationErrorCategory {
+    NO_INTERNET,
+    MISSING_API_KEY,
+    MISSING_MODEL_ID,
+    BAD_ENDPOINT,
+    AUTH,
+    RATE_LIMIT,
+    MODEL_ERROR,
+    TIMEOUT,
+    PROVIDER_UNAVAILABLE,
+    PARSE_ERROR,
+    IMAGE_INCOMPATIBLE,
+    OFFLINE_MODEL_MISSING,
+    LOCAL_ERROR
+}
+
+class TranslationFailureException(
+    val category: TranslationErrorCategory,
+    val userMessageEs: String,
+    val retryable: Boolean,
+    val suggestedRetryAfterMs: Long = 0L,
+    cause: Throwable? = null
+) : IOException(userMessageEs, cause)
+
+enum class ProviderAvailabilityState(val labelEs: String) {
+    READY_FREE("Servicio gratuito listo"),
+    READY_EXTERNAL("Proveedor listo"),
+    READY_OFFLINE("Sin conexión listo"),
+    MISSING_KEY("Falta clave API"),
+    MISSING_MODEL("Falta modelo manual"),
+    BAD_URL("URL no válida"),
+    NO_INTERNET("Sin conexión a internet")
+}
+
+data class ProviderConnectionTestResult(
+    val success: Boolean,
+    val titleEs: String,
+    val detailEs: String,
+    val latencyMs: Long = 0L,
+    val category: TranslationErrorCategory? = null
+)
+
+/**
+ * Dynamic concurrency & rate-limit controller shared by Manga and Book translators.
+ * Prevents both single-request bottlenecks and unbounded request storms.
+ */
+class AdaptiveConcurrencyController(
+    private val maxUpperBound: Int,
+    initialWorkers: Int
+) {
+    private val activeLimit = AtomicInteger(initialWorkers.coerceIn(1, maxUpperBound))
+    private val cooldownUntilMs = AtomicLong(0L)
+    private val consecutiveSuccesses = AtomicInteger(0)
+
+    fun currentConcurrency(): Int = activeLimit.get()
+
+    suspend fun awaitCooldownIfNeeded() {
+        val waitMs = cooldownUntilMs.get() - System.currentTimeMillis()
+        if (waitMs in 1..15_000L) {
+            delay(waitMs)
+        }
+    }
+
+    fun recordSuccess(latencyMs: Long) {
+        val streak = consecutiveSuccesses.incrementAndGet()
+        if (latencyMs < 5500L && streak >= 3) {
+            consecutiveSuccesses.set(0)
+            activeLimit.updateAndGet { cur -> (cur + 1).coerceAtMost(maxUpperBound) }
+        }
+    }
+
+    fun recordFailure(err: Throwable) {
+        consecutiveSuccesses.set(0)
+        val failure = err as? TranslationFailureException
+        when (failure?.category) {
+            TranslationErrorCategory.RATE_LIMIT -> {
+                activeLimit.set(1)
+                val backoff = failure.suggestedRetryAfterMs.coerceIn(1200L, 12_000L)
+                cooldownUntilMs.set(System.currentTimeMillis() + backoff)
+            }
+            TranslationErrorCategory.TIMEOUT, TranslationErrorCategory.PROVIDER_UNAVAILABLE -> {
+                activeLimit.updateAndGet { cur -> (cur - 1).coerceAtLeast(1) }
+            }
+            else -> Unit
+        }
+    }
+}
+
+object UnifiedTranslationClient {
+
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private const val FREE_GTX_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
+    private const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+    private const val MAX_FREE_BATCH_CHARS = 1800
+    private const val MAX_FREE_BATCH_ITEMS = 12
+
+    private val baseHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(16, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(24, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private fun clientForTimeout(timeoutSeconds: Int): OkHttpClient {
+        val safeSec = timeoutSeconds.coerceIn(10, 180).toLong()
+        return baseHttpClient.newBuilder()
+            .connectTimeout(minOf(20L, safeSec), TimeUnit.SECONDS)
+            .readTimeout(safeSec, TimeUnit.SECONDS)
+            .writeTimeout(minOf(30L, safeSec), TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun isInternetAvailable(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        val hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        return hasTransport && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun checkAvailability(
+        context: Context,
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String = ""
+    ): ProviderAvailabilityState {
+        val online = isInternetAvailable(context)
+        if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            return ProviderAvailabilityState.READY_OFFLINE
+        }
+        if (!online) return ProviderAvailabilityState.NO_INTERNET
+        if (profile.format == TranslationApiFormat.FREE_BUILTIN) {
+            return ProviderAvailabilityState.READY_FREE
+        }
+        if (profile.requiresApiKey && apiKey.trim().isEmpty()) {
+            return ProviderAvailabilityState.MISSING_KEY
+        }
+        val effectiveModel = effectiveModelId(profile, modelOverride)
+        if (profile.requiresManualModelId && effectiveModel.isEmpty()) {
+            return ProviderAvailabilityState.MISSING_MODEL
+        }
+        if (profile.baseUrl.trim().isEmpty() &&
+            (profile.format == TranslationApiFormat.OPENAI_COMPATIBLE || profile.format == TranslationApiFormat.CUSTOM_REST_JSON)
+        ) {
+            return ProviderAvailabilityState.BAD_URL
+        }
+        return ProviderAvailabilityState.READY_EXTERNAL
+    }
+
+    fun effectiveModelId(profile: TranslationProviderProfile, modelOverride: String): String {
+        return modelOverride.trim().ifEmpty { profile.modelId.trim() }
+    }
+
+    fun recommendedBookChunkMaxChars(profile: TranslationProviderProfile): Int {
+        return when (profile.format) {
+            TranslationApiFormat.FREE_BUILTIN -> 1950
+            TranslationApiFormat.MLKIT_OFFLINE -> 1500
+            TranslationApiFormat.OPENAI_COMPATIBLE,
+            TranslationApiFormat.GEMINI_API -> 6800
+            TranslationApiFormat.CUSTOM_REST_JSON -> 3800
+        }
+    }
+
+    fun recommendedBookSegmentsPerChunk(profile: TranslationProviderProfile): Int {
+        return when (profile.format) {
+            TranslationApiFormat.FREE_BUILTIN -> 12
+            TranslationApiFormat.MLKIT_OFFLINE -> 10
+            TranslationApiFormat.OPENAI_COMPATIBLE,
+            TranslationApiFormat.GEMINI_API -> 28
+            TranslationApiFormat.CUSTOM_REST_JSON -> 16
+        }
+    }
+
+    fun recommendedMaxConcurrency(profile: TranslationProviderProfile, isLowRamDevice: Boolean): Int {
+        return when (profile.format) {
+            TranslationApiFormat.FREE_BUILTIN -> if (isLowRamDevice) 1 else 2
+            TranslationApiFormat.MLKIT_OFFLINE -> 1
+            TranslationApiFormat.OPENAI_COMPATIBLE,
+            TranslationApiFormat.GEMINI_API -> if (isLowRamDevice) 2 else 3
+            TranslationApiFormat.CUSTOM_REST_JSON -> if (isLowRamDevice) 1 else 2
+        }
+    }
+
+    suspend fun testProviderConnection(
+        context: Context,
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String = ""
+    ): ProviderConnectionTestResult = withContext(Dispatchers.IO) {
+        if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            return@withContext ProviderConnectionTestResult(
+                success = true,
+                titleEs = "Proveedor local disponible",
+                detailEs = "ML Kit funciona sin internet descargando paquetes de idioma desde los ajustes."
+            )
+        }
+        if (!isInternetAvailable(context)) {
+            return@withContext ProviderConnectionTestResult(
+                success = false,
+                titleEs = "Sin conexión a internet",
+                detailEs = "Comprueba tu red Wi-Fi o datos móviles e inténtalo de nuevo.",
+                category = TranslationErrorCategory.NO_INTERNET
+            )
+        }
+
+        val probeId = "probe_0"
+        val start = System.currentTimeMillis()
+        val res = translateSegmentsInternal(
+            profile = profile,
+            apiKey = apiKey,
+            modelOverride = modelOverride,
+            sourceLang = "en",
+            targetLang = "es",
+            entries = listOf(SegmentEntry(id = probeId, text = "Hello world.", tag = "p")),
+            isMangaMode = false,
+            chapterTitle = null
+        )
+        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        res.fold(
+            onSuccess = { map ->
+                val sample = map[probeId].orEmpty().ifBlank { "OK" }
+                val usedModel = effectiveModelId(profile, modelOverride)
+                val modelText = if (usedModel.isNotEmpty()) "Modelo «$usedModel» · " else ""
+                ProviderConnectionTestResult(
+                    success = true,
+                    titleEs = "Conexión verificada (${elapsed} ms)",
+                    detailEs = "${modelText}Respuesta de prueba: «$sample»",
+                    latencyMs = elapsed
+                )
+            },
+            onFailure = { err ->
+                val txErr = err as? TranslationFailureException
+                ProviderConnectionTestResult(
+                    success = false,
+                    titleEs = "Error de conexión",
+                    detailEs = txErr?.userMessageEs ?: (err.message ?: "No se pudo conectar con el proveedor."),
+                    latencyMs = elapsed,
+                    category = txErr?.category ?: TranslationErrorCategory.PROVIDER_UNAVAILABLE
+                )
+            }
+        )
+    }
+
+    suspend fun translateMangaBlocks(
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String = "",
+        sourceLang: String,
+        targetLang: String,
+        blocks: List<MangaBlockTranslationInput>
+    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        if (blocks.isEmpty()) return@withContext Result.success(emptyMap())
+        val entries = blocks.map {
+            SegmentEntry(
+                id = it.id,
+                text = it.text,
+                tag = it.regionType,
+                detectedSourceLang = it.detectedSourceLang
+            )
+        }
+        translateSegmentsInternal(
+            profile = profile,
+            apiKey = apiKey,
+            modelOverride = modelOverride,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            entries = entries,
+            isMangaMode = true,
+            chapterTitle = null
+        )
+    }
+
+    suspend fun translateBookSegments(
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String = "",
+        sourceLang: String,
+        targetLang: String,
+        segments: List<BookSegmentTranslationInput>,
+        chapterTitle: String? = null
+    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        if (segments.isEmpty()) return@withContext Result.success(emptyMap())
+        val entries = segments.map {
+            SegmentEntry(id = it.id, text = it.text, tag = it.tag)
+        }
+        translateSegmentsInternal(
+            profile = profile,
+            apiKey = apiKey,
+            modelOverride = modelOverride,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            entries = entries,
+            isMangaMode = false,
+            chapterTitle = chapterTitle
+        )
+    }
+
+    internal data class SegmentEntry(
+        val id: String,
+        val text: String,
+        val tag: String,
+        val detectedSourceLang: String? = null
+    )
+
+    private suspend fun translateSegmentsInternal(
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        isMangaMode: Boolean,
+        chapterTitle: String?
+    ): Result<Map<String, String>> {
+        val guardMs = ((profile.timeoutSeconds.coerceIn(10, 180) + 12) * 1000L)
+        return try {
+            withTimeout(guardMs) {
+                when (profile.format) {
+                    TranslationApiFormat.FREE_BUILTIN -> {
+                        translateWithFreeBuiltIn(
+                            profile = profile,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            entries = entries,
+                            preserveInlineMarkers = !isMangaMode
+                        )
+                    }
+                    TranslationApiFormat.MLKIT_OFFLINE -> {
+                        Result.failure(
+                            TranslationFailureException(
+                                category = TranslationErrorCategory.OFFLINE_MODEL_MISSING,
+                                userMessageEs = "ML Kit sin conexión requiere ejecutarse con modelos locales descargados.",
+                                retryable = false
+                            )
+                        )
+                    }
+                    TranslationApiFormat.OPENAI_COMPATIBLE -> {
+                        translateWithOpenAiCompatible(
+                            profile = profile,
+                            apiKey = apiKey,
+                            modelOverride = modelOverride,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            entries = entries,
+                            isMangaMode = isMangaMode,
+                            chapterTitle = chapterTitle
+                        )
+                    }
+                    TranslationApiFormat.GEMINI_API -> {
+                        translateWithGeminiApi(
+                            profile = profile,
+                            apiKey = apiKey,
+                            modelOverride = modelOverride,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            entries = entries,
+                            isMangaMode = isMangaMode,
+                            chapterTitle = chapterTitle
+                        )
+                    }
+                    TranslationApiFormat.CUSTOM_REST_JSON -> {
+                        translateWithCustomRestJson(
+                            profile = profile,
+                            apiKey = apiKey,
+                            modelOverride = modelOverride,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            entries = entries,
+                            isMangaMode = isMangaMode,
+                            chapterTitle = chapterTitle
+                        )
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (te: kotlinx.coroutines.TimeoutCancellationException) {
+            Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.TIMEOUT,
+                    userMessageEs = "El proveedor tardó demasiado en responder (${profile.timeoutSeconds} s).",
+                    retryable = true,
+                    cause = te
+                )
+            )
+        } catch (t: Throwable) {
+            Result.failure(classifyThrowable(t, profile))
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. FREE BUILT-IN PROVIDER (Google Translate public gtx endpoint, zero API key)
+    // -------------------------------------------------------------------------
+
+    private suspend fun translateWithFreeBuiltIn(
+        profile: TranslationProviderProfile,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        preserveInlineMarkers: Boolean
+    ): Result<Map<String, String>> {
+        val out = LinkedHashMap<String, String>(entries.size)
+        val batches = groupForFreeEndpoint(entries)
+        val client = clientForTimeout(profile.timeoutSeconds)
+        val endpoint = profile.baseUrl.trim().ifBlank { FREE_GTX_ENDPOINT }
+
+        for (batch in batches) {
+            val resolved = translateFreeBatchRecursive(
+                client = client,
+                endpoint = endpoint,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                batch = batch,
+                preserveInlineMarkers = preserveInlineMarkers,
+                depth = 0
+            ).getOrElse { err ->
+                return Result.failure(err)
+            }
+            out.putAll(resolved)
+        }
+        return Result.success(out)
+    }
+
+    internal fun groupForFreeEndpoint(entries: List<SegmentEntry>): List<List<SegmentEntry>> {
+        if (entries.isEmpty()) return emptyList()
+        val batches = ArrayList<List<SegmentEntry>>()
+        var current = ArrayList<SegmentEntry>()
+        var charCount = 0
+        for (item in entries) {
+            val estLen = item.text.length + 14
+            if (current.isNotEmpty() && (charCount + estLen > MAX_FREE_BATCH_CHARS || current.size >= MAX_FREE_BATCH_ITEMS)) {
+                batches += current
+                current = ArrayList()
+                charCount = 0
+            }
+            current += item
+            charCount += estLen
+        }
+        if (current.isNotEmpty()) batches += current
+        return batches
+    }
+
+    private suspend fun translateFreeBatchRecursive(
+        client: OkHttpClient,
+        endpoint: String,
+        sourceLang: String,
+        targetLang: String,
+        batch: List<SegmentEntry>,
+        preserveInlineMarkers: Boolean,
+        depth: Int
+    ): Result<Map<String, String>> {
+        if (batch.isEmpty()) return Result.success(emptyMap())
+
+        val normTarget = normalizeFreeLangCode(targetLang)
+        val normSource = resolveBatchSourceLang(sourceLang, batch)
+
+        if (batch.size == 1) {
+            val single = batch.first()
+            val prepared = if (preserveInlineMarkers) encodeMarkersToTokens(single.text) else single.text
+            val translatedRaw = executeFreeGtxWithRetry(client, endpoint, normSource, normTarget, prepared)
+                .getOrElse { return Result.failure(it) }
+            val restored = if (preserveInlineMarkers) restoreTokensToMarkers(translatedRaw) else translatedRaw
+            return Result.success(mapOf(single.id to restored.trim().ifBlank { single.text }))
+        }
+
+        // Indexed marker wrapping keeps bubble/paragraph identity strictly separated
+        val joinedPayload = buildString {
+            batch.forEachIndexed { idx, entry ->
+                val textBody = if (preserveInlineMarkers) encodeMarkersToTokens(entry.text) else entry.text
+                if (idx > 0) append("\n")
+                append("[[KURO_SEG_$idx]]\n")
+                append(textBody)
+            }
+        }
+
+        val translatedBlock = executeFreeGtxWithRetry(client, endpoint, normSource, normTarget, joinedPayload)
+            .getOrElse { return Result.failure(it) }
+
+        val splitByIds = parseFreeDelimitedBatch(translatedBlock, batch, preserveInlineMarkers)
+        if (splitByIds != null) {
+            return Result.success(splitByIds)
+        }
+
+        // Delimiters were altered/dropped on this batch: split cleanly in half so IDs NEVER get merged
+        val mid = batch.size / 2
+        val left = translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(0, mid), preserveInlineMarkers, depth + 1)
+            .getOrElse { return Result.failure(it) }
+        delay(120L)
+        val right = translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(mid, batch.size), preserveInlineMarkers, depth + 1)
+            .getOrElse { return Result.failure(it) }
+        val merged = LinkedHashMap<String, String>(batch.size)
+        merged.putAll(left)
+        merged.putAll(right)
+        return Result.success(merged)
+    }
+
+    private fun resolveBatchSourceLang(sourceLang: String, batch: List<SegmentEntry>): String {
+        val clean = sourceLang.trim()
+        if (!clean.isBlank() && !clean.equals("auto", ignoreCase = true)) {
+            return normalizeFreeLangCode(clean)
+        }
+        val detected = batch.firstNotNullOfOrNull { it.detectedSourceLang?.takeIf { s -> s.isNotBlank() && s != "auto" } }
+        return if (detected != null) normalizeFreeLangCode(detected) else "auto"
+    }
+
+    private suspend fun executeFreeGtxWithRetry(
+        client: OkHttpClient,
+        endpoint: String,
+        sourceCode: String,
+        targetCode: String,
+        queryText: String
+    ): Result<String> {
+        var attempt = 0
+        var lastError: Throwable? = null
+        while (attempt < 3) {
+            attempt++
+            val res = executeSingleFreeGtxRequest(client, endpoint, sourceCode, targetCode, queryText)
+            if (res.isSuccess) return res
+            val err = res.exceptionOrNull()
+            lastError = err
+            val txErr = err as? TranslationFailureException
+            if (txErr == null || !txErr.retryable || attempt >= 3) {
+                return Result.failure(err ?: TranslationFailureException(TranslationErrorCategory.PROVIDER_UNAVAILABLE, "Error del servicio gratuito.", false))
+            }
+            val backoff = txErr.suggestedRetryAfterMs.takeIf { it > 0 } ?: (attempt * 1100L)
+            delay(backoff.coerceAtMost(8000L))
+        }
+        return Result.failure(lastError ?: IOException("Servicio gratuito no disponible temporalmente."))
+    }
+
+    private fun executeSingleFreeGtxRequest(
+        client: OkHttpClient,
+        endpoint: String,
+        sourceCode: String,
+        targetCode: String,
+        queryText: String
+    ): Result<String> {
+        val baseUrl = endpoint.toHttpUrlOrNull()
+            ?: return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.BAD_ENDPOINT,
+                    userMessageEs = "URL del servicio gratuito no válida.",
+                    retryable = false
+                )
+            )
+        val url = baseUrl.newBuilder()
+            .addQueryParameter("client", "gtx")
+            .addQueryParameter("sl", sourceCode)
+            .addQueryParameter("tl", targetCode)
+            .addQueryParameter("dt", "t")
+            .build()
+
+        val formBody = FormBody.Builder(Charsets.UTF_8)
+            .add("q", queryText)
+            .build()
+
+        val postReq = Request.Builder()
+            .url(url)
+            .post(formBody)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+            .build()
+
+        return try {
+            client.newCall(postReq).execute().use { resp ->
+                val code = resp.code
+                val raw = resp.body?.string().orEmpty()
+                if (code == 400 || code == 405 || code == 411) {
+                    // Fallback to GET if endpoint rejects POST form
+                    val getUrl = url.newBuilder().addQueryParameter("q", queryText).build()
+                    val getReq = Request.Builder()
+                        .url(getUrl)
+                        .get()
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")
+                        .build()
+                    client.newCall(getReq).execute().use { getResp ->
+                        handleFreeHttpResponse(getResp.code, getResp.header("Retry-After"), getResp.body?.string().orEmpty())
+                    }
+                } else {
+                    handleFreeHttpResponse(code, resp.header("Retry-After"), raw)
+                }
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(classifyThrowable(t, null, isFreeBuiltIn = true))
+        }
+    }
+
+    private fun handleFreeHttpResponse(
+        httpCode: Int,
+        retryAfterHeader: String?,
+        rawBody: String
+    ): Result<String> {
+        if (httpCode == 429) {
+            val retrySec = retryAfterHeader?.trim()?.toLongOrNull()?.coerceIn(2L, 30L) ?: 3L
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.RATE_LIMIT,
+                    userMessageEs = "El servicio gratuito alcanzó su límite temporal de solicitudes (HTTP 429). Reintentando o selecciona otro proveedor.",
+                    retryable = true,
+                    suggestedRetryAfterMs = retrySec * 1000L
+                )
+            )
+        }
+        if (httpCode !in 200..299) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessageEs = "El servicio gratuito no pudo responder en este momento (HTTP $httpCode). Puedes reintentar o configurar otro proveedor.",
+                    retryable = httpCode >= 500
+                )
+            )
+        }
+        val text = parseFreeGtxResponse(rawBody)
+            ?: return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.PARSE_ERROR,
+                    userMessageEs = "El servicio gratuito devolvió una respuesta inesperada. Intenta de nuevo.",
+                    retryable = true
+                )
+            )
+        return Result.success(text)
+    }
+
+    internal fun parseFreeGtxResponse(rawJson: String): String? {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("[")) return null
+        val rootArr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return null
+        val sentencesArr = rootArr.optJSONArray(0) ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until sentencesArr.length()) {
+            val piece = sentencesArr.optJSONArray(i)?.optString(0).orEmpty()
+            if (piece.isNotEmpty()) sb.append(piece)
+        }
+        val out = sb.toString()
+        return out.takeIf { it.isNotBlank() }
+    }
+
+    internal fun parseFreeDelimitedBatch(
+        translatedBlock: String,
+        batch: List<SegmentEntry>,
+        restoreBookMarkers: Boolean
+    ): Map<String, String>? {
+        val markerRegex = Regex("""\[\[\s*KURO[_\s-]*SEG[_\s-]*(\d+)\s*\]\]""", RegexOption.IGNORE_CASE)
+        val matches = markerRegex.findAll(translatedBlock).toList()
+        if (matches.size != batch.size) return null
+
+        val out = LinkedHashMap<String, String>(batch.size)
+        for (i in matches.indices) {
+            val match = matches[i]
+            val idxNum = match.groupValues[1].toIntOrNull() ?: return null
+            if (idxNum != i) return null
+            val start = match.range.last + 1
+            val end = if (i + 1 < matches.size) matches[i + 1].range.first else translatedBlock.length
+            if (end < start) return null
+            val rawSlice = translatedBlock.substring(start, end).trim()
+            val cleaned = if (restoreBookMarkers) restoreTokensToMarkers(rawSlice) else rawSlice
+            out[batch[i].id] = cleaned.ifBlank { batch[i].text }
+        }
+        return if (out.size == batch.size) out else null
+    }
+
+    internal fun encodeMarkersToTokens(text: String): String {
+        return text
+            .replace("[[i]]", " ⟪I1⟫ ")
+            .replace("[[/i]]", " ⟪I0⟫ ")
+            .replace("[[em]]", " ⟪I1⟫ ")
+            .replace("[[/em]]", " ⟪I0⟫ ")
+            .replace("[[b]]", " ⟪B1⟫ ")
+            .replace("[[/b]]", " ⟪B0⟫ ")
+            .replace("[[strong]]", " ⟪B1⟫ ")
+            .replace("[[/strong]]", " ⟪B0⟫ ")
+            .replace("[[br]]", " ⟪BR⟫ ")
+    }
+
+    internal fun restoreTokensToMarkers(text: String): String {
+        return text
+            .replace(Regex("""\s*⟪\s*I1\s*⟫\s*"""), "[[i]]")
+            .replace(Regex("""\s*⟪\s*I0\s*⟫\s*"""), "[[/i]]")
+            .replace(Regex("""\s*⟪\s*B1\s*⟫\s*"""), "[[b]]")
+            .replace(Regex("""\s*⟪\s*B0\s*⟫\s*"""), "[[/b]]")
+            .replace(Regex("""\s*⟪\s*BR\s*⟫\s*"""), " [[br]] ")
+            .replace(Regex("[ \\t]+"), " ")
+            .trim()
+    }
+
+    private fun normalizeFreeLangCode(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.equals("auto", ignoreCase = true)) return "auto"
+        return when (clean.lowercase(Locale.ROOT)) {
+            "zh", "zh-hans" -> "zh-CN"
+            "zh-hant" -> "zh-TW"
+            "jp" -> "ja"
+            "kr" -> "ko"
+            else -> clean
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. OPENAI / OPENAI-COMPATIBLE ADAPTER
+    // -------------------------------------------------------------------------
+
+    private suspend fun translateWithOpenAiCompatible(
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        isMangaMode: Boolean,
+        chapterTitle: String?
+    ): Result<Map<String, String>> {
+        val model = effectiveModelId(profile, modelOverride)
+        if (model.isEmpty()) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.MISSING_MODEL_ID,
+                    userMessageEs = "Escribe manualmente el nombre o identificador del modelo para «${profile.name}».",
+                    retryable = false
+                )
+            )
+        }
+        val cleanKey = apiKey.trim()
+        if (profile.requiresApiKey && cleanKey.isEmpty()) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.MISSING_API_KEY,
+                    userMessageEs = "Introduce una clave API para «${profile.name}».",
+                    retryable = false
+                )
+            )
+        }
+
+        val url = resolveOpenAiChatEndpoint(profile.baseUrl, profile.endpointPath)
+            ?: return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.BAD_ENDPOINT,
+                    userMessageEs = "La URL del proveedor «${profile.name}» no es válida.",
+                    retryable = false
+                )
+            )
+
+        val (sysPrompt, userPrompt) = buildStructuredPrompts(sourceLang, targetLang, entries, isMangaMode, chapterTitle)
+        val client = clientForTimeout(profile.timeoutSeconds)
+        val expectedIds = entries.map { it.id }.toSet()
+
+        fun buildBody(useResponseFormat: Boolean): String {
+            return JSONObject().apply {
+                put("model", model)
+                put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
+                if (useResponseFormat) {
+                    put("response_format", JSONObject().put("type", "json_object"))
+                }
+                put(
+                    "messages",
+                    JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content", sysPrompt))
+                        put(JSONObject().put("role", "user").put("content", userPrompt))
+                    }
+                )
+            }.toString()
+        }
+
+        var attempt = 0
+        var allowResponseFormat = true
+        while (attempt < 2) {
+            attempt++
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .post(buildBody(allowResponseFormat).toRequestBody(JSON_MEDIA))
+                .header("Accept", "application/json")
+            applyAuthAndHeaders(reqBuilder, profile, cleanKey)
+
+            try {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val code = resp.code
+                    val rawBody = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        if (allowResponseFormat && code == 400 && rawBody.contains("response_format", ignoreCase = true)) {
+                            allowResponseFormat = false
+                            continue
+                        }
+                        val err = mapHttpErrorToException(code, resp.header("Retry-After"), rawBody, profile, model)
+                        if (err.retryable && attempt < 2) {
+                            val waitMs = err.suggestedRetryAfterMs.takeIf { it > 0 } ?: 1400L
+                            delay(waitMs.coerceAtMost(8000L))
+                            continue
+                        }
+                        return Result.failure(err)
+                    }
+
+                    val contentText = extractOpenAiContent(rawBody)
+                        ?: return Result.failure(
+                            TranslationFailureException(
+                                category = TranslationErrorCategory.EMPTY_RESPONSE,
+                                userMessageEs = "El modelo «$model» no devolvió contenido traducido.",
+                                retryable = false
+                            )
+                        )
+                    val parsed = GeminiTranslationClient.parseTranslationJsonResponse(contentText, expectedIds)
+                    if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
+                        return Result.failure(
+                            TranslationFailureException(
+                                category = TranslationErrorCategory.PARSE_ERROR,
+                                userMessageEs = "La respuesta de «$model» no respetó el formato de identificadores esperado.",
+                                retryable = false
+                            )
+                        )
+                    }
+                    return Result.success(parsed)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val classified = classifyThrowable(t, profile)
+                if (classified.retryable && attempt < 2) {
+                    delay(1200L)
+                    continue
+                }
+                return Result.failure(classified)
+            }
+        }
+        return Result.failure(
+            TranslationFailureException(
+                category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessageEs = "No se recibió respuesta de «${profile.name}».",
+                retryable = true
+            )
+        )
+    }
+
+    internal fun resolveOpenAiChatEndpoint(baseUrlRaw: String, endpointPathRaw: String): String? {
+        val base = baseUrlRaw.trim().trimEnd('/')
+        if (base.isEmpty()) return null
+        val path = endpointPathRaw.trim()
+        val combined = when {
+            path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true) -> path
+            path.isNotEmpty() -> {
+                val cleanPath = if (path.startsWith("/")) path else "/$path"
+                base + cleanPath
+            }
+            base.endsWith("/chat/completions", ignoreCase = true) -> base
+            base.endsWith("/v1", ignoreCase = true) ||
+                base.endsWith("/v2", ignoreCase = true) ||
+                base.endsWith("/openai", ignoreCase = true) -> "$base/chat/completions"
+            else -> "$base/chat/completions"
+        }
+        return combined.toHttpUrlOrNull()?.toString()
+    }
+
+    internal fun extractOpenAiContent(rawResponseJson: String): String? {
+        val root = runCatching { JSONObject(rawResponseJson) }.getOrNull() ?: return null
+        val choices = root.optJSONArray("choices") ?: return null
+        for (i in 0 until choices.length()) {
+            val ch = choices.optJSONObject(i) ?: continue
+            val msg = ch.optJSONObject("message")
+            if (msg != null) {
+                val str = msg.opt("content")
+                when (str) {
+                    is String -> if (str.isNotBlank()) return str.trim()
+                    is JSONArray -> {
+                        val sb = StringBuilder()
+                        for (j in 0 until str.length()) {
+                            val part = str.optJSONObject(j)
+                            val txt = part?.optString("text").orEmpty()
+                            if (txt.isNotEmpty()) sb.append(txt)
+                        }
+                        if (sb.isNotEmpty()) return sb.toString().trim()
+                    }
+                }
+            }
+            val legacyText = ch.optString("text", "").trim()
+            if (legacyText.isNotEmpty()) return legacyText
+        }
+        return null
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. GEMINI API ADAPTER (explicit manual model ID; never substituted automatically)
+    // -------------------------------------------------------------------------
+
+    private suspend fun translateWithGeminiApi(
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        isMangaMode: Boolean,
+        chapterTitle: String?
+    ): Result<Map<String, String>> {
+        val model = effectiveModelId(profile, modelOverride).removePrefix("models/").trim()
+        if (model.isEmpty()) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.MISSING_MODEL_ID,
+                    userMessageEs = "Introduce manualmente el nombre o identificador del modelo Gemini (sin listas prefijadas).",
+                    retryable = false
+                )
+            )
+        }
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.MISSING_API_KEY,
+                    userMessageEs = "Introduce tu clave API de Gemini en «${profile.name}».",
+                    retryable = false
+                )
+            )
+        }
+
+        val rawBase = profile.baseUrl.trim().ifBlank { DEFAULT_GEMINI_BASE_URL }.trimEnd('/')
+        val baseParsed = rawBase.toHttpUrlOrNull()
+            ?: return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.BAD_ENDPOINT,
+                    userMessageEs = "URL base de Gemini no válida.",
+                    retryable = false
+                )
+            )
+        val urlBuilder = baseParsed.newBuilder()
+            .addPathSegment("models")
+            .addPathSegment("$model:generateContent")
+
+        if (profile.authMode == TranslationAuthMode.QUERY_PARAM) {
+            urlBuilder.addQueryParameter("key", cleanKey)
+        }
+
+        val (sysPrompt, userPrompt) = buildStructuredPrompts(sourceLang, targetLang, entries, isMangaMode, chapterTitle)
+        val bodyJson = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
+                    put("responseMimeType", "application/json")
+                }
+            )
+        }.toString()
+
+        val client = clientForTimeout(profile.timeoutSeconds)
+        val expectedIds = entries.map { it.id }.toSet()
+
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            val reqBuilder = Request.Builder()
+                .url(urlBuilder.build())
+                .post(bodyJson.toRequestBody(JSON_MEDIA))
+                .header("Accept", "application/json")
+            if (profile.authMode != TranslationAuthMode.QUERY_PARAM) {
+                val headerName = profile.authHeaderName.trim().ifBlank { "x-goog-api-key" }
+                if (profile.authMode == TranslationAuthMode.BEARER) {
+                    reqBuilder.header(headerName, "Bearer $cleanKey")
+                } else {
+                    reqBuilder.header(headerName, cleanKey)
+                }
+            }
+            applyExtraHeadersOnly(reqBuilder, profile)
+
+            try {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val code = resp.code
+                    val rawBody = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = mapHttpErrorToException(code, resp.header("Retry-After"), rawBody, profile, model)
+                        if (err.retryable && attempt < 2) {
+                            val waitMs = err.suggestedRetryAfterMs.takeIf { it > 0 } ?: 1400L
+                            delay(waitMs.coerceAtMost(8000L))
+                            continue
+                        }
+                        return Result.failure(err)
+                    }
+
+                    val candidate = GeminiTranslationClient.extractCandidateText(rawBody)
+                        ?: return Result.failure(
+                            TranslationFailureException(
+                                category = TranslationErrorCategory.EMPTY_RESPONSE,
+                                userMessageEs = "El modelo «$model» no devolvió texto traducido.",
+                                retryable = false
+                            )
+                        )
+                    val parsed = GeminiTranslationClient.parseTranslationJsonResponse(candidate, expectedIds)
+                    if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
+                        return Result.failure(
+                            TranslationFailureException(
+                                category = TranslationErrorCategory.PARSE_ERROR,
+                                userMessageEs = "La respuesta de «$model» no incluyó traducciones con los IDs esperados.",
+                                retryable = false
+                            )
+                        )
+                    }
+                    return Result.success(parsed)
+                }
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                val classified = classifyThrowable(t, profile)
+                if (classified.retryable && attempt < 2) {
+                    delay(1200L)
+                    continue
+                }
+                return Result.failure(classified)
+            }
+        }
+        return Result.failure(
+            TranslationFailureException(
+                category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessageEs = "No se pudo recibir traducción de Gemini.",
+                retryable = true
+            )
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. CUSTOM REST / JSON ADAPTER
+    // -------------------------------------------------------------------------
+
+    private suspend fun translateWithCustomRestJson(
+        profile: TranslationProviderProfile,
+        apiKey: String,
+        modelOverride: String,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        isMangaMode: Boolean,
+        chapterTitle: String?
+    ): Result<Map<String, String>> {
+        val cleanKey = apiKey.trim()
+        if (profile.requiresApiKey && cleanKey.isEmpty()) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.MISSING_API_KEY,
+                    userMessageEs = "Introduce la credencial API requerida para «${profile.name}».",
+                    retryable = false
+                )
+            )
+        }
+        val base = profile.baseUrl.trim().trimEnd('/')
+        val path = profile.endpointPath.trim()
+        val fullUrl = when {
+            path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true) -> path
+            base.isEmpty() -> ""
+            path.isNotEmpty() -> base + (if (path.startsWith("/")) path else "/$path")
+            else -> base
+        }
+        val parsedUrl = fullUrl.toHttpUrlOrNull()
+            ?: return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.BAD_ENDPOINT,
+                    userMessageEs = "El endpoint de «${profile.name}» no es una URL válida.",
+                    retryable = false
+                )
+            )
+        val finalUrl = if (profile.authMode == TranslationAuthMode.QUERY_PARAM && cleanKey.isNotEmpty()) {
+            val paramName = profile.authHeaderName.trim().ifBlank { "key" }
+            parsedUrl.newBuilder().addQueryParameter(paramName, cleanKey).build()
+        } else {
+            parsedUrl
+        }
+
+        val model = effectiveModelId(profile, modelOverride)
+        val (sysPrompt, userPrompt) = buildStructuredPrompts(sourceLang, targetLang, entries, isMangaMode, chapterTitle)
+        val itemsArr = JSONArray().apply {
+            entries.forEach { e ->
+                put(JSONObject().put("id", e.id).put("tag", e.tag).put("text", e.text))
+            }
+        }
+        val bodyJson = JSONObject().apply {
+            if (model.isNotEmpty()) put("model", model)
+            put("source_language", sourceLang.ifBlank { "auto" })
+            put("target_language", targetLang)
+            put("system", sysPrompt)
+            put("prompt", userPrompt)
+            put("items", itemsArr)
+            put("text", entries.joinToString("\n") { "[[KURO_SEG_${it.id}]] ${it.text}" })
+            put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
+        }.toString()
+
+        val client = clientForTimeout(profile.timeoutSeconds)
+        val expectedIds = entries.map { it.id }.toSet()
+
+        val reqBuilder = Request.Builder()
+            .url(finalUrl)
+            .post(bodyJson.toRequestBody(JSON_MEDIA))
+            .header("Accept", "application/json")
+        if (profile.authMode != TranslationAuthMode.QUERY_PARAM) {
+            applyAuthAndHeaders(reqBuilder, profile, cleanKey)
+        } else {
+            applyExtraHeadersOnly(reqBuilder, profile)
+        }
+
+        return try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return Result.failure(mapHttpErrorToException(resp.code, resp.header("Retry-After"), rawBody, profile, model))
+                }
+                val parsed = extractCustomJsonTranslations(rawBody, expectedIds, entries)
+                if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
+                    return Result.failure(
+                        TranslationFailureException(
+                            category = TranslationErrorCategory.PARSE_ERROR,
+                            userMessageEs = "No se pudieron extraer traducciones válidas de la respuesta de «${profile.name}».",
+                            retryable = false
+                        )
+                    )
+                }
+                Result.success(parsed)
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            Result.failure(classifyThrowable(t, profile))
+        }
+    }
+
+    internal fun extractCustomJsonTranslations(
+        rawBody: String,
+        expectedIds: Set<String>,
+        entries: List<SegmentEntry>
+    ): Map<String, String> {
+        // 1. Direct JSON object with {"translations":[...]} or {"id":"..."}
+        val direct = GeminiTranslationClient.parseTranslationJsonResponse(rawBody, expectedIds)
+        if (direct.isNotEmpty()) return direct
+
+        // 2. OpenAI format
+        extractOpenAiContent(rawBody)?.let { content ->
+            val p = GeminiTranslationClient.parseTranslationJsonResponse(content, expectedIds)
+            if (p.isNotEmpty()) return p
+            if (entries.size == 1) return mapOf(entries.first().id to content)
+        }
+
+        // 3. Gemini format
+        GeminiTranslationClient.extractCandidateText(rawBody)?.let { cand ->
+            val p = GeminiTranslationClient.parseTranslationJsonResponse(cand, expectedIds)
+            if (p.isNotEmpty()) return p
+            if (entries.size == 1) return mapOf(entries.first().id to cand)
+        }
+
+        // 4. Anthropic / generic wrapper fields
+        val root = runCatching { JSONObject(rawBody) }.getOrNull() ?: return emptyMap()
+        root.optJSONArray("content")?.let { contentArr ->
+            val sb = StringBuilder()
+            for (i in 0 until contentArr.length()) {
+                val txt = contentArr.optJSONObject(i)?.optString("text").orEmpty()
+                if (txt.isNotEmpty()) sb.append(txt)
+            }
+            val combined = sb.toString().trim()
+            if (combined.isNotEmpty()) {
+                val p = GeminiTranslationClient.parseTranslationJsonResponse(combined, expectedIds)
+                if (p.isNotEmpty()) return p
+                if (entries.size == 1) return mapOf(entries.first().id to combined)
+            }
+        }
+
+        val singleField = listOf("translatedText", "translated_text", "translation", "output", "result", "text")
+            .firstNotNullOfOrNull { key -> root.optString(key, "").trim().takeIf { it.isNotEmpty() } }
+        if (singleField != null) {
+            val nested = GeminiTranslationClient.parseTranslationJsonResponse(singleField, expectedIds)
+            if (nested.isNotEmpty()) return nested
+            if (entries.size == 1) return mapOf(entries.first().id to singleField)
+        }
+
+        return emptyMap()
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Prompt Builder, Auth Headers & Error Classification
+    // -------------------------------------------------------------------------
+
+    private fun buildStructuredPrompts(
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        isMangaMode: Boolean,
+        chapterTitle: String?
+    ): Pair<String, String> {
+        val targetLabel = MangaTranslationCatalog.labelForCode(targetLang)
+        val sourceLabel = if (sourceLang.isBlank() || sourceLang.equals("auto", ignoreCase = true)) {
+            "automático"
+        } else {
+            MangaTranslationCatalog.labelForCode(sourceLang)
+        }
+
+        val itemsArray = JSONArray().apply {
+            for (e in entries) {
+                put(
+                    JSONObject().apply {
+                        put("id", e.id)
+                        put(if (isMangaMode) "region" else "tag", e.tag)
+                        if (!e.detectedSourceLang.isNullOrBlank()) {
+                            put("detectedLang", e.detectedSourceLang)
+                        }
+                        put("text", e.text)
+                    }
+                )
+            }
+        }
+
+        val sysPrompt = if (isMangaMode) {
+            """
+                Eres un traductor profesional de manga, webtoons y cómics al idioma destino: $targetLabel (idioma origen: $sourceLabel).
+                Reglas estrictas:
+                1. Traduce ÚNICAMENTE el texto de cada elemento conservando su "id" exacto.
+                2. NUNCA fusiones, combines ni reordenes diálogos de distintos "id".
+                3. NO inventes coordenadas ni añadas explicaciones fuera del texto traducido.
+                4. Adapta diálogos de forma natural y concisa; si "region" es "SFX_ONOMATOPOEIA", traduce o adapta brevemente la onomatopeya.
+                5. Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta:
+                   {"translations":[{"id":"<id exacto>","translatedText":"<traducción>"}]}
+            """.trimIndent()
+        } else {
+            """
+                Eres un traductor literario experto de libros al idioma destino: $targetLabel (idioma origen: $sourceLabel).
+                ${if (!chapterTitle.isNullOrBlank()) "Contexto: capítulo \"$chapterTitle\"." else ""}
+                Reglas obligatorias:
+                1. Traduce cada elemento conservando EXACTAMENTE su "id" sin omitir ni duplicar ningún párrafo.
+                2. Conserva intactos todos los marcadores de formato en línea [[i]], [[/i]], [[b]], [[/b]], [[em]], [[/em]], [[strong]], [[/strong]] y [[br]] cuando aparezcan.
+                3. Mantén el tono literario, guiones de diálogo y puntuación natural en $targetLabel.
+                4. Devuelve ÚNICAMENTE JSON válido con esta estructura exacta:
+                   {"translations":[{"id":"<id exacto>","translatedText":"<texto traducido>"}]}
+            """.trimIndent()
+        }
+
+        val userPrompt = JSONObject().apply {
+            put("targetLanguage", targetLabel)
+            put(if (isMangaMode) "items" else "segments", itemsArray)
+        }.toString()
+
+        return sysPrompt to userPrompt
+    }
+
+    private fun applyAuthAndHeaders(
+        builder: Request.Builder,
+        profile: TranslationProviderProfile,
+        cleanKey: String
+    ) {
+        when (profile.authMode) {
+            TranslationAuthMode.NONE -> Unit
+            TranslationAuthMode.BEARER -> if (cleanKey.isNotEmpty()) {
+                val hdr = profile.authHeaderName.trim().ifBlank { "Authorization" }
+                builder.header(hdr, "Bearer $cleanKey")
+            }
+            TranslationAuthMode.HEADER_KEY -> if (cleanKey.isNotEmpty()) {
+                val hdr = profile.authHeaderName.trim().ifBlank { "x-api-key" }
+                builder.header(hdr, cleanKey)
+            }
+            TranslationAuthMode.QUERY_PARAM -> Unit
+        }
+        applyExtraHeadersOnly(builder, profile)
+    }
+
+    private fun applyExtraHeadersOnly(builder: Request.Builder, profile: TranslationProviderProfile) {
+        val rawExtra = profile.extraHeadersJson.trim()
+        if (rawExtra.isEmpty()) return
+        val obj = runCatching { JSONObject(rawExtra) }.getOrNull() ?: return
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next().trim()
+            val v = obj.optString(k, "").trim()
+            if (k.isNotEmpty() && v.isNotEmpty() && !k.equals("Authorization", ignoreCase = true)) {
+                builder.header(k, v)
+            }
+        }
+    }
+
+    private fun mapHttpErrorToException(
+        httpCode: Int,
+        retryAfterHeader: String?,
+        rawBody: String,
+        profile: TranslationProviderProfile,
+        modelId: String
+    ): TranslationFailureException {
+        val serverMsg = extractServerErrorMessage(rawBody)
+        return when {
+            httpCode == 401 || httpCode == 403 -> TranslationFailureException(
+                category = TranslationErrorCategory.AUTH,
+                userMessageEs = serverMsg.ifBlank {
+                    "Credencial inválida o sin permisos en «${profile.name}» (HTTP $httpCode)."
+                },
+                retryable = false
+            )
+            httpCode == 404 -> TranslationFailureException(
+                category = if (modelId.isNotEmpty()) TranslationErrorCategory.MODEL_ERROR else TranslationErrorCategory.BAD_ENDPOINT,
+                userMessageEs = serverMsg.ifBlank {
+                    if (modelId.isNotEmpty()) {
+                        "El modelo «$modelId» o el endpoint de «${profile.name}» no existe (HTTP 404)."
+                    } else {
+                        "Endpoint no encontrado en «${profile.name}» (HTTP 404)."
+                    }
+                },
+                retryable = false
+            )
+            httpCode == 400 -> TranslationFailureException(
+                category = TranslationErrorCategory.MODEL_ERROR,
+                userMessageEs = serverMsg.ifBlank {
+                    "Solicitud rechazada por «${profile.name}» (HTTP 400). Revisa el modelo o parámetros."
+                },
+                retryable = false
+            )
+            httpCode == 429 -> {
+                val sec = retryAfterHeader?.trim()?.toLongOrNull()?.coerceIn(2L, 30L) ?: 3L
+                TranslationFailureException(
+                    category = TranslationErrorCategory.RATE_LIMIT,
+                    userMessageEs = "Límite de solicitudes alcanzado en «${profile.name}» (HTTP 429).",
+                    retryable = true,
+                    suggestedRetryAfterMs = sec * 1000L
+                )
+            }
+            httpCode >= 500 -> TranslationFailureException(
+                category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessageEs = serverMsg.ifBlank {
+                    "El servidor de «${profile.name}» respondió con error temporal (HTTP $httpCode)."
+                },
+                retryable = true
+            )
+            else -> TranslationFailureException(
+                category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessageEs = serverMsg.ifBlank {
+                    "Error HTTP $httpCode al comunicarse con «${profile.name}»."
+                },
+                retryable = false
+            )
+        }
+    }
+
+    private fun extractServerErrorMessage(rawBody: String): String {
+        val obj = runCatching { JSONObject(rawBody) }.getOrNull() ?: return ""
+        val nested = obj.optJSONObject("error")?.optString("message").orEmpty().trim()
+        if (nested.isNotEmpty()) return nested
+        return obj.optString("message", "").trim().ifBlank { obj.optString("detail", "").trim() }
+    }
+
+    private fun classifyThrowable(
+        t: Throwable,
+        profile: TranslationProviderProfile?,
+        isFreeBuiltIn: Boolean = false
+    ): TranslationFailureException {
+        if (t is TranslationFailureException) return t
+        val providerLabel = profile?.name ?: if (isFreeBuiltIn) "el servicio gratuito" else "el proveedor"
+        return when (t) {
+            is SocketTimeoutException -> TranslationFailureException(
+                category = TranslationErrorCategory.TIMEOUT,
+                userMessageEs = "Tiempo de espera agotado al conectar con $providerLabel.",
+                retryable = true,
+                cause = t
+            )
+            is UnknownHostException -> TranslationFailureException(
+                category = TranslationErrorCategory.NO_INTERNET,
+                userMessageEs = "Sin conexión o host inalcanzable para $providerLabel.",
+                retryable = true,
+                cause = t
+            )
+            is IOException -> TranslationFailureException(
+                category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                userMessageEs = t.message?.takeIf { it.isNotBlank() }
+                    ?: "Error de red al comunicarse con $providerLabel.",
+                retryable = true,
+                cause = t
+            )
+            else -> TranslationFailureException(
+                category = TranslationErrorCategory.LOCAL_ERROR,
+                userMessageEs = t.message ?: "Error inesperado en el traductor.",
+                retryable = false,
+                cause = t
+            )
+        }
+    }
+}

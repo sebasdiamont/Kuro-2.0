@@ -153,9 +153,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.Translate,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Webtoon / RTL / LTR", "OCR + Gemini", "Offline Cache")
+                    listOf("Free Built-in", "Bubble Split OCR", "Optional APIs")
                 } else {
-                    listOf("Cascada / RTL / LTR", "OCR + Gemini", "Caché sin conexión")
+                    listOf("Gratis sin clave", "Separación OCR", "APIs opcionales")
                 }
             ),
             OnboardingSlide(
@@ -165,9 +165,9 @@ fun OnboardingScreen(
                 icon = Icons.AutoMirrored.Filled.MenuBook,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Paginated Mode", "Gemini Chapters", "Recoverable Backup")
+                    listOf("Paginated Mode", "Free Built-in", "Recoverable Backup")
                 } else {
-                    listOf("Modo Paginado", "Traductor Gemini", "Respaldo Recuperable")
+                    listOf("Modo Paginado", "Gratis sin clave", "Respaldo Recuperable")
                 }
             ),
             OnboardingSlide(

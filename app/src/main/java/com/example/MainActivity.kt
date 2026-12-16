@@ -1152,7 +1152,10 @@ fun KuroLibraryApp(
                                                     onCancelAiModelDownload = viewModel::cancelAiModelDownload,
                                                     onDeleteAiModel = viewModel::deleteAiModel,
                                                     onNavigateTab = viewModel::navigateToTab,
-                                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) }
+                                                    onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
+                                                    translationCredentialStore = viewModel.translationCredentialStore,
+                                                    onSaveTranslationProvider = viewModel::saveTranslationProvider,
+                                                    onDeleteTranslationProvider = viewModel::deleteTranslationProvider
                                                 )
                                             }
                                         }
@@ -1213,13 +1216,22 @@ fun KuroLibraryApp(
                             },
                             onMinimize = { lastCh -> viewModel.minimizeReader(lastCh) },
                             onClose = { lastCh -> viewModel.closeReader(lastCh) },
-                            geminiApiKey = settings.geminiApiKey,
+                            translationProviders = settings.translationProviders,
+                            translationCredentialStore = viewModel.translationCredentialStore,
                             bookTranslationTargetLang = settings.bookTranslationTargetLang,
-                            bookTranslationGeminiModel = settings.bookTranslationGeminiModel,
-                            onUpdateGeminiApiKey = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } },
-                            onUpdateBookTranslatorPrefs = { lang, model ->
+                            bookTranslationProviderId = settings.bookTranslationProviderId,
+                            bookTranslationModelOverride = settings.bookTranslationModelOverride,
+                            translatorUiAdvancedMode = settings.translatorUiAdvancedMode,
+                            onSaveTranslationProvider = viewModel::saveTranslationProvider,
+                            onDeleteTranslationProvider = viewModel::deleteTranslationProvider,
+                            onUpdateBookTranslatorPrefs = { lang, provId, modelOv, adv ->
                                 viewModel.updateSettings {
-                                    it.copy(bookTranslationTargetLang = lang, bookTranslationGeminiModel = model)
+                                    it.copy(
+                                        bookTranslationTargetLang = lang,
+                                        bookTranslationProviderId = provId,
+                                        bookTranslationModelOverride = modelOv,
+                                        translatorUiAdvancedMode = adv
+                                    )
                                 }
                             }
                         )
@@ -1250,8 +1262,15 @@ fun KuroLibraryApp(
                             },
                             onMinimize = { lastPage -> viewModel.minimizeReader(lastPage) },
                             onClose = { lastPage -> viewModel.closeReader(lastPage) },
-                            geminiApiKey = settings.geminiApiKey,
-                            onUpdateGeminiApiKey = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } }
+                            translationProviders = settings.translationProviders,
+                            translationCredentialStore = viewModel.translationCredentialStore,
+                            onSelectMangaTranslationProvider = { provId ->
+                                viewModel.updateReaderSettings {
+                                    it.copy(mangaTranslationProviderId = provId, mangaTranslationProvider = provId)
+                                }
+                            },
+                            onSaveTranslationProvider = viewModel::saveTranslationProvider,
+                            onDeleteTranslationProvider = viewModel::deleteTranslationProvider
                         )
                     }
                 }
