@@ -571,84 +571,86 @@ object MangaOverlayCollisionSolver {
         }
 
         val halfGap = (minGapPx * 0.5f).coerceAtLeast(1f)
-        repeat(6) {
-            var anyAdjusted = false
-            for (i in working.indices) {
-                for (j in i + 1 until working.size) {
-                    val a = working[i]
-                    val b = working[j]
-                    val ovX = min(a.right, b.right) - max(a.left, b.left) + minGapPx
-                    val ovY = min(a.bottom, b.bottom) - max(a.top, b.top) + minGapPx
-                    if (ovX <= 0f || ovY <= 0f) continue
+        run collisionLoop@{
+            repeat(6) {
+                var anyAdjusted = false
+                for (i in working.indices) {
+                    for (j in i + 1 until working.size) {
+                        val a = working[i]
+                        val b = working[j]
+                        val ovX = min(a.right, b.right) - max(a.left, b.left) + minGapPx
+                        val ovY = min(a.bottom, b.bottom) - max(a.top, b.top) + minGapPx
+                        if (ovX <= 0f || ovY <= 0f) continue
 
-                    anyAdjusted = true
-                    // Separate along the axis requiring minimal displacement
-                    val dxCenters = abs(a.centerX - b.centerX)
-                    val dyCenters = abs(a.centerY - b.centerY)
-                    val preferVertical = ovY <= ovX * 1.15f || dyCenters >= dxCenters
+                        anyAdjusted = true
+                        // Separate along the axis requiring minimal displacement
+                        val dxCenters = abs(a.centerX - b.centerX)
+                        val dyCenters = abs(a.centerY - b.centerY)
+                        val preferVertical = ovY <= ovX * 1.15f || dyCenters >= dxCenters
 
-                    if (preferVertical) {
-                        val upper = if (a.centerY <= b.centerY) a else b
-                        val lower = if (a.centerY <= b.centerY) b else a
-                        val overlap = upper.bottom - lower.top + minGapPx
-                        if (overlap > 0f) {
-                            val upRoom = (upper.top - containerTop).coerceAtLeast(0f)
-                            val downRoom = (containerBottom - lower.bottom).coerceAtLeast(0f)
-                            val shiftUp = min(upRoom, overlap * 0.5f)
-                            val shiftDown = min(downRoom, overlap * 0.5f)
-                            upper.top -= shiftUp
-                            upper.bottom -= shiftUp
-                            lower.top += shiftDown
-                            lower.bottom += shiftDown
+                        if (preferVertical) {
+                            val upper = if (a.centerY <= b.centerY) a else b
+                            val lower = if (a.centerY <= b.centerY) b else a
+                            val overlap = upper.bottom - lower.top + minGapPx
+                            if (overlap > 0f) {
+                                val upRoom = (upper.top - containerTop).coerceAtLeast(0f)
+                                val downRoom = (containerBottom - lower.bottom).coerceAtLeast(0f)
+                                val shiftUp = min(upRoom, overlap * 0.5f)
+                                val shiftDown = min(downRoom, overlap * 0.5f)
+                                upper.top -= shiftUp
+                                upper.bottom -= shiftUp
+                                lower.top += shiftDown
+                                lower.bottom += shiftDown
 
-                            val remaining = upper.bottom - lower.top + minGapPx
-                            if (remaining > 0f) {
-                                val mid = (upper.bottom + lower.top) * 0.5f
-                                val maxUpperBottom = (mid - halfGap).coerceAtLeast(upper.top + minBoxH)
-                                val minLowerTop = (mid + halfGap).coerceAtMost(lower.bottom - minBoxH)
-                                if (maxUpperBottom < minLowerTop) {
-                                    upper.bottom = min(upper.bottom, maxUpperBottom)
-                                    lower.top = max(lower.top, minLowerTop)
-                                } else {
-                                    val splitY = ((upper.top + minBoxH) + (lower.bottom - minBoxH)) * 0.5f
-                                    upper.bottom = min(upper.bottom, (splitY - halfGap).coerceAtLeast(upper.top + 8f))
-                                    lower.top = max(lower.top, (splitY + halfGap).coerceAtMost(lower.bottom - 8f))
+                                val remaining = upper.bottom - lower.top + minGapPx
+                                if (remaining > 0f) {
+                                    val mid = (upper.bottom + lower.top) * 0.5f
+                                    val maxUpperBottom = (mid - halfGap).coerceAtLeast(upper.top + minBoxH)
+                                    val minLowerTop = (mid + halfGap).coerceAtMost(lower.bottom - minBoxH)
+                                    if (maxUpperBottom < minLowerTop) {
+                                        upper.bottom = min(upper.bottom, maxUpperBottom)
+                                        lower.top = max(lower.top, minLowerTop)
+                                    } else {
+                                        val splitY = ((upper.top + minBoxH) + (lower.bottom - minBoxH)) * 0.5f
+                                        upper.bottom = min(upper.bottom, (splitY - halfGap).coerceAtLeast(upper.top + 8f))
+                                        lower.top = max(lower.top, (splitY + halfGap).coerceAtMost(lower.bottom - 8f))
+                                    }
                                 }
                             }
-                        }
-                    } else {
-                        val leftBox = if (a.centerX <= b.centerX) a else b
-                        val rightBox = if (a.centerX <= b.centerX) b else a
-                        val overlap = leftBox.right - rightBox.left + minGapPx
-                        if (overlap > 0f) {
-                            val leftRoom = (leftBox.left - containerLeft).coerceAtLeast(0f)
-                            val rightRoom = (containerRight - rightBox.right).coerceAtLeast(0f)
-                            val shiftL = min(leftRoom, overlap * 0.5f)
-                            val shiftR = min(rightRoom, overlap * 0.5f)
-                            leftBox.left -= shiftL
-                            leftBox.right -= shiftL
-                            rightBox.left += shiftR
-                            rightBox.right += shiftR
+                        } else {
+                            val leftBox = if (a.centerX <= b.centerX) a else b
+                            val rightBox = if (a.centerX <= b.centerX) b else a
+                            val overlap = leftBox.right - rightBox.left + minGapPx
+                            if (overlap > 0f) {
+                                val leftRoom = (leftBox.left - containerLeft).coerceAtLeast(0f)
+                                val rightRoom = (containerRight - rightBox.right).coerceAtLeast(0f)
+                                val shiftL = min(leftRoom, overlap * 0.5f)
+                                val shiftR = min(rightRoom, overlap * 0.5f)
+                                leftBox.left -= shiftL
+                                leftBox.right -= shiftL
+                                rightBox.left += shiftR
+                                rightBox.right += shiftR
 
-                            val remaining = leftBox.right - rightBox.left + minGapPx
-                            if (remaining > 0f) {
-                                val mid = (leftBox.right + rightBox.left) * 0.5f
-                                val maxLeftR = (mid - halfGap).coerceAtLeast(leftBox.left + minBoxW)
-                                val minRightL = (mid + halfGap).coerceAtMost(rightBox.right - minBoxW)
-                                if (maxLeftR < minRightL) {
-                                    leftBox.right = min(leftBox.right, maxLeftR)
-                                    rightBox.left = max(rightBox.left, minRightL)
-                                } else {
-                                    val splitX = ((leftBox.left + minBoxW) + (rightBox.right - minBoxW)) * 0.5f
-                                    leftBox.right = min(leftBox.right, (splitX - halfGap).coerceAtLeast(leftBox.left + 12f))
-                                    rightBox.left = max(rightBox.left, (splitX + halfGap).coerceAtMost(rightBox.right - 12f))
+                                val remaining = leftBox.right - rightBox.left + minGapPx
+                                if (remaining > 0f) {
+                                    val mid = (leftBox.right + rightBox.left) * 0.5f
+                                    val maxLeftR = (mid - halfGap).coerceAtLeast(leftBox.left + minBoxW)
+                                    val minRightL = (mid + halfGap).coerceAtMost(rightBox.right - minBoxW)
+                                    if (maxLeftR < minRightL) {
+                                        leftBox.right = min(leftBox.right, maxLeftR)
+                                        rightBox.left = max(rightBox.left, minRightL)
+                                    } else {
+                                        val splitX = ((leftBox.left + minBoxW) + (rightBox.right - minBoxW)) * 0.5f
+                                        leftBox.right = min(leftBox.right, (splitX - halfGap).coerceAtLeast(leftBox.left + 12f))
+                                        rightBox.left = max(rightBox.left, (splitX + halfGap).coerceAtMost(rightBox.right - 12f))
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                if (!anyAdjusted) return@collisionLoop
             }
-            if (!anyAdjusted) break
         }
         return working
     }

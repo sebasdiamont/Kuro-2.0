@@ -731,10 +731,10 @@ object MangaVisualBubbleSegmenter {
             val hOverlap = max(0, overlapRight - overlapLeft)
             val minW = min(rA.width, rB.width).coerceAtLeast(1)
             val maxW = max(rA.width, rB.width).coerceAtLeast(1)
-            val centerDiffX = abs(rA.centerX - b.centerX)
+            val centerDiffX = abs(rA.centerX - rB.centerX)
             val hOverlapRatio = hOverlap.toFloat() / minW.toFloat()
             val alignedHorizontally = hOverlapRatio >= (if (strictBubbleSplit) 0.22f else 0.14f) ||
-                centerDiffX <= max(minW * 0.45f, maxW * 0.30f)
+                (centerDiffX.toFloat() <= max(minW * 0.45f, maxW * 0.30f))
 
             val vGap = if (rA.bottom <= rB.top) rB.top - rA.bottom else if (rB.bottom <= rA.top) rA.top - rB.bottom else Int.MAX_VALUE
             val sameMlBlock = a.mlBlockId >= 0 && a.mlBlockId == b.mlBlockId
@@ -759,7 +759,7 @@ object MangaVisualBubbleSegmenter {
             val centerDiffY = abs(rA.centerY - b.centerY)
             val vOverlapRatio = vOverlap.toFloat() / minH.toFloat()
             val alignedVertically = vOverlapRatio >= (if (strictBubbleSplit) 0.34f else 0.24f) ||
-                centerDiffY <= maxH * 0.32f
+                (centerDiffY.toFloat() <= maxH * 0.32f)
 
             val hGap = if (rA.right <= rB.left) rB.left - rA.right else if (rB.right <= rA.left) rA.left - rB.right else Int.MAX_VALUE
             val avgColW = (rA.width + rB.width) / 2f
@@ -908,12 +908,13 @@ object MangaVisualBubbleSegmenter {
                 .maxByOrNull { it.value }
                 ?.key
             val compSafeBox = dominantBubbleId?.let { bubbleAnalysis?.components?.get(it)?.inscribedSafeBox }
-            val resolvedSafeBox = if (compSafeBox != null && compSafeBox.width >= unionBox.width * 0.7f && compSafeBox.height >= unionBox.height * 0.65f) {
+            val outerCompBox = dominantBubbleId?.let { bubbleAnalysis?.components?.get(it)?.outerBox }
+            val resolvedSafeBox = if (compSafeBox != null && outerCompBox != null && compSafeBox.width >= unionBox.width * 0.7f && compSafeBox.height >= unionBox.height * 0.65f) {
                 MangaBox(
-                    left = min(compSafeBox.left, unionBox.left).coerceAtLeast(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.left + 2),
-                    top = min(compSafeBox.top, unionBox.top).coerceAtLeast(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.top + 2),
-                    right = max(compSafeBox.right, unionBox.right).coerceAtMost(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.right - 2),
-                    bottom = max(compSafeBox.bottom, unionBox.bottom).coerceAtMost(bubbleAnalysis.components[dominantBubbleId]!!.outerBox.bottom - 2)
+                    left = min(compSafeBox.left, unionBox.left).coerceAtLeast(outerCompBox.left + 2),
+                    top = min(compSafeBox.top, unionBox.top).coerceAtLeast(outerCompBox.top + 2),
+                    right = max(compSafeBox.right, unionBox.right).coerceAtMost(outerCompBox.right - 2),
+                    bottom = max(compSafeBox.bottom, unionBox.bottom).coerceAtMost(outerCompBox.bottom - 2)
                 )
             } else {
                 null
