@@ -288,7 +288,16 @@ data class ReaderSettings(
     val activeMangaProfileId: String = "manga_comodo",
     val mangaTranslationSourceLang: String = "auto",
     val mangaTranslationTargetLang: String = "es",
-    val mangaTranslationAutoEnabled: Boolean = true
+    val mangaTranslationAutoEnabled: Boolean = true,
+    val mangaTranslationProvider: String = "gemini", // "gemini" | "mlkit"
+    val mangaTranslationGeminiModel: String = "gemini-2.5-flash",
+    val mangaTranslationFontScale: Float = 1.0f, // 0.75f..1.45f
+    val mangaTranslationColorMode: String = "auto", // "auto" | "light_box" | "dark_box" | "violet_accent"
+    val mangaTranslationPresentation: String = "inpaint", // "inpaint" | "translucent" | "outline"
+    val mangaTranslationStrictBubbleSplit: Boolean = true,
+    val mangaTranslationTranslateSfx: Boolean = true,
+    val mangaTranslationFallbackOffline: Boolean = true,
+    val mangaTranslationOfflineCacheEnabled: Boolean = false
 )
 
 @Serializable
@@ -1040,7 +1049,10 @@ data class AppSettings(
     val translatorProviderId: String = "google_docs",
     val offscreenWebViewConcurrency: Int = 4,
     val webCaptureAutoScrollEnabled: Boolean = false,
-    val aiMaxRamMb: Int = 0
+    val aiMaxRamMb: Int = 0,
+    val geminiApiKey: String = "",
+    val bookTranslationTargetLang: String = "es",
+    val bookTranslationGeminiModel: String = "gemini-2.5-flash"
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

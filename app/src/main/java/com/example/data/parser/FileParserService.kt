@@ -20,6 +20,7 @@ import com.example.data.model.ReadingDirection
 import com.example.data.model.ReadingStatus
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
+import com.example.data.reader.BookOriginalBackupManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -1361,6 +1362,8 @@ object FileParserService {
         if (chapters.isEmpty()) {
             throw IllegalStateException("El EPUB no contiene capítulos legibles.")
         }
+
+        BookOriginalBackupManager(context).applySavedReplacementsToSession(manga.id, chapters)
 
         EpubBookSession(mangaId = manga.id, extractDir = extractDir, chapters = chapters)
     }

@@ -42,11 +42,11 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -141,33 +141,33 @@ fun OnboardingScreen(
                 icon = Icons.Default.FolderCopy,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("1. Open Ch.", "2. Capture", "3. + Chapter", "4. Finalize")
+                    listOf("AdGuard DNS", "Manga Capture", "URL Novels", "Web Videos")
                 } else {
-                    listOf("1. Abrir Cap.", "2. Capturar", "3. + Capítulo", "4. Finalizar")
+                    listOf("AdGuard DNS", "Captura Manga", "Novelas URL", "Vídeos Web")
                 }
             ),
             OnboardingSlide(
                 badge = s.slide3Subtitle,
                 title = s.slide3Title,
                 body = s.slide3Body,
-                icon = Icons.AutoMirrored.Filled.MenuBook,
+                icon = Icons.Default.Translate,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Webtoon / RTL / EPUB", "Video by URL", "Web Video & Quality Picker")
+                    listOf("Webtoon / RTL / LTR", "OCR + Gemini", "Offline Cache")
                 } else {
-                    listOf("Cascada / RTL / EPUB", "Vídeo por URL", "Selector Vídeo Web y Calidad")
+                    listOf("Cascada / RTL / LTR", "OCR + Gemini", "Caché sin conexión")
                 }
             ),
             OnboardingSlide(
                 badge = s.slide4Subtitle,
                 title = s.slide4Title,
                 body = s.slide4Body,
-                icon = Icons.Default.CollectionsBookmark,
+                icon = Icons.AutoMirrored.Filled.MenuBook,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Series & Volumes", "Collections", "Private Vault")
+                    listOf("Paginated Mode", "Gemini Chapters", "Recoverable Backup")
                 } else {
-                    listOf("Series y Tomos", "Colecciones", "Baúl Privado")
+                    listOf("Modo Paginado", "Traductor Gemini", "Respaldo Recuperable")
                 }
             ),
             OnboardingSlide(
@@ -177,9 +177,9 @@ fun OnboardingScreen(
                 icon = Icons.Default.Backup,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("JSON & ZIP", "AMOLED Themes", "8-Color Palette")
+                    listOf("Series & Vault", "Downloads & Videos", "JSON / ZIP & Themes")
                 } else {
-                    listOf("JSON y ZIP", "Temas AMOLED", "Editor 8 Colores")
+                    listOf("Series y Baúl", "Descargas y Vídeos", "Copias y Temas")
                 }
             ),
             OnboardingSlide(
@@ -198,12 +198,12 @@ fun OnboardingScreen(
                 badge = s.slide7Subtitle,
                 title = s.slide7Title,
                 body = s.slide7Body,
-                icon = Icons.Default.VideoLibrary,
+                icon = Icons.Default.Headphones,
                 glyphText = null,
                 highlights = if (s.isEnglish) {
-                    listOf("Video & GIF Editor", "TTS Audiobooks", "Book Translator")
+                    listOf("Local AI Generator", "TTS Audiobooks", "Private & Offline")
                 } else {
-                    listOf("Editor Vídeo y GIF", "Audiolibro TTS", "Traductor Libros")
+                    listOf("Generador IA Local", "Audiolibro TTS", "Privado y Offline")
                 }
             )
         )

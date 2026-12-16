@@ -1212,7 +1212,16 @@ fun KuroLibraryApp(
                                 relinkFileLauncher.launch(arrayOf("*/*"))
                             },
                             onMinimize = { lastCh -> viewModel.minimizeReader(lastCh) },
-                            onClose = { lastCh -> viewModel.closeReader(lastCh) }
+                            onClose = { lastCh -> viewModel.closeReader(lastCh) },
+                            geminiApiKey = settings.geminiApiKey,
+                            bookTranslationTargetLang = settings.bookTranslationTargetLang,
+                            bookTranslationGeminiModel = settings.bookTranslationGeminiModel,
+                            onUpdateGeminiApiKey = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } },
+                            onUpdateBookTranslatorPrefs = { lang, model ->
+                                viewModel.updateSettings {
+                                    it.copy(bookTranslationTargetLang = lang, bookTranslationGeminiModel = model)
+                                }
+                            }
                         )
                     } else {
                         val bookmarks by viewModel.observeBookmarks(activeReader.id).collectAsStateWithLifecycle(emptyList())
@@ -1240,7 +1249,9 @@ fun KuroLibraryApp(
                                 relinkFileLauncher.launch(arrayOf("*/*"))
                             },
                             onMinimize = { lastPage -> viewModel.minimizeReader(lastPage) },
-                            onClose = { lastPage -> viewModel.closeReader(lastPage) }
+                            onClose = { lastPage -> viewModel.closeReader(lastPage) },
+                            geminiApiKey = settings.geminiApiKey,
+                            onUpdateGeminiApiKey = { key -> viewModel.updateSettings { it.copy(geminiApiKey = key) } }
                         )
                     }
                 }

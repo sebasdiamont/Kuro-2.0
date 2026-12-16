@@ -11,6 +11,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -60,8 +61,11 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +77,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -109,10 +114,17 @@ import com.example.data.model.ReadingTimeStats
 import com.example.data.model.SavedCustomFont
 import com.example.data.parser.EpubBookSession
 import com.example.data.parser.FileParserService
+import com.example.data.reader.BookChapterTranslationOutcome
+import com.example.data.reader.BookChapterTranslator
+import com.example.data.reader.BookOriginalBackupManager
+import com.example.data.reader.ChapterTranslationProgressInfo
+import com.example.data.reader.GeminiConnectionStatus
+import com.example.data.reader.GeminiTranslationClient
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -121,6 +133,13 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+
+private data class PendingBookTranslationOutcome(
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val originalHtml: String,
+    val outcome: BookChapterTranslationOutcome
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -147,7 +166,12 @@ fun EpubReaderScreen(
     onOpenAudiobook: ((Int) -> Unit)? = null,
     onRelinkFile: () -> Unit,
     onMinimize: ((Int) -> Unit)? = null,
-    onClose: (Int) -> Unit
+    onClose: (Int) -> Unit,
+    geminiApiKey: String = "",
+    bookTranslationTargetLang: String = "es",
+    bookTranslationGeminiModel: String = "gemini-2.5-flash",
+    onUpdateGeminiApiKey: (String) -> Unit = {},
+    onUpdateBookTranslatorPrefs: (targetLang: String, modelId: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -165,6 +189,7 @@ fun EpubReaderScreen(
     var showBookmarksNotesSheet by remember { mutableStateOf(false) }
     var showSearchDictSheet by remember { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isWebViewSettled by remember(manga.id) { mutableStateOf(false) }
 
     var autoScrollRunning by remember(manga.id) { mutableStateOf(false) }
     var paginatedPageInfo by remember { mutableStateOf("1 / 1") }
@@ -177,6 +202,24 @@ fun EpubReaderScreen(
     var searchResults by remember { mutableStateOf<List<EpubSearchHit>>(emptyList()) }
     var isSearchingBook by remember { mutableStateOf(false) }
     var pendingHighlightQuery by remember { mutableStateOf<String?>(null) }
+
+    // Book Chapter Translator state (session-only temporary files & recoverable original backups)
+    val backupManager = remember(context) { BookOriginalBackupManager(context.applicationContext) }
+    var replacedChapterIndices by remember(manga.id) { mutableStateOf(backupManager.getReplacedChapterIndices(manga.id)) }
+    var viewingOriginalChapters by remember(manga.id) { mutableStateOf<Set<Int>>(emptySet()) }
+    var sessionTempChapterFiles by remember(manga.id) { mutableStateOf<Map<Int, File>>(emptyMap()) }
+    var origPreviewChapterFiles by remember(manga.id) { mutableStateOf<Map<Int, File>>(emptyMap()) }
+    var chapterReloadNonce by remember { mutableIntStateOf(0) }
+
+    var showBookTranslatorDialog by remember { mutableStateOf(false) }
+    var bookSourceLang by remember(manga.id) { mutableStateOf("auto") }
+    var bookConnectionStatus by remember { mutableStateOf(GeminiConnectionStatus.OFFLINE) }
+    var bookAvailableModels by remember { mutableStateOf(GeminiTranslationClient.DEFAULT_MODELS) }
+    var isTranslatingBookChapter by remember { mutableStateOf(false) }
+    var bookTranslationProgress by remember { mutableStateOf<ChapterTranslationProgressInfo?>(null) }
+    var bookTranslationError by remember { mutableStateOf<String?>(null) }
+    var bookTranslationJob by remember { mutableStateOf<Job?>(null) }
+    var pendingTranslationOutcome by remember { mutableStateOf<PendingBookTranslationOutcome?>(null) }
 
     val latestSettings by rememberUpdatedState(readerSettings)
     val latestRecordReadingSeconds by rememberUpdatedState(onRecordReadingSeconds)
@@ -287,6 +330,9 @@ fun EpubReaderScreen(
 
     DisposableEffect(manga.id) {
         onDispose {
+            bookTranslationJob?.cancel()
+            sessionTempChapterFiles.values.forEach { runCatching { it.delete() } }
+            origPreviewChapterFiles.values.forEach { runCatching { it.delete() } }
             if (unsavedReadingSeconds > 0L) {
                 latestRecordReadingSeconds(unsavedReadingSeconds)
                 unsavedReadingSeconds = 0L
@@ -302,6 +348,7 @@ fun EpubReaderScreen(
         }.onSuccess { opened ->
             session = opened
             currentChapterIndex = currentChapterIndex.coerceIn(0, opened.chapters.lastIndex)
+            replacedChapterIndices = backupManager.getReplacedChapterIndices(manga.id)
             isLoading = false
         }.onFailure { err ->
             loadError = err.message ?: "No se pudo abrir el libro EPUB."
@@ -309,9 +356,30 @@ fun EpubReaderScreen(
         }
     }
 
+    // Discard any read-once temporary session translations immediately when switching chapter
     LaunchedEffect(currentChapterIndex) {
+        val staleTemps = sessionTempChapterFiles.filterKeys { it != currentChapterIndex }
+        if (staleTemps.isNotEmpty()) {
+            staleTemps.values.forEach { runCatching { it.delete() } }
+            sessionTempChapterFiles = sessionTempChapterFiles.filterKeys { it == currentChapterIndex }
+        }
         delay(350)
         onSaveChapterProgress(currentChapterIndex + 1)
+    }
+
+    // Safety fallback so loading curtain never stalls WebView visibility
+    LaunchedEffect(isWebViewSettled, currentChapterIndex, readerSettings.epubPaginatedMode, chapterReloadNonce) {
+        if (!isWebViewSettled) {
+            delay(850L)
+            isWebViewSettled = true
+        }
+    }
+
+    LaunchedEffect(showBookTranslatorDialog, geminiApiKey) {
+        bookConnectionStatus = GeminiTranslationClient.checkConnectionStatus(context, geminiApiKey)
+        if (showBookTranslatorDialog && bookConnectionStatus == GeminiConnectionStatus.ONLINE_READY) {
+            bookAvailableModels = GeminiTranslationClient.fetchAvailableModels(geminiApiKey)
+        }
     }
 
     LaunchedEffect(readerSettings.epubAutoScrollEnabled, readerSettings.epubPaginatedMode) {
@@ -369,14 +437,19 @@ fun EpubReaderScreen(
         wv: WebView?,
         activeSettings: ReaderSettings = latestSettings,
         forceRefresh: Boolean = false,
-        jumpToLastPage: Boolean = false
+        jumpToLastPage: Boolean = false,
+        onSettled: (() -> Unit)? = null
     ) {
-        wv ?: return
+        if (wv == null) {
+            onSettled?.invoke()
+            return
+        }
         val (bg, fg) = resolveThemeColors(activeSettings)
         val formattedLineHeight = String.format(Locale.US, "%.2f", activeSettings.epubLineHeight)
         val formattedParaSpacing = String.format(Locale.US, "%.2f", activeSettings.epubParagraphSpacing)
         val formattedIndent = String.format(Locale.US, "%.2f", activeSettings.epubTextIndentEm)
         val marginPx = activeSettings.epubMarginDp.coerceIn(4, 60)
+        val gapPx = marginPx * 2
         val maxWidthPx = activeSettings.epubMaxWidthDp.coerceIn(420, 1600)
         val customFace = activeSettings.epubCustomFontPath?.let { path ->
             val f = File(path)
@@ -398,12 +471,12 @@ fun EpubReaderScreen(
             body {
                 margin: 0 !important;
                 padding: 26px ${marginPx}px 28px ${marginPx}px !important;
-                width: 100vw !important;
-                height: 100vh !important;
+                width: __KURO_VW__px !important;
+                height: __KURO_VH__px !important;
                 max-width: none !important;
                 box-sizing: border-box !important;
-                column-width: calc(100vw - ${marginPx * 2}px) !important;
-                column-gap: ${marginPx * 2}px !important;
+                column-width: __KURO_COLW__px !important;
+                column-gap: ${gapPx}px !important;
                 column-fill: auto !important;
                 overflow-x: hidden !important;
                 overflow-y: hidden !important;
@@ -433,7 +506,7 @@ fun EpubReaderScreen(
             """.trimIndent()
         }
 
-        val css = """
+        val cssTemplate = """
             $customFace
             html, body, p, div, span, li, blockquote, section, article, dd, dt, pre, td, h1, h2, h3, h4 {
                 font-family: ${activeSettings.epubFontFamily} !important;
@@ -472,15 +545,27 @@ fun EpubReaderScreen(
             a { color: #8B5CF6 !important; }
         """.trimIndent().replace("\n", " ")
 
-        val cssLiteral = JSONObject.quote(css)
+        val cssTemplateLiteral = JSONObject.quote(cssTemplate)
         val paginatedFlag = activeSettings.epubPaginatedMode
         val js = """
             (function() {
+                if (!window.__kuroResolveCss) {
+                    window.__kuroResolveCss = function(tpl, gap) {
+                        var d = document.documentElement;
+                        var vw = Math.max(240, Math.floor((d && d.clientWidth) ? d.clientWidth : (window.innerWidth || 360)));
+                        var vh = Math.max(240, Math.floor((d && d.clientHeight) ? d.clientHeight : (window.innerHeight || 640)));
+                        var colW = Math.max(120, vw - gap);
+                        return tpl
+                            .replace(/__KURO_VW__/g, String(vw))
+                            .replace(/__KURO_VH__/g, String(vh))
+                            .replace(/__KURO_COLW__/g, String(colW));
+                    };
+                }
                 if (!window.__kuroGetPager) {
                     window.__kuroGetPager = function() {
                         var b = document.body;
                         var d = document.documentElement;
-                        var w = Math.max(1, (b && b.clientWidth) ? b.clientWidth : (window.innerWidth || (d ? d.clientWidth : 1) || 1));
+                        var w = Math.max(1, Math.floor((d && d.clientWidth) ? d.clientWidth : (window.innerWidth || (b ? b.clientWidth : 1) || 1)));
                         var useBody = b && (b.scrollWidth > w + 2);
                         var se = useBody ? b : (document.scrollingElement || d || b);
                         var sw = Math.max(w, se ? se.scrollWidth : w);
@@ -490,7 +575,7 @@ fun EpubReaderScreen(
                             return useBody ? (b.scrollLeft || 0) : (window.scrollX || (se ? se.scrollLeft : 0) || 0);
                         };
                         var setScrollLeft = function(x, smooth) {
-                            var clamped = Math.max(0, Math.min(maxScroll, x));
+                            var clamped = Math.max(0, Math.min(maxScroll, Math.round(x)));
                             if (useBody) {
                                 if (b.scrollTo) {
                                     b.scrollTo({ left: clamped, top: 0, behavior: smooth ? 'smooth' : 'auto' });
@@ -519,8 +604,11 @@ fun EpubReaderScreen(
                         if (!window.__kuroPaginated || !window.__kuroGetPager) return '';
                         var p = window.__kuroGetPager();
                         var info = (p.cur + 1) + ' / ' + p.total;
-                        if (window.KuroEpubBridge && window.KuroEpubBridge.onPageInfoChanged) {
-                            window.KuroEpubBridge.onPageInfoChanged(info);
+                        if (window.__kuroLastEmittedInfo !== info) {
+                            window.__kuroLastEmittedInfo = info;
+                            if (window.KuroEpubBridge && window.KuroEpubBridge.onPageInfoChanged) {
+                                window.KuroEpubBridge.onPageInfoChanged(info);
+                            }
                         }
                         return info;
                     };
@@ -529,10 +617,15 @@ fun EpubReaderScreen(
                     window.__kuroListenersWired = true;
                     window.addEventListener('resize', function() {
                         if (!window.__kuroPaginated) return;
-                        var prevRatio = (typeof window.__kuroLastPageRatio === 'number') ? window.__kuroLastPageRatio : 0;
-                        requestAnimationFrame(function() {
+                        if (window.__kuroResizeTimer) clearTimeout(window.__kuroResizeTimer);
+                        window.__kuroResizeTimer = setTimeout(function() {
+                            if (!window.__kuroPaginated || !window.__kuroGetPager) return;
+                            var styleEl = document.getElementById('kuro-epub-style');
+                            if (styleEl && window.__kuroCssTemplate) {
+                                styleEl.textContent = window.__kuroResolveCss(window.__kuroCssTemplate, window.__kuroGapPx || 32);
+                            }
+                            var prevRatio = (typeof window.__kuroLastPageRatio === 'number') ? window.__kuroLastPageRatio : 0;
                             requestAnimationFrame(function() {
-                                if (!window.__kuroPaginated || !window.__kuroGetPager) return;
                                 var p = window.__kuroGetPager();
                                 var target = p.total <= 1 ? 0 : Math.round(prevRatio * (p.total - 1));
                                 p.setScrollLeft(target * p.w, false);
@@ -540,12 +633,14 @@ fun EpubReaderScreen(
                                 window.__kuroTargetTime = 0;
                                 window.__kuroSyncBridge();
                             });
-                        });
+                        }, 60);
                     });
                 }
 
+                window.__kuroCssTemplate = $cssTemplateLiteral;
+                window.__kuroGapPx = $gapPx;
                 var style = document.getElementById('kuro-epub-style');
-                var cssText = $cssLiteral;
+                var cssText = window.__kuroResolveCss(window.__kuroCssTemplate, $gapPx);
                 var prevCss = window.__kuroAppliedCss || '';
                 var prevPaginated = (typeof window.__kuroPaginated === 'boolean') ? window.__kuroPaginated : null;
                 var modeChanged = (prevPaginated !== null && prevPaginated !== $paginatedFlag);
@@ -589,7 +684,10 @@ fun EpubReaderScreen(
                         if (!imgs[i].__kuroImgWired) {
                             imgs[i].__kuroImgWired = true;
                             imgs[i].addEventListener('load', function() {
-                                requestAnimationFrame(function() { window.__kuroSyncBridge(); });
+                                if (window.__kuroImgTimer) clearTimeout(window.__kuroImgTimer);
+                                window.__kuroImgTimer = setTimeout(function() {
+                                    requestAnimationFrame(function() { window.__kuroSyncBridge(); });
+                                }, 50);
                             });
                         }
                     }
@@ -623,10 +721,12 @@ fun EpubReaderScreen(
                             window.__kuroSyncBridge();
                         });
                         return (targetIdx + 1) + ' / ' + p.total;
+                    } else {
+                        p.setScrollLeft(0, false);
+                        window.__kuroLastPageRatio = 0;
+                        window.__kuroSyncBridge();
+                        return '1 / ' + p.total;
                     }
-                    window.__kuroLastPageRatio = p.total > 1 ? (p.cur / (p.total - 1)) : 0;
-                    requestAnimationFrame(function() { window.__kuroSyncBridge(); });
-                    return (p.cur + 1) + ' / ' + p.total;
                 } else {
                     if (savedRatio !== null) {
                         requestAnimationFrame(function() {
@@ -640,7 +740,10 @@ fun EpubReaderScreen(
         """.trimIndent()
         wv.evaluateJavascript(js) { res ->
             val txt = res?.trim('"').orEmpty()
-            if (txt.contains("/")) paginatedPageInfo = txt
+            if (txt.contains("/") && txt != paginatedPageInfo) paginatedPageInfo = txt
+            if (onSettled != null) {
+                wv.postDelayed({ onSettled() }, 42L)
+            }
         }
     }
 
@@ -760,6 +863,18 @@ fun EpubReaderScreen(
         }
     }
 
+    LaunchedEffect(readerSettings.epubPaginatedMode, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        wv.isVerticalScrollBarEnabled = !readerSettings.epubPaginatedMode
+        isWebViewSettled = false
+        applyTypographyJs(
+            wv = wv,
+            activeSettings = readerSettings,
+            forceRefresh = true,
+            onSettled = { isWebViewSettled = true }
+        )
+    }
+
     LaunchedEffect(
         readerSettings.epubFontSize,
         readerSettings.epubFontWeight,
@@ -769,7 +884,6 @@ fun EpubReaderScreen(
         readerSettings.epubTextAlign,
         readerSettings.epubTextIndentEm,
         readerSettings.epubMaxWidthDp,
-        readerSettings.epubPaginatedMode,
         readerSettings.epubFontFamily,
         readerSettings.epubTheme,
         readerSettings.epubCustomBgHex,
@@ -822,165 +936,307 @@ fun EpubReaderScreen(
                 else -> {
                     val activeBook = session!!
                     val chapter = activeBook.chapters[currentChapterIndex]
-                    AndroidView(
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                runCatching { setBackgroundColor(AndroidColor.parseColor(bgHex)) }
-                                settings.javaScriptEnabled = true
-                                settings.allowFileAccess = true
-                                settings.allowContentAccess = true
-                                settings.builtInZoomControls = false
-                                isHorizontalScrollBarEnabled = false
-                                val bridge = object {
-                                    @JavascriptInterface
-                                    fun onPageInfoChanged(info: String) {
-                                        if (info.contains("/")) {
-                                            post { paginatedPageInfo = info }
+                    val tempFile = sessionTempChapterFiles[currentChapterIndex]
+                    val isViewingOrig = currentChapterIndex in viewingOriginalChapters && currentChapterIndex in replacedChapterIndices
+                    val origPreviewFile = if (isViewingOrig) origPreviewChapterFiles[currentChapterIndex] else null
+                    val effectiveChapterPath = when {
+                        tempFile != null && tempFile.exists() -> tempFile.absolutePath
+                        origPreviewFile != null && origPreviewFile.exists() -> origPreviewFile.absolutePath
+                        else -> chapter.filePath
+                    }
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).apply {
+                                    runCatching { setBackgroundColor(AndroidColor.parseColor(bgHex)) }
+                                    overScrollMode = View.OVER_SCROLL_NEVER
+                                    settings.javaScriptEnabled = true
+                                    settings.allowFileAccess = true
+                                    settings.allowContentAccess = true
+                                    settings.builtInZoomControls = false
+                                    isHorizontalScrollBarEnabled = false
+                                    isVerticalScrollBarEnabled = !latestSettings.epubPaginatedMode
+                                    val bridge = object {
+                                        @JavascriptInterface
+                                        fun onPageInfoChanged(info: String) {
+                                            if (info.contains("/")) {
+                                                post {
+                                                    if (paginatedPageInfo != info) {
+                                                        paginatedPageInfo = info
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                                addJavascriptInterface(bridge, "KuroEpubBridge")
+                                    addJavascriptInterface(bridge, "KuroEpubBridge")
 
-                                val gestureDetector = GestureDetector(
-                                    ctx,
-                                    object : GestureDetector.SimpleOnGestureListener() {
-                                        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                                            val w = width.toFloat().coerceAtLeast(1f)
-                                            val h = height.toFloat().coerceAtLeast(1f)
-                                            val nx = e.x / w
-                                            val ny = e.y / h
-                                            val density = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
-                                            val cssX = e.x / density
-                                            val cssY = e.y / density
-                                            val checkJs = """
-                                                (function() {
-                                                    var sel = window.getSelection ? window.getSelection().toString().trim() : '';
-                                                    if (sel.length > 0) return 'HAS_SELECTION';
-                                                    var el = document.elementFromPoint($cssX, $cssY);
-                                                    if (el && el.closest && el.closest('a[href], button, input, select, textarea, summary, details, [role="button"]')) {
-                                                        return 'INTERACTIVE';
-                                                    }
-                                                    return 'EMPTY';
-                                                })();
-                                            """.trimIndent()
-                                            evaluateJavascript(checkJs) { raw ->
-                                                if (raw?.trim('"') == "EMPTY") {
-                                                    if (latestSettings.epubPaginatedMode) {
-                                                        when {
-                                                            nx < 0.24f -> latestStepPaginatedPage(-1)
-                                                            nx > 0.76f -> latestStepPaginatedPage(1)
-                                                            ny in 0.16f..0.84f -> latestToggleFullscreen()
+                                    val gestureDetector = GestureDetector(
+                                        ctx,
+                                        object : GestureDetector.SimpleOnGestureListener() {
+                                            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                                                val w = width.toFloat().coerceAtLeast(1f)
+                                                val h = height.toFloat().coerceAtLeast(1f)
+                                                val nx = e.x / w
+                                                val ny = e.y / h
+                                                val density = ctx.resources.displayMetrics.density.coerceAtLeast(1f)
+                                                val cssX = e.x / density
+                                                val cssY = e.y / density
+                                                val checkJs = """
+                                                    (function() {
+                                                        var sel = window.getSelection ? window.getSelection().toString().trim() : '';
+                                                        if (sel.length > 0) return 'HAS_SELECTION';
+                                                        var el = document.elementFromPoint($cssX, $cssY);
+                                                        if (el && el.closest && el.closest('a[href], button, input, select, textarea, summary, details, [role="button"]')) {
+                                                            return 'INTERACTIVE';
                                                         }
-                                                    } else if (nx in 0.20f..0.80f && ny in 0.16f..0.84f) {
-                                                        latestToggleFullscreen()
+                                                        return 'EMPTY';
+                                                    })();
+                                                """.trimIndent()
+                                                evaluateJavascript(checkJs) { raw ->
+                                                    if (raw?.trim('"') == "EMPTY") {
+                                                        if (latestSettings.epubPaginatedMode) {
+                                                            when {
+                                                                nx < 0.24f -> latestStepPaginatedPage(-1)
+                                                                nx > 0.76f -> latestStepPaginatedPage(1)
+                                                                ny in 0.16f..0.84f -> latestToggleFullscreen()
+                                                            }
+                                                        } else if (nx in 0.20f..0.80f && ny in 0.16f..0.84f) {
+                                                            latestToggleFullscreen()
+                                                        }
                                                     }
                                                 }
+                                                return false
                                             }
-                                            return false
+
+                                            override fun onFling(
+                                                e1: MotionEvent?,
+                                                e2: MotionEvent,
+                                                velocityX: Float,
+                                                velocityY: Float
+                                            ): Boolean {
+                                                if (!latestSettings.epubPaginatedMode || e1 == null) return false
+                                                val dx = e2.x - e1.x
+                                                val dy = e2.y - e1.y
+                                                if (kotlin.math.abs(dx) > 48f &&
+                                                    kotlin.math.abs(velocityX) > kotlin.math.abs(velocityY) * 1.15f
+                                                ) {
+                                                    val step = if (dx < 0f) 1 else -1
+                                                    evaluateJavascript("(window.getSelection ? window.getSelection().toString().trim().length : 0)") { raw ->
+                                                        val selLen = raw?.toIntOrNull() ?: 0
+                                                        if (selLen == 0) {
+                                                            latestStepPaginatedPage(step)
+                                                        }
+                                                    }
+                                                }
+                                                return false
+                                            }
+                                        }
+                                    )
+                                    setOnTouchListener { _, ev ->
+                                        gestureDetector.onTouchEvent(ev)
+                                        false
+                                    }
+
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                            val reqUri = request?.url ?: return null
+                                            val host = reqUri.host?.lowercase()
+                                            val scheme = reqUri.scheme?.lowercase()
+                                            if (host == "kuro-fonts.local") {
+                                                val fileName = reqUri.lastPathSegment ?: return null
+                                                val fontFile = File(File(ctx.filesDir, "kuro_fonts"), fileName)
+                                                if (fontFile.exists() && fontFile.isFile) {
+                                                    val mime = if (fileName.lowercase().endsWith(".otf")) "font/otf" else "font/ttf"
+                                                    val headers = mapOf("Access-Control-Allow-Origin" to "*")
+                                                    return WebResourceResponse(mime, null, 200, "OK", headers, fontFile.inputStream())
+                                                }
+                                            }
+                                            if (scheme == "http" || scheme == "https") {
+                                                return WebResourceResponse(
+                                                    "text/plain",
+                                                    "utf-8",
+                                                    204,
+                                                    "Offline Isolated",
+                                                    emptyMap(),
+                                                    java.io.ByteArrayInputStream(ByteArray(0))
+                                                )
+                                            }
+                                            return super.shouldInterceptRequest(view, request)
                                         }
 
-                                        override fun onFling(
-                                            e1: MotionEvent?,
-                                            e2: MotionEvent,
-                                            velocityX: Float,
-                                            velocityY: Float
-                                        ): Boolean {
-                                            if (!latestSettings.epubPaginatedMode || e1 == null) return false
-                                            val dx = e2.x - e1.x
-                                            val dy = e2.y - e1.y
-                                            if (kotlin.math.abs(dx) > 48f &&
-                                                kotlin.math.abs(velocityX) > kotlin.math.abs(velocityY) * 1.15f
-                                            ) {
-                                                val step = if (dx < 0f) 1 else -1
-                                                evaluateJavascript("(window.getSelection ? window.getSelection().toString().trim().length : 0)") { raw ->
-                                                    val selLen = raw?.toIntOrNull() ?: 0
-                                                    if (selLen == 0) {
-                                                        latestStepPaginatedPage(step)
-                                                    }
-                                                }
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val scheme = request?.url?.scheme?.lowercase()
+                                            return scheme == "http" || scheme == "https"
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            val jumpLast = pendingJumpToLastPage
+                                            pendingJumpToLastPage = false
+                                            applyTypographyJs(
+                                                wv = view,
+                                                activeSettings = latestSettings,
+                                                forceRefresh = true,
+                                                jumpToLastPage = jumpLast,
+                                                onSettled = { isWebViewSettled = true }
+                                            )
+                                            val q = pendingHighlightQuery
+                                            if (!q.isNullOrBlank()) {
+                                                val escaped = JSONObject.quote(q)
+                                                view?.evaluateJavascript(
+                                                    "(function(){ if (window.find) { window.find($escaped, false, false, true); } if (window.__kuroSyncBridge) { return window.__kuroSyncBridge(); } return ''; })();",
+                                                    null
+                                                )
+                                                pendingHighlightQuery = null
                                             }
-                                            return false
                                         }
                                     }
+                                    webViewRef = this
+                                }
+                            },
+                            update = { wv ->
+                                val desiredTag = "$effectiveChapterPath#$chapterReloadNonce"
+                                val loadedTag = wv.tag as? String
+                                if (loadedTag != desiredTag) {
+                                    isWebViewSettled = false
+                                    wv.tag = desiredTag
+                                    wv.loadUrl(Uri.fromFile(File(effectiveChapterPath)).toString())
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        // Settled transition curtain eliminates unstyled/column-reflow flash during loads or mode toggle
+                        if (!isWebViewSettled) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(themeBgColor)
+                            )
+                        }
+                    }
+
+                    // Indicator bar for temporary read-once session translation OR recoverable replaced chapter
+                    val isTempTranslated = sessionTempChapterFiles.containsKey(currentChapterIndex)
+                    val isReplacedChap = currentChapterIndex in replacedChapterIndices
+                    if (isTempTranslated || isReplacedChap) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = if (isFullscreen) 12.dp else 112.dp, start = 14.dp, end = 14.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("book_translation_status_pill")
+                        ) {
+                            Icon(Icons.Default.Translate, null, tint = kuro.accent, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = when {
+                                    isTempTranslated -> "Traducción temporal (solo esta sesión)"
+                                    isViewingOrig -> "Viendo texto original (respaldo guardado)"
+                                    else -> "Capítulo traducido"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isTempTranslated) {
+                                Text(
+                                    text = "Quitar",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent,
+                                    modifier = Modifier
+                                        .clickable {
+                                            sessionTempChapterFiles[currentChapterIndex]?.let { runCatching { it.delete() } }
+                                            sessionTempChapterFiles = sessionTempChapterFiles - currentChapterIndex
+                                            chapterReloadNonce++
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
                                 )
-                                setOnTouchListener { _, ev ->
-                                    gestureDetector.onTouchEvent(ev)
-                                    false
-                                }
-
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                        val reqUri = request?.url ?: return null
-                                        val host = reqUri.host?.lowercase()
-                                        val scheme = reqUri.scheme?.lowercase()
-                                        if (host == "kuro-fonts.local") {
-                                            val fileName = reqUri.lastPathSegment ?: return null
-                                            val fontFile = File(File(ctx.filesDir, "kuro_fonts"), fileName)
-                                            if (fontFile.exists() && fontFile.isFile) {
-                                                val mime = if (fileName.lowercase().endsWith(".otf")) "font/otf" else "font/ttf"
-                                                val headers = mapOf("Access-Control-Allow-Origin" to "*")
-                                                return WebResourceResponse(mime, null, 200, "OK", headers, fontFile.inputStream())
+                            } else if (isReplacedChap) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.SwapHoriz,
+                                        "Alternar original/traducido",
+                                        tint = kuro.accent,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable {
+                                                val idx = currentChapterIndex
+                                                if (idx in viewingOriginalChapters) {
+                                                    viewingOriginalChapters = viewingOriginalChapters - idx
+                                                    chapterReloadNonce++
+                                                } else {
+                                                    scope.launch {
+                                                        val origHtml = withContext(Dispatchers.IO) {
+                                                            backupManager.readOriginalBackup(manga.id, idx)
+                                                        }
+                                                        if (!origHtml.isNullOrBlank()) {
+                                                            val chFile = File(chapter.filePath)
+                                                            val previewFile = File(chFile.parentFile ?: context.cacheDir, ".kuro_orig_preview_${idx}_${chFile.name}")
+                                                            withContext(Dispatchers.IO) { previewFile.writeText(origHtml) }
+                                                            origPreviewChapterFiles = origPreviewChapterFiles + (idx to previewFile)
+                                                            viewingOriginalChapters = viewingOriginalChapters + idx
+                                                            chapterReloadNonce++
+                                                        }
+                                                    }
+                                                }
                                             }
-                                        }
-                                        if (scheme == "http" || scheme == "https") {
-                                            return WebResourceResponse(
-                                                "text/plain",
-                                                "utf-8",
-                                                204,
-                                                "Offline Isolated",
-                                                emptyMap(),
-                                                java.io.ByteArrayInputStream(ByteArray(0))
-                                            )
-                                        }
-                                        return super.shouldInterceptRequest(view, request)
-                                    }
-
-                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                        val scheme = request?.url?.scheme?.lowercase()
-                                        return scheme == "http" || scheme == "https"
-                                    }
-
-                                    override fun onPageCommitVisible(view: WebView?, url: String?) {
-                                        applyTypographyJs(
-                                            wv = view,
-                                            activeSettings = latestSettings,
-                                            forceRefresh = true,
-                                            jumpToLastPage = pendingJumpToLastPage
-                                        )
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        val jumpLast = pendingJumpToLastPage
-                                        pendingJumpToLastPage = false
-                                        applyTypographyJs(
-                                            wv = view,
-                                            activeSettings = latestSettings,
-                                            forceRefresh = true,
-                                            jumpToLastPage = jumpLast
-                                        )
-                                        val q = pendingHighlightQuery
-                                        if (!q.isNullOrBlank()) {
-                                            val escaped = JSONObject.quote(q)
-                                            view?.evaluateJavascript(
-                                                "(function(){ if (window.find) { window.find($escaped, false, false, true); } if (window.__kuroSyncBridge) { return window.__kuroSyncBridge(); } return ''; })();",
-                                                null
-                                            )
-                                            pendingHighlightQuery = null
-                                        }
-                                    }
+                                    )
+                                    Icon(
+                                        Icons.Default.Restore,
+                                        "Restaurar original",
+                                        tint = kuro.danger,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable {
+                                                val idx = currentChapterIndex
+                                                scope.launch {
+                                                    val restored = withContext(Dispatchers.IO) {
+                                                        val meta = backupManager.readReplacementMeta(manga.id, idx)
+                                                        val origHtml = backupManager.restoreOriginalAndClearReplacement(manga.id, idx)
+                                                        if (origHtml != null) {
+                                                            val chFile = File(chapter.filePath)
+                                                            chFile.writeText(origHtml)
+                                                            val epubFile = manga.internalFilePath?.takeIf { it.lowercase().endsWith(".epub") }?.let { File(it) }
+                                                            if (epubFile != null && epubFile.exists()) {
+                                                                val rel = meta?.relativeZipPath
+                                                                    ?: BookOriginalBackupManager.computeRelativeZipPath(activeBook.extractDir, chFile)
+                                                                if (!rel.isNullOrBlank()) {
+                                                                    BookOriginalBackupManager.patchInternalEpubEntryAtomic(
+                                                                        epubFile,
+                                                                        rel,
+                                                                        origHtml.toByteArray(Charsets.UTF_8)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        origHtml != null
+                                                    }
+                                                    if (restored) {
+                                                        origPreviewChapterFiles[idx]?.let { runCatching { it.delete() } }
+                                                        origPreviewChapterFiles = origPreviewChapterFiles - idx
+                                                        viewingOriginalChapters = viewingOriginalChapters - idx
+                                                        replacedChapterIndices = backupManager.getReplacedChapterIndices(manga.id)
+                                                        chapterReloadNonce++
+                                                        Toast.makeText(context, "Capítulo original restaurado", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                    )
                                 }
-                                webViewRef = this
                             }
-                        },
-                        update = { wv ->
-                            val loadedPath = wv.tag as? String
-                            if (loadedPath != chapter.filePath) {
-                                wv.tag = chapter.filePath
-                                wv.loadUrl(Uri.fromFile(File(chapter.filePath)).toString())
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                        }
+                    }
 
                     if (readerSettings.epubAutoScrollEnabled && !readerSettings.epubPaginatedMode) {
                         Row(
@@ -1116,6 +1372,16 @@ fun EpubReaderScreen(
                                 }
                             },
                             modifier = Modifier.testTag("epub_bookmarks_notes_button")
+                        )
+                        EpubHudActionPill(
+                            icon = Icons.Default.Translate,
+                            label = "Traducir cap.",
+                            accentTint = if (currentChapterIndex in replacedChapterIndices || sessionTempChapterFiles.containsKey(currentChapterIndex)) kuro.accent else Color.White,
+                            onClick = {
+                                bookTranslationError = null
+                                showBookTranslatorDialog = true
+                            },
+                            modifier = Modifier.testTag("epub_translate_chapter_button")
                         )
                         EpubHudActionPill(
                             icon = Icons.Default.Search,
@@ -1336,6 +1602,223 @@ fun EpubReaderScreen(
                 showBookmarksNotesSheet = true
             },
             onDismiss = { showSearchDictSheet = false }
+        )
+    }
+
+    if (showBookTranslatorDialog && session != null) {
+        val activeBook = session!!
+        val activeCh = activeBook.chapters[currentChapterIndex]
+        BookChapterTranslationDialog(
+            chapterTitle = activeCh.title,
+            chapterNumber = currentChapterIndex + 1,
+            totalChapters = activeBook.chapters.size,
+            sourceLang = bookSourceLang,
+            targetLang = bookTranslationTargetLang,
+            geminiApiKey = geminiApiKey,
+            selectedModelId = bookTranslationGeminiModel,
+            availableModels = bookAvailableModels,
+            connectionStatus = bookConnectionStatus,
+            isTranslating = isTranslatingBookChapter,
+            progressInfo = bookTranslationProgress,
+            errorMessage = bookTranslationError,
+            hasSavedReplacement = currentChapterIndex in replacedChapterIndices,
+            isViewingOriginalOfReplaced = currentChapterIndex in viewingOriginalChapters,
+            hasTemporarySessionTranslation = sessionTempChapterFiles.containsKey(currentChapterIndex),
+            onSourceLangChange = { bookSourceLang = it },
+            onTargetLangChange = { newTarget ->
+                onUpdateBookTranslatorPrefs(newTarget, bookTranslationGeminiModel)
+            },
+            onModelSelect = { newModel ->
+                onUpdateBookTranslatorPrefs(bookTranslationTargetLang, newModel)
+            },
+            onApiKeyChange = onUpdateGeminiApiKey,
+            onRefreshModels = {
+                scope.launch {
+                    bookConnectionStatus = GeminiTranslationClient.checkConnectionStatus(context, geminiApiKey)
+                    if (bookConnectionStatus == GeminiConnectionStatus.ONLINE_READY) {
+                        bookAvailableModels = GeminiTranslationClient.fetchAvailableModels(geminiApiKey)
+                    }
+                }
+            },
+            onStartTranslation = {
+                val targetIdx = currentChapterIndex
+                val chSnapshot = activeCh
+                bookTranslationError = null
+                bookTranslationJob?.cancel()
+                bookTranslationJob = scope.launch {
+                    isTranslatingBookChapter = true
+                    bookTranslationProgress = ChapterTranslationProgressInfo(0, 1, "Extrayendo texto del capítulo...")
+                    try {
+                        val origHtml = withContext(Dispatchers.IO) {
+                            backupManager.readOriginalBackup(manga.id, targetIdx)
+                                ?: File(chSnapshot.filePath).readText()
+                        }
+                        val txResult = BookChapterTranslator.translateChapterHtml(
+                            chapterHtml = origHtml,
+                            chapterTitle = chSnapshot.title,
+                            apiKey = geminiApiKey,
+                            modelId = bookTranslationGeminiModel,
+                            sourceLang = bookSourceLang,
+                            targetLang = bookTranslationTargetLang,
+                            onProgress = { info -> bookTranslationProgress = info }
+                        )
+                        txResult.onSuccess { outcome ->
+                            showBookTranslatorDialog = false
+                            pendingTranslationOutcome = PendingBookTranslationOutcome(
+                                chapterIndex = targetIdx,
+                                chapterTitle = chSnapshot.title,
+                                originalHtml = origHtml,
+                                outcome = outcome
+                            )
+                        }.onFailure { err ->
+                            bookTranslationError = err.message ?: "No se pudo completar la traducción."
+                        }
+                    } finally {
+                        isTranslatingBookChapter = false
+                    }
+                }
+            },
+            onCancelTranslation = {
+                bookTranslationJob?.cancel()
+                bookTranslationJob = null
+                isTranslatingBookChapter = false
+                bookTranslationProgress = null
+            },
+            onToggleViewOriginalReplaced = {
+                val idx = currentChapterIndex
+                val chFile = File(activeCh.filePath)
+                if (idx in viewingOriginalChapters) {
+                    viewingOriginalChapters = viewingOriginalChapters - idx
+                    chapterReloadNonce++
+                    showBookTranslatorDialog = false
+                } else {
+                    scope.launch {
+                        val origHtml = withContext(Dispatchers.IO) {
+                            backupManager.readOriginalBackup(manga.id, idx)
+                        }
+                        if (!origHtml.isNullOrBlank()) {
+                            val previewFile = File(chFile.parentFile ?: context.cacheDir, ".kuro_orig_preview_${idx}_${chFile.name}")
+                            withContext(Dispatchers.IO) { previewFile.writeText(origHtml) }
+                            origPreviewChapterFiles = origPreviewChapterFiles + (idx to previewFile)
+                            viewingOriginalChapters = viewingOriginalChapters + idx
+                            chapterReloadNonce++
+                            showBookTranslatorDialog = false
+                        }
+                    }
+                }
+            },
+            onRestoreOriginalChapter = {
+                val idx = currentChapterIndex
+                val chFile = File(activeCh.filePath)
+                scope.launch {
+                    val restored = withContext(Dispatchers.IO) {
+                        val meta = backupManager.readReplacementMeta(manga.id, idx)
+                        val origHtml = backupManager.restoreOriginalAndClearReplacement(manga.id, idx)
+                        if (origHtml != null) {
+                            chFile.writeText(origHtml)
+                            val epubFile = manga.internalFilePath?.takeIf { it.lowercase().endsWith(".epub") }?.let { File(it) }
+                            if (epubFile != null && epubFile.exists()) {
+                                val rel = meta?.relativeZipPath
+                                    ?: BookOriginalBackupManager.computeRelativeZipPath(activeBook.extractDir, chFile)
+                                if (!rel.isNullOrBlank()) {
+                                    BookOriginalBackupManager.patchInternalEpubEntryAtomic(
+                                        epubFile,
+                                        rel,
+                                        origHtml.toByteArray(Charsets.UTF_8)
+                                    )
+                                }
+                            }
+                        }
+                        origHtml != null
+                    }
+                    if (restored) {
+                        origPreviewChapterFiles[idx]?.let { runCatching { it.delete() } }
+                        origPreviewChapterFiles = origPreviewChapterFiles - idx
+                        viewingOriginalChapters = viewingOriginalChapters - idx
+                        replacedChapterIndices = backupManager.getReplacedChapterIndices(manga.id)
+                        chapterReloadNonce++
+                        showBookTranslatorDialog = false
+                        Toast.makeText(context, "Capítulo original restaurado", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDiscardTemporaryTranslation = {
+                sessionTempChapterFiles[currentChapterIndex]?.let { runCatching { it.delete() } }
+                sessionTempChapterFiles = sessionTempChapterFiles - currentChapterIndex
+                chapterReloadNonce++
+                showBookTranslatorDialog = false
+            },
+            onDismiss = { showBookTranslatorDialog = false }
+        )
+    }
+
+    pendingTranslationOutcome?.let { pending ->
+        val activeBook = session
+        val targetChapter = activeBook?.chapters?.getOrNull(pending.chapterIndex)
+        BookPostTranslationDecisionDialog(
+            chapterTitle = pending.chapterTitle,
+            translatedSegments = pending.outcome.translatedSegmentsCount,
+            totalSegments = pending.outcome.totalSegmentsCount,
+            onChooseReplaceOriginal = {
+                if (activeBook == null || targetChapter == null) {
+                    pendingTranslationOutcome = null
+                    return@BookPostTranslationDecisionDialog
+                }
+                val check = BookChapterTranslator.validateTranslatedXhtml(pending.outcome.translatedHtml)
+                if (!check.isValid) {
+                    Toast.makeText(context, check.reason ?: "XHTML inválido.", Toast.LENGTH_SHORT).show()
+                    return@BookPostTranslationDecisionDialog
+                }
+                val chFile = File(targetChapter.filePath)
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        backupManager.saveOriginalBackupIfAbsent(manga.id, pending.chapterIndex, pending.originalHtml)
+                        val relZip = BookOriginalBackupManager.computeRelativeZipPath(activeBook.extractDir, chFile)
+                        backupManager.saveChapterReplacement(
+                            mangaId = manga.id,
+                            chapterIndex = pending.chapterIndex,
+                            translatedHtml = pending.outcome.translatedHtml,
+                            targetLang = bookTranslationTargetLang,
+                            modelId = pending.outcome.detectedOrUsedModel,
+                            chapterTitle = pending.chapterTitle,
+                            relativeZipPath = relZip
+                        )
+                        chFile.writeText(pending.outcome.translatedHtml)
+                        val epubFile = manga.internalFilePath?.takeIf { it.lowercase().endsWith(".epub") }?.let { File(it) }
+                        if (epubFile != null && epubFile.exists() && !relZip.isNullOrBlank()) {
+                            BookOriginalBackupManager.patchInternalEpubEntryAtomic(
+                                epubFile,
+                                relZip,
+                                pending.outcome.translatedHtml.toByteArray(Charsets.UTF_8)
+                            )
+                        }
+                    }
+                    sessionTempChapterFiles[pending.chapterIndex]?.let { runCatching { it.delete() } }
+                    sessionTempChapterFiles = sessionTempChapterFiles - pending.chapterIndex
+                    viewingOriginalChapters = viewingOriginalChapters - pending.chapterIndex
+                    replacedChapterIndices = backupManager.getReplacedChapterIndices(manga.id)
+                    currentChapterIndex = pending.chapterIndex
+                    chapterReloadNonce++
+                    pendingTranslationOutcome = null
+                    Toast.makeText(context, "Capítulo reemplazado con respaldo recuperable", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onChooseReadOnceOnly = {
+                if (targetChapter == null) {
+                    pendingTranslationOutcome = null
+                    return@BookPostTranslationDecisionDialog
+                }
+                val chFile = File(targetChapter.filePath)
+                val tempFile = File(chFile.parentFile ?: context.cacheDir, ".kuro_temp_tx_${pending.chapterIndex}_${chFile.name}")
+                scope.launch {
+                    withContext(Dispatchers.IO) { tempFile.writeText(pending.outcome.translatedHtml) }
+                    sessionTempChapterFiles = sessionTempChapterFiles + (pending.chapterIndex to tempFile)
+                    currentChapterIndex = pending.chapterIndex
+                    chapterReloadNonce++
+                    pendingTranslationOutcome = null
+                }
+            },
+            onDismiss = { pendingTranslationOutcome = null }
         )
     }
 }

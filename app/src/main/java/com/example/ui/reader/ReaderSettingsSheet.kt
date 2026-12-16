@@ -59,6 +59,12 @@ import com.example.data.model.ReaderSettings
 import com.example.data.model.ReadingDirection
 import com.example.data.model.ScaleMode
 import com.example.data.model.SwipeSensitivity
+import com.example.data.reader.ChapterTranslationProgress
+import com.example.data.reader.GeminiConnectionStatus
+import com.example.data.reader.GeminiModelOption
+import com.example.data.reader.GeminiTranslationClient
+import com.example.data.reader.LanguageModelStatus
+import com.example.data.reader.MangaCacheInventorySummary
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -73,11 +79,26 @@ fun ReaderSettingsSheet(
     onApplyProfile: (MangaReadingProfile) -> Unit,
     onSaveCustomProfile: (String) -> Unit,
     onDeleteCustomProfile: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    geminiApiKey: String = "",
+    connectionStatus: GeminiConnectionStatus = GeminiConnectionStatus.OFFLINE,
+    geminiModels: List<GeminiModelOption> = GeminiTranslationClient.DEFAULT_MODELS,
+    modelStatuses: Map<String, LanguageModelStatus> = emptyMap(),
+    cacheInventory: MangaCacheInventorySummary = MangaCacheInventorySummary(0L, 0, 0, emptyList()),
+    translationProgress: ChapterTranslationProgress = ChapterTranslationProgress(),
+    onUpdateGeminiApiKey: (String) -> Unit = {},
+    onRefreshGeminiModels: () -> Unit = {},
+    onRefreshModels: () -> Unit = {},
+    onDownloadModel: (String) -> Unit = {},
+    onDeleteModel: (String) -> Unit = {},
+    onDeleteChapterCache: (mangaId: String, chapterKey: String, targetLang: String) -> Unit = { _, _, _ -> },
+    onDeleteMangaCache: (mangaId: String) -> Unit = {},
+    onClearAllCache: () -> Unit = {},
+    onReprocessChapter: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Perfiles", "Modo", "Visual", "Pantalla", "Avanzado")
+    val tabs = listOf("Perfiles", "Modo", "Visual", "Pantalla", "Avanzado", "Traductor")
     var showNewProfileDialog by remember { mutableStateOf(false) }
     var confirmDeleteProfile by remember { mutableStateOf<MangaReadingProfile?>(null) }
 
@@ -465,6 +486,28 @@ fun ReaderSettingsSheet(
                             }
                         }
                     }
+                }
+
+                5 -> {
+                    MangaTranslatorSettingsContent(
+                        settings = settings,
+                        geminiApiKey = geminiApiKey,
+                        connectionStatus = connectionStatus,
+                        geminiModels = geminiModels,
+                        modelStatuses = modelStatuses,
+                        cacheInventory = cacheInventory,
+                        progress = translationProgress,
+                        onUpdateReaderSettings = onUpdate,
+                        onUpdateGeminiApiKey = onUpdateGeminiApiKey,
+                        onRefreshGeminiModels = onRefreshGeminiModels,
+                        onRefreshModels = onRefreshModels,
+                        onDownloadModel = onDownloadModel,
+                        onDeleteModel = onDeleteModel,
+                        onDeleteChapterCache = onDeleteChapterCache,
+                        onDeleteMangaCache = onDeleteMangaCache,
+                        onClearAllCache = onClearAllCache,
+                        onReprocessChapter = onReprocessChapter
+                    )
                 }
             }
         }

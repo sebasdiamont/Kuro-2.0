@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -66,6 +67,8 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +76,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,9 +104,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.reader.GeminiTranslationClient
 import com.example.data.ai.LocalAiModelSpec
 import com.example.data.ai.LocalAiModelState
 import com.example.data.audio.AudiobookTtsController
@@ -2176,16 +2182,67 @@ private fun SettingsDocumentTranslatorCard(
 ) {
     val kuro = LocalKuroColors.current
     val selectedProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var geminiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
 
-    SettingsSectionCard(title = "Traductor de libros y documentos", icon = Icons.Default.Translate) {
+    SettingsSectionCard(title = "Traductor de libros, manga y documentos", icon = Icons.Default.Translate) {
         Text(
-            text = "Traducción invisible dentro de Kuro sin abrir navegadores externos. Elige el traductor predeterminado para descargar e importar el documento traducido directo en la app.",
+            text = "Configura tu clave de Gemini para traducir burbujas de manga y capítulos completos de libros en tiempo real, o elige el traductor para documentos web.",
             style = MaterialTheme.typography.bodySmall,
             color = kuro.textSecondary
         )
         Spacer(modifier = Modifier.height(10.dp))
 
-        Text("Traductor predeterminado", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        OutlinedTextField(
+            value = geminiKeyDraft,
+            onValueChange = {
+                geminiKeyDraft = it
+                onUpdateSettings { s -> s.copy(geminiApiKey = it.trim()) }
+            },
+            label = { Text("Clave API de Gemini (AI Studio)") },
+            placeholder = { Text("AIza...") },
+            leadingIcon = { Icon(Icons.Default.Key, null, tint = kuro.accent) },
+            trailingIcon = {
+                IconButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                    Icon(
+                        if (showGeminiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = "Mostrar u ocultar clave"
+                    )
+                }
+            },
+            visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("settings_gemini_api_key_input")
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text("Modelo de Gemini para libros y capítulos", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
+        Spacer(modifier = Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            GeminiTranslationClient.DEFAULT_MODELS.forEach { model ->
+                FilterChip(
+                    selected = settings.bookTranslationGeminiModel == model.id,
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(
+                                bookTranslationGeminiModel = model.id,
+                                readerSettings = it.readerSettings.copy(mangaTranslationGeminiModel = model.id)
+                            )
+                        }
+                        onShowMessage("Modelo Gemini: ${model.displayName}")
+                    },
+                    label = { Text(model.displayName, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text("Traductor de documentos web", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary)
         Spacer(modifier = Modifier.height(6.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2221,7 +2278,14 @@ private fun SettingsDocumentTranslatorCard(
             SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { lang ->
                 FilterChip(
                     selected = settings.webTranslationTargetLang == lang.code,
-                    onClick = { onUpdateSettings { it.copy(webTranslationTargetLang = lang.code) } },
+                    onClick = {
+                        onUpdateSettings {
+                            it.copy(
+                                webTranslationTargetLang = lang.code,
+                                bookTranslationTargetLang = lang.code
+                            )
+                        }
+                    },
                     label = { Text(lang.labelEs, maxLines = 1, softWrap = false) }
                 )
             }

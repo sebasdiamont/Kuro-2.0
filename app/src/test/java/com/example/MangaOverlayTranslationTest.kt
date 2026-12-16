@@ -2,9 +2,19 @@ package com.example
 
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntSize
+import com.example.data.reader.GeminiTranslationClient
+import com.example.data.reader.LuminanceSampler
+import com.example.data.reader.MangaBox
 import com.example.data.reader.MangaOcrScript
+import com.example.data.reader.MangaTextRegionType
+import com.example.data.reader.MangaTranslationCache
 import com.example.data.reader.MangaTranslationCatalog
 import com.example.data.reader.MangaTranslationTextUtils
+import com.example.data.reader.MangaVisualBubbleSegmenter
+import com.example.data.reader.PageTranslationResult
+import com.example.data.reader.PageTranslationStatus
+import com.example.data.reader.RawTextLineCandidate
+import com.example.data.reader.TranslatedTextBlockOverlay
 import com.example.ui.reader.computeRenderedImageBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +22,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class MangaOverlayTranslationTest {
 
@@ -119,5 +130,125 @@ class MangaOverlayTranslationTest {
         assertEquals(600f, insideBounds.heightPx, 0.01f)
 
         assertNull(computeRenderedImageBounds(IntSize(0, 100), 100, 100, ContentScale.Fit))
+    }
+
+    @Test
+    fun visualBubbleSegmenter_separatesTouchingBubblesWithOutlineBarrierWhileMergingSameBubbleLines() {
+        // Synthetic 1000x1000 page with a crisp black bubble border line at x = 500
+        val sampler = object : LuminanceSampler {
+            override val width: Int = 1000
+            override val height: Int = 1000
+            override fun luminanceAt(x: Int, y: Int): Int {
+                return if (x in 497..503 && y in 120..400) 20 else 250
+            }
+        }
+
+        val leftLine1 = RawTextLineCandidate(
+            box = MangaBox(320, 180, 480, 210),
+            text = "Wait right",
+            angleDeg = 0f,
+            isCjk = false,
+            isVerticalLine = false,
+            isDarkBackground = false,
+            regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+            detectedLangCode = "en"
+        )
+        val leftLine2 = RawTextLineCandidate(
+            box = MangaBox(325, 218, 482, 248),
+            text = "there!",
+            angleDeg = 0f,
+            isCjk = false,
+            isVerticalLine = false,
+            isDarkBackground = false,
+            regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+            detectedLangCode = "en"
+        )
+        val rightBubbleLine = RawTextLineCandidate(
+            box = MangaBox(518, 190, 680, 225),
+            text = "Never!",
+            angleDeg = 0f,
+            isCjk = false,
+            isVerticalLine = false,
+            isDarkBackground = false,
+            regionType = MangaTextRegionType.DIALOGUE_BUBBLE,
+            detectedLangCode = "en"
+        )
+
+        val blocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
+            candidates = listOf(leftLine1, leftLine2, rightBubbleLine),
+            pageWidth = 1000,
+            pageHeight = 1000,
+            sampler = sampler,
+            strictBubbleSplit = true
+        )
+
+        assertEquals(2, blocks.size)
+        val texts = blocks.map { it.cleanedText }.toSet()
+        assertTrue("Wait right there!" in texts)
+        assertTrue("Never!" in texts)
+    }
+
+    @Test
+    fun geminiClient_parsesStrictIdMappedJsonWithoutMergingIds() {
+        val raw = """
+            ```json
+            {"translations":[
+              {"id":"p3_b0","translatedText":"¡Espera ahí!"},
+              {"id":"p3_b1","translatedText":"¡Jamás!"}
+            ]}
+            ```
+        """.trimIndent()
+        val parsed = GeminiTranslationClient.parseTranslationJsonResponse(raw, setOf("p3_b0", "p3_b1"))
+        assertEquals(2, parsed.size)
+        assertEquals("¡Espera ahí!", parsed["p3_b0"])
+        assertEquals("¡Jamás!", parsed["p3_b1"])
+    }
+
+    @Test
+    fun offlineCache_isolatesByLanguageAndDeletesCleanly() {
+        val tmpRoot = Files.createTempDirectory("kuro_manga_cache_test").toFile()
+        try {
+            val cache = MangaTranslationCache(tmpRoot)
+            val resultEs = PageTranslationResult(
+                pageNumber = 4,
+                status = PageTranslationStatus.DONE,
+                blocks = listOf(
+                    TranslatedTextBlockOverlay(
+                        id = "p4_b0",
+                        originalText = "Hello",
+                        translatedText = "Hola",
+                        detectedLanguageCode = "en",
+                        normLeft = 0.1f,
+                        normTop = 0.2f,
+                        normRight = 0.4f,
+                        normBottom = 0.3f,
+                        regionType = MangaTextRegionType.DIALOGUE_BUBBLE
+                    )
+                ),
+                detectedLanguageCode = "en",
+                providerLabel = "Gemini"
+            )
+            val resultFr = resultEs.copy(
+                blocks = resultEs.blocks.map { it.copy(translatedText = "Bonjour") }
+            )
+
+            cache.savePage("m1", "Manga Uno", "ch1", "Cap 1", "es", 20, resultEs)
+            cache.savePage("m1", "Manga Uno", "ch1", "Cap 1", "fr", 20, resultFr)
+
+            val loadedEs = cache.loadCachedPage("m1", "ch1", "es", 4)
+            val loadedFr = cache.loadCachedPage("m1", "ch1", "fr", 4)
+            assertEquals("Hola", loadedEs?.blocks?.firstOrNull()?.translatedText)
+            assertEquals("Bonjour", loadedFr?.blocks?.firstOrNull()?.translatedText)
+
+            val inv = cache.getCacheInventory()
+            assertEquals(2, inv.totalChapters)
+            assertEquals(2, inv.totalPages)
+
+            cache.deleteChapterCache("m1", "ch1", "es")
+            assertNull(cache.loadCachedPage("m1", "ch1", "es", 4))
+            assertNotNull(cache.loadCachedPage("m1", "ch1", "fr", 4))
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
     }
 }

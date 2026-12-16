@@ -167,7 +167,9 @@ fun ReaderScreen(
     onDeleteBookmark: (String) -> Unit,
     onRelinkFile: () -> Unit,
     onMinimize: ((Int) -> Unit)? = null,
-    onClose: (Int) -> Unit
+    onClose: (Int) -> Unit,
+    geminiApiKey: String = "",
+    onUpdateGeminiApiKey: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -186,7 +188,6 @@ fun ReaderScreen(
     var showThumbnailsSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var showTranslationSheet by remember { mutableStateOf(false) }
     var isTranslationEnabled by remember(manga.id) { mutableStateOf(false) }
     var bottomHudHeightPx by remember { mutableIntStateOf(0) }
     var isZoomed by remember { mutableStateOf(false) }
@@ -207,10 +208,13 @@ fun ReaderScreen(
     val translatedPages by translationCoordinator.pageResults.collectAsState()
     val translationProgress by translationCoordinator.progress.collectAsState()
     val translationModelStatuses by translationCoordinator.modelStatuses.collectAsState()
+    val translationConnectionStatus by translationCoordinator.connectionStatus.collectAsState()
+    val translationGeminiModels by translationCoordinator.geminiModels.collectAsState()
+    val translationCacheInventory by translationCoordinator.cacheInventory.collectAsState()
 
     BackHandler {
-        if (showTranslationSheet) {
-            showTranslationSheet = false
+        if (showSettingsSheet) {
+            showSettingsSheet = false
         } else {
             onClose(currentPage)
         }
@@ -288,8 +292,7 @@ fun ReaderScreen(
         showBookmarksSheet,
         showThumbnailsSheet,
         showChaptersSheet,
-        showJumpDialog,
-        showTranslationSheet
+        showJumpDialog
     ) {
         if (showControls &&
             readerSettings.autoHideControls &&
@@ -297,8 +300,7 @@ fun ReaderScreen(
             !showBookmarksSheet &&
             !showThumbnailsSheet &&
             !showChaptersSheet &&
-            !showJumpDialog &&
-            !showTranslationSheet
+            !showJumpDialog
         ) {
             delay(3600)
             showControls = false
@@ -443,10 +445,19 @@ fun ReaderScreen(
                     isTranslationEnabled,
                     readerSettings.mangaTranslationAutoEnabled,
                     readerSettings.mangaTranslationSourceLang,
-                    readerSettings.mangaTranslationTargetLang
+                    readerSettings.mangaTranslationTargetLang,
+                    readerSettings.mangaTranslationProvider,
+                    geminiApiKey,
+                    readerSettings.mangaTranslationGeminiModel,
+                    readerSettings.mangaTranslationStrictBubbleSplit,
+                    readerSettings.mangaTranslationTranslateSfx,
+                    readerSettings.mangaTranslationFallbackOffline,
+                    readerSettings.mangaTranslationOfflineCacheEnabled
                 ) {
                     translationCoordinator.syncState(
                         session = activeSession,
+                        mangaId = manga.id,
+                        mangaTitle = manga.title,
                         chapterKey = activeChapterScope.first,
                         chapterTitle = activeChapterScope.second,
                         chapterPages = activeChapterScope.third,
@@ -454,7 +465,14 @@ fun ReaderScreen(
                         sourceLang = readerSettings.mangaTranslationSourceLang,
                         targetLang = readerSettings.mangaTranslationTargetLang,
                         isEnabled = isTranslationEnabled,
-                        autoTranslate = readerSettings.mangaTranslationAutoEnabled
+                        autoTranslate = readerSettings.mangaTranslationAutoEnabled,
+                        provider = readerSettings.mangaTranslationProvider,
+                        geminiApiKey = geminiApiKey,
+                        geminiModel = readerSettings.mangaTranslationGeminiModel,
+                        strictBubbleSplit = readerSettings.mangaTranslationStrictBubbleSplit,
+                        translateSfx = readerSettings.mangaTranslationTranslateSfx,
+                        fallbackOffline = readerSettings.mangaTranslationFallbackOffline,
+                        offlineCacheEnabled = readerSettings.mangaTranslationOfflineCacheEnabled
                     )
                 }
 
@@ -496,11 +514,10 @@ fun ReaderScreen(
                         showSettingsSheet,
                         showChaptersSheet,
                         showThumbnailsSheet,
-                        showBookmarksSheet,
-                        showTranslationSheet
+                        showBookmarksSheet
                     ) {
                         if (!readerSettings.cascadeAutoScrollEnabled || cascadeAutoScrollPaused ||
-                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet || showTranslationSheet
+                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
                         ) {
                             return@LaunchedEffect
                         }
@@ -615,6 +632,9 @@ fun ReaderScreen(
                                     resetZoomSignal = resetZoomSignal,
                                     translationResult = translatedPages[pageNum],
                                     showTranslationOverlay = isTranslationEnabled && pageNum in activeChapterScope.third,
+                                    translationFontScale = readerSettings.mangaTranslationFontScale,
+                                    translationColorMode = readerSettings.mangaTranslationColorMode,
+                                    translationPresentation = readerSettings.mangaTranslationPresentation,
                                     onRetryTranslation = { translationCoordinator.translateCurrentPageNow(pageNum) },
                                     onToggleControls = { showControls = !showControls },
                                     onTapLeft = {},
@@ -661,12 +681,11 @@ fun ReaderScreen(
                         showChaptersSheet,
                         showThumbnailsSheet,
                         showBookmarksSheet,
-                        showTranslationSheet,
                         pagerState.currentPage,
                         totalSlots
                     ) {
                         if (!readerSettings.autoPageAdvanceEnabled || autoPageAdvancePaused || isZoomed ||
-                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet || showTranslationSheet
+                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
                         ) {
                             return@LaunchedEffect
                         }
@@ -720,6 +739,9 @@ fun ReaderScreen(
                                             resetZoomSignal = resetZoomSignal,
                                             translationResult = translatedPages[leftPage],
                                             showTranslationOverlay = isTranslationEnabled && leftPage in activeChapterScope.third,
+                                            translationFontScale = readerSettings.mangaTranslationFontScale,
+                                            translationColorMode = readerSettings.mangaTranslationColorMode,
+                                            translationPresentation = readerSettings.mangaTranslationPresentation,
                                             onRetryTranslation = { translationCoordinator.translateCurrentPageNow(leftPage) },
                                             tapMode = ReaderSlotTapMode.DOUBLE_LEFT,
                                             onToggleControls = { showControls = !showControls },
@@ -742,6 +764,9 @@ fun ReaderScreen(
                                             resetZoomSignal = resetZoomSignal,
                                             translationResult = translatedPages[rightPage],
                                             showTranslationOverlay = isTranslationEnabled && rightPage in activeChapterScope.third,
+                                            translationFontScale = readerSettings.mangaTranslationFontScale,
+                                            translationColorMode = readerSettings.mangaTranslationColorMode,
+                                            translationPresentation = readerSettings.mangaTranslationPresentation,
                                             onRetryTranslation = { translationCoordinator.translateCurrentPageNow(rightPage) },
                                             tapMode = ReaderSlotTapMode.DOUBLE_RIGHT,
                                             onToggleControls = { showControls = !showControls },
@@ -765,6 +790,9 @@ fun ReaderScreen(
                                 resetZoomSignal = resetZoomSignal,
                                 translationResult = translatedPages[singlePage],
                                 showTranslationOverlay = isTranslationEnabled && singlePage in activeChapterScope.third,
+                                translationFontScale = readerSettings.mangaTranslationFontScale,
+                                translationColorMode = readerSettings.mangaTranslationColorMode,
+                                translationPresentation = readerSettings.mangaTranslationPresentation,
                                 onRetryTranslation = { translationCoordinator.translateCurrentPageNow(singlePage) },
                                 tapMode = ReaderSlotTapMode.SINGLE_PAGE,
                                 onToggleControls = { showControls = !showControls },
@@ -1010,11 +1038,25 @@ fun ReaderScreen(
                     }
                 }
 
-                // Persistent floating bottom button: «Traducir manga»
+                // Centered semi-transparent progress window while analyzing and translating
+                MangaTranslationProgressWindow(
+                    visible = isTranslationEnabled && translationProgress.isActivelyWorking,
+                    progress = translationProgress,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+
+                // Persistent floating bottom button: direct ON/OFF toggle «Traducir manga»
                 MangaTranslateFloatingButton(
                     isEnabled = isTranslationEnabled,
                     progress = translationProgress,
-                    onClick = { showTranslationSheet = true },
+                    onClick = {
+                        if (isTranslationEnabled) {
+                            isTranslationEnabled = false
+                            translationCoordinator.stopAndClearSession()
+                        } else {
+                            isTranslationEnabled = true
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
@@ -1415,7 +1457,7 @@ fun ReaderScreen(
                     }
                 }
 
-                // 5-tab Reader Settings Sheet (with Manga profiles)
+                // 6-tab Reader Settings Sheet (with Manga profiles & Traductor settings)
                 if (showSettingsSheet) {
                     ReaderSettingsSheet(
                         settings = readerSettings,
@@ -1424,37 +1466,31 @@ fun ReaderScreen(
                         onApplyProfile = onApplyMangaProfile,
                         onSaveCustomProfile = onSaveCustomMangaProfile,
                         onDeleteCustomProfile = onDeleteCustomMangaProfile,
-                        onDismiss = { showSettingsSheet = false }
-                    )
-                }
-
-                // Overlaid Manga Translation Configuration Sheet
-                if (showTranslationSheet) {
-                    MangaTranslationConfigSheet(
-                        isEnabled = isTranslationEnabled,
-                        autoTranslate = readerSettings.mangaTranslationAutoEnabled,
-                        sourceLang = readerSettings.mangaTranslationSourceLang,
-                        targetLang = readerSettings.mangaTranslationTargetLang,
-                        currentPage = currentPage,
-                        progress = translationProgress,
+                        onDismiss = { showSettingsSheet = false },
+                        geminiApiKey = geminiApiKey,
+                        connectionStatus = translationConnectionStatus,
+                        geminiModels = translationGeminiModels,
                         modelStatuses = translationModelStatuses,
-                        onSetEnabled = { enabled -> isTranslationEnabled = enabled },
-                        onSetAutoTranslate = { auto ->
-                            onUpdateReaderSettings { it.copy(mangaTranslationAutoEnabled = auto) }
-                        },
-                        onSelectSourceLang = { code ->
-                            onUpdateReaderSettings { it.copy(mangaTranslationSourceLang = code) }
-                        },
-                        onSelectTargetLang = { code ->
-                            onUpdateReaderSettings { it.copy(mangaTranslationTargetLang = code) }
-                        },
+                        cacheInventory = translationCacheInventory,
+                        translationProgress = translationProgress,
+                        onUpdateGeminiApiKey = onUpdateGeminiApiKey,
+                        onRefreshGeminiModels = { translationCoordinator.refreshConnectionAndModels(geminiApiKey) },
+                        onRefreshModels = { scope.launch { translationCoordinator.refreshDownloadedModels() } },
                         onDownloadModel = { code -> translationCoordinator.downloadLanguageModel(code) },
                         onDeleteModel = { code -> translationCoordinator.deleteLanguageModel(code) },
-                        onRefreshModels = { scope.launch { translationCoordinator.refreshDownloadedModels() } },
-                        onTranslateCurrentPage = { p -> translationCoordinator.translateCurrentPageNow(p) },
-                        onRetryErrors = { translationCoordinator.retryChapterOrErrors(onlyFailed = true) },
-                        onReprocessChapter = { translationCoordinator.retryChapterOrErrors(onlyFailed = false) },
-                        onDismiss = { showTranslationSheet = false }
+                        onDeleteChapterCache = { mId, cKey, tLang ->
+                            translationCoordinator.deleteCachedChapter(mId, cKey, tLang)
+                        },
+                        onDeleteMangaCache = { mId ->
+                            translationCoordinator.deleteCachedManga(mId)
+                        },
+                        onClearAllCache = {
+                            translationCoordinator.clearAllTranslationCache()
+                        },
+                        onReprocessChapter = {
+                            isTranslationEnabled = true
+                            translationCoordinator.retryChapterOrErrors(onlyFailed = false)
+                        }
                     )
                 }
             }
@@ -1480,6 +1516,9 @@ private fun ReaderPageSlot(
     resetZoomSignal: Int,
     translationResult: PageTranslationResult? = null,
     showTranslationOverlay: Boolean = false,
+    translationFontScale: Float = 1.0f,
+    translationColorMode: String = "auto",
+    translationPresentation: String = "inpaint",
     onRetryTranslation: () -> Unit = {},
     tapMode: ReaderSlotTapMode = ReaderSlotTapMode.SINGLE_PAGE,
     onToggleControls: () -> Unit,
@@ -1737,6 +1776,9 @@ private fun ReaderPageSlot(
                     bitmapWidth = bitmap.width,
                     bitmapHeight = bitmap.height,
                     contentScale = effectiveContentScale,
+                    fontScale = translationFontScale,
+                    colorMode = translationColorMode,
+                    presentation = translationPresentation,
                     onRetryPage = onRetryTranslation,
                     modifier = Modifier.fillMaxSize()
                 )
