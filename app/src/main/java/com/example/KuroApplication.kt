@@ -75,6 +75,12 @@ class KuroApplication : Application(), ImageLoaderFactory {
                 if (orig.header("Accept-Language").isNullOrBlank()) {
                     reqBuilder.header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
                 }
+                if (orig.header("Sec-Fetch-Dest").isNullOrBlank()) {
+                    reqBuilder.header("Sec-Fetch-Dest", "image")
+                }
+                if (orig.header("Sec-Fetch-Mode").isNullOrBlank()) {
+                    reqBuilder.header("Sec-Fetch-Mode", "no-cors")
+                }
 
                 val existingUa = orig.header("User-Agent")
                 val cleanUa = HiddenWebViewHost.stripWebViewToken(existingUa)

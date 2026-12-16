@@ -383,7 +383,27 @@ object WebMangaCreator {
             allTasks.forEachIndexed { globalIdx, t -> taskChannel.trySend(globalIdx to t) }
             taskChannel.close()
 
+            val urlOccurrences = HashMap<String, Int>()
+            allTasks.forEach { t ->
+                val dk = (t.img.highResUrl ?: t.img.url).trim()
+                    .takeIf { it.isNotBlank() && !t.img.isCanvasDataUri && !it.startsWith("data:", true) }
+                    ?.let { "${t.stagedCh.pageUrl}|$it" }
+                if (dk != null) urlOccurrences[dk] = (urlOccurrences[dk] ?: 0) + 1
+            }
+
+            data class CompletedUrlSnapshot(
+                val file: File,
+                val ext: String,
+                val urlUsed: String,
+                val width: Int,
+                val height: Int,
+                val isThumbnailWarning: Boolean,
+                val candidatesTested: Int,
+                val crc32: Long
+            )
+
             val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<FetchAttemptResult>>()
+            val completedSnapshots = ConcurrentHashMap<String, CompletedUrlSnapshot>()
             val workerCount = concurrency.coerceIn(6, 16).coerceAtMost(allTasks.size.coerceAtLeast(1))
 
             coroutineScope {
@@ -407,8 +427,12 @@ object WebMangaCreator {
                                         isCancelledOrPaused = isCancelledCheck
                                     )
                                     coroutineContext.ensureActive()
+                                    val resolvedHighAlreadyLoaded = !task.img.highResUrl.isNullOrBlank() &&
+                                        !WebPageImageScanner.isLikelyThumbnailUrl(task.img.highResUrl) &&
+                                        out.payload?.urlUsed == normalizeFetchUrl(task.img.highResUrl, chapterReferer)
                                     if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
                                         !task.img.viewerPageUrl.isNullOrBlank() &&
+                                        !resolvedHighAlreadyLoaded &&
                                         (out.payload == null || out.payload.isThumbnailWarning)
                                     ) {
                                         val viewerUrl = task.img.viewerPageUrl.trim()
@@ -428,13 +452,14 @@ object WebMangaCreator {
                                             } else null
                                         } else {
                                             // HTTP viewer resolution already ran inside fetchBestImageBytes and returned null/failed;
-                                            // coalesce into hidden WebView resolver cleanly by chapter/host.
+                                            // coalesce into hidden WebView resolver cleanly by chapter/host with skipHttpBatch = true.
                                             runCatching {
                                                 WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
                                                     context = context,
                                                     viewerUrl = viewerUrl,
                                                     pageReferer = chapterReferer,
-                                                    adGuardEnabled = true
+                                                    adGuardEnabled = true,
+                                                    skipHttpBatch = true
                                                 )
                                             }.getOrNull()
                                         }
@@ -562,20 +587,61 @@ object WebMangaCreator {
                                     .takeIf { it.isNotBlank() && !task.img.isCanvasDataUri && !it.startsWith("data:", true) }
                                     ?.let { "${task.stagedCh.pageUrl}|$it" }
                                 val out = if (dedupeKey != null) {
-                                    val own = CompletableDeferred<FetchAttemptResult>()
-                                    val prev = inFlightByUrl.putIfAbsent(dedupeKey, own)
-                                    if (prev != null) {
-                                        prev.await()
+                                    val cachedSnap = completedSnapshots[dedupeKey]?.let { snap ->
+                                        runCatching {
+                                            if (snap.file.exists() && snap.file.length() > 0L) {
+                                                val cachedBytes = snap.file.readBytes()
+                                                FetchAttemptResult(
+                                                    payload = VerifiedImagePayload(
+                                                        bytes = cachedBytes,
+                                                        ext = snap.ext,
+                                                        urlUsed = snap.urlUsed,
+                                                        width = snap.width,
+                                                        height = snap.height,
+                                                        isThumbnailWarning = snap.isThumbnailWarning,
+                                                        candidatesTested = snap.candidatesTested,
+                                                        crc32 = snap.crc32
+                                                    )
+                                                )
+                                            } else null
+                                        }.getOrNull()
+                                    }
+                                    if (cachedSnap != null) {
+                                        cachedSnap
                                     } else {
-                                        try {
-                                            val res = downloadOne()
-                                            own.complete(res)
-                                            res
-                                        } catch (t: Throwable) {
-                                            own.complete(FetchAttemptResult(error = t.message))
-                                            throw t
-                                        } finally {
-                                            inFlightByUrl.remove(dedupeKey, own)
+                                        val own = CompletableDeferred<FetchAttemptResult>()
+                                        val prev = inFlightByUrl.putIfAbsent(dedupeKey, own)
+                                        if (prev != null) {
+                                            prev.await()
+                                        } else {
+                                            try {
+                                                val res = downloadOne()
+                                                val p = res.payload
+                                                if (p != null && p.bytes.isNotEmpty() && (urlOccurrences[dedupeKey] ?: 0) > 1) {
+                                                    runCatching {
+                                                        if (!stageDir.exists()) stageDir.mkdirs()
+                                                        val snapFile = File(stageDir, "dup_${dedupeKey.hashCode()}.${p.ext}")
+                                                        FileOutputStream(snapFile).buffered(64 * 1024).use { it.write(p.bytes) }
+                                                        completedSnapshots[dedupeKey] = CompletedUrlSnapshot(
+                                                            file = snapFile,
+                                                            ext = p.ext,
+                                                            urlUsed = p.urlUsed,
+                                                            width = p.width,
+                                                            height = p.height,
+                                                            isThumbnailWarning = p.isThumbnailWarning,
+                                                            candidatesTested = p.candidatesTested,
+                                                            crc32 = p.crc32
+                                                        )
+                                                    }
+                                                }
+                                                own.complete(res)
+                                                res
+                                            } catch (t: Throwable) {
+                                                own.complete(FetchAttemptResult(error = t.message))
+                                                throw t
+                                            } finally {
+                                                inFlightByUrl.remove(dedupeKey, own)
+                                            }
                                         }
                                     }
                                 } else {
@@ -1791,7 +1857,11 @@ object WebMangaCreator {
         }
 
         // Phase 2: Resolve viewer HTML page ONCE when direct candidates failed or only returned a thumbnail
-        if (!baseViewerUrl.isNullOrBlank() && (bestPayload == null || bestPayload!!.isThumbnailWarning) && !isCancelledOrPaused()) {
+        // Skip redundant HTML scraping if a resolved non-thumbnail highResUrl already downloaded cleanly.
+        val highResAlreadyVerified = !baseHighResUrl.isNullOrBlank() &&
+            !WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) &&
+            bestPayload?.urlUsed == baseHighResUrl
+        if (!baseViewerUrl.isNullOrBlank() && !highResAlreadyVerified && (bestPayload == null || bestPayload!!.isThumbnailWarning) && !isCancelledOrPaused()) {
             val nowMs = (System.nanoTime() / 1_000_000L)
             val recentlyFailed = viewerFailCache[baseViewerUrl]?.let { nowMs - it < 20_000L } == true
             val resolvedFromViewer = if (!recentlyFailed) {

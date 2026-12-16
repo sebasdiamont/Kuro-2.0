@@ -1975,6 +1975,19 @@ object WebPageImageScanner {
         RegexOption.IGNORE_CASE
     )
 
+    private val RECOMMENDED_OR_RELATED_RE = Regex(
+        """(/(?:related|recommend(?:ed|ations)?|similar|more-?like|you-?may-?like|popular-?now|trending|sidebar|promo|widget)(?:/|_|-|\.|$)|\b(?:related|recommended|similar\s+galleries|more\s+like\s+this|popular\s+manga)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val COMPACT_GALLERY_MEDIA_ID_RE = Regex(
+        """/(?:d|g|galleries)(\d{2,12})(?:/|$)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CDN_MIRROR_PREFIX_RE = Regex(
+        """^(?:t\d*|thumbs?|i\d*|img\d*|cdn\d*|media\d*|static\d*)\.""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun extractUrlHost(rawUrl: String?): String {
         if (rawUrl.isNullOrBlank()) return ""
         return runCatching { java.net.URI(rawUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
@@ -1990,14 +2003,25 @@ object WebPageImageScanner {
         }.getOrNull()
     }
 
+    private fun extractMediaGalleryToken(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        return runCatching {
+            val path = java.net.URI(rawUrl.trim()).rawPath.orEmpty()
+            GALLERY_ID_PATH_RE.find(path)?.groupValues?.getOrNull(1)?.let { return@runCatching "id:$it" }
+            COMPACT_GALLERY_MEDIA_ID_RE.find(path)?.groupValues?.getOrNull(1)?.let { return@runCatching "id:$it" }
+            null
+        }.getOrNull()
+    }
+
     private fun extractImageDirClusterKey(rawUrl: String?): String? {
         if (rawUrl.isNullOrBlank() || rawUrl.startsWith("data:", true) || rawUrl.startsWith("file:", true)) return null
         return runCatching {
             val u = java.net.URI(rawUrl.trim())
             val host = u.host?.lowercase()?.removePrefix("www.") ?: return@runCatching null
+            val canonicalHost = host.replaceFirst(CDN_MIRROR_PREFIX_RE, "cdn.")
             val path = u.rawPath.orEmpty()
             val dir = path.substringBeforeLast('/', "")
-            if (dir.isBlank() || dir == "/") host else "$host$dir"
+            if (dir.isBlank() || dir == "/") canonicalHost else "$canonicalHost$dir"
         }.getOrNull()
     }
 
@@ -2015,14 +2039,15 @@ object WebPageImageScanner {
         }
         return runCatching {
             val u = java.net.URI(trimmed)
-            val host = u.host?.lowercase().orEmpty()
+            val host = u.host?.lowercase()?.removePrefix("www.").orEmpty()
             val path = u.rawPath.orEmpty()
             val dir = path.substringBeforeLast('/', "")
             val file = path.substringAfterLast('/')
             val m = NUMBERED_PAGE_FILE_RE.find(file)
             if (m != null) {
                 val pageDigits = m.groupValues[1].trimStart('0').ifEmpty { "0" }
-                "$host$dir/#page_$pageDigits"
+                val mirrorHost = host.replaceFirst(CDN_MIRROR_PREFIX_RE, "cdn.")
+                "$mirrorHost$dir/#page_$pageDigits"
             } else {
                 val query = u.rawQuery.orEmpty().split('&')
                     .filter { p ->
@@ -2056,6 +2081,13 @@ object WebPageImageScanner {
         }
         if (AVATAR_OR_UI_PATH_RE.containsMatchIn(effectiveUrl) || AVATAR_OR_UI_PATH_RE.containsMatchIn(img.url)) {
             return "Avatar o icono"
+        }
+        if (RECOMMENDED_OR_RELATED_RE.containsMatchIn(effectiveUrl) ||
+            RECOMMENDED_OR_RELATED_RE.containsMatchIn(img.url) ||
+            RECOMMENDED_OR_RELATED_RE.containsMatchIn(viewerUrl) ||
+            (img.alt.isNotBlank() && RECOMMENDED_OR_RELATED_RE.containsMatchIn(img.alt))
+        ) {
+            return "Recomendación o enlace relacionado"
         }
         if (img.alt.isNotBlank() && AVATAR_OR_AD_ALT_RE.containsMatchIn(img.alt) && maxOf(img.width, img.height) in 0..500) {
             return "Elemento ajeno (${img.alt.take(24)})"
@@ -2184,9 +2216,11 @@ object WebPageImageScanner {
             return deduplicateCapturedImages(draft)
         }
 
-        // Cluster non-junk images by their CDN directory path to identify the true chapter/gallery cluster
+        // Cluster non-junk images by normalized CDN directory path to identify the true chapter/gallery cluster
         val clusterCounts = LinkedHashMap<String, Int>()
         val clusterNumberedCounts = LinkedHashMap<String, Int>()
+        val clusterGalleryMatches = LinkedHashMap<String, Int>()
+        val clusterNonCoverCounts = LinkedHashMap<String, Int>()
         for (img in preliminaryKept) {
             val eff = (img.highResUrl ?: img.url).trim()
             val ck = extractImageDirClusterKey(eff) ?: extractImageDirClusterKey(img.url) ?: continue
@@ -2194,22 +2228,47 @@ object WebPageImageScanner {
             if (isNumberedChapterPageUrl(eff) || isNumberedChapterPageUrl(img.url)) {
                 clusterNumberedCounts[ck] = (clusterNumberedCounts[ck] ?: 0) + 1
             }
+            val viewerGallery = extractGalleryOrSeriesKey(img.viewerPageUrl)
+            val mediaGallery = extractMediaGalleryToken(eff)
+            if (pageGalleryKey != null && (viewerGallery == pageGalleryKey || mediaGallery == pageGalleryKey)) {
+                clusterGalleryMatches[ck] = (clusterGalleryMatches[ck] ?: 0) + 1
+            }
+            val isCoverStem = COVER_STEM_RE.containsMatchIn(eff) || COVER_STEM_RE.containsMatchIn(img.url)
+            if (!isCoverStem) {
+                clusterNonCoverCounts[ck] = (clusterNonCoverCounts[ck] ?: 0) + 1
+            }
         }
+        val totalForeignSingletonDirs = clusterCounts.values.count { it == 1 }
         val dominantCluster = clusterCounts.entries
-            .filter { (k, count) -> count >= 3 || (clusterNumberedCounts[k] ?: 0) >= 2 }
-            .maxByOrNull { (k, count) -> (clusterNumberedCounts[k] ?: 0) * 10 + count }
+            .filter { (k, count) ->
+                count >= 3 ||
+                    (clusterNumberedCounts[k] ?: 0) >= 2 ||
+                    (clusterGalleryMatches[k] ?: 0) >= 1 && (clusterNonCoverCounts[k] ?: 0) >= 1 ||
+                    (count >= 2 && totalForeignSingletonDirs >= 2 && (clusterNonCoverCounts[k] ?: 0) >= 2)
+            }
+            .maxByOrNull { (k, count) ->
+                (clusterGalleryMatches[k] ?: 0) * 100 +
+                    (clusterNumberedCounts[k] ?: 0) * 15 +
+                    (clusterNonCoverCounts[k] ?: 0) * 4 +
+                    count
+            }
             ?.key
 
         val matchingGalleryCount = if (pageGalleryKey != null) {
-            preliminaryKept.count { extractGalleryOrSeriesKey(it.viewerPageUrl) == pageGalleryKey }
+            preliminaryKept.count {
+                extractGalleryOrSeriesKey(it.viewerPageUrl) == pageGalleryKey ||
+                    extractMediaGalleryToken(it.highResUrl ?: it.url) == pageGalleryKey
+            }
         } else 0
 
         val filtered = preliminaryKept.mapNotNull { img ->
             val eff = (img.highResUrl ?: img.url).trim()
             val ck = extractImageDirClusterKey(eff) ?: extractImageDirClusterKey(img.url)
             val viewerGalleryKey = extractGalleryOrSeriesKey(img.viewerPageUrl)
+            val mediaGalleryToken = extractMediaGalleryToken(eff)
             val inDominantCluster = dominantCluster != null && ck == dominantCluster
-            val matchesPageGallery = pageGalleryKey != null && viewerGalleryKey == pageGalleryKey
+            val matchesPageGallery = pageGalleryKey != null &&
+                (viewerGalleryKey == pageGalleryKey || (viewerGalleryKey == null && mediaGalleryToken == pageGalleryKey))
             val isCoverOrThumbStem = COVER_STEM_RE.containsMatchIn(eff) || COVER_STEM_RE.containsMatchIn(img.url)
 
             if (dominantCluster != null && !inDominantCluster && !matchesPageGallery && !img.isCanvasDataUri && !img.url.startsWith("file:", true)) {
@@ -2219,7 +2278,8 @@ object WebPageImageScanner {
                 val hasForeignViewer = pageGalleryKey != null && viewerGalleryKey != null && viewerGalleryKey != pageGalleryKey
                 val looksLikeForeignCard = hasForeignViewer ||
                     isCoverOrThumbStem ||
-                    (!isLargeNumberedPage && itemDirCount <= 1) ||
+                    isLikelyThumbnailUrl(eff) ||
+                    (!isLargeNumberedPage && itemDirCount <= 2) ||
                     (maxDim in 1..520 && !isNumberedChapterPageUrl(eff)) ||
                     (matchingGalleryCount >= 2 && pageGalleryKey != null && viewerGalleryKey != pageGalleryKey)
                 if (looksLikeForeignCard) {
@@ -2228,11 +2288,11 @@ object WebPageImageScanner {
             }
 
             // Protect legitimate smaller chapter pages that belong to the verified chapter/gallery cluster
-            if ((inDominantCluster || matchesPageGallery) && img.isLowQuality && !isCoverOrThumbStem) {
+            if ((inDominantCluster || matchesPageGallery) && !isCoverOrThumbStem) {
                 val minDim = minOf(img.width, img.height)
                 val maxDim = maxOf(img.width, img.height)
-                val hasKnownTiny = img.width > 0 && img.height > 0 && maxDim < 120 && minDim < 100
-                if (!hasKnownTiny) {
+                val hasKnownTiny = img.width > 0 && img.height > 0 && maxDim < 64 && minDim < 64
+                if (!hasKnownTiny && (img.isLowQuality || !img.selected)) {
                     return@mapNotNull img.copy(
                         selected = true,
                         isLowQuality = false,

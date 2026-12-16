@@ -35,7 +35,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -214,9 +217,10 @@ fun AiModelDownloadList(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    var showAllCatalog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
-    val effectiveStates = remember(modelStates) {
-        if (modelStates.isNotEmpty()) {
+    val compatibleStates = remember(modelStates) {
+        val base = if (modelStates.isNotEmpty()) {
             modelStates
         } else {
             AiModelCatalog.MODELS.map { spec ->
@@ -226,13 +230,35 @@ fun AiModelDownloadList(
                 )
             }
         }
+        base.filter { it.spec.isCompatible }
+    }
+
+    val visibleStates = remember(compatibleStates, showAllCatalog, downloadingModelId) {
+        if (showAllCatalog) {
+            compatibleStates
+        } else {
+            val coreIds = setOf(
+                "realesr_animevideo_v3_x4",
+                "upscayl_lite_4x",
+                "realesrgan_anime_4b",
+                "realesrgan_anime_6b",
+                "span_clearreality_4x",
+                "span_superscale_1x"
+            )
+            compatibleStates.filter { st ->
+                st.spec.id in coreIds ||
+                    st.status == LocalAiModelInstallStatus.READY ||
+                    st.status == LocalAiModelInstallStatus.DOWNLOADING ||
+                    st.spec.id == downloadingModelId
+            }
+        }
     }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier.fillMaxWidth()
     ) {
-        effectiveStates.forEach { state ->
+        visibleStates.forEach { state ->
             val spec = state.spec
             val isReady = state.status == LocalAiModelInstallStatus.READY
             val isDownloading = state.status == LocalAiModelInstallStatus.DOWNLOADING
@@ -276,7 +302,7 @@ fun AiModelDownloadList(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${spec.shortBadge} · ${spec.approximateSizeMb}",
+                                    text = "${spec.family} · ${spec.nativeScaleFactor}× · ${spec.approximateSizeMb} · ${spec.speedTier.labelEs}",
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = kuro.textMuted,
@@ -396,6 +422,28 @@ fun AiModelDownloadList(
                         }
                     }
                 }
+            }
+        }
+
+        if (compatibleStates.size > visibleStates.size || showAllCatalog) {
+            OutlinedButton(
+                onClick = { showAllCatalog = !showAllCatalog },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Text(
+                    text = if (showAllCatalog) {
+                        if (s.isEnglish) "Show core models only" else "Mostrar solo esenciales"
+                    } else {
+                        if (s.isEnglish) "View all ${compatibleStates.size} compatible models"
+                        else "Ver los ${compatibleStates.size} modelos compatibles"
+                    },
+                    color = kuro.accent,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

@@ -99,7 +99,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.ai.AiDeviceHardwareInfo
+import com.example.data.ai.AiDeviceProfiler
 import com.example.data.ai.AiModelCatalog
+import com.example.data.ai.AiModelMeasuredBenchmark
 import com.example.data.ai.AiOutputScale
 import com.example.data.ai.AiRamBudgetManager
 import com.example.data.ai.AiTileQualityMode
@@ -109,7 +112,6 @@ import com.example.data.ai.LocalAiModelState
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.web.EnhancedMangaResult
-import com.example.data.web.EnhancementPreset
 import com.example.data.web.EnhancementPreviewResult
 import com.example.data.web.FileQualityScanReport
 import com.example.ui.components.MangaCoverImage
@@ -124,7 +126,10 @@ data class LibraryEnhancerUiState(
     val deviceSourceManga: MangaItem? = null,
     val isDeviceSource: Boolean = false,
     val selectedModelId: String = AiModelCatalog.DEFAULT_MODEL.id,
+    val autoSelectModel: Boolean = true,
     val modelStates: List<LocalAiModelState> = emptyList(),
+    val deviceHardware: AiDeviceHardwareInfo? = null,
+    val measuredBenchmarks: Map<String, AiModelMeasuredBenchmark> = emptyMap(),
     val downloadingModelId: String? = null,
     val isScanning: Boolean = false,
     val scanReport: FileQualityScanReport? = null,
@@ -158,6 +163,7 @@ fun LibraryEnhancerModal(
     onSelectManga: (String) -> Unit,
     onPickDeviceImages: (uris: List<Uri>, append: Boolean) -> Unit = { _, _ -> },
     onSelectAiModel: (String) -> Unit = {},
+    onToggleAutoSelectModel: (Boolean) -> Unit = {},
     onDownloadAiModel: (LocalAiModelSpec) -> Unit = {},
     onCancelAiModelDownload: () -> Unit = {},
     onDeleteAiModel: (LocalAiModelSpec) -> Unit = {},
@@ -233,6 +239,22 @@ fun LibraryEnhancerModal(
     var showFilePickerDialog by remember { mutableStateOf(false) }
     var showExportChoiceDialog by remember { mutableStateOf(false) }
     var initializedFromScanId by remember { mutableStateOf<String?>(null) }
+    var hubFilter by remember { mutableStateOf(AiHubFilterState()) }
+    var detailDialogModelId by remember { mutableStateOf<String?>(null) }
+
+    val fallbackHardware = remember(context) { AiDeviceProfiler.inspectDeviceHardware(context) }
+    val activeHardware = state.deviceHardware ?: fallbackHardware
+    val activeAiProfile = remember(tileMode, state.isOpen) {
+        AiRamBudgetManager.resolveProfile(context, tileMode)
+    }
+
+    // Keep outputScale valid whenever selected model changes (e.g. 1x, 2x, 3x, 4x)
+    LaunchedEffect(selectedModelSpec.id) {
+        val supported = selectedModelSpec.supportedScales
+        if (outputScale !in supported) {
+            outputScale = supported.first()
+        }
+    }
 
     // Apply smart defaults when scan completes for the current manga (no AI auto-run)
     LaunchedEffect(state.scanReport) {
@@ -242,21 +264,13 @@ fun LibraryEnhancerModal(
             initializedFromScanId = key
             previewPage = report.sampleLowResPage.coerceIn(1, report.totalPages.coerceAtLeast(1))
             onlyLowQuality = !state.isDeviceSource && (report.lowQualityPages in 1 until report.totalPages)
-            outputScale = if (report.minWidth in 1..480) {
+            val supported = selectedModelSpec.supportedScales
+            outputScale = if (report.minWidth in 1..480 && AiOutputScale.X4_NATIVE in supported) {
                 AiOutputScale.X4_NATIVE
-            } else {
+            } else if (AiOutputScale.X2_FROM_4X in supported) {
                 AiOutputScale.X2_FROM_4X
-            }
-            val readyModel = effectiveModelStates.firstOrNull { it.status == LocalAiModelInstallStatus.READY }
-            if (readyModel == null) {
-                val recommendedId = when (report.recommendedPreset) {
-                    EnhancementPreset.PHOTO_DETAIL,
-                    EnhancementPreset.WEBTOON_COLOR -> "upscayl_lite_4x"
-                    EnhancementPreset.MANGA_LINEART -> "realesr_animevideo_v3_x4"
-                }
-                if (state.selectedModelId != recommendedId) {
-                    onSelectAiModel(recommendedId)
-                }
+            } else {
+                supported.first()
             }
         }
     }
@@ -578,7 +592,47 @@ fun LibraryEnhancerModal(
                         }
                     }
 
-                    // Local Neural Model Selector & Downloader Card
+                    // Device Hardware & Runtime Profile Banner
+                    DeviceHardwareSummaryCard(
+                        hardware = activeHardware,
+                        activeRamBudgetMb = activeAiProfile.effectiveBudgetMb
+                    )
+
+                    // Complete AI Model Hub (Search, Filters, Compatibility Grading, Detail Sheet)
+                    val availableFamilies = remember(effectiveModelStates) {
+                        effectiveModelStates.map { it.spec.family }.distinct()
+                    }
+                    val assessedModels = remember(
+                        effectiveModelStates,
+                        activeHardware,
+                        activeAiProfile.effectiveBudgetMb,
+                        state.measuredBenchmarks
+                    ) {
+                        effectiveModelStates.map { ms ->
+                            val benchmark = state.measuredBenchmarks[ms.spec.id]
+                            val assessment = AiDeviceProfiler.evaluateModelCompatibility(
+                                spec = ms.spec,
+                                hardware = activeHardware,
+                                effectiveRamBudgetMb = activeAiProfile.effectiveBudgetMb,
+                                measuredBenchmark = benchmark
+                            )
+                            ms to assessment
+                        }.sortedWith(
+                            compareBy<Pair<LocalAiModelState, com.example.data.ai.AiModelCompatibilityAssessment>>(
+                                { if (it.first.spec.id == selectedModelSpec.id) 0 else 1 },
+                                { if (it.first.status == LocalAiModelInstallStatus.READY) 0 else 1 },
+                                { it.second.grade.rank },
+                                { it.first.spec.speedTier.rank },
+                                { it.first.spec.expectedBytes }
+                            )
+                        )
+                    }
+                    val filteredModels = remember(assessedModels, hubFilter) {
+                        assessedModels.filter { (ms, assessment) ->
+                            hubFilter.matches(ms.spec, ms.status, assessment.grade)
+                        }
+                    }
+
                     Surface(
                         color = kuro.bgCard,
                         shape = RoundedCornerShape(16.dp),
@@ -592,181 +646,76 @@ fun LibraryEnhancerModal(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Icon(Icons.Default.Memory, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Modelos neuronales locales (ONNX)",
+                                        text = "Centro de Modelos IA (Hugging Face · ONNX)",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = kuro.textPrimary
                                     )
                                     Text(
-                                        text = "Descarga bajo demanda para mantener ligera la app. Todo se ejecuta 100% en tu teléfono.",
+                                        text = if (state.autoSelectModel) {
+                                            "Modo Automático: recomienda según tu archivo y hardware."
+                                        } else {
+                                            "Modo Manual: tú eliges el modelo exacto."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )
                                 }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("Auto", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                                    Switch(
+                                        checked = state.autoSelectModel,
+                                        enabled = !state.isProcessing,
+                                        onCheckedChange = onToggleAutoSelectModel
+                                    )
+                                }
                             }
 
-                            effectiveModelStates.forEach { mState ->
-                                val spec = mState.spec
-                                val isSelected = spec.id == selectedModelSpec.id
-                                val isReady = mState.status == LocalAiModelInstallStatus.READY
-                                val isDownloading = mState.status == LocalAiModelInstallStatus.DOWNLOADING
-                                val borderColor = when {
-                                    isSelected -> kuro.accent
-                                    isReady -> kuro.success.copy(alpha = 0.45f)
-                                    else -> kuro.border
-                                }
-                                Surface(
-                                    color = if (isSelected) kuro.accentSubtle.copy(alpha = 0.28f) else kuro.bgElevated,
-                                    shape = RoundedCornerShape(12.dp),
+                            AiHubSearchAndFilters(
+                                filter = hubFilter,
+                                availableFamilies = availableFamilies,
+                                totalMatchedCount = filteredModels.size,
+                                totalCatalogCount = effectiveModelStates.size,
+                                onFilterChange = { hubFilter = it }
+                            )
+
+                            if (filteredModels.isEmpty()) {
+                                Text(
+                                    text = "Ningún modelo coincide con los filtros actuales. Prueba quitar algún filtro o desactivar «Solo compatibles».",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textMuted,
+                                    modifier = Modifier.padding(vertical = 8.dp)
+                                )
+                            } else {
+                                LazyColumn(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = !state.isProcessing) { onSelectAiModel(spec.id) }
-                                        .testTag("enhancer_model_card_${spec.id}")
+                                        .heightIn(max = 360.dp)
                                 ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(10.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = spec.displayName,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isSelected) kuro.accent else kuro.textPrimary
-                                                )
-                                                Text(
-                                                    text = "${spec.shortBadge} · ${spec.approximateSizeMb} · ${spec.recommendedFor}",
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.textMuted
-                                                )
-                                            }
-                                            if (isReady) {
-                                                Icon(
-                                                    Icons.Default.Verified,
-                                                    contentDescription = "Modelo listo localmente",
-                                                    tint = kuro.success,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-
-                                        Text(
-                                            text = spec.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = kuro.textSecondary
+                                    items(filteredModels, key = { it.first.spec.id }) { (mState, assessment) ->
+                                        val spec = mState.spec
+                                        AiModelHubCard(
+                                            mState = mState,
+                                            assessment = assessment,
+                                            isSelected = spec.id == selectedModelSpec.id,
+                                            isProcessing = state.isProcessing,
+                                            downloadingModelId = state.downloadingModelId,
+                                            onSelect = { onSelectAiModel(spec.id) },
+                                            onOpenDetails = { detailDialogModelId = spec.id },
+                                            onDownload = {
+                                                onSelectAiModel(spec.id)
+                                                onDownloadAiModel(spec)
+                                            },
+                                            onCancelDownload = onCancelAiModelDownload,
+                                            onDelete = { onDeleteAiModel(spec) }
                                         )
-
-                                        if (mState.errorMessage != null) {
-                                            Text(
-                                                text = mState.errorMessage,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.danger
-                                            )
-                                        }
-
-                                        if (isDownloading) {
-                                            val dlPct = if (mState.totalBytes > 0L) {
-                                                (mState.downloadedBytes.toFloat() / mState.totalBytes.toFloat()).coerceIn(0f, 1f)
-                                            } else 0f
-                                            val doneMb = mState.downloadedBytes / (1024f * 1024f)
-                                            val totMb = mState.totalBytes.coerceAtLeast(1L) / (1024f * 1024f)
-                                            LinearProgressIndicator(
-                                                progress = { dlPct },
-                                                color = kuro.accent,
-                                                trackColor = kuro.bgBase,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(5.dp)
-                                                    .clip(RoundedCornerShape(99.dp))
-                                            )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = String.format(Locale.US, "Descargando %.1f / %.1f MB…", doneMb, totMb),
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.accent
-                                                )
-                                                TextButton(
-                                                    onClick = onCancelAiModelDownload,
-                                                    modifier = Modifier
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("enhancer_cancel_model_dl_${spec.id}")
-                                                ) {
-                                                    Text("Cancelar", color = kuro.danger)
-                                                }
-                                            }
-                                        } else if (isReady) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                val statusLine = buildString {
-                                                    append("Verificado en dispositivo")
-                                                    if (mState.activeProvider.isNotBlank()) {
-                                                        append(" · ")
-                                                        append(mState.activeProvider)
-                                                    }
-                                                }
-                                                Text(
-                                                    text = statusLine,
-                                                    fontFamily = KuroMonoFont,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = kuro.success,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                if (!state.isProcessing) {
-                                                    TextButton(
-                                                        onClick = { onDeleteAiModel(spec) },
-                                                        modifier = Modifier
-                                                            .heightIn(min = 48.dp)
-                                                            .testTag("enhancer_delete_model_${spec.id}")
-                                                    ) {
-                                                        Icon(Icons.Default.Delete, null, tint = kuro.danger, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text("Eliminar", color = kuro.danger)
-                                                    }
-                                                }
-                                            }
-                                        } else if (!state.isProcessing) {
-                                            OutlinedButton(
-                                                enabled = state.downloadingModelId == null,
-                                                onClick = {
-                                                    onSelectAiModel(spec.id)
-                                                    onDownloadAiModel(spec)
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("enhancer_download_model_${spec.id}")
-                                            ) {
-                                                Icon(Icons.Default.Download, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Descargar modelo (${spec.approximateSizeMb})",
-                                                    color = kuro.accent,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -774,12 +723,13 @@ fun LibraryEnhancerModal(
                     }
 
                     // Scale Factor & Tiling Mode BEFORE preview so user selects mode first
-                    Text("Ampliación de resolución (Modo)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                    val supportedScales = selectedModelSpec.supportedScales
+                    Text("Escala de salida (${selectedModelSpec.displayName})", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        AiOutputScale.entries.forEach { sc ->
+                        supportedScales.forEach { sc ->
                             FilterChip(
                                 selected = outputScale == sc,
                                 enabled = !state.isProcessing && !state.isPreviewLoading,
@@ -797,9 +747,6 @@ fun LibraryEnhancerModal(
                     }
                     Text(outputScale.detailEs, style = MaterialTheme.typography.bodySmall, color = kuro.textMuted)
 
-                    val activeAiProfile = remember(tileMode, state.isOpen) {
-                        AiRamBudgetManager.resolveProfile(context, tileMode)
-                    }
                     Text("Procesamiento por bloques (gestión de RAM)", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
                     Text(
                         text = "RAM asignada: ${if (activeAiProfile.configuredRamMb <= 0) "Auto (${activeAiProfile.effectiveBudgetMb} MB)" else "${activeAiProfile.effectiveBudgetMb} MB"} · Bloques reales: ${activeAiProfile.tileSize} px · ${activeAiProfile.parallelSessionWorkers}× sesión",
@@ -1566,6 +1513,33 @@ fun LibraryEnhancerModal(
                     Text("Cerrar", color = kuro.textSecondary)
                 }
             }
+        )
+    }
+
+    val detailModelState = detailDialogModelId?.let { id ->
+        effectiveModelStates.firstOrNull { it.spec.id == id }
+    }
+    if (detailModelState != null) {
+        val detailAssessment = AiDeviceProfiler.evaluateModelCompatibility(
+            spec = detailModelState.spec,
+            hardware = activeHardware,
+            effectiveRamBudgetMb = activeAiProfile.effectiveBudgetMb,
+            measuredBenchmark = state.measuredBenchmarks[detailModelState.spec.id]
+        )
+        AiModelDetailDialog(
+            mState = detailModelState,
+            assessment = detailAssessment,
+            isSelected = detailModelState.spec.id == selectedModelSpec.id,
+            downloadingModelId = state.downloadingModelId,
+            isProcessing = state.isProcessing,
+            onSelect = { onSelectAiModel(detailModelState.spec.id) },
+            onDownload = {
+                onSelectAiModel(detailModelState.spec.id)
+                onDownloadAiModel(detailModelState.spec)
+            },
+            onCancelDownload = onCancelAiModelDownload,
+            onDelete = { onDeleteAiModel(detailModelState.spec) },
+            onDismiss = { detailDialogModelId = null }
         )
     }
 }

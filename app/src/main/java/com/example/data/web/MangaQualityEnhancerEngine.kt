@@ -392,7 +392,11 @@ object MangaQualityEnhancerEngine {
                                         handle = handle,
                                         src = src,
                                         maxDecodeDim = maxDecodeDim,
-                                        pdfRenderScale = if (outputScale == AiOutputScale.X4_NATIVE) 2.0f else 1.6f
+                                        pdfRenderScale = when (outputScale) {
+                                            AiOutputScale.X4_NATIVE, AiOutputScale.X3_NATIVE -> 2.0f
+                                            AiOutputScale.X2_FROM_4X -> 1.6f
+                                            AiOutputScale.RESTORE_1X -> 1.5f
+                                        }
                                     ) ?: throw IllegalStateException("No se pudo decodificar la página $pageNum.")
 
                                     try {

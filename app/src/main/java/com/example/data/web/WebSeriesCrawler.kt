@@ -3551,14 +3551,26 @@ object WebSeriesCrawler {
         if (isLeader) {
             try {
                 // Breve pausa de coalescencia sin bloquear la adquisición si llegan ráfagas simultáneas
-                delay(60L)
-                withOffscreenWebViewPermit {
-                    executeWebViewImageBatch(
-                        context = context,
-                        pageReferer = pageReferer.ifBlank { primaryUrl },
-                        queueState = queueState,
-                        adGuardEnabled = adGuardEnabled
-                    )
+                delay(50L)
+                while (true) {
+                    val hasPending = synchronized(queueState) {
+                        if (queueState.pending.isEmpty()) {
+                            queueState.active = false
+                            coalescedImageQueues.remove(refererKey, queueState)
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    if (!hasPending) break
+                    withOffscreenWebViewPermit {
+                        executeWebViewImageBatch(
+                            context = context,
+                            pageReferer = pageReferer.ifBlank { primaryUrl },
+                            queueState = queueState,
+                            adGuardEnabled = adGuardEnabled
+                        )
+                    }
                 }
             } catch (_: Throwable) {
                 // Cleanup handles pending requests below
@@ -3569,6 +3581,7 @@ object WebSeriesCrawler {
                     }
                     queueState.active = false
                 }
+                coalescedImageQueues.remove(refererKey, queueState)
                 deferred.complete(null)
             }
         }
@@ -3627,10 +3640,9 @@ object WebSeriesCrawler {
                         activeBatch.forEach { it.deferred.complete(null) }
                         activeBatch = emptyList()
                         synchronized(queueState) {
-                            while (queueState.pending.isNotEmpty()) {
-                                queueState.pending.removeFirst().deferred.complete(null)
+                            if (queueState.pending.isEmpty()) {
+                                queueState.active = false
                             }
-                            queueState.active = false
                         }
                         cleanup()
                         if (cont.isActive) cont.resume(Unit)
@@ -3905,12 +3917,17 @@ object WebSeriesCrawler {
         val deferred: CompletableDeferred<ResolvedViewerImage?>
     )
 
-    private val coalescedViewerQueues = ConcurrentHashMap<String, MutableList<PendingViewerResolveRequest>>()
-    private val coalescedViewerLeaderFlags = ConcurrentHashMap<String, AtomicBoolean>()
+    private class CoalescedViewerQueue {
+        val pending = ArrayDeque<PendingViewerResolveRequest>()
+        var active = false
+    }
+
+    private val coalescedViewerQueues = ConcurrentHashMap<String, CoalescedViewerQueue>()
 
     /**
      * Agrupa llamadas concurrentes a enlaces individuales de visor del mismo sitio/capítulo
      * y los resuelve de forma invisible con WebViews reales en paralelo limitado.
+     * Utiliza un bucle de drenado sincronizado para que ningún seguidor tardío quede esperando sin líder.
      */
     suspend fun resolveViewerPageViaHiddenWebViewCoalesced(
         context: Context,
@@ -3924,23 +3941,34 @@ object WebSeriesCrawler {
         val hostKey = runCatching { URI(cleanUrl).host?.lowercase().orEmpty() }.getOrDefault("")
             .ifBlank { normalizeChapterUrl(pageReferer).ifBlank { cleanUrl } }
         val deferred = CompletableDeferred<ResolvedViewerImage?>()
-        val queue = coalescedViewerQueues.computeIfAbsent(hostKey) {
-            java.util.Collections.synchronizedList(mutableListOf())
-        }
-        queue.add(PendingViewerResolveRequest(cleanUrl, deferred))
+        val queueState = coalescedViewerQueues.computeIfAbsent(hostKey) { CoalescedViewerQueue() }
 
-        val leaderFlag = coalescedViewerLeaderFlags.computeIfAbsent(hostKey) { AtomicBoolean(false) }
-        val isLeader = leaderFlag.compareAndSet(false, true)
+        val isLeader = synchronized(queueState) {
+            queueState.pending.addLast(PendingViewerResolveRequest(cleanUrl, deferred))
+            if (!queueState.active) {
+                queueState.active = true
+                true
+            } else {
+                false
+            }
+        }
 
         if (isLeader) {
             try {
-                delay(120L)
-                val batch: List<PendingViewerResolveRequest> = synchronized(queue) {
-                    val copy = queue.toList()
-                    queue.clear()
-                    copy
-                }
-                if (batch.isNotEmpty()) {
+                delay(70L)
+                while (true) {
+                    val batch: List<PendingViewerResolveRequest> = synchronized(queueState) {
+                        if (queueState.pending.isEmpty()) {
+                            queueState.active = false
+                            coalescedViewerQueues.remove(hostKey, queueState)
+                            emptyList()
+                        } else {
+                            val list = queueState.pending.toList()
+                            queueState.pending.clear()
+                            list
+                        }
+                    }
+                    if (batch.isEmpty()) break
                     try {
                         val uniqueUrls = batch.map { it.viewerUrl }.distinct()
                         val resolvedMap = resolveViewerPagesViaHiddenWebViewInternal(
@@ -3964,8 +3992,13 @@ object WebSeriesCrawler {
                     }
                 }
             } finally {
-                leaderFlag.set(false)
-                coalescedViewerLeaderFlags.remove(hostKey, leaderFlag)
+                synchronized(queueState) {
+                    while (queueState.pending.isNotEmpty()) {
+                        queueState.pending.removeFirst().deferred.complete(null)
+                    }
+                    queueState.active = false
+                }
+                coalescedViewerQueues.remove(hostKey, queueState)
                 deferred.complete(null)
             }
         }

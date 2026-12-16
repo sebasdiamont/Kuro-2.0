@@ -261,6 +261,14 @@ object OnnxSuperResEngine {
         val startMs = System.currentTimeMillis()
         currentCoroutineContext().ensureActive()
 
+        if (!modelSpec.isCompatible) {
+            throw IllegalStateException(
+                modelSpec.incompatibilityReason.ifBlank {
+                    "El modelo \"${modelSpec.displayName}\" no es compatible con este motor ONNX."
+                }
+            )
+        }
+
         val modelFile = LocalAiModelManager.getModelFile(context, modelSpec)
         if (!modelFile.exists() || modelFile.length() != modelSpec.expectedBytes) {
             throw IllegalStateException(
@@ -282,9 +290,16 @@ object OnnxSuperResEngine {
         val compat = handle.compat
         val env = OrtEnvironment.getEnvironment()
 
+        val nativeScale = modelSpec.nativeScaleFactor.coerceAtLeast(1)
+        val requestedFactor = if (nativeScale == 1) {
+            1
+        } else if (outputScale.factor in 1..nativeScale && nativeScale % outputScale.factor == 0) {
+            outputScale.factor
+        } else {
+            nativeScale
+        }
         val srcW = src.width.coerceAtLeast(1)
         val srcH = src.height.coerceAtLeast(1)
-        val requestedFactor = outputScale.factor
         val (fitW, fitH) = TiledInferencePlanner.computePreInferenceFitDimensions(
             srcWidth = srcW,
             srcHeight = srcH,
@@ -310,11 +325,11 @@ object OnnxSuperResEngine {
                 overlap = profile.overlap
             )
 
-            val nativeScale = modelSpec.nativeScaleFactor.coerceAtLeast(2)
-            val finalScale = outputScale.factor.coerceIn(2, nativeScale)
+            val finalScale = requestedFactor
             val supersampleDivisor = if (finalScale < nativeScale && nativeScale % finalScale == 0) {
                 nativeScale / finalScale
             } else 1
+            val padMultiple = modelSpec.padMultiple.coerceAtLeast(1)
 
             val outW = workingSrc.width * finalScale
             val outH = workingSrc.height * finalScale
@@ -322,8 +337,10 @@ object OnnxSuperResEngine {
 
             val maxTileW = tiles.maxOf { it.width }.coerceAtLeast(1)
             val maxTileH = tiles.maxOf { it.height }.coerceAtLeast(1)
-            val maxTileInputPixels = maxTileW * maxTileH
-            val maxRawOutputElems = maxTileInputPixels * nativeScale * nativeScale * 3
+            val maxPaddedW = ((maxTileW + padMultiple - 1) / padMultiple) * padMultiple
+            val maxPaddedH = ((maxTileH + padMultiple - 1) / padMultiple) * padMultiple
+            val maxPaddedInputPixels = maxPaddedW * maxPaddedH
+            val maxRawOutputElems = maxPaddedInputPixels * nativeScale * nativeScale * 3
 
             val inv255 = 1f / 255f
 
@@ -331,23 +348,28 @@ object OnnxSuperResEngine {
             if (tiles.size == 1 && tiles[0].width == workingSrc.width && tiles[0].height == workingSrc.height) {
                 val tile = tiles[0]
                 onTileProgress(0, 1, compat.providerLabel)
-                val scratch = WorkerScratchBuffers(maxTileInputPixels, maxRawOutputElems)
+                val scratch = WorkerScratchBuffers(maxPaddedInputPixels, maxRawOutputElems)
                 val rawShape = runTileIntoScratch(
                     env = env,
                     session = handle.sessions.first(),
                     compat = compat,
                     workingSrc = workingSrc,
                     tile = tile,
+                    padMultiple = padMultiple,
                     inv255 = inv255,
                     scratch = scratch
                 )
                 val rawW = rawShape.first
                 val rawH = rawShape.second
+                val validRawW = minOf(rawW, tile.width * nativeScale)
+                val validRawH = minOf(rawH, tile.height * nativeScale)
                 val outPixels = IntArray(outPixelCount)
                 copyDirectToArgb(
                     outFloats = scratch.outputFloats,
                     rawW = rawW,
                     rawH = rawH,
+                    validRawW = validRawW,
+                    validRawH = validRawH,
                     isNchw = compat.isNchw,
                     supersampleDivisor = supersampleDivisor,
                     outW = outW,
@@ -358,6 +380,15 @@ object OnnxSuperResEngine {
 
                 val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
                 outBitmap.setPixels(outPixels, 0, outW, 0, 0, outW, outH)
+                val elapsedMs = System.currentTimeMillis() - startMs
+                AiDeviceProfiler.recordMeasuredBenchmark(
+                    context = context,
+                    modelId = modelSpec.id,
+                    inputWidth = workingSrc.width,
+                    inputHeight = workingSrc.height,
+                    durationMs = elapsedMs,
+                    providerLabel = compat.providerLabel
+                )
                 return OnnxAiUpscaleResult(
                     bitmap = outBitmap,
                     modelSpec = modelSpec,
@@ -365,7 +396,7 @@ object OnnxSuperResEngine {
                     tilesProcessed = 1,
                     preFitInputWidth = workingSrc.width,
                     preFitInputHeight = workingSrc.height,
-                    durationMs = System.currentTimeMillis() - startMs
+                    durationMs = elapsedMs
                 )
             }
 
@@ -392,7 +423,7 @@ object OnnxSuperResEngine {
                 val workerJobs = (0 until workerCount).map { workerIdx ->
                     async(Dispatchers.Default) {
                         val session = handle.sessions[workerIdx]
-                        val scratch = WorkerScratchBuffers(maxTileInputPixels, maxRawOutputElems)
+                        val scratch = WorkerScratchBuffers(maxPaddedInputPixels, maxRawOutputElems)
                         while (true) {
                             currentCoroutineContext().ensureActive()
                             val idx = nextTileIndex.getAndIncrement()
@@ -405,9 +436,12 @@ object OnnxSuperResEngine {
                                 compat = compat,
                                 workingSrc = workingSrc,
                                 tile = tile,
+                                padMultiple = padMultiple,
                                 inv255 = inv255,
                                 scratch = scratch
                             )
+                            val validRawW = minOf(rawW, tile.width * nativeScale)
+                            val validRawH = minOf(rawH, tile.height * nativeScale)
 
                             val tileOutW = tile.width * finalScale
                             val tileOutH = tile.height * finalScale
@@ -432,6 +466,8 @@ object OnnxSuperResEngine {
                                     outFloats = scratch.outputFloats,
                                     rawW = rawW,
                                     rawH = rawH,
+                                    validRawW = validRawW,
+                                    validRawH = validRawH,
                                     isNchw = compat.isNchw,
                                     supersampleDivisor = supersampleDivisor,
                                     tileOutW = tileOutW,
@@ -474,6 +510,15 @@ object OnnxSuperResEngine {
 
             val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
             outBitmap.setPixels(outPixels, 0, outW, 0, 0, outW, outH)
+            val elapsedMs = System.currentTimeMillis() - startMs
+            AiDeviceProfiler.recordMeasuredBenchmark(
+                context = context,
+                modelId = modelSpec.id,
+                inputWidth = workingSrc.width,
+                inputHeight = workingSrc.height,
+                durationMs = elapsedMs,
+                providerLabel = compat.providerLabel
+            )
 
             return OnnxAiUpscaleResult(
                 bitmap = outBitmap,
@@ -482,7 +527,7 @@ object OnnxSuperResEngine {
                 tilesProcessed = tiles.size,
                 preFitInputWidth = workingSrc.width,
                 preFitInputHeight = workingSrc.height,
-                durationMs = System.currentTimeMillis() - startMs
+                durationMs = elapsedMs
             )
         } finally {
             if (recycleWorkingSrc && !workingSrc.isRecycled) {
@@ -497,12 +542,16 @@ object OnnxSuperResEngine {
         compat: OnnxModelCompatibilityReport,
         workingSrc: Bitmap,
         tile: InferenceTileRegion,
+        padMultiple: Int,
         inv255: Float,
         scratch: WorkerScratchBuffers
     ): Pair<Int, Int> {
         val tw = tile.width
         val th = tile.height
+        val paddedW = if (padMultiple > 1) ((tw + padMultiple - 1) / padMultiple) * padMultiple else tw
+        val paddedH = if (padMultiple > 1) ((th + padMultiple - 1) / padMultiple) * padMultiple else th
         val pixelCount = tw * th
+        val paddedPixelCount = paddedW * paddedH
         val srcPixels = scratch.srcPixels
         val inputFloats = scratch.inputFloats
 
@@ -510,35 +559,68 @@ object OnnxSuperResEngine {
             workingSrc.getPixels(srcPixels, 0, tw, tile.srcX, tile.srcY, tw, th)
         }
 
-        if (compat.isNchw) {
-            val gOffset = pixelCount
-            val bOffset = pixelCount * 2
-            for (i in 0 until pixelCount) {
-                val px = srcPixels[i]
-                inputFloats[i] = ((px ushr 16) and 0xFF) * inv255
-                inputFloats[gOffset + i] = ((px ushr 8) and 0xFF) * inv255
-                inputFloats[bOffset + i] = (px and 0xFF) * inv255
+        if (paddedW == tw && paddedH == th) {
+            if (compat.isNchw) {
+                val gOffset = pixelCount
+                val bOffset = pixelCount * 2
+                for (i in 0 until pixelCount) {
+                    val px = srcPixels[i]
+                    inputFloats[i] = ((px ushr 16) and 0xFF) * inv255
+                    inputFloats[gOffset + i] = ((px ushr 8) and 0xFF) * inv255
+                    inputFloats[bOffset + i] = (px and 0xFF) * inv255
+                }
+            } else {
+                var j = 0
+                for (i in 0 until pixelCount) {
+                    val px = srcPixels[i]
+                    inputFloats[j++] = ((px ushr 16) and 0xFF) * inv255
+                    inputFloats[j++] = ((px ushr 8) and 0xFF) * inv255
+                    inputFloats[j++] = (px and 0xFF) * inv255
+                }
             }
         } else {
-            var j = 0
-            for (i in 0 until pixelCount) {
-                val px = srcPixels[i]
-                inputFloats[j++] = ((px ushr 16) and 0xFF) * inv255
-                inputFloats[j++] = ((px ushr 8) and 0xFF) * inv255
-                inputFloats[j++] = (px and 0xFF) * inv255
+            if (compat.isNchw) {
+                val gOffset = paddedPixelCount
+                val bOffset = paddedPixelCount * 2
+                for (py in 0 until paddedH) {
+                    val sy = if (py < th) py else th - 1
+                    val srcRow = sy * tw
+                    val dstRow = py * paddedW
+                    for (pxX in 0 until paddedW) {
+                        val sx = if (pxX < tw) pxX else tw - 1
+                        val px = srcPixels[srcRow + sx]
+                        val idx = dstRow + pxX
+                        inputFloats[idx] = ((px ushr 16) and 0xFF) * inv255
+                        inputFloats[gOffset + idx] = ((px ushr 8) and 0xFF) * inv255
+                        inputFloats[bOffset + idx] = (px and 0xFF) * inv255
+                    }
+                }
+            } else {
+                var j = 0
+                for (py in 0 until paddedH) {
+                    val sy = if (py < th) py else th - 1
+                    val srcRow = sy * tw
+                    for (pxX in 0 until paddedW) {
+                        val sx = if (pxX < tw) pxX else tw - 1
+                        val px = srcPixels[srcRow + sx]
+                        inputFloats[j++] = ((px ushr 16) and 0xFF) * inv255
+                        inputFloats[j++] = ((px ushr 8) and 0xFF) * inv255
+                        inputFloats[j++] = (px and 0xFF) * inv255
+                    }
+                }
             }
         }
 
-        val floatCount = pixelCount * 3
+        val floatCount = paddedPixelCount * 3
         val directInput = scratch.directInputBuf
         directInput.clear()
         directInput.put(inputFloats, 0, floatCount)
         directInput.flip()
 
         val shape = if (compat.isNchw) {
-            longArrayOf(1L, 3L, th.toLong(), tw.toLong())
+            longArrayOf(1L, 3L, paddedH.toLong(), paddedW.toLong())
         } else {
-            longArrayOf(1L, th.toLong(), tw.toLong(), 3L)
+            longArrayOf(1L, paddedH.toLong(), paddedW.toLong(), 3L)
         }
 
         currentCoroutineContext().ensureActive()
@@ -562,6 +644,8 @@ object OnnxSuperResEngine {
         outFloats: FloatArray,
         rawW: Int,
         rawH: Int,
+        validRawW: Int,
+        validRawH: Int,
         isNchw: Boolean,
         supersampleDivisor: Int,
         outW: Int,
@@ -571,9 +655,11 @@ object OnnxSuperResEngine {
         val channelStride = rawW * rawH
         val gBase = channelStride
         val bBase = channelStride * 2
+        val maxValidX = (validRawW - 1).coerceAtLeast(0)
+        val maxValidY = (validRawH - 1).coerceAtLeast(0)
         if (supersampleDivisor == 1) {
-            val copyW = minOf(outW, rawW)
-            val copyH = minOf(outH, rawH)
+            val copyW = minOf(outW, validRawW)
+            val copyH = minOf(outH, validRawH)
             if (isNchw) {
                 for (y in 0 until copyH) {
                     val srcRow = y * rawW
@@ -604,18 +690,18 @@ object OnnxSuperResEngine {
 
         val invSamples = 255f / (supersampleDivisor * supersampleDivisor).toFloat()
         for (y in 0 until outH) {
-            val ry0 = (y * supersampleDivisor).coerceAtMost(rawH - 1)
+            val ry0 = (y * supersampleDivisor).coerceAtMost(maxValidY)
             val dstRow = y * outW
             for (x in 0 until outW) {
-                val rx0 = (x * supersampleDivisor).coerceAtMost(rawW - 1)
+                val rx0 = (x * supersampleDivisor).coerceAtMost(maxValidX)
                 var sr = 0f
                 var sg = 0f
                 var sb = 0f
                 for (sy in 0 until supersampleDivisor) {
-                    val ry = (ry0 + sy).coerceAtMost(rawH - 1)
+                    val ry = (ry0 + sy).coerceAtMost(maxValidY)
                     val rBase = ry * rawW
                     for (sx in 0 until supersampleDivisor) {
-                        val rx = (rx0 + sx).coerceAtMost(rawW - 1)
+                        val rx = (rx0 + sx).coerceAtMost(maxValidX)
                         val sIdx = rBase + rx
                         if (isNchw) {
                             sr += outFloats[sIdx]
@@ -641,6 +727,8 @@ object OnnxSuperResEngine {
         outFloats: FloatArray,
         rawW: Int,
         rawH: Int,
+        validRawW: Int,
+        validRawH: Int,
         isNchw: Boolean,
         supersampleDivisor: Int,
         tileOutW: Int,
@@ -659,16 +747,20 @@ object OnnxSuperResEngine {
         val rawChannelStride = rawW * rawH
         val gBase = rawChannelStride
         val bBase = rawChannelStride * 2
+        val maxValidX = (validRawW - 1).coerceAtLeast(0)
+        val maxValidY = (validRawH - 1).coerceAtLeast(0)
         val maxLy = minOf(tileOutH, outH - dstStartY)
         val maxLx = minOf(tileOutW, outW - dstStartX)
 
         if (supersampleDivisor == 1) {
+            val clampLx = minOf(maxLx, validRawW)
+            val clampLy = minOf(maxLy, validRawH)
             if (isNchw) {
-                for (ly in 0 until maxLy) {
+                for (ly in 0 until clampLy) {
                     val wy = wyLut[ly]
                     val srcRow = ly * rawW
                     val dstRow = (dstStartY + ly) * outW + dstStartX
-                    for (lx in 0 until maxLx) {
+                    for (lx in 0 until clampLx) {
                         val w = wy * wxLut[lx]
                         val sIdx = srcRow + lx
                         val dstIdx = dstRow + lx
@@ -682,11 +774,11 @@ object OnnxSuperResEngine {
                     }
                 }
             } else {
-                for (ly in 0 until maxLy) {
+                for (ly in 0 until clampLy) {
                     val wy = wyLut[ly]
                     val srcRow = ly * rawW
                     val dstRow = (dstStartY + ly) * outW + dstStartX
-                    for (lx in 0 until maxLx) {
+                    for (lx in 0 until clampLx) {
                         val w = wy * wxLut[lx]
                         val bIdx = (srcRow + lx) * 3
                         val dstIdx = dstRow + lx
@@ -706,18 +798,18 @@ object OnnxSuperResEngine {
         val invSamples = 1f / (supersampleDivisor * supersampleDivisor).toFloat()
         for (ly in 0 until maxLy) {
             val wy = wyLut[ly]
-            val ry0 = (ly * supersampleDivisor).coerceAtMost(rawH - 1)
+            val ry0 = (ly * supersampleDivisor).coerceAtMost(maxValidY)
             val dstRow = (dstStartY + ly) * outW + dstStartX
             for (lx in 0 until maxLx) {
-                val rx0 = (lx * supersampleDivisor).coerceAtMost(rawW - 1)
+                val rx0 = (lx * supersampleDivisor).coerceAtMost(maxValidX)
                 var sr = 0f
                 var sg = 0f
                 var sb = 0f
                 for (sy in 0 until supersampleDivisor) {
-                    val ry = (ry0 + sy).coerceAtMost(rawH - 1)
+                    val ry = (ry0 + sy).coerceAtMost(maxValidY)
                     val rBase = ry * rawW
                     for (sx in 0 until supersampleDivisor) {
-                        val rx = (rx0 + sx).coerceAtMost(rawW - 1)
+                        val rx = (rx0 + sx).coerceAtMost(maxValidX)
                         val sIdx = rBase + rx
                         if (isNchw) {
                             sr += outFloats[sIdx]

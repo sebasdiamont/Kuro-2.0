@@ -1961,7 +1961,7 @@ fun WebBrowserScreen(
                 stagedMangaTitle = stagedMangaTitle,
                 onOpenStagedMangaReview = onOpenStagedMangaReview,
                 onDiscardStagedManga = onDiscardStagedManga,
-                onSearchSubmit = { submitInput(it) },
+                onOpenUrl = { submitInput(it) },
                 onUpdateSettings = onUpdateSettings,
                 onToggleAdGuard = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
                 onOpenBackgroundTasks = onOpenBackgroundTasks,
@@ -3403,7 +3403,7 @@ private fun WebStartPortal(
     stagedMangaTitle: String = "",
     onOpenStagedMangaReview: () -> Unit = {},
     onDiscardStagedManga: () -> Unit = {},
-    onSearchSubmit: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onToggleAdGuard: (Boolean) -> Unit,
     onOpenBackgroundTasks: () -> Unit,
@@ -3908,7 +3908,7 @@ private fun WebStartPortal(
                                                                 if (bookmarkSelectionMode) {
                                                                     selectedBookmarkIds = if (isSelected) selectedBookmarkIds - bm.id else selectedBookmarkIds + bm.id
                                                                 } else {
-                                                                    onSearchSubmit(bm.url)
+                                                                    onOpenUrl(bm.url)
                                                                 }
                                                             },
                                                             onLongClick = {
@@ -4010,7 +4010,7 @@ private fun WebStartPortal(
                                                                     DropdownMenuItem(
                                                                         text = { Text("Abrir", color = kuro.textPrimary) },
                                                                         leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
-                                                                        onClick = { menuOpen = false; onSearchSubmit(bm.url) }
+                                                                        onClick = { menuOpen = false; onOpenUrl(bm.url) }
                                                                     )
                                                                     DropdownMenuItem(
                                                                         text = { Text("Editar", color = kuro.textPrimary) },
@@ -4161,7 +4161,7 @@ private fun WebStartPortal(
                                                             .weight(1f)
                                                             .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
                                                             .clip(RoundedCornerShape(12.dp))
-                                                            .clickable { onSearchSubmit(page.url) }
+                                                            .clickable { onOpenUrl(page.url) }
                                                     ) {
                                                         Row(
                                                             verticalAlignment = Alignment.CenterVertically,
@@ -4227,7 +4227,7 @@ private fun WebStartPortal(
                                                                     DropdownMenuItem(
                                                                         text = { Text("Abrir", color = kuro.textPrimary) },
                                                                         leadingIcon = { Icon(Icons.Default.OpenInBrowser, null, tint = kuro.accent) },
-                                                                        onClick = { pageMenuOpen = false; onSearchSubmit(page.url) }
+                                                                        onClick = { pageMenuOpen = false; onOpenUrl(page.url) }
                                                                     )
                                                                     if (selectedQuickCategory == "Todas" && idx > 0) {
                                                                         DropdownMenuItem(
@@ -4306,7 +4306,7 @@ private fun WebStartPortal(
                                         .fillMaxWidth()
                                         .border(1.dp, kuro.border, RoundedCornerShape(11.dp))
                                         .clip(RoundedCornerShape(11.dp))
-                                        .clickable { onSearchSubmit(hItem.url) }
+                                        .clickable { onOpenUrl(hItem.url) }
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

@@ -89,6 +89,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.size.Precision
+import com.example.data.web.WebSeriesCrawler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.data.model.CrawlFailedChapter
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.ReadingDirection
@@ -831,11 +835,12 @@ fun WebCaptureReviewModal(
                         userAgent = draft.userAgent,
                         cookies = draft.cookies,
                         contentScale = ContentScale.Fit,
+                        isZoomed = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(420.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black)
+                            .background(kuro.bgElevated)
                     )
                 }
             }
@@ -869,6 +874,44 @@ private fun QuickToolChip(
     }
 }
 
+private fun decodeSafePreviewBitmap(bytes: ByteArray, maxSidePx: Int): android.graphics.Bitmap? {
+    if (bytes.isEmpty()) return null
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        val w = boundsOpts.outWidth
+        val h = boundsOpts.outHeight
+        if (w <= 0 || h <= 0) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                val src = android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))
+                return@runCatching android.graphics.ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    val iw = info.size.width
+                    val ih = info.size.height
+                    val longest = maxOf(iw, ih)
+                    if (longest > maxSidePx && maxSidePx > 0) {
+                        val scale = maxSidePx.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (iw * scale).toInt().coerceAtLeast(1),
+                            (ih * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                    decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }
+            return@runCatching null
+        }
+        var sample = 1
+        while ((w / sample) > maxSidePx || (h / sample) > maxSidePx) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    }.getOrNull()
+}
+
 @Composable
 private fun WebImageThumbnail(
     image: ExtractedWebImage,
@@ -876,13 +919,14 @@ private fun WebImageThumbnail(
     userAgent: String,
     cookies: String,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    isZoomed: Boolean = false
 ) {
     val context = LocalContext.current
     val kuro = LocalKuroColors.current
     var retryNonce by remember(image.id) { mutableStateOf(0) }
 
-    val candidates = remember(image.id, retryNonce) {
+    val candidates = remember(image.id, image.url, image.highResUrl, image.candidateUrls, retryNonce) {
         buildList {
             image.highResUrl?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("blob:", true) }?.let { add(it) }
             image.url.trim().takeIf { it.isNotBlank() }?.let { add(it) }
@@ -893,20 +937,82 @@ private fun WebImageThumbnail(
         }.distinct()
     }
 
-    var candidateIndex by remember(image.id, retryNonce) { mutableStateOf(0) }
-    var allCandidatesFailed by remember(image.id, retryNonce) { mutableStateOf(false) }
-    var isLoading by remember(image.id, candidateIndex, retryNonce) { mutableStateOf(true) }
-    var lastErrorMsg by remember(image.id, retryNonce) { mutableStateOf<String?>(null) }
+    // Attempt strategies per candidate: 0 = full page referer, 1 = no referer fallback (for strict CDNs)
+    val attempts = remember(candidates, referer) {
+        buildList {
+            candidates.forEach { url ->
+                add(url to referer)
+            }
+            if (referer.isNotBlank()) {
+                candidates.firstOrNull { it.startsWith("http", true) }?.let { primary ->
+                    add(primary to "")
+                }
+            }
+        }
+    }
 
-    val activeUrl = candidates.getOrNull(candidateIndex) ?: image.url
+    var attemptIndex by remember(image.id, attempts, retryNonce) { mutableStateOf(0) }
+    var allCandidatesFailed by remember(image.id, attempts, retryNonce) { mutableStateOf(false) }
+    val activeAttempt = attempts.getOrNull(attemptIndex) ?: (image.url to referer)
+    val activeUrl = activeAttempt.first
+    val activeReferer = activeAttempt.second
+    val isDataUri = activeUrl.startsWith("data:image/", ignoreCase = true)
+
+    var isLoading by remember(image.id, attemptIndex, retryNonce) { mutableStateOf(!isDataUri) }
+    var lastErrorMsg by remember(image.id, retryNonce) { mutableStateOf<String?>(null) }
+    var webViewFallbackBitmap by remember(image.id, retryNonce) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var isTryingWebViewFallback by remember(image.id, retryNonce) { mutableStateOf(false) }
+
+    val maxDecodeSide = if (isZoomed) 3072 else 640
+
+    androidx.compose.runtime.LaunchedEffect(allCandidatesFailed, retryNonce, image.id) {
+        if (!allCandidatesFailed || webViewFallbackBitmap != null) return@LaunchedEffect
+        val httpCandidates = candidates.filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        val pageRef = referer.trim().takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        if (httpCandidates.isEmpty() || pageRef == null) return@LaunchedEffect
+        isTryingWebViewFallback = true
+        try {
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching {
+                    WebSeriesCrawler.fetchFirstValidImageViaWebViewCoalesced(
+                        context = context.applicationContext,
+                        candidateUrls = httpCandidates.take(3),
+                        pageReferer = pageRef,
+                        adGuardEnabled = false
+                    )
+                }.getOrNull()
+            }
+            if (fetched != null && fetched.bytes.isNotEmpty()) {
+                val bmp = withContext(Dispatchers.Default) {
+                    decodeSafePreviewBitmap(fetched.bytes, maxDecodeSide)
+                }
+                if (bmp != null) {
+                    webViewFallbackBitmap = bmp
+                    allCandidatesFailed = false
+                    lastErrorMsg = null
+                } else {
+                    lastErrorMsg = lastErrorMsg ?: "No se pudo decodificar imagen desde sesión WebView"
+                }
+            }
+        } finally {
+            isTryingWebViewFallback = false
+        }
+    }
 
     Box(contentAlignment = Alignment.Center, modifier = modifier.background(kuro.bgElevated)) {
-        if (activeUrl.startsWith("data:image/", ignoreCase = true)) {
-            val bitmap = remember(activeUrl) {
+        if (webViewFallbackBitmap != null) {
+            Image(
+                bitmap = webViewFallbackBitmap!!.asImageBitmap(),
+                contentDescription = image.alt.ifBlank { "Web page image" },
+                contentScale = contentScale,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isDataUri) {
+            val bitmap = remember(activeUrl, maxDecodeSide) {
                 runCatching {
                     val payload = activeUrl.substringAfter(',')
                     val bytes = Base64.decode(payload, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    decodeSafePreviewBitmap(bytes, maxDecodeSide)
                 }.getOrNull()
             }
             if (bitmap != null) {
@@ -920,25 +1026,32 @@ private fun WebImageThumbnail(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(8.dp)
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(8.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.textMuted, modifier = Modifier.size(24.dp))
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = kuro.danger, modifier = Modifier.size(22.dp))
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text("Error de datos", style = MaterialTheme.typography.labelSmall, color = kuro.danger)
+                    Text(
+                        text = "Error de decodificación",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.danger
+                    )
                 }
             }
         } else {
-            val request = remember(activeUrl, referer, userAgent, cookies, retryNonce) {
+            val request = remember(activeUrl, activeReferer, userAgent, cookies, isZoomed, retryNonce) {
                 ImageRequest.Builder(context)
                     .data(activeUrl)
                     .apply {
-                        if (referer.isNotBlank()) addHeader("Referer", referer)
+                        if (activeReferer.isNotBlank()) addHeader("Referer", activeReferer)
                         if (userAgent.isNotBlank()) addHeader("User-Agent", userAgent)
                         if (cookies.isNotBlank()) addHeader("Cookie", cookies)
                     }
-                    .crossfade(true)
-                    .allowHardware(false)
-                    .size(coil.size.Size.ORIGINAL)
+                    .crossfade(false)
+                    .allowHardware(!isZoomed)
+                    .precision(Precision.INEXACT)
+                    .size(if (isZoomed) coil.size.Size(3072, 3072) else coil.size.Size(420, 640))
                     .build()
             }
             AsyncImage(
@@ -956,10 +1069,11 @@ private fun WebImageThumbnail(
                 },
                 onError = { state ->
                     isLoading = false
-                    val errText = state.result.throwable.message ?: "Error de red"
+                    val errText = state.result.throwable.message?.takeIf { it.isNotBlank() }
+                        ?: state.result.throwable.javaClass.simpleName
                     lastErrorMsg = errText
-                    if (candidateIndex + 1 < candidates.size) {
-                        candidateIndex++
+                    if (attemptIndex + 1 < attempts.size) {
+                        attemptIndex++
                     } else {
                         allCandidatesFailed = true
                     }
@@ -968,7 +1082,7 @@ private fun WebImageThumbnail(
             )
         }
 
-        if (isLoading) {
+        if ((isLoading || isTryingWebViewFallback) && webViewFallbackBitmap == null) {
             androidx.compose.material3.CircularProgressIndicator(
                 color = kuro.accent,
                 strokeWidth = 2.dp,
@@ -976,21 +1090,23 @@ private fun WebImageThumbnail(
             )
         }
 
-        if (allCandidatesFailed) {
+        if (allCandidatesFailed && !isTryingWebViewFallback && webViewFallbackBitmap == null) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
                 modifier = Modifier
                     .fillMaxSize()
                     .background(kuro.bgCard.copy(alpha = 0.94f))
-                    .padding(8.dp)
+                    .padding(if (isZoomed) 16.dp else 6.dp)
                     .clickable {
-                        candidateIndex = 0
+                        webViewFallbackBitmap = null
+                        attemptIndex = 0
                         allCandidatesFailed = false
+                        lastErrorMsg = null
                         retryNonce++
                     }
             ) {
-                Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(22.dp))
+                Icon(Icons.Default.Refresh, null, tint = kuro.accent, modifier = Modifier.size(if (isZoomed) 28.dp else 20.dp))
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Reintentar",
@@ -1000,10 +1116,10 @@ private fun WebImageThumbnail(
                 )
                 if (!lastErrorMsg.isNullOrBlank()) {
                     Text(
-                        text = lastErrorMsg!!.take(36),
+                        text = lastErrorMsg!!,
                         style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textMuted,
-                        maxLines = 1,
+                        color = kuro.danger,
+                        maxLines = if (isZoomed) 3 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1922,11 +2038,12 @@ private fun StagedChapterPagesEditorDialog(
                         userAgent = chapter.userAgent,
                         cookies = chapter.cookies,
                         contentScale = ContentScale.Fit,
+                        isZoomed = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(420.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black)
+                            .background(kuro.bgElevated)
                     )
                 }
             }

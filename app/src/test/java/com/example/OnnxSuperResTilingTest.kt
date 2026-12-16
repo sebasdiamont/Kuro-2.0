@@ -1,6 +1,11 @@
 package com.example
 
+import com.example.data.ai.AiDeviceCompatibilityGrade
+import com.example.data.ai.AiDeviceHardwareInfo
+import com.example.data.ai.AiDeviceProfiler
 import com.example.data.ai.AiModelCatalog
+import com.example.data.ai.AiModelMeasuredBenchmark
+import com.example.data.ai.AiOutputScale
 import com.example.data.ai.AiRamBudgetManager
 import com.example.data.ai.AiTileQualityMode
 import com.example.data.ai.LocalAiModelManager
@@ -10,6 +15,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,17 +31,40 @@ class OnnxSuperResTilingTest {
 
     @Test
     fun catalog_allModelsHaveVerifiedHttpsUrlsAndSha256() {
-        assertEquals(4, AiModelCatalog.MODELS.size)
-        val ids = AiModelCatalog.MODELS.map { it.id }.toSet()
-        assertEquals(4, ids.size)
+        val ids = AiModelCatalog.MODELS.map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+        assertTrue(
+            ids.containsAll(
+                listOf(
+                    "realesr_animevideo_v3_x4",
+                    "upscayl_lite_4x",
+                    "realesrgan_anime_4b",
+                    "realesrgan_anime_6b"
+                )
+            )
+        )
+
+        val compatible = AiModelCatalog.MODELS.filter { it.isCompatible }
+        val incompatible = AiModelCatalog.MODELS.filter { !it.isCompatible }
+        assertTrue("Expected broad compatible catalog (>=25)", compatible.size >= 25)
+        assertTrue("Expected incompatible reference entries (>=4)", incompatible.size >= 4)
 
         val shaRegex = Regex("^[0-9a-f]{64}$")
-        AiModelCatalog.MODELS.forEach { spec ->
+        compatible.forEach { spec ->
             assertTrue("${spec.id} must use HTTPS", spec.downloadUrl.startsWith("https://"))
+            assertTrue("${spec.id} repo must use HTTPS", spec.repoUrl.startsWith("https://"))
             assertTrue("${spec.id} must end with .onnx", spec.fileName.endsWith(".onnx"))
             assertTrue("${spec.id} byte size must be > 1MB", spec.expectedBytes > 1_000_000L)
             assertTrue("${spec.id} SHA-256 must be 64 hex chars", shaRegex.matches(spec.sha256))
-            assertEquals(4, spec.nativeScaleFactor)
+            assertTrue("${spec.id} scale must be 1..4", spec.nativeScaleFactor in setOf(1, 2, 3, 4))
+            assertTrue("${spec.id} padMultiple must be >= 1", spec.padMultiple >= 1)
+            assertTrue("${spec.id} must have specialties", spec.specialties.isNotEmpty())
+            assertTrue("${spec.id} must declare license", spec.licenseName.isNotBlank())
+        }
+
+        incompatible.forEach { spec ->
+            assertTrue("${spec.id} must explain incompatibility", spec.incompatibilityReason.isNotBlank())
+            assertTrue("${spec.id} repo must use HTTPS", spec.repoUrl.startsWith("https://"))
         }
     }
 
@@ -236,5 +265,75 @@ class OnnxSuperResTilingTest {
         val encoded = json.encodeToString(custom)
         val decoded = json.decodeFromString<AppSettings>(encoded)
         assertEquals(3072, decoded.aiMaxRamMb)
+    }
+
+    @Test
+    fun aiDeviceProfiler_gradesCompatibilityAndSeparatesMeasuredBenchmarks() {
+        val midRangePhone = AiDeviceHardwareInfo(
+            manufacturer = "TestOEM",
+            model = "MidPhone",
+            androidSdk = 34,
+            androidRelease = "14",
+            supportedAbis = listOf("arm64-v8a"),
+            primaryAbi = "arm64-v8a",
+            cpuCores = 8,
+            totalRamMb = 4096L,
+            availableRamMb = 1800L,
+            isLowRamDevice = false,
+            freeStorageMb = 8192L,
+            gpuRenderer = "Adreno",
+            glVersion = "OpenGL ES 3.2",
+            nnapiAvailable = true,
+            activeRuntimes = listOf("ONNX Runtime CPU XNNPACK"),
+            missingRuntimes = listOf("PyTorch Mobile", "TFLite")
+        )
+
+        val fastModel = AiModelCatalog.findById("span_2x_ch48")
+        val heavyHat = AiModelCatalog.findById("hat_gan_x4")
+        val gfpgan = AiModelCatalog.findById("incompat_gfpgan_v1_4")
+
+        val fastAssess = AiDeviceProfiler.evaluateModelCompatibility(fastModel, midRangePhone, 1536, null)
+        assertEquals(AiDeviceCompatibilityGrade.EXCELENTE, fastAssess.grade)
+        assertNull(fastAssess.measuredBenchmark)
+        assertTrue(fastAssess.estimatedSpeedEs.startsWith("Estimado"))
+
+        val heavyAssess = AiDeviceProfiler.evaluateModelCompatibility(heavyHat, midRangePhone, 1536, null)
+        assertEquals(AiDeviceCompatibilityGrade.NO_RECOMENDADA, heavyAssess.grade)
+
+        val incompatAssess = AiDeviceProfiler.evaluateModelCompatibility(gfpgan, midRangePhone, 1536, null)
+        assertEquals(AiDeviceCompatibilityGrade.INCOMPATIBLE, incompatAssess.grade)
+
+        val realBench = AiModelMeasuredBenchmark(
+            modelId = fastModel.id,
+            msPerMegapixel = 1450.0,
+            lastDurationMs = 1450L,
+            lastInputMegapixels = 1.0,
+            providerLabel = "CPU Optimizado",
+            sampleRuns = 1,
+            updatedAtMs = 1L
+        )
+        val measuredAssess = AiDeviceProfiler.evaluateModelCompatibility(fastModel, midRangePhone, 1536, realBench)
+        assertEquals(1450.0, measuredAssess.measuredBenchmark!!.msPerMegapixel, 0.01)
+    }
+
+    @Test
+    fun aiModelCatalog_supportedScalesCover1x2x3x4Cleanly() {
+        assertEquals(listOf(AiOutputScale.RESTORE_1X), AiModelCatalog.findById("span_superscale_1x").supportedScales)
+        assertEquals(listOf(AiOutputScale.X2_FROM_4X), AiModelCatalog.findById("span_2x_ch48").supportedScales)
+        assertEquals(listOf(AiOutputScale.X3_NATIVE), AiModelCatalog.findById("swinir_s_x3").supportedScales)
+        assertEquals(
+            listOf(AiOutputScale.X2_FROM_4X, AiOutputScale.X4_NATIVE),
+            AiModelCatalog.findById("realesr_animevideo_v3_x4").supportedScales
+        )
+
+        val (fit1w, fit1h) = TiledInferencePlanner.computePreInferenceFitDimensions(
+            srcWidth = 1200,
+            srcHeight = 1800,
+            requestedOutputScale = 1,
+            maxOutputDimension = 4400,
+            maxOutputPixels = 18_000_000L
+        )
+        assertEquals(1200, fit1w)
+        assertEquals(1800, fit1h)
     }
 }

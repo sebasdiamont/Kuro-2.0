@@ -456,6 +456,94 @@ class OriginalImageCaptureRegressionTest {
         assertEquals("https://nhentai.net/g/555/", crawlDraft.chapters.single().url)
     }
 
+    @Test
+    fun filterRelevantMangaDraft_excludesForeign3HentaiThumbnailsWhilePreservingSmallChapterPages() {
+        val draft = WebCaptureDraft(
+            pageTitle = "Gallery 12345",
+            pageUrl = "https://3hentai.net/d/12345/",
+            userAgent = "KuroUA",
+            cookies = "",
+            images = listOf(
+                ExtractedWebImage(
+                    id = "p1",
+                    url = "https://cdn.3hentai.net/d12345/1.jpg",
+                    viewerPageUrl = "https://3hentai.net/d/12345/1/",
+                    width = 1200,
+                    height = 1700,
+                    alt = "Page 1"
+                ),
+                ExtractedWebImage(
+                    id = "p2_small",
+                    url = "https://cdn.3hentai.net/d12345/2.jpg",
+                    viewerPageUrl = "https://3hentai.net/d/12345/2/",
+                    width = 180,
+                    height = 260,
+                    alt = "Page 2"
+                ),
+                ExtractedWebImage(
+                    id = "foreign_related",
+                    url = "https://t.3hentai.net/d99999/cover.jpg",
+                    viewerPageUrl = "https://3hentai.net/d/99999/",
+                    width = 250,
+                    height = 350,
+                    alt = "Recommended doujin"
+                ),
+                ExtractedWebImage(
+                    id = "ad_banner",
+                    url = "https://ads.example.net/banners/promo.jpg",
+                    width = 300,
+                    height = 250,
+                    alt = "sponsor banner"
+                )
+            )
+        )
+
+        val filtered = WebPageImageScanner.filterRelevantMangaDraft(draft)
+        val urls = filtered.images.map { it.url }
+        assertEquals(
+            listOf("https://cdn.3hentai.net/d12345/1.jpg", "https://cdn.3hentai.net/d12345/2.jpg"),
+            urls
+        )
+    }
+
+    @Test
+    fun filterRelevantMangaDraft_deduplicatesIdenticalThumbAndFullGalleryPages() {
+        val draft = WebCaptureDraft(
+            pageTitle = "Gallery 555",
+            pageUrl = "https://3hentai.net/d/555/",
+            userAgent = "KuroUA",
+            cookies = "",
+            images = listOf(
+                ExtractedWebImage(
+                    id = "p1_thumb",
+                    url = "https://t.3hentai.net/d555/1t.jpg",
+                    viewerPageUrl = "https://3hentai.net/d/555/1/",
+                    width = 200,
+                    height = 280
+                ),
+                ExtractedWebImage(
+                    id = "p1_full",
+                    url = "https://cdn.3hentai.net/d555/1.jpg",
+                    viewerPageUrl = "https://3hentai.net/d/555/1/",
+                    width = 1280,
+                    height = 1800
+                ),
+                ExtractedWebImage(
+                    id = "p2_full",
+                    url = "https://cdn.3hentai.net/d555/2.jpg",
+                    viewerPageUrl = "https://3hentai.net/d/555/2/",
+                    width = 1280,
+                    height = 1800
+                )
+            )
+        )
+
+        val filtered = WebPageImageScanner.filterRelevantMangaDraft(draft)
+        assertEquals(2, filtered.images.size)
+        assertEquals("https://cdn.3hentai.net/d555/1.jpg", filtered.images[0].url)
+        assertEquals("https://cdn.3hentai.net/d555/2.jpg", filtered.images[1].url)
+    }
+
     private fun assertNullSafeError(err: String?) {
         assertTrue("Expected null error but got: $err", err == null)
     }

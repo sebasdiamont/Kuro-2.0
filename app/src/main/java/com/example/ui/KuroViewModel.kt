@@ -114,7 +114,10 @@ import com.example.ui.editor.VideoEditorController
 import com.example.data.editor.EditorExportConfig
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
+import com.example.data.ai.AiDeviceProfiler
+import com.example.data.ai.AiModelCatalog
 import com.example.data.ai.AiOutputScale
+import com.example.data.ai.AiRamBudgetManager
 import com.example.data.ai.AiTileQualityMode
 import com.example.data.ai.LocalAiModelInstallStatus
 import com.example.data.ai.LocalAiModelManager
@@ -6894,15 +6897,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun openLibraryEnhancer(mangaId: String? = null) {
         val visualItems = mangas.value.filter { it.format.isMangaFormat }
         val resolvedId = mangaId?.takeIf { id -> visualItems.any { it.id == id } }
-        val preservedModelId = _enhancerState.value.selectedModelId
-        val preservedDlId = _enhancerState.value.downloadingModelId
+        val prev = _enhancerState.value
         _uiState.update { it.copy(selectedDetailsMangaId = null) }
         _enhancerState.value = LibraryEnhancerUiState(
             isOpen = true,
             selectedMangaId = resolvedId,
-            selectedModelId = preservedModelId,
-            downloadingModelId = preservedDlId,
-            modelStates = _enhancerState.value.modelStates
+            selectedModelId = prev.selectedModelId,
+            autoSelectModel = prev.autoSelectModel,
+            downloadingModelId = prev.downloadingModelId,
+            modelStates = prev.modelStates,
+            deviceHardware = prev.deviceHardware,
+            measuredBenchmarks = prev.measuredBenchmarks
         )
         refreshAiModelStates()
         if (resolvedId != null) {
@@ -6912,7 +6917,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshAiModelStates() {
         viewModelScope.launch(Dispatchers.IO) {
-            val inspected = LocalAiModelManager.inspectAllModels(getApplication())
+            val app = getApplication<android.app.Application>()
+            val inspected = LocalAiModelManager.inspectAllModels(app)
+            val hardware = AiDeviceProfiler.inspectDeviceHardware(app)
+            val benchmarks = AiDeviceProfiler.loadAllMeasuredBenchmarks(app)
             _enhancerState.update { cur ->
                 val dlId = cur.downloadingModelId
                 val merged = if (dlId != null) {
@@ -6927,22 +6935,60 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     inspected
                 }
-                cur.copy(modelStates = merged)
+                cur.copy(
+                    modelStates = merged,
+                    deviceHardware = hardware,
+                    measuredBenchmarks = benchmarks
+                )
             }
         }
     }
 
     fun selectAiModel(modelId: String) {
         if (_enhancerState.value.isProcessing) return
+        val spec = AiModelCatalog.findById(modelId)
+        if (!spec.isCompatible) return
         _enhancerState.update { cur ->
             cur.copy(
-                selectedModelId = modelId,
+                selectedModelId = spec.id,
+                autoSelectModel = false,
+                previewError = null
+            )
+        }
+    }
+
+    fun setAiAutoSelectModel(enabled: Boolean) {
+        if (_enhancerState.value.isProcessing) return
+        val cur = _enhancerState.value
+        val nextId = if (enabled) {
+            val profile = AiRamBudgetManager.resolveProfile(getApplication(), AiTileQualityMode.BALANCED)
+            AiModelCatalog.recommendBestModelForReport(
+                report = cur.scanReport,
+                hardware = cur.deviceHardware,
+                installedStates = cur.modelStates,
+                effectiveRamBudgetMb = profile.effectiveBudgetMb
+            )
+        } else {
+            cur.selectedModelId
+        }
+        _enhancerState.update {
+            it.copy(
+                autoSelectModel = enabled,
+                selectedModelId = nextId,
                 previewError = null
             )
         }
     }
 
     fun downloadAiModel(spec: LocalAiModelSpec) {
+        if (!spec.isCompatible) {
+            showSnackbar(
+                spec.incompatibilityReason.ifBlank {
+                    "Este modelo no es compatible con tu dispositivo/motor."
+                }
+            )
+            return
+        }
         if (_enhancerState.value.downloadingModelId != null) return
         aiModelDownloadJob?.cancel()
         _enhancerState.update { cur ->
@@ -6958,6 +7004,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
             cur.copy(
                 selectedModelId = spec.id,
+                autoSelectModel = false,
                 downloadingModelId = spec.id,
                 modelStates = updatedStates
             )
@@ -7050,7 +7097,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 deviceSourceManga = null,
                 isDeviceSource = false,
                 selectedModelId = cur.selectedModelId,
+                autoSelectModel = cur.autoSelectModel,
                 modelStates = cur.modelStates,
+                deviceHardware = cur.deviceHardware,
+                measuredBenchmarks = cur.measuredBenchmarks,
                 downloadingModelId = cur.downloadingModelId
             )
         }
@@ -7074,7 +7124,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 selectedMangaId = existingDeviceManga?.id,
                 deviceSourceManga = existingDeviceManga,
                 selectedModelId = cur.selectedModelId,
+                autoSelectModel = cur.autoSelectModel,
                 modelStates = cur.modelStates,
+                deviceHardware = cur.deviceHardware,
+                measuredBenchmarks = cur.measuredBenchmarks,
                 downloadingModelId = cur.downloadingModelId
             )
         }
@@ -7134,9 +7187,27 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 MangaQualityEnhancerEngine.scanMangaQuality(getApplication(), manga)
             }.onSuccess { report ->
+                val profile = AiRamBudgetManager.resolveProfile(getApplication(), AiTileQualityMode.BALANCED)
                 _enhancerState.update { cur ->
                     if (cur.selectedMangaId != mangaId) cur
-                    else cur.copy(isScanning = false, scanReport = report, scanError = null)
+                    else {
+                        val nextModelId = if (cur.autoSelectModel) {
+                            AiModelCatalog.recommendBestModelForReport(
+                                report = report,
+                                hardware = cur.deviceHardware,
+                                installedStates = cur.modelStates,
+                                effectiveRamBudgetMb = profile.effectiveBudgetMb
+                            )
+                        } else {
+                            cur.selectedModelId
+                        }
+                        cur.copy(
+                            isScanning = false,
+                            scanReport = report,
+                            scanError = null,
+                            selectedModelId = nextModelId
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) return@onFailure

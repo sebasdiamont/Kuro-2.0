@@ -1725,6 +1725,7 @@ fun KuroLibraryApp(
                 onSelectManga = viewModel::selectEnhancerManga,
                 onPickDeviceImages = viewModel::loadDeviceImagesForEnhancer,
                 onSelectAiModel = viewModel::selectAiModel,
+                onToggleAutoSelectModel = viewModel::setAiAutoSelectModel,
                 onDownloadAiModel = viewModel::downloadAiModel,
                 onCancelAiModelDownload = viewModel::cancelAiModelDownload,
                 onDeleteAiModel = viewModel::deleteAiModel,
