@@ -29,4 +29,7 @@
 -dontwarn com.yausername.**
 -dontwarn okio.**
 
-
+# SLF4J 1.7.x (pulled transitively by com.github.junrar:junrar:7.5.5) probes
+# org.slf4j.impl.StaticLoggerBinder inside a NoClassDefFoundError try/catch
+# and falls back to NOPLoggerFactory when no SLF4J binding is present.
+-dontwarn org.slf4j.impl.StaticLoggerBinder
