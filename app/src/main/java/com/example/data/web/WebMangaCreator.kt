@@ -62,11 +62,11 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 24
+    private const val MAX_PER_HOST_CONNECTIONS = 32
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 96
-        maxRequestsPerHost = 24
+        maxRequests = 128
+        maxRequestsPerHost = 32
     }
 
     private val httpClient: OkHttpClient by lazy {
@@ -157,7 +157,7 @@ object WebMangaCreator {
         }.getOrDefault(urlStr)
         val now = (System.nanoTime() / 1_000_000L)
         val cached = cookieCacheByHost[hostKey]
-        if (cached != null && now - cached.first < 2_500L) {
+        if (cached != null && now - cached.first < 15_000L) {
             return cached.second
         }
         val fresh = runCatching {
@@ -205,10 +205,20 @@ object WebMangaCreator {
     private fun putCompressedZipEntry(
         zos: ZipOutputStream,
         entryName: String,
-        bytes: ByteArray
+        bytes: ByteArray,
+        precomputedCrc: Long = -1L
     ) {
-        val entry = ZipEntry(entryName).apply {
-            method = ZipEntry.DEFLATED
+        val entry = ZipEntry(entryName)
+        val ext = entryName.substringAfterLast('.').lowercase()
+        val isCompressedFormat = ext in listOf("jpg", "jpeg", "png", "webp", "avif", "gif")
+        if (isCompressedFormat && bytes.isNotEmpty()) {
+            val crc = if (precomputedCrc >= 0L) precomputedCrc else computeCrc32(bytes)
+            entry.method = ZipEntry.STORED
+            entry.size = bytes.size.toLong()
+            entry.compressedSize = bytes.size.toLong()
+            entry.crc = crc
+        } else {
+            entry.method = ZipEntry.DEFLATED
         }
         zos.putNextEntry(entry)
         zos.write(bytes)
@@ -219,10 +229,26 @@ object WebMangaCreator {
         zos: ZipOutputStream,
         entryName: String,
         file: File,
-        ioBuffer: ByteArray
+        ioBuffer: ByteArray,
+        precomputedCrc: Long = -1L,
+        fileSize: Long = -1L
     ) {
-        val entry = ZipEntry(entryName).apply {
-            method = ZipEntry.DEFLATED
+        val entry = ZipEntry(entryName)
+        val ext = entryName.substringAfterLast('.').lowercase()
+        val isCompressedFormat = ext in listOf("jpg", "jpeg", "png", "webp", "avif", "gif")
+        val sz = if (fileSize > 0L) fileSize else file.length()
+        if (isCompressedFormat && sz > 0L) {
+            val crc = if (precomputedCrc >= 0L) precomputedCrc else runCatching { computeFileCrc32(file) }.getOrDefault(-1L)
+            if (crc >= 0L) {
+                entry.method = ZipEntry.STORED
+                entry.size = sz
+                entry.compressedSize = sz
+                entry.crc = crc
+            } else {
+                entry.method = ZipEntry.DEFLATED
+            }
+        } else {
+            entry.method = ZipEntry.DEFLATED
         }
         zos.putNextEntry(entry)
         FileInputStream(file).buffered(ioBuffer.size).use { inp ->
@@ -1580,7 +1606,7 @@ object WebMangaCreator {
                     spec.pages.forEach { page ->
                         if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
                         if (!page.imageFile.exists() || page.imageFile.length() == 0L) return@forEach
-                        val pageFp = ImageVisualHash.computeFromFile(page.imageFile, page.precomputedCrc32)
+                        val pageFp = ImageVisualHash.computeFromFile(page.imageFile, page.precomputedCrc32, page.width, page.height)
                         val dupMatch = if (pageFp != null) {
                             chapterVisualFingerprints.firstNotNullOfOrNull { prevFp ->
                                 ImageVisualHash.isDuplicate(prevFp, pageFp).takeIf { it.isDuplicate }
@@ -1624,7 +1650,9 @@ object WebMangaCreator {
                             zos = zos,
                             entryName = entryName,
                             file = page.imageFile,
-                            ioBuffer = ioBuffer
+                            ioBuffer = ioBuffer,
+                            precomputedCrc = page.precomputedCrc32,
+                            fileSize = page.byteSize
                         )
                         if (totalSaved % 5 == 0 || totalSaved == totalToPack) {
                             onProgress(totalSaved, totalToPack)

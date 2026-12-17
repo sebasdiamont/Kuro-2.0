@@ -148,10 +148,7 @@ fun VideosScreen(
     vaultFolders: List<PrivateVaultFolder> = emptyList(),
     onMoveVideosToVault: (Set<String>, String?) -> Unit = { _, _ -> },
     onUnlockVault: suspend (CharArray) -> Boolean = { false },
-    onGoToPrivateVault: () -> Unit = {},
-    activeMediaSection: String = "videos",
-    onMediaSectionChange: (String) -> Unit = {},
-    musicSectionContent: (@Composable () -> Unit)? = null
+    onGoToPrivateVault: () -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
@@ -204,103 +201,7 @@ fun VideosScreen(
             .fillMaxSize()
             .background(kuro.bgBase)
     ) {
-        if (musicSectionContent != null) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            ) {
-                Surface(
-                    color = kuro.bgElevated,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val videosSel = activeMediaSection != "music"
-                        Surface(
-                            color = if (videosSel) kuro.accent else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onMediaSectionChange("videos") }
-                                .testTag("zone_switcher_videos")
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.VideoLibrary,
-                                    null,
-                                    tint = if (videosSel) Color.White else kuro.textSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Vídeos",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (videosSel) Color.White else kuro.textSecondary
-                                )
-                            }
-                        }
-
-                        val musicSel = activeMediaSection == "music"
-                        Surface(
-                            color = if (musicSel) kuro.accent else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onMediaSectionChange("music") }
-                                .testTag("zone_switcher_music")
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 8.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.MusicNote,
-                                    null,
-                                    tint = if (musicSel) Color.White else kuro.textSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Música",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (musicSel) Color.White else kuro.textSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (musicSectionContent != null && activeMediaSection == "music") {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                musicSectionContent()
-            }
-        } else {
-            // Unified Video Studio Header
+        // Unified Video Studio Header
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
@@ -883,7 +784,6 @@ fun VideosScreen(
                     }
                 }
             }
-        }
         }
     }
 

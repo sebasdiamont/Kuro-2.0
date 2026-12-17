@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
@@ -153,7 +154,6 @@ import com.example.ui.screens.PrivateVaultScreen
 import com.example.ui.screens.RestorePreviewModal
 import com.example.ui.screens.SeriesScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.VideosScreen
 import com.example.ui.screens.WebBrowserScreen
 import com.example.ui.screens.createPersistentKuroWebHolder
 import com.example.ui.theme.KuroTheme
@@ -210,7 +210,7 @@ class MainActivity : ComponentActivity() {
 private fun NavTab.icon(): ImageVector = when (this) {
     NavTab.HOME -> Icons.Default.Home
     NavTab.LIBRARY -> Icons.AutoMirrored.Filled.LibraryBooks
-    NavTab.MULTIMEDIA -> Icons.Default.VideoLibrary
+    NavTab.MULTIMEDIA -> Icons.Default.MusicNote
     NavTab.EDITOR -> Icons.Default.MovieFilter
     NavTab.PRIVATE -> Icons.Default.Lock
     NavTab.WEB -> Icons.Default.Public
@@ -915,137 +915,97 @@ fun KuroLibraryApp(
                                                 )
                                             }
 
-                                            NavTab.MULTIMEDIA -> VideosScreen(
-                                                 videos = videos,
-                                                 folders = videoFolders,
-                                                 totalInternalBytes = remember(videos) { viewModel.totalVideoInternalBytes() },
-                                                 onImportVideos = viewModel::importVideos,
-                                                 onPlayVideo = viewModel::playVideo,
-                                                 onCreateFolder = viewModel::createVideoFolder,
-                                                 onDeleteFolder = viewModel::deleteVideoFolder,
-                                                 onRenameVideo = viewModel::renameVideo,
-                                                 onMoveVideos = viewModel::moveVideosToFolder,
-                                                 onDeleteVideos = viewModel::deleteVideos,
-                                                 onSwitchShelf = { shelf ->
-                                                     when (shelf) {
-                                                         "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
-                                                         "series" -> viewModel.navigateToTab(NavTab.SERIES)
-                                                         "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
-                                                         "history" -> viewModel.navigateToTab(NavTab.HISTORY)
-                                                         "videos" -> Unit
-                                                         else -> {
-                                                             viewModel.setLibraryMediaShelf(shelf)
-                                                             viewModel.navigateToTab(NavTab.LIBRARY)
-                                                         }
-                                                     }
-                                                 },
-                                                 onBack = { viewModel.handleBackPressed() },
-                                                 onOpenUrlDownloader = { folderId ->
-                                                     viewModel.openVideoUrlDownloader(folderId = folderId)
-                                                 },
-                                                 onExportVideoToDevice = viewModel::exportVideoToDevice,
-                                                 onEditInEditor = viewModel::openVideoInEditor,
-                                                 onOpenEditor = { viewModel.navigateToTab(NavTab.EDITOR) },
-                                                 vaultConfigured = vaultConfigured,
-                                                 vaultUnlocked = vaultUnlocked,
-                                                 vaultFolders = vaultFolders,
-                                                 onMoveVideosToVault = viewModel::moveVideosToPrivateVault,
-                                                 onUnlockVault = viewModel::unlockVault,
-                                                 onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) },
-                                                 activeMediaSection = uiState.videosZoneSection,
-                                                 onMediaSectionChange = viewModel::setVideosZoneSection,
-                                                 musicSectionContent = {
-                                                     val musicArtists = remember(musicTracks) { viewModel.getMusicArtists() }
-                                                     val musicAlbums = remember(musicTracks) { viewModel.getMusicAlbums() }
-                                                     val totalMusicBytes = remember(musicTracks) { viewModel.totalMusicLibraryBytes() }
-                                                     MusicScreen(
-                                                         tracks = musicTracks,
-                                                         playlists = musicPlaylists,
-                                                         artists = musicArtists,
-                                                         albums = musicAlbums,
-                                                         lyricsTrackIds = musicLyricsTrackIds,
-                                                         playerState = musicPlayerState,
-                                                         downloadQueue = musicDownloadQueue,
-                                                         searchQuery = musicSearchUiState.query,
-                                                         searchResults = musicSearchUiState.results,
-                                                         isSearching = musicSearchUiState.isSearching,
-                                                         searchError = musicSearchUiState.error,
-                                                         totalMusicBytes = totalMusicBytes,
-                                                         onSearchQueryChange = viewModel::onMusicSearchQueryChange,
-                                                         onSubmitSearch = { filterType ->
-                                                             viewModel.submitMusicSearch(filterType)
-                                                         },
-                                                         onClearSearch = viewModel::clearMusicSearch,
-                                                         onDownloadSearchResult = viewModel::downloadMusicSearchResult,
-                                                         onExpandAndDownloadCollection = { col, targetPl ->
-                                                             viewModel.expandAndDownloadMusicCollection(col, targetPl)
-                                                         },
-                                                         onCancelDownloadTask = viewModel::cancelMusicDownloadTask,
-                                                         onRetryDownloadTask = viewModel::retryMusicDownloadTask,
-                                                         onClearFinishedDownloads = viewModel::clearFinishedMusicDownloads,
-                                                         onPlayTracks = viewModel::playMusicTracks,
-                                                         onAddNextInQueue = viewModel::addMusicNextInQueue,
-                                                         onAddToQueueEnd = viewModel::addMusicToQueueEnd,
-                                                         onToggleFavorite = viewModel::toggleMusicFavorite,
-                                                         onUpdateTrackMeta = viewModel::updateMusicTrackMetadata,
-                                                         onDeleteTrack = viewModel::deleteMusicTrack,
-                                                         onCreatePlaylist = { name, trackIds ->
-                                                             viewModel.createMusicPlaylist(name, trackIds)
-                                                         },
-                                                         onRenamePlaylist = viewModel::renameMusicPlaylist,
-                                                         onDeletePlaylist = viewModel::deleteMusicPlaylist,
-                                                         onAddTrackToPlaylist = viewModel::addMusicTrackToPlaylist,
-                                                         onRemoveTrackFromPlaylist = viewModel::removeMusicTrackFromPlaylist,
-                                                         onOpenLyricsForTrack = viewModel::openLyricsForTrack,
-                                                         activeTab = kuroMusicTab,
-                                                         onSelectTab = viewModel::selectKuroMusicTab,
-                                                         homeFeed = musicHomeUiState.feed,
-                                                         selectedHomeChipParams = musicHomeUiState.selectedChipParams,
-                                                         isLoadingHome = musicHomeUiState.isLoading,
-                                                         homeError = musicHomeUiState.error,
-                                                         onLoadHomeIfNeeded = viewModel::loadMusicHomeIfNeeded,
-                                                         onRefreshHome = viewModel::refreshMusicHome,
-                                                         onSelectHomeChip = viewModel::selectMusicHomeChip,
-                                                         onLoadMoreHome = viewModel::loadMoreMusicHome,
-                                                         exploreSections = musicExploreUiState.sections,
-                                                         isLoadingExplore = musicExploreUiState.isLoading,
-                                                         exploreError = musicExploreUiState.error,
-                                                         onLoadExploreIfNeeded = viewModel::loadMusicExploreIfNeeded,
-                                                         onRefreshExplore = viewModel::refreshMusicExplore,
-                                                         selectedMood = musicExploreUiState.selectedMood,
-                                                         moodShelves = musicExploreUiState.moodShelves,
-                                                         isLoadingMoodDetail = musicExploreUiState.isLoadingMoodDetail,
-                                                         onOpenMoodGenre = viewModel::openMoodGenre,
-                                                         onCloseMoodDetail = viewModel::closeMoodDetail,
-                                                         searchFilter = musicSearchUiState.filter,
-                                                         onSelectSearchFilter = viewModel::selectMusicSearchFilter,
-                                                         searchSuggestions = musicSearchUiState.suggestions,
-                                                         searchHistory = musicSearchHistory,
-                                                         topSearchResult = musicSearchUiState.topResult,
-                                                         onSelectSearchHistory = viewModel::selectMusicSearchHistory,
-                                                         onRemoveSearchHistory = viewModel::removeMusicSearchHistory,
-                                                         onClearSearchHistory = viewModel::clearMusicSearchHistory,
-                                                         activeDetailPage = musicDetailUiState.current,
-                                                         isLoadingDetail = musicDetailUiState.isLoading,
-                                                         detailError = musicDetailUiState.error,
-                                                         onOpenBrowseItem = viewModel::openMusicBrowseItem,
-                                                         onCloseDetailPage = viewModel::closeMusicDetailPage,
-                                                         onPlayStreamOrLocal = viewModel::playStreamOrLocalMusicTrack,
-                                                         onDownloadMusicTrack = viewModel::downloadMusicTrack,
-                                                         onImportLocalAudio = viewModel::importLocalMusicFiles,
-                                                         videos = videos,
-                                                         videoFolders = videoFolders,
-                                                         onPlayVideo = viewModel::playVideo,
-                                                         onImportVideos = viewModel::importVideos,
-                                                         onOpenUrlDownloader = { folderId ->
-                                                             viewModel.openVideoUrlDownloader(folderId = folderId)
-                                                         },
-                                                         onDeleteVideos = viewModel::deleteVideos,
-                                                         onRenameVideo = viewModel::renameVideo,
-                                                         onExportVideoToDevice = viewModel::exportVideoToDevice
-                                                     )
-                                                 }
-                                             )
+                                            NavTab.MULTIMEDIA -> {
+                                                val musicArtists = remember(musicTracks) { viewModel.getMusicArtists() }
+                                                val musicAlbums = remember(musicTracks) { viewModel.getMusicAlbums() }
+                                                val totalMusicBytes = remember(musicTracks) { viewModel.totalMusicLibraryBytes() }
+                                                MusicScreen(
+                                                    tracks = musicTracks,
+                                                    playlists = musicPlaylists,
+                                                    artists = musicArtists,
+                                                    albums = musicAlbums,
+                                                    lyricsTrackIds = musicLyricsTrackIds,
+                                                    playerState = musicPlayerState,
+                                                    downloadQueue = musicDownloadQueue,
+                                                    searchQuery = musicSearchUiState.query,
+                                                    searchResults = musicSearchUiState.results,
+                                                    isSearching = musicSearchUiState.isSearching,
+                                                    searchError = musicSearchUiState.error,
+                                                    totalMusicBytes = totalMusicBytes,
+                                                    onSearchQueryChange = viewModel::onMusicSearchQueryChange,
+                                                    onSubmitSearch = { filterType ->
+                                                        viewModel.submitMusicSearch(filterType)
+                                                    },
+                                                    onClearSearch = viewModel::clearMusicSearch,
+                                                    onDownloadSearchResult = viewModel::downloadMusicSearchResult,
+                                                    onExpandAndDownloadCollection = { col, targetPl ->
+                                                        viewModel.expandAndDownloadMusicCollection(col, targetPl)
+                                                    },
+                                                    onCancelDownloadTask = viewModel::cancelMusicDownloadTask,
+                                                    onRetryDownloadTask = viewModel::retryMusicDownloadTask,
+                                                    onClearFinishedDownloads = viewModel::clearFinishedMusicDownloads,
+                                                    onPlayTracks = viewModel::playMusicTracks,
+                                                    onAddNextInQueue = viewModel::addMusicNextInQueue,
+                                                    onAddToQueueEnd = viewModel::addMusicToQueueEnd,
+                                                    onToggleFavorite = viewModel::toggleMusicFavorite,
+                                                    onUpdateTrackMeta = viewModel::updateMusicTrackMetadata,
+                                                    onDeleteTrack = viewModel::deleteMusicTrack,
+                                                    onCreatePlaylist = { name, trackIds ->
+                                                        viewModel.createMusicPlaylist(name, trackIds)
+                                                    },
+                                                    onRenamePlaylist = viewModel::renameMusicPlaylist,
+                                                    onDeletePlaylist = viewModel::deleteMusicPlaylist,
+                                                    onAddTrackToPlaylist = viewModel::addMusicTrackToPlaylist,
+                                                    onRemoveTrackFromPlaylist = viewModel::removeMusicTrackFromPlaylist,
+                                                    onOpenLyricsForTrack = viewModel::openLyricsForTrack,
+                                                    activeTab = kuroMusicTab,
+                                                    onSelectTab = viewModel::selectKuroMusicTab,
+                                                    homeFeed = musicHomeUiState.feed,
+                                                    selectedHomeChipParams = musicHomeUiState.selectedChipParams,
+                                                    isLoadingHome = musicHomeUiState.isLoading,
+                                                    homeError = musicHomeUiState.error,
+                                                    onLoadHomeIfNeeded = viewModel::loadMusicHomeIfNeeded,
+                                                    onRefreshHome = viewModel::refreshMusicHome,
+                                                    onSelectHomeChip = viewModel::selectMusicHomeChip,
+                                                    onLoadMoreHome = viewModel::loadMoreMusicHome,
+                                                    exploreSections = musicExploreUiState.sections,
+                                                    isLoadingExplore = musicExploreUiState.isLoading,
+                                                    exploreError = musicExploreUiState.error,
+                                                    onLoadExploreIfNeeded = viewModel::loadMusicExploreIfNeeded,
+                                                    onRefreshExplore = viewModel::refreshMusicExplore,
+                                                    selectedMood = musicExploreUiState.selectedMood,
+                                                    moodShelves = musicExploreUiState.moodShelves,
+                                                    isLoadingMoodDetail = musicExploreUiState.isLoadingMoodDetail,
+                                                    onOpenMoodGenre = viewModel::openMoodGenre,
+                                                    onCloseMoodDetail = viewModel::closeMoodDetail,
+                                                    searchFilter = musicSearchUiState.filter,
+                                                    onSelectSearchFilter = viewModel::selectMusicSearchFilter,
+                                                    searchSuggestions = musicSearchUiState.suggestions,
+                                                    searchHistory = musicSearchHistory,
+                                                    topSearchResult = musicSearchUiState.topResult,
+                                                    onSelectSearchHistory = viewModel::selectMusicSearchHistory,
+                                                    onRemoveSearchHistory = viewModel::removeMusicSearchHistory,
+                                                    onClearSearchHistory = viewModel::clearMusicSearchHistory,
+                                                    activeDetailPage = musicDetailUiState.current,
+                                                    isLoadingDetail = musicDetailUiState.isLoading,
+                                                    detailError = musicDetailUiState.error,
+                                                    onOpenBrowseItem = viewModel::openMusicBrowseItem,
+                                                    onCloseDetailPage = viewModel::closeMusicDetailPage,
+                                                    onPlayStreamOrLocal = viewModel::playStreamOrLocalMusicTrack,
+                                                    onDownloadMusicTrack = viewModel::downloadMusicTrack,
+                                                    onImportLocalAudio = viewModel::importLocalMusicFiles,
+                                                    videos = videos,
+                                                    videoFolders = videoFolders,
+                                                    onPlayVideo = viewModel::playVideo,
+                                                    onImportVideos = viewModel::importVideos,
+                                                    onOpenUrlDownloader = { folderId ->
+                                                        viewModel.openVideoUrlDownloader(folderId = folderId)
+                                                    },
+                                                    onDeleteVideos = viewModel::deleteVideos,
+                                                    onRenameVideo = viewModel::renameVideo,
+                                                    onExportVideoToDevice = viewModel::exportVideoToDevice
+                                                )
+                                            }
 
                                             NavTab.EDITOR -> {
                                                 if (KuroFeatureFlags.ENABLE_VIDEO_EDITOR) {

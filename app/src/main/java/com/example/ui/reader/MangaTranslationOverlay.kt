@@ -462,7 +462,7 @@ fun MangaPageTranslationOverlay(
                     )
                 } else if (isSoftBlur) {
                     // Soft blur / diffused feather mask localized tightly on cleanRect
-                    val diffuseAlpha = (effectiveBgAlpha * 0.90f).coerceIn(0.1f, 1f)
+                    val diffuseAlpha = (effectiveBgAlpha * 0.95f).coerceIn(0.15f, 1f)
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
@@ -471,12 +471,13 @@ fun MangaPageTranslationOverlay(
                                 height = with(density) { item.cleanRect.height.toDp() }
                             )
                             .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(shapeCorner))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
                                         item.baseBg.copy(alpha = diffuseAlpha),
-                                        item.baseBg.copy(alpha = diffuseAlpha * 0.70f),
+                                        item.baseBg.copy(alpha = diffuseAlpha * 0.85f),
+                                        item.baseBg.copy(alpha = diffuseAlpha * 0.35f),
                                         item.baseBg.copy(alpha = 0f)
                                     )
                                 )
@@ -484,8 +485,8 @@ fun MangaPageTranslationOverlay(
                     )
                 } else {
                     // "soft_blend" (Google Lens style default):
-                    // Organic localized mask covering ONLY the original characters with softened pill/rounded edges.
-                    val blendAlpha = effectiveBgAlpha.coerceIn(0.1f, 1f)
+                    // Organic localized mask covering ONLY the original characters with softened pill/rounded edges and smooth gradient feathering.
+                    val blendAlpha = effectiveBgAlpha.coerceIn(0.2f, 1f)
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
@@ -494,8 +495,16 @@ fun MangaPageTranslationOverlay(
                                 height = with(density) { item.cleanRect.height.toDp() }
                             )
                             .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(shapeCorner))
-                            .background(item.baseBg.copy(alpha = blendAlpha))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        item.baseBg.copy(alpha = blendAlpha),
+                                        item.baseBg.copy(alpha = blendAlpha * 0.96f),
+                                        item.baseBg.copy(alpha = blendAlpha)
+                                    )
+                                )
+                            )
                     )
                 }
             }

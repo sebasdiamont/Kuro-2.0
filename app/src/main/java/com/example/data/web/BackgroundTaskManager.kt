@@ -2123,11 +2123,12 @@ class BackgroundTaskManager(
 
         // Navegación automática secuencial 1x1 siguiendo exactamente el orden elegido por el usuario,
         // entrando a cada capítulo -> ejecutando "Extraer imágenes" -> guardando -> continuando al siguiente.
-        val scanConc = 1
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(8, 24)
-        val liveStepDetail = AtomicReference<String?>(null)
+
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
+        val scanConc = if (totalChapters > 1) 2 else 1
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(12, 32)
+        val liveStepDetail = AtomicReference<String?>(null)
         val chapterStatesMap = ConcurrentHashMap<Int, ChapterTaskState>()
         val chapterSpeedTrackers = ConcurrentHashMap<Int, Pair<Long, Long>>()
         val chapterBytesDownloaded = ConcurrentHashMap<Int, AtomicLong>()

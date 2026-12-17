@@ -2498,7 +2498,6 @@ object WebSeriesCrawler {
         }
 
         val t0 = android.os.SystemClock.elapsedRealtime()
-        HiddenWebViewHost.flushCookies()
         val fastHttpResult = withContext(Dispatchers.IO) {
             runCatching { tryExtractMangaViaHttp(chapterLink, context) }.getOrNull()
         }
@@ -3098,7 +3097,6 @@ object WebSeriesCrawler {
         return withTimeoutOrNull(OFFSCREEN_SCRIPT_TIMEOUT_MS) {
             withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont: CancellableContinuation<OffscreenScriptOutcome> ->
-                    HiddenWebViewHost.flushCookies()
                     val attached = HiddenWebViewHost.createAndAttachWebView(
                         context = context,
                         allowImages = allowImagesAndLazyScroll

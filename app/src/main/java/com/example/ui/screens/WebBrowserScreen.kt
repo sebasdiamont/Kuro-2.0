@@ -7058,9 +7058,6 @@ private suspend fun scanWebViewImagesWithHydration(
     adGuardEnabled: Boolean = true,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
 ): WebCaptureDraft? {
-    withContext(Dispatchers.IO) {
-        HiddenWebViewHost.flushCookies()
-    }
     hydrateWebViewForImageScan(
         webView = webView,
         performViewportScroll = autoScrollEnabled,

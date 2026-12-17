@@ -152,6 +152,15 @@ data class MusicPlayerClient(
             isNativeAppClient = false
         )
 
+        val TVHTML5_SIMPLY = MusicPlayerClient(
+            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion = "2.0",
+            clientNameId = "85",
+            userAgent = "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
+            origin = YOUTUBE_ORIGIN,
+            isNativeAppClient = false
+        )
+
         fun forStreamUrl(url: String): MusicPlayerClient {
             val parsed = url.toHttpUrlOrNull() ?: return ANDROID_VR
             val name = parsed.queryParameter("c")?.uppercase(Locale.ROOT) ?: return ANDROID_VR
@@ -167,6 +176,7 @@ data class MusicPlayerClient(
                 name == "ANDROID_MUSIC" -> ANDROID_MUSIC
                 name.startsWith("ANDROID") ->
                     if (version == ANDROID_ALT.clientVersion) ANDROID_ALT else ANDROID
+                name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> TVHTML5_SIMPLY
                 name.startsWith("TVHTML5") -> TVHTML5
                 name == "WEB_REMIX" -> WEB_REMIX
                 name.startsWith("WEB") || name == "MWEB" -> WEB
@@ -181,7 +191,7 @@ data class MusicPlayerClient(
             val parsed = url.toHttpUrlOrNull() ?: return Long.MAX_VALUE
             if (!parsed.host.endsWith("googlevideo.com", ignoreCase = true)) return Long.MAX_VALUE
             val name = parsed.queryParameter("c")?.uppercase(Locale.ROOT)
-            return if (name == "ANDROID_VR" || name?.startsWith("TVHTML5_SIMPLY") == true) {
+            return if (name == "ANDROID_VR" || name?.startsWith("TVHTML5") == true) {
                 NARROW_RANGE_BYTES
             } else {
                 RANGE_BYTES
@@ -225,7 +235,17 @@ object MusicStreamRegistry {
 
     val probeClient: OkHttpClient by lazy {
         sharedStreamClient.newBuilder()
-            .callTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val fastPlayerClient: OkHttpClient by lazy {
+        sharedStreamClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
             .build()
     }
 
@@ -343,12 +363,14 @@ class OkHttpMusicDataSource(
                 builder.header(key, value)
             }
         }
-        if (!hasUserAgent) {
-            val fallbackHeaders = MusicStreamRegistry.headersForUrl(urlStr)
-            fallbackHeaders.forEach { (key, value) ->
-                if (!dataSpec.httpRequestHeaders.containsKey(key) && value.isNotBlank()) {
+        val fallbackHeaders = MusicStreamRegistry.headersForUrl(urlStr)
+        fallbackHeaders.forEach { (key, value) ->
+            if (key.equals("User-Agent", ignoreCase = true)) {
+                if (!hasUserAgent && value.isNotBlank()) {
                     builder.header(key, value)
                 }
+            } else if (!dataSpec.httpRequestHeaders.containsKey(key) && value.isNotBlank()) {
+                builder.header(key, value)
             }
         }
 

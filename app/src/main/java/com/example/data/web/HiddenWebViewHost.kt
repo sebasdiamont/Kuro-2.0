@@ -147,7 +147,6 @@ object HiddenWebViewHost {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
             cm.setAcceptThirdPartyCookies(webView, true)
-            cm.flush()
         }
         webView.settings.apply {
             javaScriptEnabled = true

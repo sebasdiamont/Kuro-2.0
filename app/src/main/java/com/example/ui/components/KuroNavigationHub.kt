@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MovieFilter
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
@@ -94,7 +95,7 @@ fun KuroBottomNavigationBar(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
         Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
         Triple(NavTab.AI_GENERATOR, if (s.isEnglish) "AI Gen" else "IA Gen", Icons.Default.AutoAwesome),
-        Triple(NavTab.MULTIMEDIA, "Kuro Music", Icons.Default.VideoLibrary),
+        Triple(NavTab.MULTIMEDIA, "Kuro Music", Icons.Default.MusicNote),
         Triple(NavTab.WEB, "Web", Icons.Default.Public)
     )
 
@@ -247,7 +248,7 @@ fun KuroNavigationRail(
                 )
                 RailItem(
                     selected = currentTab == NavTab.MULTIMEDIA,
-                    icon = Icons.Default.VideoLibrary,
+                    icon = Icons.Default.MusicNote,
                     label = "Kuro Music",
                     onClick = { onSelectTab(NavTab.MULTIMEDIA) },
                     tag = "rail_tab_videos"

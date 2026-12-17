@@ -32,13 +32,17 @@ object ImageVisualHash {
         val hammingDistance: Int = 64
     )
 
-    fun computeFromBytes(bytes: ByteArray, crc32Hint: Long = -1L): VisualFingerprint? {
+    fun computeFromBytes(bytes: ByteArray, crc32Hint: Long = -1L, knownWidth: Int = 0, knownHeight: Int = 0): VisualFingerprint? {
         if (bytes.isEmpty()) return null
         val crc = if (crc32Hint >= 0L) crc32Hint else computeCrc32(bytes)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
+        var rawW = knownWidth
+        var rawH = knownHeight
+        if (rawW <= 0 || rawH <= 0) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds) }
+            rawW = bounds.outWidth
+            rawH = bounds.outHeight
+        }
         if (rawW <= 0 || rawH <= 0) {
             return VisualFingerprint(
                 dHash = 0L,
@@ -49,10 +53,10 @@ object ImageVisualHash {
                 byteSize = bytes.size
             )
         }
-        val sample = calculateInSampleSize(rawW, rawH, targetMinDim = 64)
+        val sample = calculateInSampleSize(rawW, rawH, targetMinDim = 32)
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = Bitmap.Config.RGB_565
         }
         val decoded = runCatching {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
@@ -78,13 +82,17 @@ object ImageVisualHash {
         }
     }
 
-    fun computeFromFile(file: File, crc32Hint: Long = -1L): VisualFingerprint? {
+    fun computeFromFile(file: File, crc32Hint: Long = -1L, knownWidth: Int = 0, knownHeight: Int = 0): VisualFingerprint? {
         if (!file.exists() || file.length() <= 0L) return null
         val crc = if (crc32Hint >= 0L) crc32Hint else runCatching { computeFileCrc32(file) }.getOrDefault(-1L)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
+        var rawW = knownWidth
+        var rawH = knownHeight
+        if (rawW <= 0 || rawH <= 0) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
+            rawW = bounds.outWidth
+            rawH = bounds.outHeight
+        }
         val fileLen = file.length().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         if (rawW <= 0 || rawH <= 0) {
             return VisualFingerprint(
@@ -96,10 +104,10 @@ object ImageVisualHash {
                 byteSize = fileLen
             )
         }
-        val sample = calculateInSampleSize(rawW, rawH, targetMinDim = 64)
+        val sample = calculateInSampleSize(rawW, rawH, targetMinDim = 32)
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = Bitmap.Config.RGB_565
         }
         val decoded = runCatching {
             BitmapFactory.decodeFile(file.absolutePath, opts)
@@ -138,17 +146,23 @@ object ImageVisualHash {
             Bitmap.createScaledBitmap(bitmap, 9, 8, true)
         }
         try {
+            val w = scaled.width.coerceAtLeast(9)
+            val h = scaled.height.coerceAtLeast(8)
+            val pixels = IntArray(w * h)
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
             val luma = IntArray(9 * 8)
             var minLuma = 255
             var maxLuma = 0
             for (y in 0 until 8) {
+                val rowSrc = y * w
+                val rowDst = y * 9
                 for (x in 0 until 9) {
-                    val px = scaled.getPixel(x, y)
+                    val px = pixels[rowSrc + x]
                     val r = Color.red(px)
                     val g = Color.green(px)
                     val b = Color.blue(px)
                     val gray = (299 * r + 587 * g + 114 * b) / 1000
-                    luma[y * 9 + x] = gray
+                    luma[rowDst + x] = gray
                     if (gray < minLuma) minLuma = gray
                     if (gray > maxLuma) maxLuma = gray
                 }

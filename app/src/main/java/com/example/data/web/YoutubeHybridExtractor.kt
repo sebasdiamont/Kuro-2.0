@@ -305,6 +305,68 @@ object YoutubeHybridExtractor {
         return null to diagnosticReason
     }
 
+    internal suspend fun resolveWatchPageOnly(
+        context: Context,
+        videoId: String
+    ): ResolvedVideoSource? {
+        val cleanUrl = "https://www.youtube.com/watch?v=$videoId"
+        val ytCookies = HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/")
+        val watchHtml = withTimeoutOrNull(5_500L) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    HighSpeedDownloadEngine.fetchTextFast(
+                        urlStr = "https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1",
+                        userAgent = DESKTOP_UA,
+                        cookies = ytCookies
+                    )
+                }.getOrNull()
+            }
+        } ?: return null
+        if (watchHtml.isBlank()) return null
+        val playerJson = extractBalancedJsonObject(watchHtml, "ytInitialPlayerResponse") ?: return null
+        val (resolved, _) = parsePlayerJsonWithOptionalDecipher(
+            context = context,
+            playerJson = playerJson,
+            watchHtml = watchHtml,
+            sourceUrl = cleanUrl,
+            streamReferer = cleanUrl,
+            userAgent = DESKTOP_UA,
+            cookies = ytCookies
+        )
+        return resolved
+    }
+
+    internal suspend fun resolveWatchPageOnly(
+        context: Context,
+        videoId: String
+    ): ResolvedVideoSource? {
+        val cleanUrl = "https://www.youtube.com/watch?v=$videoId"
+        val ytCookies = HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/")
+        val watchHtml = withTimeoutOrNull(5_500L) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    HighSpeedDownloadEngine.fetchTextFast(
+                        urlStr = "https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1",
+                        userAgent = DESKTOP_UA,
+                        cookies = ytCookies
+                    )
+                }.getOrNull()
+            }
+        } ?: return null
+        if (watchHtml.isBlank()) return null
+        val playerJson = extractBalancedJsonObject(watchHtml, "ytInitialPlayerResponse") ?: return null
+        val (resolved, _) = parsePlayerJsonWithOptionalDecipher(
+            context = context,
+            playerJson = playerJson,
+            watchHtml = watchHtml,
+            sourceUrl = cleanUrl,
+            streamReferer = cleanUrl,
+            userAgent = DESKTOP_UA,
+            cookies = ytCookies
+        )
+        return resolved
+    }
+
     private suspend fun resolveWithYtdlpInfo(
         context: Context,
         cleanUrl: String,
