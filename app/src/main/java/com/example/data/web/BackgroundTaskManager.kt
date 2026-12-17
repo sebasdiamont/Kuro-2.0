@@ -2110,6 +2110,7 @@ class BackgroundTaskManager(
         var checkpoint = initialCheckpoint
         val scannedMap = ConcurrentHashMap<Int, SerializedStagedMangaChapter>(checkpoint.scannedMangaChapters)
         val failedChaptersMap = ConcurrentHashMap<Int, String>(checkpoint.failedMangaChapterIndices)
+        val downloadedPagesMap = ConcurrentHashMap<String, SerializedDownloadedMangaPage>(checkpoint.downloadedMangaPages)
         val failedImagesByChapter = ConcurrentHashMap<Int, ConcurrentHashMap<Int, ExtractedWebImage>>()
 
         val mangaRootDir = resolveMangaOutputRootDir(task.title, task.mangaOutputRootPath)
@@ -2394,7 +2395,7 @@ class BackgroundTaskManager(
                     builtMangaId = targetMangaId,
                     scannedMangaChapters = scannedMap.toMap(),
                     failedMangaChapterIndices = failedChaptersMap.toMap(),
-                    downloadedMangaPages = emptyMap()
+                    downloadedMangaPages = downloadedPagesMap.toMap()
                 )
                 saveCheckpoint(checkpoint)
             }

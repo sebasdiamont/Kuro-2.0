@@ -572,7 +572,7 @@ object MangaOverlayCollisionSolver {
 
         val halfGap = (minGapPx * 0.5f).coerceAtLeast(1f)
         run collisionLoop@{
-            repeat(10) {
+            repeat(16) {
                 var anyAdjusted = false
                 for (i in working.indices) {
                     for (j in i + 1 until working.size) {

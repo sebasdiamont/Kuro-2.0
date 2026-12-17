@@ -106,9 +106,20 @@ import com.example.data.reader.PageTranslationStatus
 import com.example.data.reader.ProviderAvailabilityState
 import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.reader.TranslatedTextBlockOverlay
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Rect as AndroidRect
+import android.os.Build
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -162,7 +173,26 @@ private data class ResolvedOverlayRenderItem(
     val baseBg: Color,
     val baseFg: Color,
     val borderCol: Color,
-    val fontSizeSp: Float
+    val fontSizeSp: Float,
+    val lineHeightMult: Float,
+    val padXPx: Float,
+    val padYPx: Float
+)
+
+private data class DraftOverlayLayoutItem(
+    val block: TranslatedTextBlockOverlay,
+    val cleanRect: OverlayLayoutRect,
+    val desiredRect: OverlayLayoutRect,
+    val blockFontWeight: FontWeight,
+    val baseBg: Color,
+    val baseFg: Color,
+    val borderCol: Color
+)
+
+private data class GoogleLensPatchData(
+    val patchRect: OverlayLayoutRect,
+    val imageBitmap: ImageBitmap,
+    val detectedIsDark: Boolean
 )
 
 @Composable
@@ -172,9 +202,10 @@ fun MangaPageTranslationOverlay(
     bitmapWidth: Int,
     bitmapHeight: Int,
     contentScale: ContentScale,
+    sourceBitmap: Bitmap? = null,
     fontScale: Float = 1.0f,
     colorMode: String = "auto",
-    presentation: String = "soft_blend",
+    presentation: String = "solid_box",
     fontFamilyKey: String = "default",
     fontWeightKey: String = "default",
     textAlignKey: String = "center",
@@ -238,13 +269,22 @@ fun MangaPageTranslationOverlay(
     val parsedCustomBg = remember(customBgColorHex) { parseSafeHexColor(customBgColorHex) }
     val parsedCustomFg = remember(customTextColorHex) { parseSafeHexColor(customTextColorHex) }
 
+    val basePadXPx = with(density) { clampedInnerPaddingDp.dp.toPx() }
+    val basePadYDp = if (abs(clampedInnerPaddingDp - 3.0f) < 0.05f) {
+        2.0f
+    } else {
+        (clampedInnerPaddingDp * 0.67f).coerceIn(0f, 10f)
+    }
+    val basePadYPx = with(density) { basePadYDp.dp.toPx() }
+
     val renderItems = remember(
         pageResult,
         bounds,
         colorMode,
         clampedFontScale,
         clampedLineHeightMult,
-        clampedInnerPaddingDp,
+        basePadXPx,
+        basePadYPx,
         resolvedFontFamily,
         fontWeightKey,
         resolvedTextAlign,
@@ -258,11 +298,12 @@ fun MangaPageTranslationOverlay(
         if (blocks.isEmpty()) {
             emptyList()
         } else {
-            val padPx = with(density) { clampedInnerPaddingDp.dp.toPx() }
             val boundsRight = bounds.leftPx + bounds.widthPx
             val boundsBottom = bounds.topPx + bounds.heightPx
+            val minGapPx = with(density) { 3.dp.toPx() }.coerceIn(2f, 8f)
 
-            blocks.map { block ->
+            // 1. Anchor each box strictly centered on cleanRect (the exact original text bounds)
+            val drafts = blocks.map { block ->
                 val blockFontWeight = when (fontWeightKey) {
                     "normal" -> FontWeight.Normal
                     "medium" -> FontWeight.Medium
@@ -275,100 +316,72 @@ fun MangaPageTranslationOverlay(
                     }
                 }
 
-                val cleanL = (bounds.leftPx + block.cleanLeft * bounds.widthPx).coerceIn(bounds.leftPx, boundsRight - 4f)
-                val cleanT = (bounds.topPx + block.cleanTop * bounds.heightPx).coerceIn(bounds.topPx, boundsBottom - 4f)
-                val cleanR = (bounds.leftPx + block.cleanRight * bounds.widthPx).coerceIn(cleanL + 4f, boundsRight)
-                val cleanB = (bounds.topPx + block.cleanBottom * bounds.heightPx).coerceIn(cleanT + 4f, boundsBottom)
+                val cleanL = (bounds.leftPx + block.cleanLeft * bounds.widthPx)
+                    .coerceIn(bounds.leftPx, (boundsRight - 8f).coerceAtLeast(bounds.leftPx))
+                val cleanT = (bounds.topPx + block.cleanTop * bounds.heightPx)
+                    .coerceIn(bounds.topPx, (boundsBottom - 8f).coerceAtLeast(bounds.topPx))
+                val cleanR = (bounds.leftPx + block.cleanRight * bounds.widthPx)
+                    .coerceIn(cleanL + 8f, boundsRight)
+                val cleanB = (bounds.topPx + block.cleanBottom * bounds.heightPx)
+                    .coerceIn(cleanT + 8f, boundsBottom)
                 val cleanRect = OverlayLayoutRect(cleanL, cleanT, cleanR, cleanB)
 
-                val origL = bounds.leftPx + block.normLeft * bounds.widthPx
-                val origT = bounds.topPx + block.normTop * bounds.heightPx
-                val origR = bounds.leftPx + block.normRight * bounds.widthPx
-                val origB = bounds.topPx + block.normBottom * bounds.heightPx
-                val origW = (origR - origL).coerceAtLeast(8f)
-                val origH = (origB - origT).coerceAtLeast(8f)
+                val safeL = (bounds.leftPx + block.normLeft * bounds.widthPx)
+                    .coerceIn(bounds.leftPx, (boundsRight - 8f).coerceAtLeast(bounds.leftPx))
+                val safeT = (bounds.topPx + block.normTop * bounds.heightPx)
+                    .coerceIn(bounds.topPx, (boundsBottom - 8f).coerceAtLeast(bounds.topPx))
+                val safeR = (bounds.leftPx + block.normRight * bounds.widthPx)
+                    .coerceIn(safeL + 8f, boundsRight)
+                val safeB = (bounds.topPx + block.normBottom * bounds.heightPx)
+                    .coerceIn(safeT + 8f, boundsBottom)
+                val safeW = (safeR - safeL).coerceAtLeast(8f)
+                val safeH = (safeB - safeT).coerceAtLeast(8f)
 
-                // EXACT geometric center of the original dialogue text: NEVER shifted sideways
-                val centerX = (origL + origR) * 0.5f
-                val centerY = (origT + origB) * 0.5f
+                val centerX = cleanRect.centerX
+                val centerY = cleanRect.centerY
+                val origW = cleanRect.width.coerceAtLeast(12f)
+                val origH = cleanRect.height.coerceAtLeast(12f)
 
-                val words = block.translatedText.split(Regex("[\\s\\n\r]+")).filter { it.isNotBlank() }
-
-                // Measure the widest individual word at minimum legible scale to guarantee it never splits in half
-                val minWordSp = if (autoFit) {
-                    (6.5f * clampedFontScale).coerceAtLeast(3.2f)
+                val isVerticalColumn = block.isVerticalRegion && origW < origH * 0.78f
+                val targetW: Float
+                val targetH: Float
+                if (isVerticalColumn) {
+                    // Vertical CJK column -> expand horizontally symmetrically around original text center
+                    // within the bubble interior so Latin words read cleanly without shifting position.
+                    val words = block.translatedText.split(Regex("[\\s\\n\\r]+")).filter { it.isNotBlank() }
+                    val minWordSp = if (autoFit) {
+                        (5.5f * clampedFontScale).coerceAtLeast(2.8f)
+                    } else {
+                        (fixedFontSp.coerceIn(7f, 24f) * clampedFontScale).coerceIn(6f, 28f)
+                    }
+                    val maxSingleWordWidth = words.maxOfOrNull { word ->
+                        runCatching {
+                            textMeasurer.measure(
+                                text = word,
+                                style = TextStyle(
+                                    fontSize = minWordSp.sp,
+                                    fontFamily = resolvedFontFamily,
+                                    fontWeight = blockFontWeight,
+                                    hyphens = Hyphens.None
+                                )
+                            ).size.width
+                        }.getOrDefault(0)
+                    } ?: 0
+                    val maxAllowedW = max(origW, min(max(origH * 0.75f, safeW), bounds.widthPx * 0.40f))
+                    val desiredFromWord = (maxSingleWordWidth + basePadXPx * 2f + 6f).coerceAtLeast(origW)
+                    targetW = max(origW, min(maxAllowedW, max(origH * 0.58f, desiredFromWord)))
+                        .coerceAtMost((bounds.widthPx - 4f).coerceAtLeast(14f))
+                    targetH = max(origH, safeH.coerceAtMost(origH * 1.12f))
+                        .coerceAtMost((bounds.heightPx - 4f).coerceAtLeast(12f))
                 } else {
-                    (fixedFontSp.coerceIn(7f, 24f) * clampedFontScale).coerceIn(6f, 28f)
-                }
-                val maxSingleWordWidth = words.maxOfOrNull { word ->
-                    textMeasurer.measure(
-                        text = word,
-                        style = TextStyle(
-                            fontSize = minWordSp.sp,
-                            fontFamily = resolvedFontFamily,
-                            fontWeight = blockFontWeight,
-                            hyphens = Hyphens.None
-                        )
-                    ).size.width
-                } ?: 0
-
-                val minRequiredInnerW = max(origW - padPx * 2f, (maxSingleWordWidth + 4).toFloat()).coerceAtLeast(16f)
-
-                // If original text was vertical CJK, adapt width symmetrically around centerX so Spanish horizontal words fit comfortably
-                val targetW = if (block.isVerticalRegion && origW < origH * 0.75f) {
-                    min(max(minRequiredInnerW + padPx * 2f, origH * 0.80f), bounds.widthPx * 0.45f)
-                } else {
-                    max(origW, minRequiredInnerW + padPx * 2f).coerceAtMost(minRequiredInnerW * 1.35f)
-                }
-
-                val clampedW = targetW.coerceAtMost(bounds.widthPx - 8f)
-                val innerW = (clampedW - padPx * 2f).roundToInt().coerceAtLeast(16)
-                val preInnerH = (origH - padPx * 2f).roundToInt().coerceAtLeast(14)
-
-                val fitResult = if (autoFit) {
-                    computeFittedTextLayout(
-                        textMeasurer = textMeasurer,
-                        text = block.translatedText,
-                        maxWidthPx = innerW,
-                        maxHeightPx = preInnerH,
-                        fontScale = clampedFontScale,
-                        fontFamily = resolvedFontFamily,
-                        fontWeight = if (fontWeightKey == "default") FontWeight.SemiBold else blockFontWeight,
-                        textAlign = resolvedTextAlign,
-                        lineHeightMult = clampedLineHeightMult
-                    )
-                } else {
-                    val manualSp = (fixedFontSp.coerceIn(7f, 24f) * clampedFontScale).coerceIn(6f, 28f)
-                    val measured = runCatching {
-                        textMeasurer.measure(
-                            text = block.translatedText,
-                            style = TextStyle(
-                                fontSize = manualSp.sp,
-                                lineHeight = (manualSp * clampedLineHeightMult).sp,
-                                fontFamily = resolvedFontFamily,
-                                fontWeight = blockFontWeight,
-                                textAlign = resolvedTextAlign,
-                                lineBreak = LineBreak.Paragraph,
-                                hyphens = Hyphens.None
-                            ),
-                            softWrap = true,
-                            constraints = Constraints(maxWidth = innerW)
-                        )
-                    }.getOrNull()
-                    FittedTextResult(
-                        fontSizeSp = manualSp,
-                        measuredHeightPx = measured?.size?.height?.toFloat() ?: preInnerH.toFloat()
-                    )
+                    // Horizontal text -> anchor strictly over the exact original text rect (no drifting!)
+                    targetW = origW.coerceAtMost((bounds.widthPx - 4f).coerceAtLeast(14f))
+                    targetH = origH.coerceAtMost((bounds.heightPx - 4f).coerceAtLeast(12f))
                 }
 
-                val neededH = fitResult.measuredHeightPx + padPx * 2f
-                val targetH = neededH.coerceIn(16f, origH.coerceAtMost(neededH * 1.35f))
-                val clampedH = targetH.coerceAtMost(bounds.heightPx - 8f)
-
-                // Anchor box centered STRICTLY on (centerX, centerY) directly over the original text
-                val adjL = (centerX - clampedW * 0.5f).coerceIn(bounds.leftPx, (boundsRight - clampedW).coerceAtLeast(bounds.leftPx))
-                val adjT = (centerY - clampedH * 0.5f).coerceIn(bounds.topPx, (boundsBottom - clampedH).coerceAtLeast(bounds.topPx))
-                val textBox = OverlayLayoutRect(adjL, adjT, adjL + clampedW, adjT + clampedH)
+                val desL = (centerX - targetW * 0.5f).coerceIn(bounds.leftPx, (boundsRight - targetW).coerceAtLeast(bounds.leftPx))
+                val desT = (centerY - targetH * 0.5f).coerceIn(bounds.topPx, (boundsBottom - targetH).coerceAtLeast(bounds.topPx))
+                val desiredRect = OverlayLayoutRect(desL, desT, desL + targetW, desT + targetH)
 
                 val (baseBg, baseFg, borderCol) = when (colorMode) {
                     "light_box" -> Triple(Color.White, Color(0xFF111116), Color(0x33000000))
@@ -391,60 +404,175 @@ fun MangaPageTranslationOverlay(
                     }
                 }
 
-                ResolvedOverlayRenderItem(
+                DraftOverlayLayoutItem(
                     block = block,
                     cleanRect = cleanRect,
-                    textRect = textBox,
+                    desiredRect = desiredRect,
+                    blockFontWeight = blockFontWeight,
                     baseBg = baseBg,
                     baseFg = baseFg,
-                    borderCol = borderCol,
-                    fontSizeSp = fitResult.fontSizeSp
+                    borderCol = borderCol
+                )
+            }
+
+            // 2. Eliminate any overlaps between translated boxes BEFORE measuring final text fit
+            val resolvedRects = MangaOverlayCollisionSolver.resolveCollisions(
+                desiredRects = drafts.map { it.desiredRect },
+                containerLeft = bounds.leftPx,
+                containerTop = bounds.topPx,
+                containerRight = boundsRight,
+                containerBottom = boundsBottom,
+                minGapPx = minGapPx,
+                minBoxW = 14f,
+                minBoxH = 12f
+            )
+
+            // 3. Fit text strictly inside each final non-overlapping box
+            drafts.mapIndexed { idx, draft ->
+                val textRect = resolvedRects.getOrElse(idx) { draft.desiredRect }
+                val itemPadX = min(basePadXPx, textRect.width * 0.14f)
+                val itemPadY = min(basePadYPx, textRect.height * 0.14f)
+                val innerW = (textRect.width - itemPadX * 2f).roundToInt().coerceAtLeast(10)
+                val innerH = (textRect.height - itemPadY * 2f).roundToInt().coerceAtLeast(10)
+
+                val fitResult = if (autoFit) {
+                    computeFittedTextLayout(
+                        textMeasurer = textMeasurer,
+                        text = draft.block.translatedText,
+                        maxWidthPx = innerW,
+                        maxHeightPx = innerH,
+                        fontScale = clampedFontScale,
+                        fontFamily = resolvedFontFamily,
+                        fontWeight = if (fontWeightKey == "default") FontWeight.SemiBold else draft.blockFontWeight,
+                        textAlign = resolvedTextAlign,
+                        lineHeightMult = clampedLineHeightMult
+                    )
+                } else {
+                    val manualSp = (fixedFontSp.coerceIn(7f, 24f) * clampedFontScale).coerceIn(6f, 28f)
+                    val measured = runCatching {
+                        textMeasurer.measure(
+                            text = draft.block.translatedText,
+                            style = TextStyle(
+                                fontSize = manualSp.sp,
+                                lineHeight = (manualSp * clampedLineHeightMult).sp,
+                                fontFamily = resolvedFontFamily,
+                                fontWeight = draft.blockFontWeight,
+                                textAlign = resolvedTextAlign,
+                                lineBreak = LineBreak.Paragraph,
+                                hyphens = Hyphens.None
+                            ),
+                            softWrap = true,
+                            constraints = Constraints(maxWidth = innerW)
+                        )
+                    }.getOrNull()
+                    FittedTextResult(
+                        fontSizeSp = manualSp,
+                        measuredHeightPx = measured?.size?.height?.toFloat() ?: innerH.toFloat(),
+                        effectiveLineHeightMult = clampedLineHeightMult
+                    )
+                }
+
+                ResolvedOverlayRenderItem(
+                    block = draft.block,
+                    cleanRect = draft.cleanRect,
+                    textRect = textRect,
+                    baseBg = draft.baseBg,
+                    baseFg = draft.baseFg,
+                    borderCol = draft.borderCol,
+                    fontSizeSp = fitResult.fontSizeSp,
+                    lineHeightMult = fitResult.effectiveLineHeightMult,
+                    padXPx = itemPadX,
+                    padYPx = itemPadY
                 )
             }
         }
     }
 
+    val isSolidBox = presentation == "solid_box" || presentation == "outline"
     val effectiveBgAlpha = if (bgOpacity in 0f..1f) {
         bgOpacity
     } else {
-        when (presentation) {
-            "soft_blur", "translucent" -> 0.85f
-            "soft_blend", "inpaint" -> 0.95f
-            "solid_box", "outline" -> 1.0f
-            else -> 0.95f
-        }
+        1.0f
     }
-    val horizontalPadDp = clampedInnerPaddingDp.dp
-    val verticalPadDp = if (kotlin.math.abs(clampedInnerPaddingDp - 3.0f) < 0.05f) {
-        2.dp
-    } else {
-        (clampedInnerPaddingDp * 0.67f).coerceIn(0f, 10f).dp
+
+    val googleLensPatches = remember(
+        renderItems,
+        sourceBitmap,
+        bounds,
+        isSolidBox,
+        colorMode,
+        effectiveBgAlpha,
+        density
+    ) {
+        if (isSolidBox || renderItems.isEmpty()) {
+            emptyMap()
+        } else {
+            val minFeather = with(density) { 4.dp.toPx() }
+            val maxFeather = with(density) { 12.dp.toPx() }
+            val boundsRight = bounds.leftPx + bounds.widthPx
+            val boundsBottom = bounds.topPx + bounds.heightPx
+
+            buildMap {
+                renderItems.forEach { item ->
+                    val coreL = min(item.cleanRect.left, item.textRect.left)
+                    val coreT = min(item.cleanRect.top, item.textRect.top)
+                    val coreR = max(item.cleanRect.right, item.textRect.right)
+                    val coreB = max(item.cleanRect.bottom, item.textRect.bottom)
+                    val coreRect = OverlayLayoutRect(coreL, coreT, coreR, coreB)
+                    val featherPx = (min(coreRect.width, coreRect.height) * 0.24f)
+                        .coerceIn(minFeather, maxFeather)
+                    val patchRect = OverlayLayoutRect(
+                        left = (coreL - featherPx).coerceAtLeast(bounds.leftPx),
+                        top = (coreT - featherPx).coerceAtLeast(bounds.topPx),
+                        right = (coreR + featherPx).coerceAtMost(boundsRight),
+                        bottom = (coreB + featherPx).coerceAtMost(boundsBottom)
+                    )
+                    val patch = buildGoogleLensPatchData(
+                        sourceBitmap = sourceBitmap,
+                        bounds = bounds,
+                        patchRect = patchRect,
+                        coreRect = coreRect,
+                        isDarkHint = item.block.isDarkBackground,
+                        overrideBgColor = if (colorMode == "auto") null else item.baseBg,
+                        fallbackBgColor = item.baseBg,
+                        effectiveAlpha = effectiveBgAlpha
+                    )
+                    if (patch != null) {
+                        put(item.block.id, patch)
+                    }
+                }
+            }
+        }
     }
 
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         if (renderItems.isNotEmpty()) {
-            // LAYER 1: Erase original text cleanly FIRST so NO background patch can ever cover rendered text!
+            // LAYER 1: Erase/blend original text cleanly FIRST so NO background patch ever covers rendered text
             renderItems.forEach { item ->
-                val isSolidBox = presentation == "solid_box" || presentation == "outline"
-                val isSoftBlur = presentation == "soft_blur" || presentation == "translucent"
-                val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 12.dp
+                val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 10.dp
 
                 if (isSolidBox) {
                     val cleanBg = item.baseBg.copy(alpha = effectiveBgAlpha)
-                    // Original-text ink erasure patch
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
-                            .size(
-                                width = with(density) { item.cleanRect.width.toDp() },
-                                height = with(density) { item.cleanRect.height.toDp() }
-                            )
-                            .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(shapeCorner))
-                            .background(cleanBg)
-                    )
+                    val cleanExceedsTextBox =
+                        item.cleanRect.left < item.textRect.left - 1.5f ||
+                            item.cleanRect.top < item.textRect.top - 1.5f ||
+                            item.cleanRect.right > item.textRect.right + 1.5f ||
+                            item.cleanRect.bottom > item.textRect.bottom + 1.5f
 
-                    // Safe backdrop under the non-overlapping typesetting zone
+                    if (cleanExceedsTextBox) {
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
+                                .size(
+                                    width = with(density) { item.cleanRect.width.toDp() },
+                                    height = with(density) { item.cleanRect.height.toDp() }
+                                )
+                                .graphicsLayer { rotationZ = item.block.rotationDeg }
+                                .clip(RoundedCornerShape(shapeCorner))
+                                .background(cleanBg)
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
@@ -455,60 +583,49 @@ fun MangaPageTranslationOverlay(
                             .graphicsLayer { rotationZ = item.block.rotationDeg }
                             .clip(RoundedCornerShape(shapeCorner))
                             .background(cleanBg)
-                    )
-                } else if (isSoftBlur) {
-                    // Soft blur / diffused feather halo around text using an organic pill shape (no box)
-                    val diffuseAlpha = (effectiveBgAlpha * 0.95f).coerceIn(0.15f, 1f)
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
-                            .size(
-                                width = with(density) { item.textRect.width.toDp() },
-                                height = with(density) { item.textRect.height.toDp() }
-                            )
-                            .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        item.baseBg.copy(alpha = diffuseAlpha),
-                                        item.baseBg.copy(alpha = diffuseAlpha * 0.80f),
-                                        item.baseBg.copy(alpha = diffuseAlpha * 0.25f),
-                                        item.baseBg.copy(alpha = 0f)
-                                    )
-                                )
-                            )
                     )
                 } else {
-                    // "soft_blend" (Google Lens style organic pill surrounding text, NO box):
-                    val blendAlpha = effectiveBgAlpha.coerceIn(0.2f, 1f)
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
-                            .size(
-                                width = with(density) { item.textRect.width.toDp() },
-                                height = with(density) { item.textRect.height.toDp() }
-                            )
-                            .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(percent = 50))
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(
-                                        item.baseBg.copy(alpha = blendAlpha),
-                                        item.baseBg.copy(alpha = blendAlpha * 0.90f),
-                                        item.baseBg.copy(alpha = blendAlpha * 0.40f),
-                                        item.baseBg.copy(alpha = 0f)
+                    val patch = googleLensPatches[item.block.id]
+                    if (patch != null) {
+                        Image(
+                            bitmap = patch.imageBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier
+                                .offset { IntOffset(patch.patchRect.left.roundToInt(), patch.patchRect.top.roundToInt()) }
+                                .size(
+                                    width = with(density) { patch.patchRect.width.toDp() },
+                                    height = with(density) { patch.patchRect.height.toDp() }
+                                )
+                        )
+                    } else {
+                        val blendAlpha = effectiveBgAlpha.coerceIn(0.2f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
+                                .size(
+                                    width = with(density) { item.textRect.width.toDp() },
+                                    height = with(density) { item.textRect.height.toDp() }
+                                )
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(
+                                    Brush.radialGradient(
+                                        colors = listOf(
+                                            item.baseBg.copy(alpha = blendAlpha),
+                                            item.baseBg.copy(alpha = blendAlpha * 0.90f),
+                                            item.baseBg.copy(alpha = blendAlpha * 0.35f),
+                                            item.baseBg.copy(alpha = 0f)
+                                        )
                                     )
                                 )
-                            )
-                    )
+                        )
+                    }
                 }
             }
 
             // LAYER 2: Render crisp, non-overlapping, auto-fitted translated text strictly ON TOP
             renderItems.forEach { item ->
                 val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 8.dp
-                val isSolidBox = presentation == "solid_box" || presentation == "outline"
                 val borderWidth = if (presentation == "outline") 1.1.dp else 0.dp
                 val blockWeight = when (fontWeightKey) {
                     "normal" -> FontWeight.Normal
@@ -521,11 +638,22 @@ fun MangaPageTranslationOverlay(
                         FontWeight.SemiBold
                     }
                 }
+                val patch = googleLensPatches[item.block.id]
+                val effectiveFg = if (!isSolidBox && colorMode == "auto" && patch != null) {
+                    if (patch.detectedIsDark) Color(0xFFF8FAFC) else Color(0xFF111116)
+                } else {
+                    item.baseFg
+                }
                 val textShadow = if (!isSolidBox) {
+                    val haloBase = if (colorMode == "auto" && patch != null) {
+                        if (patch.detectedIsDark) Color(0xFF101016) else Color.White
+                    } else {
+                        item.baseBg
+                    }
                     Shadow(
-                        color = item.baseBg.copy(alpha = 0.95f),
+                        color = haloBase.copy(alpha = 0.72f),
                         offset = Offset.Zero,
-                        blurRadius = 6f
+                        blurRadius = 4f
                     )
                 } else null
 
@@ -553,17 +681,20 @@ fun MangaPageTranslationOverlay(
                                 Modifier
                             }
                         )
-                        .padding(horizontal = horizontalPadDp, vertical = verticalPadDp)
+                        .padding(
+                            horizontal = with(density) { item.padXPx.toDp() },
+                            vertical = with(density) { item.padYPx.toDp() }
+                        )
                 ) {
                     Text(
                         text = item.block.translatedText,
-                        color = item.baseFg,
+                        color = effectiveFg,
                         fontSize = item.fontSizeSp.sp,
-                        lineHeight = (item.fontSizeSp * clampedLineHeightMult).sp,
+                        lineHeight = (item.fontSizeSp * item.lineHeightMult).sp,
                         fontFamily = resolvedFontFamily,
                         fontWeight = blockWeight,
                         textAlign = resolvedTextAlign,
-                        overflow = TextOverflow.Visible,
+                        overflow = TextOverflow.Ellipsis,
                         softWrap = true,
                         style = TextStyle(
                             lineBreak = LineBreak.Paragraph,
@@ -626,6 +757,246 @@ fun MangaPageTranslationOverlay(
     }
 }
 
+private fun buildGoogleLensPatchData(
+    sourceBitmap: Bitmap?,
+    bounds: RenderedBitmapBounds,
+    patchRect: OverlayLayoutRect,
+    coreRect: OverlayLayoutRect,
+    isDarkHint: Boolean,
+    overrideBgColor: Color?,
+    fallbackBgColor: Color,
+    effectiveAlpha: Float
+): GoogleLensPatchData? {
+    val pw = (patchRect.width * 0.5f).roundToInt().coerceIn(20, 88)
+    val ph = (patchRect.height * 0.5f).roundToInt().coerceIn(16, 72)
+    if (pw < 8 || ph < 8 || bounds.widthPx <= 1f || bounds.heightPx <= 1f) return null
+
+    val coreLeftF = (((coreRect.left - patchRect.left) / patchRect.width) * (pw - 1)).coerceIn(0f, (pw - 2).toFloat())
+    val coreTopF = (((coreRect.top - patchRect.top) / patchRect.height) * (ph - 1)).coerceIn(0f, (ph - 2).toFloat())
+    val coreRightF = (((coreRect.right - patchRect.left) / patchRect.width) * (pw - 1)).coerceIn(coreLeftF + 1f, (pw - 1).toFloat())
+    val coreBottomF = (((coreRect.bottom - patchRect.top) / patchRect.height) * (ph - 1)).coerceIn(coreTopF + 1f, (ph - 1).toFloat())
+
+    val rgbPixels = IntArray(pw * ph)
+    val canSampleSource = sourceBitmap != null &&
+        !sourceBitmap.isRecycled &&
+        sourceBitmap.width > 2 &&
+        sourceBitmap.height > 2 &&
+        !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && sourceBitmap.config == Bitmap.Config.HARDWARE)
+
+    var centerLuminanceSum = 0.0
+    var centerCount = 0
+
+    if (overrideBgColor == null && canSampleSource && sourceBitmap != null) {
+        val work = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+        val scaleX = sourceBitmap.width / bounds.widthPx
+        val scaleY = sourceBitmap.height / bounds.heightPx
+        val srcL = ((patchRect.left - bounds.leftPx) * scaleX).roundToInt().coerceIn(0, sourceBitmap.width - 2)
+        val srcT = ((patchRect.top - bounds.topPx) * scaleY).roundToInt().coerceIn(0, sourceBitmap.height - 2)
+        val srcR = ((patchRect.right - bounds.leftPx) * scaleX).roundToInt().coerceIn(srcL + 2, sourceBitmap.width)
+        val srcB = ((patchRect.bottom - bounds.topPx) * scaleY).roundToInt().coerceIn(srcT + 2, sourceBitmap.height)
+
+        val canvas = AndroidCanvas(work)
+        val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(
+            sourceBitmap,
+            AndroidRect(srcL, srcT, srcR, srcB),
+            AndroidRect(0, 0, pw, ph),
+            paint
+        )
+        val rawPixels = IntArray(pw * ph)
+        work.getPixels(rawPixels, 0, pw, 0, 0, pw, ph)
+        work.recycle()
+
+        val hasTopMargin = coreRect.top - patchRect.top >= 1.5f
+        val hasBottomMargin = patchRect.bottom - coreRect.bottom >= 1.5f
+        val hasLeftMargin = coreRect.left - patchRect.left >= 1.5f
+        val hasRightMargin = patchRect.right - coreRect.right >= 1.5f
+        val useAllMargins = !hasTopMargin && !hasBottomMargin && !hasLeftMargin && !hasRightMargin
+
+        val topStripEnd = coreTopF.roundToInt().coerceIn(1, max(1, ph / 3))
+        val bottomStripStart = coreBottomF.roundToInt().coerceIn(min(ph - 2, (ph * 2) / 3), ph - 1)
+        val leftStripEnd = coreLeftF.roundToInt().coerceIn(1, max(1, pw / 3))
+        val rightStripStart = coreRightF.roundToInt().coerceIn(min(pw - 2, (pw * 2) / 3), pw - 1)
+
+        val topEdgeColors = IntArray(pw) { x ->
+            sampleCleanEdgeColor(rawPixels, pw, ph, x, x, 0, topStripEnd, isDarkHint)
+        }
+        val bottomEdgeColors = IntArray(pw) { x ->
+            sampleCleanEdgeColor(rawPixels, pw, ph, x, x, bottomStripStart, ph - 1, isDarkHint)
+        }
+        val leftEdgeColors = IntArray(ph) { y ->
+            sampleCleanEdgeColor(rawPixels, pw, ph, 0, leftStripEnd, y, y, isDarkHint)
+        }
+        val rightEdgeColors = IntArray(ph) { y ->
+            sampleCleanEdgeColor(rawPixels, pw, ph, rightStripStart, pw - 1, y, y, isDarkHint)
+        }
+
+        val reconstructed = IntArray(pw * ph)
+        for (y in 0 until ph) {
+            val dyT = (y + 1).toFloat()
+            val dyB = (ph - y).toFloat()
+            val lCol = leftEdgeColors[y]
+            val rCol = rightEdgeColors[y]
+            for (x in 0 until pw) {
+                val dxL = (x + 1).toFloat()
+                val dxR = (pw - x).toFloat()
+                val tCol = topEdgeColors[x]
+                val bCol = bottomEdgeColors[x]
+
+                var wSum = 0f
+                var rAcc = 0f
+                var gAcc = 0f
+                var bAcc = 0f
+
+                if (hasTopMargin || useAllMargins) {
+                    val w = 1f / (dyT * dyT)
+                    wSum += w
+                    rAcc += ((tCol ushr 16) and 0xFF) * w
+                    gAcc += ((tCol ushr 8) and 0xFF) * w
+                    bAcc += (tCol and 0xFF) * w
+                }
+                if (hasBottomMargin || useAllMargins) {
+                    val w = 1f / (dyB * dyB)
+                    wSum += w
+                    rAcc += ((bCol ushr 16) and 0xFF) * w
+                    gAcc += ((bCol ushr 8) and 0xFF) * w
+                    bAcc += (bCol and 0xFF) * w
+                }
+                if (hasLeftMargin || useAllMargins) {
+                    val w = 1f / (dxL * dxL)
+                    wSum += w
+                    rAcc += ((lCol ushr 16) and 0xFF) * w
+                    gAcc += ((lCol ushr 8) and 0xFF) * w
+                    bAcc += (lCol and 0xFF) * w
+                }
+                if (hasRightMargin || useAllMargins) {
+                    val w = 1f / (dxR * dxR)
+                    wSum += w
+                    rAcc += ((rCol ushr 16) and 0xFF) * w
+                    gAcc += ((rCol ushr 8) and 0xFF) * w
+                    bAcc += (rCol and 0xFF) * w
+                }
+
+                val invW = if (wSum > 1e-6f) 1f / wSum else 1f
+                val r = (rAcc * invW).roundToInt().coerceIn(0, 255)
+                val g = (gAcc * invW).roundToInt().coerceIn(0, 255)
+                val b = (bAcc * invW).roundToInt().coerceIn(0, 255)
+                reconstructed[y * pw + x] = (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        // Smooth 3x3 box pass so perimeter transitions meld like Google Lens inpainting
+        for (y in 0 until ph) {
+            for (x in 0 until pw) {
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                var cnt = 0
+                for (ky in (y - 1).coerceAtLeast(0)..(y + 1).coerceAtMost(ph - 1)) {
+                    for (kx in (x - 1).coerceAtLeast(0)..(x + 1).coerceAtMost(pw - 1)) {
+                        val c = reconstructed[ky * pw + kx]
+                        rSum += (c ushr 16) and 0xFF
+                        gSum += (c ushr 8) and 0xFF
+                        bSum += c and 0xFF
+                        cnt++
+                    }
+                }
+                val r = rSum / cnt
+                val g = gSum / cnt
+                val b = bSum / cnt
+                rgbPixels[y * pw + x] = (r shl 16) or (g shl 8) or b
+                if (x in (pw / 4)..(pw * 3 / 4) && y in (ph / 4)..(ph * 3 / 4)) {
+                    centerLuminanceSum += 0.299 * r + 0.587 * g + 0.114 * b
+                    centerCount++
+                }
+            }
+        }
+    } else {
+        val fillColor = overrideBgColor ?: fallbackBgColor
+        val rgb = fillColor.toArgb() and 0x00FFFFFF
+        rgbPixels.fill(rgb)
+        val r = (rgb ushr 16) and 0xFF
+        val g = (rgb ushr 8) and 0xFF
+        val b = rgb and 0xFF
+        centerLuminanceSum = 0.299 * r + 0.587 * g + 0.114 * b
+        centerCount = 1
+    }
+
+    val clampedAlpha = effectiveAlpha.coerceIn(0f, 1f)
+    val leftSpan = coreLeftF.coerceAtLeast(1f)
+    val rightSpan = ((pw - 1f) - coreRightF).coerceAtLeast(1f)
+    val topSpan = coreTopF.coerceAtLeast(1f)
+    val bottomSpan = ((ph - 1f) - coreBottomF).coerceAtLeast(1f)
+
+    for (y in 0 until ph) {
+        val ny = when {
+            y < coreTopF -> (coreTopF - y) / topSpan
+            y > coreBottomF -> (y - coreBottomF) / bottomSpan
+            else -> 0f
+        }
+        for (x in 0 until pw) {
+            val nx = when {
+                x < coreLeftF -> (coreLeftF - x) / leftSpan
+                x > coreRightF -> (x - coreRightF) / rightSpan
+                else -> 0f
+            }
+            val t = hypot(nx, ny).coerceIn(0f, 1f)
+            // Core original-text region gets 100% mask (covers original ink completely),
+            // while outer margin smoothsteps cleanly into the original manga artwork.
+            val featherMask = 1f - (3f * t * t - 2f * t * t * t)
+            val a = (featherMask * clampedAlpha * 255f).roundToInt().coerceIn(0, 255)
+            rgbPixels[y * pw + x] = (a shl 24) or (rgbPixels[y * pw + x] and 0x00FFFFFF)
+        }
+    }
+
+    val patchBitmap = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+    patchBitmap.setPixels(rgbPixels, 0, pw, 0, 0, pw, ph)
+    val avgLum = if (centerCount > 0) centerLuminanceSum / centerCount else 255.0
+    return GoogleLensPatchData(
+        patchRect = patchRect,
+        imageBitmap = patchBitmap.asImageBitmap(),
+        detectedIsDark = avgLum < 138.0
+    )
+}
+
+private fun sampleCleanEdgeColor(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+    xCenterStart: Int,
+    xCenterEnd: Int,
+    yCenterStart: Int,
+    yCenterEnd: Int,
+    isDarkHint: Boolean
+): Int {
+    val x0 = (xCenterStart - 1).coerceIn(0, width - 1)
+    val x1 = (xCenterEnd + 1).coerceIn(x0, width - 1)
+    val y0 = (yCenterStart - 1).coerceIn(0, height - 1)
+    val y1 = (yCenterEnd + 1).coerceIn(y0, height - 1)
+
+    val samples = ArrayList<Pair<Double, Int>>((x1 - x0 + 1) * (y1 - y0 + 1))
+    for (y in y0..y1) {
+        val rowOffset = y * width
+        for (x in x0..x1) {
+            val c = pixels[rowOffset + x]
+            val r = (c ushr 16) and 0xFF
+            val g = (c ushr 8) and 0xFF
+            val b = c and 0xFF
+            val lum = 0.299 * r + 0.587 * g + 0.114 * b
+            samples.add(lum to c)
+        }
+    }
+    if (samples.isEmpty()) return 0xFFFFFF
+    samples.sortBy { it.first }
+    // Reject outlier text ink along the perimeter (prefer background-side percentile)
+    val targetIdx = if (isDarkHint) {
+        ((samples.size - 1) * 0.30).roundToInt()
+    } else {
+        ((samples.size - 1) * 0.72).roundToInt()
+    }.coerceIn(0, samples.lastIndex)
+    return samples[targetIdx].second
+}
+
 private fun parseSafeHexColor(hex: String?): Color? {
     if (hex.isNullOrBlank()) return null
     val cleanHex = hex.trim().removePrefix("#")
@@ -651,7 +1022,8 @@ private fun parseSafeHexColor(hex: String?): Color? {
 
 data class FittedTextResult(
     val fontSizeSp: Float,
-    val measuredHeightPx: Float
+    val measuredHeightPx: Float,
+    val effectiveLineHeightMult: Float = 1.25f
 )
 
 private fun computeFittedTextLayout(
@@ -665,57 +1037,81 @@ private fun computeFittedTextLayout(
     textAlign: TextAlign = TextAlign.Center,
     lineHeightMult: Float = 1.25f
 ): FittedTextResult {
-    val words = text.split(Regex("[\\s\\n\r]+")).filter { it.isNotBlank() }
+    val words = text.split(Regex("[\\s\\n\\r]+")).filter { it.isNotBlank() }
     val baseCandidates = floatArrayOf(
-        15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 10.6f, 9.8f, 9.0f, 8.2f, 7.5f, 6.8f, 6.2f, 5.6f, 5.0f, 4.5f, 4.0f, 3.6f, 3.2f, 2.8f
+        15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 10.6f, 9.8f, 9.0f, 8.2f, 7.5f, 6.8f, 6.2f, 5.6f, 5.0f, 4.5f, 4.0f, 3.6f, 3.2f, 2.8f, 2.4f, 2.0f
     )
     var fallback: FittedTextResult? = null
 
-    for (rawSp in baseCandidates) {
-        val spSize = (rawSp * fontScale).coerceIn(2.8f, 22f)
-        val style = TextStyle(
-            fontSize = spSize.sp,
-            lineHeight = (spSize * lineHeightMult).sp,
-            fontFamily = fontFamily,
-            fontWeight = fontWeight,
-            textAlign = textAlign,
-            lineBreak = LineBreak.Paragraph,
-            hyphens = Hyphens.None
-        )
-
-        // Ensure NO single word exceeds maxWidthPx so no word is ever broken across lines
-        val maxWordWidth = words.maxOfOrNull { word ->
-            textMeasurer.measure(word, style = style).size.width
-        } ?: 0
-
-        if (maxWordWidth > maxWidthPx) {
-            continue
-        }
-
-        val result = runCatching {
-            textMeasurer.measure(
-                text = text,
-                style = style,
-                softWrap = true,
-                constraints = Constraints(maxWidth = maxWidthPx)
+    fun tryFitPass(lhMult: Float, enforceWordWidth: Boolean): FittedTextResult? {
+        for (rawSp in baseCandidates) {
+            val spSize = (rawSp * fontScale).coerceIn(2.0f, 22f)
+            val style = TextStyle(
+                fontSize = spSize.sp,
+                lineHeight = (spSize * lhMult).sp,
+                fontFamily = fontFamily,
+                fontWeight = fontWeight,
+                textAlign = textAlign,
+                lineBreak = LineBreak.Paragraph,
+                hyphens = Hyphens.None
             )
-        }.getOrNull() ?: continue
 
-        val h = result.size.height.toFloat()
-        val w = result.size.width.toFloat()
-        fallback = FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
+            if (enforceWordWidth) {
+                val maxWordWidth = words.maxOfOrNull { word ->
+                    runCatching { textMeasurer.measure(word, style = style).size.width }.getOrDefault(0)
+                } ?: 0
+                if (maxWordWidth > maxWidthPx) {
+                    continue
+                }
+            }
 
-        if (h <= maxHeightPx &&
-            w <= maxWidthPx &&
-            !result.hasVisualOverflow &&
-            !result.didOverflowHeight &&
-            !result.didOverflowWidth
-        ) {
-            return FittedTextResult(fontSizeSp = spSize, measuredHeightPx = h)
+            val result = runCatching {
+                textMeasurer.measure(
+                    text = text,
+                    style = style,
+                    softWrap = true,
+                    constraints = Constraints(maxWidth = maxWidthPx)
+                )
+            }.getOrNull() ?: continue
+
+            val h = result.size.height.toFloat()
+            val w = result.size.width.toFloat()
+            fallback = FittedTextResult(
+                fontSizeSp = spSize,
+                measuredHeightPx = h,
+                effectiveLineHeightMult = lhMult
+            )
+
+            if (h <= maxHeightPx &&
+                w <= maxWidthPx &&
+                !result.hasVisualOverflow &&
+                !result.didOverflowHeight &&
+                !result.didOverflowWidth
+            ) {
+                return FittedTextResult(
+                    fontSizeSp = spSize,
+                    measuredHeightPx = h,
+                    effectiveLineHeightMult = lhMult
+                )
+            }
         }
+        return null
     }
 
-    return fallback ?: FittedTextResult(fontSizeSp = 4.0f * fontScale, measuredHeightPx = maxHeightPx.toFloat())
+    tryFitPass(lhMult = lineHeightMult, enforceWordWidth = true)?.let { return it }
+
+    val tightenedLh = min(lineHeightMult, 1.05f)
+    if (tightenedLh < lineHeightMult - 0.01f) {
+        tryFitPass(lhMult = tightenedLh, enforceWordWidth = true)?.let { return it }
+    }
+
+    tryFitPass(lhMult = tightenedLh, enforceWordWidth = false)?.let { return it }
+
+    return fallback ?: FittedTextResult(
+        fontSizeSp = (2.2f * fontScale).coerceIn(2.0f, 8f),
+        measuredHeightPx = maxHeightPx.toFloat(),
+        effectiveLineHeightMult = tightenedLh
+    )
 }
 
 @Composable
@@ -1511,7 +1907,7 @@ fun MangaTranslatorSettingsContent(
                             cur.copy(
                                 mangaTranslationFontScale = 1.0f,
                                 mangaTranslationColorMode = "auto",
-                                mangaTranslationPresentation = "soft_blend",
+                                mangaTranslationPresentation = "solid_box",
                                 mangaTranslationFontFamily = "default",
                                 mangaTranslationFontWeight = "default",
                                 mangaTranslationTextAlign = "center",
@@ -1773,13 +2169,16 @@ fun MangaTranslatorSettingsContent(
             ) {
                 listOf(
                     "solid_box" to "Recuadro sólido",
-                    "blurred_bg" to "Texto difuminado (experimental)",
-                    "soft_blur" to "Difuminado suave"
+                    "blurred_bg" to "Texto difuminado"
                 ).forEach { (key, lbl) ->
                     val isSelected = settings.mangaTranslationPresentation == key ||
-                        (key == "solid_box" && (settings.mangaTranslationPresentation == "outline" || settings.mangaTranslationPresentation == "soft_blend")) ||
-                        (key == "blurred_bg" && settings.mangaTranslationPresentation == "inpaint") ||
-                        (key == "soft_blur" && settings.mangaTranslationPresentation == "translucent")
+                        (key == "solid_box" && settings.mangaTranslationPresentation == "outline") ||
+                        (key == "blurred_bg" && (
+                            settings.mangaTranslationPresentation == "inpaint" ||
+                                settings.mangaTranslationPresentation == "soft_blend" ||
+                                settings.mangaTranslationPresentation == "soft_blur" ||
+                                settings.mangaTranslationPresentation == "translucent"
+                            ))
                     LangChoiceChip(
                         label = lbl,
                         selected = isSelected,

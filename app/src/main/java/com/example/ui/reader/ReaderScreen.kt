@@ -2020,6 +2020,7 @@ private fun ReaderPageSlot(
                     bitmapWidth = bitmap.width,
                     bitmapHeight = bitmap.height,
                     contentScale = effectiveContentScale,
+                    sourceBitmap = bitmap,
                     fontScale = translationSettings.mangaTranslationFontScale,
                     colorMode = translationSettings.mangaTranslationColorMode,
                     presentation = translationSettings.mangaTranslationPresentation,
