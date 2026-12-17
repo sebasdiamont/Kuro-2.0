@@ -256,8 +256,8 @@ enum class TranslationApiFormat(
     @SerialName("mlkit_offline")
     MLKIT_OFFLINE(
         id = "mlkit_offline",
-        labelEs = "Sin conexión (ML Kit)",
-        descriptionEs = "Traduce localmente en el dispositivo usando paquetes de idioma descargados."
+        labelEs = "Local (Sin conexión)",
+        descriptionEs = "Traduce localmente en el dispositivo usando ML Kit nativo o modelos descargables de prosa abiertos (sin internet ni API)."
     ),
     @SerialName("openai_compatible")
     OPENAI_COMPATIBLE(
@@ -340,7 +340,7 @@ val DEFAULT_TRANSLATION_PROVIDERS: List<TranslationProviderProfile> = listOf(
     ),
     TranslationProviderProfile(
         id = MLKIT_OFFLINE_PROVIDER_ID,
-        name = "ML Kit (Sin conexión)",
+        name = "Local (Sin conexión)",
         format = TranslationApiFormat.MLKIT_OFFLINE,
         baseUrl = "",
         endpointPath = "",

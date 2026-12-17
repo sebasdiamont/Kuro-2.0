@@ -315,6 +315,7 @@ object UnifiedTranslationClient {
     ): ProviderAvailabilityState {
         val online = isInternetAvailable(context)
         if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            LocalProseTranslationManager.init(context.applicationContext)
             return ProviderAvailabilityState.READY_OFFLINE
         }
         if (!online) return ProviderAvailabilityState.NO_INTERNET
@@ -337,23 +338,36 @@ object UnifiedTranslationClient {
     }
 
     fun effectiveModelId(profile: TranslationProviderProfile, modelOverride: String): String {
+        if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            val clean = modelOverride.trim()
+            if (clean == LocalProseModelCatalog.MLKIT_NATIVE_MODEL_TAG ||
+                clean.startsWith(LocalProseModelCatalog.LOCAL_LLM_MODEL_PREFIX)
+            ) {
+                return clean
+            }
+            return LocalProseTranslationManager.effectiveEngineModelTag()
+        }
         return modelOverride.trim().ifEmpty { profile.modelId.trim() }
     }
 
-    fun recommendedBookChunkMaxChars(profile: TranslationProviderProfile): Int {
+    fun recommendedBookChunkMaxChars(profile: TranslationProviderProfile, modelOverride: String = ""): Int {
         return when (profile.format) {
             TranslationApiFormat.FREE_BUILTIN -> 2600
-            TranslationApiFormat.MLKIT_OFFLINE -> 1800
+            TranslationApiFormat.MLKIT_OFFLINE -> {
+                LocalProseTranslationManager.activeSpecOrNull(modelOverride)?.recommendedChunkMaxChars ?: 1800
+            }
             TranslationApiFormat.GEMINI_API -> 11_000
             TranslationApiFormat.OPENAI_COMPATIBLE -> 9_000
             TranslationApiFormat.CUSTOM_REST_JSON -> 4_800
         }
     }
 
-    fun recommendedBookSegmentsPerChunk(profile: TranslationProviderProfile): Int {
+    fun recommendedBookSegmentsPerChunk(profile: TranslationProviderProfile, modelOverride: String = ""): Int {
         return when (profile.format) {
             TranslationApiFormat.FREE_BUILTIN -> 16
-            TranslationApiFormat.MLKIT_OFFLINE -> 12
+            TranslationApiFormat.MLKIT_OFFLINE -> {
+                LocalProseTranslationManager.activeSpecOrNull(modelOverride)?.recommendedSegmentsPerChunk ?: 12
+            }
             TranslationApiFormat.GEMINI_API -> 48
             TranslationApiFormat.OPENAI_COMPATIBLE -> 36
             TranslationApiFormat.CUSTOM_REST_JSON -> 20
@@ -381,20 +395,44 @@ object UnifiedTranslationClient {
         modelOverride: String = ""
     ): ProviderConnectionTestResult = withContext(Dispatchers.IO) {
         if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            LocalProseTranslationManager.init(context.applicationContext)
+            LocalProseTranslationManager.refreshInstalledStates(context.applicationContext)
+            val activeSpec = LocalProseTranslationManager.activeSpecOrNull(modelOverride)
+            val readyLlmCount = LocalProseTranslationManager.readyModelIds().size
             val downloaded = MlKitLocalTranslationManager.refreshDownloadedModels()
             val names = downloaded.sorted().take(6).joinToString(", ") { MangaTranslationCatalog.labelForCode(it) }
             val extra = if (downloaded.size > 6) " y ${downloaded.size - 6} más" else ""
+            if (activeSpec != null) {
+                val backendHint = if (LocalProseTranslationManager.preferGpuBackend.value) {
+                    "GPU OpenCL (con respaldo automático a CPU)"
+                } else {
+                    "CPU optimizada"
+                }
+                val fallbackNote = if (LocalProseTranslationManager.autoFallbackEnabled.value) {
+                    if (downloaded.isNotEmpty()) " Respaldo automático activo hacia ML Kit (${downloaded.size} idioma(s))."
+                    else " Respaldo automático activo (descarga idiomas ML Kit si quieres respaldo ligero)."
+                } else ""
+                return@withContext ProviderConnectionTestResult(
+                    success = true,
+                    titleEs = "Local listo: ${activeSpec.shortName}",
+                    detailEs = "Modelo neuronal ${activeSpec.quantizationLabel} verificado (100% sin internet). Aceleración: $backendHint. " +
+                        "Modelos de prosa instalados: $readyLlmCount.$fallbackNote"
+                )
+            }
             return@withContext ProviderConnectionTestResult(
                 success = true,
                 titleEs = if (downloaded.isNotEmpty()) {
-                    "ML Kit listo (${downloaded.size} modelo(s) descargados)"
+                    "ML Kit listo (${downloaded.size} idioma(s))"
+                } else if (readyLlmCount > 0) {
+                    "ML Kit sin idiomas · $readyLlmCount modelo(s) de prosa listo(s)"
                 } else {
-                    "ML Kit disponible (sin modelos descargados)"
+                    "Modo local disponible (sin descargas aún)"
                 },
                 detailEs = if (downloaded.isNotEmpty()) {
-                    "Idiomas instalados: $names$extra. Traduce sin internet y sin clave API (calidad inferior a Gemini)."
+                    val llmNote = if (readyLlmCount > 0) " También tienes $readyLlmCount modelo(s) de prosa descargado(s)." else ""
+                    "Idiomas ML Kit: $names$extra. Traduce al instante sin internet (calidad literaria básica).$llmNote"
                 } else {
-                    "Descarga los idiomas de origen y destino que necesites desde el traductor de libros o Ajustes para traducir sin conexión."
+                    "Descarga paquetes de idioma ML Kit (rápidos y ligeros) o un modelo de prosa (mejor calidad literaria) desde el traductor de libros o Ajustes."
                 }
             )
         }
@@ -523,7 +561,11 @@ object UnifiedTranslationClient {
         manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> {
         val guardMs = if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
-            180_000L
+            if (!isMangaMode && LocalProseTranslationManager.activeSpecOrNull(modelOverride) != null) {
+                300_000L
+            } else {
+                180_000L
+            }
         } else {
             ((profile.timeoutSeconds.coerceIn(10, 180) + 12) * 1000L)
         }
@@ -540,12 +582,23 @@ object UnifiedTranslationClient {
                         )
                     }
                     TranslationApiFormat.MLKIT_OFFLINE -> {
-                        MlKitLocalTranslationManager.translateSegmentsOffline(
-                            sourceLang = sourceLang,
-                            targetLang = targetLang,
-                            segments = entries.map { it.id to it.text },
-                            preserveInlineMarkers = !isMangaMode
-                        )
+                        if (isMangaMode) {
+                            MlKitLocalTranslationManager.translateSegmentsOffline(
+                                sourceLang = sourceLang,
+                                targetLang = targetLang,
+                                segments = entries.map { it.id to it.text },
+                                preserveInlineMarkers = false
+                            )
+                        } else {
+                            translateOfflineBookSegments(
+                                modelOverride = modelOverride,
+                                sourceLang = sourceLang,
+                                targetLang = targetLang,
+                                entries = entries,
+                                contextWindow = contextWindow,
+                                preserveInlineMarkers = true
+                            )
+                        }
                     }
                     TranslationApiFormat.OPENAI_COMPATIBLE -> {
                         translateWithOpenAiCompatible(
@@ -604,6 +657,101 @@ object UnifiedTranslationClient {
         } catch (t: Throwable) {
             Result.failure(classifyThrowable(t, profile))
         }
+    }
+
+    private suspend fun translateOfflineBookSegments(
+        modelOverride: String,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        contextWindow: BookTranslationContext?,
+        preserveInlineMarkers: Boolean
+    ): Result<Map<String, String>> {
+        val pairs = entries.map { it.id to it.text }
+        val activeSpec = LocalProseTranslationManager.activeSpecOrNull(modelOverride)
+        val allowFallback = LocalProseTranslationManager.autoFallbackEnabled.value
+
+        if (activeSpec != null) {
+            val primary = LocalProseTranslationManager.translateSegmentsOffline(
+                spec = activeSpec,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                segments = pairs,
+                contextWindow = contextWindow,
+                preserveInlineMarkers = preserveInlineMarkers
+            )
+            if (primary.isSuccess || !allowFallback) return primary
+            val primaryErr = primary.exceptionOrNull()
+            if (primaryErr is CancellationException) throw primaryErr
+            // Preserve partial outputs & transient parse errors so BookChapterTranslator retries/bisects cleanly with the same engine
+            if (primaryErr is PartialTranslationException) return primary
+            val txErr = primaryErr as? TranslationFailureException
+            if (txErr?.category == TranslationErrorCategory.PARSE_ERROR ||
+                txErr?.category == TranslationErrorCategory.EMPTY_RESPONSE
+            ) {
+                return primary
+            }
+
+            val altSpec = LocalProseModelCatalog.pickBestFallbackModel(
+                readyModelIds = LocalProseTranslationManager.readyModelIds(),
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                excludeModelId = activeSpec.id
+            )
+            if (altSpec != null) {
+                val altRes = LocalProseTranslationManager.translateSegmentsOffline(
+                    spec = altSpec,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    segments = pairs,
+                    contextWindow = contextWindow,
+                    preserveInlineMarkers = preserveInlineMarkers
+                )
+                if (altRes.isSuccess) return altRes
+                val altErr = altRes.exceptionOrNull()
+                if (altErr is CancellationException) throw altErr
+            }
+
+            val mlKitFallback = MlKitLocalTranslationManager.translateSegmentsOffline(
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                segments = pairs,
+                preserveInlineMarkers = preserveInlineMarkers
+            )
+            if (mlKitFallback.isSuccess) return mlKitFallback
+            val mkErr = mlKitFallback.exceptionOrNull()
+            if (mkErr is CancellationException) throw mkErr
+            return primary
+        }
+
+        val mlKitPrimary = MlKitLocalTranslationManager.translateSegmentsOffline(
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            segments = pairs,
+            preserveInlineMarkers = preserveInlineMarkers
+        )
+        if (mlKitPrimary.isSuccess || !allowFallback) return mlKitPrimary
+        val err = mlKitPrimary.exceptionOrNull()
+        if (err is CancellationException) throw err
+
+        val fallbackSpec = LocalProseModelCatalog.pickBestFallbackModel(
+            readyModelIds = LocalProseTranslationManager.readyModelIds(),
+            sourceLang = sourceLang,
+            targetLang = targetLang
+        ) ?: return mlKitPrimary
+
+        val llmFallback = LocalProseTranslationManager.translateSegmentsOffline(
+            spec = fallbackSpec,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            segments = pairs,
+            contextWindow = contextWindow,
+            preserveInlineMarkers = preserveInlineMarkers
+        )
+        if (llmFallback.isSuccess) return llmFallback
+        val llmErr = llmFallback.exceptionOrNull()
+        if (llmErr is CancellationException) throw llmErr
+        return mlKitPrimary
     }
 
     // -------------------------------------------------------------------------

@@ -128,6 +128,8 @@ import com.example.data.reader.BookTranslationCoordinator
 import com.example.data.reader.BookTranslationCoordinatorRegistry
 import com.example.data.reader.BookTranslationJobStatus
 import com.example.data.reader.BookTranslationStartRequest
+import com.example.data.reader.LocalProseModelCatalog
+import com.example.data.reader.LocalProseTranslationManager
 import com.example.data.reader.MlKitLocalTranslationManager
 import com.example.data.reader.ProviderAvailabilityState
 import com.example.data.reader.SecureTranslationCredentialStore
@@ -250,6 +252,10 @@ fun EpubReaderScreen(
     val completedSingleTx by translationCoordinator.singleChapterCompleted.collectAsState()
     val mlKitModelStatuses by MlKitLocalTranslationManager.modelStatuses.collectAsState()
     val isRefreshingMlKit by MlKitLocalTranslationManager.isRefreshing.collectAsState()
+    val localProseStates by LocalProseTranslationManager.downloadStates.collectAsState()
+    val activeLocalProseModelId by LocalProseTranslationManager.activeModelId.collectAsState()
+    val localProseAutoFallback by LocalProseTranslationManager.autoFallbackEnabled.collectAsState()
+    val localProsePreferGpu by LocalProseTranslationManager.preferGpuBackend.collectAsState()
     val liveBookTx = allLiveBookTx[manga.id]
     val resumableBookTx = allResumableBookTx[manga.id]
     val isTranslatingBookChapter = liveBookTx?.status == BookTranslationJobStatus.RUNNING
@@ -428,6 +434,7 @@ fun EpubReaderScreen(
         if (showBookTranslatorDialog) {
             translationCoordinator.refreshResumableJobs()
             MlKitLocalTranslationManager.refreshDownloadedModels()
+            LocalProseTranslationManager.refreshInstalledStates(context.applicationContext)
         }
     }
 
@@ -1952,6 +1959,42 @@ fun EpubReaderScreen(
                     }
                 }
             },
+            localProseStates = localProseStates,
+            activeLocalProseModelId = activeLocalProseModelId,
+            localProseAutoFallback = localProseAutoFallback,
+            localProsePreferGpu = localProsePreferGpu,
+            onSelectLocalProseModel = { id ->
+                if (LocalProseTranslationManager.setActiveModelId(id)) {
+                    val label = LocalProseModelCatalog.findById(id)?.shortName ?: "ML Kit nativo"
+                    Toast.makeText(context, "Motor local activo: $label", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDownloadLocalProseModel = { id ->
+                LocalProseTranslationManager.startDownload(
+                    context = context.applicationContext,
+                    modelId = id,
+                    onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() }
+                )
+            },
+            onCancelLocalProseDownload = { id -> LocalProseTranslationManager.cancelDownload(id) },
+            onDeleteLocalProseModel = { id ->
+                scope.launch {
+                    LocalProseTranslationManager.deleteModel(context.applicationContext, id).fold(
+                        onSuccess = { freed ->
+                            Toast.makeText(
+                                context,
+                                "Modelo eliminado (${LocalProseModelCatalog.formatSizeEs(freed)} liberados)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, err.message ?: "Error al eliminar modelo", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            },
+            onToggleLocalProseAutoFallback = { LocalProseTranslationManager.setAutoFallbackEnabled(it) },
+            onToggleLocalProsePreferGpu = { LocalProseTranslationManager.setPreferGpuBackend(it) },
             onStartRangeTranslation = { sIdx, eIdx -> startChapterRangeTranslation(sIdx, eIdx) },
             onPauseTranslation = { translationCoordinator.pause(manga.id) },
             onResumeTranslation = { translationCoordinator.resumeIfPaused(manga.id) },

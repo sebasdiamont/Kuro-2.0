@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
@@ -84,6 +86,13 @@ import com.example.data.reader.BookTranslationCoordinator
 import com.example.data.reader.BookTranslationJobState
 import com.example.data.reader.ChapterTranslationProgressInfo
 import com.example.data.reader.LanguageModelStatus
+import com.example.data.reader.LocalProseCompatibilityTier
+import com.example.data.reader.LocalProseDeviceSnapshot
+import com.example.data.reader.LocalProseDownloadState
+import com.example.data.reader.LocalProseDownloadStatus
+import com.example.data.reader.LocalProseModelCatalog
+import com.example.data.reader.LocalProseModelSpec
+import com.example.data.reader.LocalProseTranslationManager
 import com.example.data.reader.MangaTranslationCatalog
 import com.example.data.reader.MangaTranslationLanguageOption
 import com.example.data.reader.MlKitLocalTranslationManager
@@ -99,6 +108,517 @@ private enum class BookTranslationRangeMode(val label: String) {
     NEXT_10("+10 caps."),
     TO_END("Hasta el final"),
     CUSTOM("Personalizado")
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LocalProseModelsSection(
+    downloadStates: Map<String, LocalProseDownloadState>,
+    activeModelId: String,
+    autoFallbackEnabled: Boolean,
+    preferGpuBackend: Boolean,
+    deviceSnapshot: LocalProseDeviceSnapshot? = null,
+    selectedSourceLang: String = "auto",
+    selectedTargetLang: String = "es",
+    enabled: Boolean = true,
+    onSelectModel: (String) -> Unit,
+    onDownloadModel: (String) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onToggleAutoFallback: (Boolean) -> Unit,
+    onTogglePreferGpu: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val snapshot = remember(context, deviceSnapshot) {
+        deviceSnapshot ?: LocalProseTranslationManager.inspectDeviceSnapshot(context.applicationContext)
+    }
+    val readyCount = remember(downloadStates) {
+        downloadStates.values.count { it.status == LocalProseDownloadStatus.READY }
+    }
+    val needsCjk = remember(selectedSourceLang, selectedTargetLang) {
+        LocalProseModelCatalog.isCjkLanguageCode(selectedSourceLang) ||
+            LocalProseModelCatalog.isCjkLanguageCode(selectedTargetLang)
+    }
+    var pendingDeleteSpec by remember { mutableStateOf<LocalProseModelSpec?>(null) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(kuro.bgCard)
+            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+            .padding(10.dp)
+            .testTag("local_prose_models_section")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Memory, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Modelos de prosa descargables (sin internet)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = kuro.textPrimary
+                )
+                Text(
+                    text = "Equipo: ${LocalProseModelCatalog.formatRamGb(snapshot.totalRamMb)} RAM · " +
+                        "${LocalProseModelCatalog.formatSizeEs(snapshot.freeDiskBytes)} libres · " +
+                        "$readyCount instalado(s)",
+                    fontFamily = KuroMonoFont,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
+            }
+        }
+
+        Text(
+            text = "Modelos abiertos (Apache 2.0, sin Gemini ni claves API) que se instalan dentro de la app. " +
+                "Logran prosa y diálogos mucho más naturales que ML Kit usando bloques compactos y cuantización INT4/INT8; " +
+                "a mayor tamaño, mejor estilo pero más RAM y algo menos de velocidad.",
+            style = MaterialTheme.typography.labelSmall,
+            color = kuro.textSecondary
+        )
+
+        // Built-in lightweight native ML Kit choice
+        val isMlKitSelected = activeModelId.isBlank()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isMlKitSelected) kuro.accentSubtle else kuro.bgElevated)
+                .border(
+                    1.dp,
+                    if (isMlKitSelected) kuro.accent else kuro.border,
+                    RoundedCornerShape(10.dp)
+                )
+                .clickable(enabled = enabled && !isMlKitSelected) {
+                    onSelectModel(LocalProseModelCatalog.NATIVE_MLKIT_ENGINE_ID)
+                }
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("local_prose_select_mlkit")
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "ML Kit nativo (ligero e instantáneo)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isMlKitSelected) kuro.accent else kuro.textPrimary
+                )
+                Text(
+                    text = "~30 MB por idioma · Máxima velocidad · Prosa básica/literal",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textMuted
+                )
+            }
+            if (isMlKitSelected) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "Activo",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF10B981),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            } else {
+                Text(
+                    text = "Usar",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.accent,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // Downloadable open-weights prose models
+        LocalProseModelCatalog.models.forEach { spec ->
+            val state = downloadStates[spec.id] ?: LocalProseDownloadState(
+                modelId = spec.id,
+                totalBytes = spec.sizeBytes
+            )
+            val isReady = state.status == LocalProseDownloadStatus.READY
+            val isActive = isReady && activeModelId == spec.id
+            val rating = remember(spec.id, snapshot, isReady) {
+                LocalProseModelCatalog.evaluateForDevice(spec, snapshot, alreadyInstalled = isReady)
+            }
+            val tierColor = when (rating.tier) {
+                LocalProseCompatibilityTier.OPTIMO -> Color(0xFF10B981)
+                LocalProseCompatibilityTier.BUENO -> kuro.accent
+                LocalProseCompatibilityTier.AJUSTADO -> kuro.warning
+                LocalProseCompatibilityTier.NO_RECOMENDADO -> kuro.danger
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isActive) kuro.accentSubtle else kuro.bgElevated)
+                    .border(
+                        1.dp,
+                        if (isActive) kuro.accent else kuro.border,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .padding(10.dp)
+                    .testTag("local_prose_model_card_${spec.id}")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                        Text(
+                            text = spec.displayName,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isActive) kuro.accent else kuro.textPrimary
+                        )
+                        Text(
+                            text = "${spec.author} · ${spec.license} · ${spec.languagesLabelEs}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tierColor.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = rating.tier.labelEs,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tierColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (spec.isRecommendedDefault) {
+                        LocalProseMetaChip("Recomendado", Color(0xFF10B981))
+                    }
+                    LocalProseMetaChip(spec.quantizationLabel, kuro.textSecondary)
+                    LocalProseMetaChip(spec.speedTier.labelEs, kuro.accent)
+                    LocalProseMetaChip(spec.qualityTier.labelEs, kuro.textPrimary)
+                    LocalProseMetaChip("RAM ≥ ${LocalProseModelCatalog.formatRamGb(spec.minRamMb)}", kuro.textMuted)
+                }
+
+                Text(
+                    text = spec.summaryEs,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textSecondary
+                )
+
+                if (needsCjk && !spec.supportsCjk) {
+                    Text(
+                        text = "Aviso: este modelo está optimizado para idiomas europeos; para japonés, chino o coreano elige Qwen.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.warning
+                    )
+                }
+
+                if (!isReady && (rating.tier == LocalProseCompatibilityTier.AJUSTADO ||
+                        rating.tier == LocalProseCompatibilityTier.NO_RECOMENDADO ||
+                        !rating.hasEnoughDisk)
+                ) {
+                    Text(
+                        text = rating.reasonEs,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (!rating.hasEnoughDisk || rating.tier == LocalProseCompatibilityTier.NO_RECOMENDADO) {
+                            kuro.danger
+                        } else {
+                            kuro.warning
+                        }
+                    )
+                }
+
+                when (state.status) {
+                    LocalProseDownloadStatus.DOWNLOADING -> {
+                        val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
+                        val speedTxt = LocalProseModelCatalog.formatSpeedEs(state.bytesPerSecond)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LinearProgressIndicator(
+                                progress = { state.progressFraction },
+                                color = kuro.accent,
+                                trackColor = kuro.border,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append(LocalProseModelCatalog.formatSizeEs(state.downloadedBytes))
+                                        append(" / ")
+                                        append(LocalProseModelCatalog.formatSizeEs(state.totalBytes))
+                                        append(" · ")
+                                        append(pct)
+                                        append('%')
+                                        if (speedTxt.isNotEmpty()) append(" · ").append(speedTxt)
+                                    },
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary
+                                )
+                                TextButton(
+                                    onClick = { onCancelDownload(spec.id) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    modifier = Modifier.testTag("local_prose_cancel_${spec.id}")
+                                ) {
+                                    Icon(Icons.Default.Close, null, tint = kuro.danger, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("Pausar", color = kuro.danger, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    LocalProseDownloadStatus.VERIFYING -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LinearProgressIndicator(
+                                color = kuro.accent,
+                                trackColor = kuro.border,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                            Text(
+                                text = "Verificando integridad SHA-256...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        }
+                    }
+
+                    LocalProseDownloadStatus.READY -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isActive) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Instalado y activo",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF10B981)
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onSelectModel(spec.id) },
+                                    enabled = enabled,
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 34.dp)
+                                        .testTag("local_prose_use_${spec.id}")
+                                ) {
+                                    Text("Usar este modelo", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            IconButton(
+                                onClick = { pendingDeleteSpec = spec },
+                                enabled = enabled,
+                                modifier = Modifier.size(34.dp).testTag("local_prose_delete_${spec.id}")
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Eliminar ${spec.shortName}",
+                                    tint = kuro.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    LocalProseDownloadStatus.NOT_INSTALLED,
+                    LocalProseDownloadStatus.ERROR -> {
+                        if (state.status == LocalProseDownloadStatus.ERROR && !state.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = state.errorMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.danger
+                            )
+                        }
+                        val label = if (state.hasPartialBytes && state.downloadedBytes > 0L) {
+                            "Reanudar (${LocalProseModelCatalog.formatSizeEs(state.downloadedBytes)} / ${LocalProseModelCatalog.formatSizeEs(spec.sizeBytes)})"
+                        } else {
+                            "Descargar (${LocalProseModelCatalog.formatSizeEs(spec.sizeBytes)})"
+                        }
+                        OutlinedButton(
+                            onClick = { onDownloadModel(spec.id) },
+                            enabled = rating.hasEnoughDisk,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 36.dp)
+                                .testTag("local_prose_download_${spec.id}")
+                        ) {
+                            Icon(Icons.Default.CloudDownload, null, tint = if (rating.hasEnoughDisk) kuro.accent else kuro.textMuted, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (rating.hasEnoughDisk) kuro.accent else kuro.textMuted,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Automatic fallback & GPU acceleration toggles
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(kuro.bgElevated)
+                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled) { onToggleAutoFallback(!autoFallbackEnabled) }
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Respaldo automático sin conexión",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.textPrimary
+                    )
+                    Text(
+                        text = "Si ML Kit falla o falta un idioma, cambia al modelo neuronal instalado (y viceversa si falta RAM).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+                }
+                Switch(
+                    checked = autoFallbackEnabled,
+                    enabled = enabled,
+                    onCheckedChange = onToggleAutoFallback,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = enabled) { onTogglePreferGpu(!preferGpuBackend) }
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Aceleración GPU (OpenCL)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = kuro.textPrimary
+                    )
+                    Text(
+                        text = "Acelera la traducción en móviles compatibles. Si la GPU no responde, usa CPU automáticamente.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+                }
+                Switch(
+                    checked = preferGpuBackend,
+                    enabled = enabled,
+                    onCheckedChange = onTogglePreferGpu,
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                )
+            }
+        }
+    }
+
+    pendingDeleteSpec?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSpec = null },
+            title = { Text("Eliminar ${target.shortName}") },
+            text = {
+                Text(
+                    "Se liberarán ${LocalProseModelCatalog.formatSizeEs(target.sizeBytes)} de almacenamiento interno. " +
+                        "Si estaba activo, Kuro volverá al traductor nativo ML Kit."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteSpec = null
+                        onDeleteModel(target.id)
+                    }
+                ) {
+                    Text("Eliminar", color = kuro.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSpec = null }) {
+                    Text("Cancelar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun LocalProseMetaChip(label: String, tint: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(tint.copy(alpha = 0.10f))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
 }
 
 @Composable
@@ -453,7 +973,17 @@ fun BookChapterTranslationDialog(
     onResumeTranslation: () -> Unit = {},
     onResumeSavedJob: (BookTranslationJobState) -> Unit = {},
     onDiscardSavedJob: () -> Unit = {},
-    onDismissCompletedSummary: () -> Unit = {}
+    onDismissCompletedSummary: () -> Unit = {},
+    localProseStates: Map<String, LocalProseDownloadState> = emptyMap(),
+    activeLocalProseModelId: String = "",
+    localProseAutoFallback: Boolean = true,
+    localProsePreferGpu: Boolean = true,
+    onSelectLocalProseModel: (String) -> Unit = {},
+    onDownloadLocalProseModel: (String) -> Unit = {},
+    onCancelLocalProseDownload: (String) -> Unit = {},
+    onDeleteLocalProseModel: (String) -> Unit = {},
+    onToggleLocalProseAutoFallback: (Boolean) -> Unit = {},
+    onToggleLocalProsePreferGpu: (Boolean) -> Unit = {}
 ) {
     val kuro = LocalKuroColors.current
     val context = LocalContext.current
@@ -504,19 +1034,33 @@ fun BookChapterTranslationDialog(
 
     val isMlKit = activeProvider.format == TranslationApiFormat.MLKIT_OFFLINE
     val isGemini = activeProvider.format == TranslationApiFormat.GEMINI_API
-    val requiredMlKitCodes = remember(sourceLang, targetLang, isMlKit) {
-        if (!isMlKit) emptyList()
+    val activeLocalProseSpec = remember(activeLocalProseModelId, localProseStates) {
+        if (activeLocalProseModelId.isBlank()) null
+        else if (localProseStates[activeLocalProseModelId]?.status == LocalProseDownloadStatus.READY) {
+            LocalProseModelCatalog.findById(activeLocalProseModelId)
+        } else null
+    }
+    val readyLocalProseCount = remember(localProseStates) {
+        localProseStates.values.count { it.status == LocalProseDownloadStatus.READY }
+    }
+    val requiredMlKitCodes = remember(sourceLang, targetLang, isMlKit, activeLocalProseSpec) {
+        if (!isMlKit || activeLocalProseSpec != null) emptyList()
         else MlKitLocalTranslationManager.requiredModelCodesForPair(
             sourceCode = if (sourceLang == "auto") null else MlKitLocalTranslationManager.normalizeCode(sourceLang),
             targetCode = MlKitLocalTranslationManager.normalizeCode(targetLang)
         )
     }
-    val missingMlKitCodes = remember(requiredMlKitCodes, mlKitModelStatuses, isMlKit) {
-        if (!isMlKit) emptyList()
+    val missingMlKitCodes = remember(requiredMlKitCodes, mlKitModelStatuses, isMlKit, activeLocalProseSpec) {
+        if (!isMlKit || activeLocalProseSpec != null) emptyList()
         else requiredMlKitCodes.filter { code -> mlKitModelStatuses[code]?.isDownloaded != true }
     }
-    val mlKitHasMissing = isMlKit && !isRefreshingMlKit && mlKitModelStatuses.isNotEmpty() && missingMlKitCodes.isNotEmpty()
+    val mlKitMissingWithFallback = isMlKit && activeLocalProseSpec == null &&
+        missingMlKitCodes.isNotEmpty() && localProseAutoFallback && readyLocalProseCount > 0
+    val mlKitHasMissing = isMlKit && activeLocalProseSpec == null &&
+        !mlKitMissingWithFallback &&
+        !isRefreshingMlKit && mlKitModelStatuses.isNotEmpty() && missingMlKitCodes.isNotEmpty()
     val isSameLang = sourceLang != "auto" && sourceLang.equals(targetLang, ignoreCase = true)
+    var showLocalProseTab by remember { mutableStateOf(true) }
 
     // Dismissing while translating/paused keeps the job running safely in BookTranslationCoordinator
     Dialog(onDismissRequest = onDismiss) {
@@ -579,6 +1123,7 @@ fun BookChapterTranslationDialog(
                     }
                     val statusLabel = when {
                         mlKitHasMissing -> "Faltan modelos"
+                        isMlKit && activeLocalProseSpec != null -> "Local IA"
                         availability == ProviderAvailabilityState.READY_FREE -> "Gratis listo"
                         availability == ProviderAvailabilityState.READY_EXTERNAL -> "Listo"
                         availability == ProviderAvailabilityState.READY_OFFLINE -> "Local"
@@ -790,8 +1335,8 @@ fun BookChapterTranslationDialog(
                             onClick = { onSelectProvider(FREE_BUILTIN_PROVIDER_ID) }
                         )
                         EngineQuickChip(
-                            title = "Local (ML Kit)",
-                            subtitle = "Sin internet",
+                            title = "Local",
+                            subtitle = activeLocalProseSpec?.shortName ?: "Sin internet",
                             selected = isMlKit,
                             enabled = !isBusy,
                             onClick = {
@@ -822,8 +1367,10 @@ fun BookChapterTranslationDialog(
                         text = when {
                             activeProvider.id == FREE_BUILTIN_PROVIDER_ID ->
                                 "Funciona sin API Key ni cuentas. Requiere internet y agrupa bloques con caché."
+                            isMlKit && activeLocalProseSpec != null ->
+                                "Modelo local activo: ${activeLocalProseSpec.displayName} (100% sin internet ni API, con contexto narrativo compacto)."
                             isMlKit ->
-                                "Traducción nativa en tu dispositivo, sin API ni internet una vez descargados los modelos. Su calidad literaria es inferior a Gemini."
+                                "Traduce en tu dispositivo sin internet ni API. Usa ML Kit (instantáneo) o descarga abajo un modelo abierto de prosa para mejorar el estilo y tener respaldo."
                             isGemini ->
                                 if (activeHasKey) {
                                     "Mayor calidad literaria y coherencia de personajes mediante bloques y contexto."
@@ -850,21 +1397,95 @@ fun BookChapterTranslationDialog(
                     }
 
                     if (isMlKit) {
-                        if (sourceLang == "auto") {
+                        if (mlKitMissingWithFallback) {
                             Text(
-                                text = "Con «Auto», también deberá estar descargado el modelo del idioma original del libro.",
+                                text = "Faltan paquetes ML Kit para este par; el respaldo automático usará tu modelo de prosa instalado.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.accent
+                            )
+                        } else if (activeLocalProseSpec == null && sourceLang == "auto") {
+                            Text(
+                                text = "Con ML Kit en «Auto», también deberá estar descargado el idioma original del libro (los modelos de prosa detectan el idioma directamente).",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = kuro.warning
                             )
                         }
-                        OfflineLanguageModelsSection(
-                            modelStatuses = mlKitModelStatuses,
-                            isRefreshing = isRefreshingMlKit,
-                            requiredCodes = requiredMlKitCodes,
-                            onRefresh = onRefreshMlKitModels,
-                            onDownload = onDownloadMlKitModel,
-                            onDelete = onDeleteMlKitModel
-                        )
+
+                        val downloadedMlKitCount = mlKitModelStatuses.values.count { it.isDownloaded }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (showLocalProseTab) kuro.accentSubtle else kuro.bgCard)
+                                    .border(1.dp, if (showLocalProseTab) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                    .clickable { showLocalProseTab = true }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                                    .testTag("book_local_tab_prose")
+                            ) {
+                                Text(
+                                    text = "Modelos de prosa ($readyLocalProseCount)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (showLocalProseTab) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (showLocalProseTab) kuro.accent else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (!showLocalProseTab) kuro.accentSubtle else kuro.bgCard)
+                                    .border(1.dp, if (!showLocalProseTab) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
+                                    .clickable { showLocalProseTab = false }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                                    .testTag("book_local_tab_mlkit")
+                            ) {
+                                Text(
+                                    text = "Idiomas ML Kit ($downloadedMlKitCount)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (!showLocalProseTab) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (!showLocalProseTab) kuro.accent else kuro.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (showLocalProseTab) {
+                            LocalProseModelsSection(
+                                downloadStates = localProseStates,
+                                activeModelId = activeLocalProseModelId,
+                                autoFallbackEnabled = localProseAutoFallback,
+                                preferGpuBackend = localProsePreferGpu,
+                                selectedSourceLang = sourceLang,
+                                selectedTargetLang = targetLang,
+                                enabled = !isBusy,
+                                onSelectModel = onSelectLocalProseModel,
+                                onDownloadModel = onDownloadLocalProseModel,
+                                onCancelDownload = onCancelLocalProseDownload,
+                                onDeleteModel = onDeleteLocalProseModel,
+                                onToggleAutoFallback = onToggleLocalProseAutoFallback,
+                                onTogglePreferGpu = onToggleLocalProsePreferGpu
+                            )
+                        } else {
+                            OfflineLanguageModelsSection(
+                                modelStatuses = mlKitModelStatuses,
+                                isRefreshing = isRefreshingMlKit,
+                                requiredCodes = requiredMlKitCodes,
+                                onRefresh = onRefreshMlKitModels,
+                                onDownload = onDownloadMlKitModel,
+                                onDelete = onDeleteMlKitModel
+                            )
+                        }
                     }
 
                     Row(

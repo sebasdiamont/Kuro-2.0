@@ -23,6 +23,12 @@
         android:usesCleartextTraffic="true"
         android:extractNativeLibs="true"
         android:largeHeap="true">
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
         <activity
             android:name="com.example.MainActivity"
             android:exported="true"

@@ -128,6 +128,7 @@ dependencies {
     implementation(libs.mlkit.text.recognition.chinese)
     implementation(libs.mlkit.translate)
     implementation(libs.mlkit.language.id)
+    implementation(libs.litertlm.android)
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.24.2")
     debugImplementation(libs.androidx.ui.tooling)
     testImplementation(libs.junit)

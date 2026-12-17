@@ -116,6 +116,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Tune
+import com.example.ui.reader.LocalProseModelsSection
 import com.example.ui.reader.OfflineLanguageModelsSection
 import com.example.ui.reader.ProviderModuleTarget
 import com.example.ui.reader.TranslationProviderManagerSheet
@@ -145,6 +146,9 @@ import com.example.data.parser.FileParserService
 import com.example.data.reader.BookCacheStats
 import com.example.data.reader.BookTranslationCoordinator
 import com.example.data.reader.BookTranslationCoordinatorRegistry
+import com.example.data.reader.LocalProseDownloadStatus
+import com.example.data.reader.LocalProseModelCatalog
+import com.example.data.reader.LocalProseTranslationManager
 import com.example.data.reader.MlKitLocalTranslationManager
 import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.reader.resolveBookProvider
@@ -2220,6 +2224,19 @@ private fun SettingsDocumentTranslatorCard(
     val coordinator = remember(context) { BookTranslationCoordinatorRegistry.getOrCreate(context.applicationContext) }
     val mlKitStatuses by MlKitLocalTranslationManager.modelStatuses.collectAsState()
     val isRefreshingMlKit by MlKitLocalTranslationManager.isRefreshing.collectAsState()
+    val localProseStates by LocalProseTranslationManager.downloadStates.collectAsState()
+    val activeLocalProseModelId by LocalProseTranslationManager.activeModelId.collectAsState()
+    val localProseAutoFallback by LocalProseTranslationManager.autoFallbackEnabled.collectAsState()
+    val localProsePreferGpu by LocalProseTranslationManager.preferGpuBackend.collectAsState()
+    val activeLocalProseSpec = remember(activeLocalProseModelId, localProseStates) {
+        if (activeLocalProseModelId.isBlank()) null
+        else if (localProseStates[activeLocalProseModelId]?.status == LocalProseDownloadStatus.READY) {
+            LocalProseModelCatalog.findById(activeLocalProseModelId)
+        } else null
+    }
+    val readyProseCount = remember(localProseStates) {
+        localProseStates.values.count { it.status == LocalProseDownloadStatus.READY }
+    }
     val selectedWebProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
     val mangaProvider = remember(settings.translationProviders, settings.readerSettings.mangaTranslationProviderId) {
         settings.resolveMangaProvider()
@@ -2249,6 +2266,7 @@ private fun SettingsDocumentTranslatorCard(
     LaunchedEffect(showOfflineModels) {
         if (showOfflineModels) {
             MlKitLocalTranslationManager.refreshDownloadedModels()
+            LocalProseTranslationManager.refreshInstalledStates(context.applicationContext)
         }
     }
     LaunchedEffect(Unit) {
@@ -2387,12 +2405,13 @@ private fun SettingsDocumentTranslatorCard(
                     onClick = {
                         onUpdateSettings { it.copy(bookTranslationProviderId = MLKIT_OFFLINE_PROVIDER_ID) }
                         showOfflineModels = true
-                        onShowMessage("Motor de libros: Local sin conexión (ML Kit)")
+                        val activeLabel = activeLocalProseSpec?.shortName ?: "ML Kit nativo"
+                        onShowMessage("Motor de libros: Local ($activeLabel)")
                     },
                     leadingIcon = {
                         Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(15.dp))
                     },
-                    label = { Text("Local (ML Kit)", maxLines = 1, softWrap = false) }
+                    label = { Text("Local", maxLines = 1, softWrap = false) }
                 )
                 FilterChip(
                     selected = bookProvider.format == TranslationApiFormat.GEMINI_API,
@@ -2415,7 +2434,11 @@ private fun SettingsDocumentTranslatorCard(
                         if (geminiHasKey) "Gemini ofrece la mayor calidad literaria y coherencia usando bloques y contexto."
                         else "Gemini ofrece la mayor calidad literaria, pero requiere configurar tu clave API en Proveedores."
                     TranslationApiFormat.MLKIT_OFFLINE ->
-                        "Traducción rápida y sin internet en el dispositivo. Descarga abajo los idiomas necesarios. Su calidad literaria es inferior a Gemini."
+                        if (activeLocalProseSpec != null) {
+                            "Modelo local activo: ${activeLocalProseSpec.displayName} (sin internet ni API, con respaldo automático ${if (localProseAutoFallback) "activo" else "desactivado"})."
+                        } else {
+                            "Traducción sin internet en el dispositivo. Usa ML Kit (instantáneo) o descarga abajo un modelo abierto de prosa para mejorar la calidad."
+                        }
                     TranslationApiFormat.FREE_BUILTIN ->
                         "Opción sencilla sin claves ni cuentas (requiere internet)."
                     else -> "Proveedor personalizado activo: ${bookProvider.name}."
@@ -2546,16 +2569,16 @@ private fun SettingsDocumentTranslatorCard(
                     Icon(Icons.Default.PhoneAndroid, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                     Column {
                         Text(
-                            text = "Modelos de idioma sin conexión (ML Kit)",
+                            text = "Traducción sin conexión (prosa y ML Kit)",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = kuro.textPrimary
                         )
                         Text(
-                            text = if (downloadedCount > 0) {
-                                "$downloadedCount modelo(s) descargado(s) en el dispositivo"
+                            text = if (readyProseCount > 0 || downloadedCount > 0) {
+                                "$readyProseCount modelo(s) de prosa · $downloadedCount idioma(s) ML Kit"
                             } else {
-                                "Descarga solo los idiomas que necesites (sin API)"
+                                "Descarga modelos de prosa abiertos o idiomas ML Kit (sin API)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = kuro.textSecondary
@@ -2569,25 +2592,61 @@ private fun SettingsDocumentTranslatorCard(
                 )
             }
             AnimatedVisibility(visible = showOfflineModels) {
-                OfflineLanguageModelsSection(
-                    modelStatuses = mlKitStatuses,
-                    isRefreshing = isRefreshingMlKit,
-                    onRefresh = { scope.launch { MlKitLocalTranslationManager.refreshDownloadedModels() } },
-                    onDownload = { code ->
-                        scope.launch {
-                            MlKitLocalTranslationManager.downloadLanguageModel(code).onFailure { err ->
-                                onShowMessage(err.message ?: "Error descargando modelo de idioma")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LocalProseModelsSection(
+                        downloadStates = localProseStates,
+                        activeModelId = activeLocalProseModelId,
+                        autoFallbackEnabled = localProseAutoFallback,
+                        preferGpuBackend = localProsePreferGpu,
+                        onSelectModel = { id ->
+                            if (LocalProseTranslationManager.setActiveModelId(id)) {
+                                val label = LocalProseModelCatalog.findById(id)?.shortName ?: "ML Kit nativo"
+                                onShowMessage("Motor local activo: $label")
+                            }
+                        },
+                        onDownloadModel = { id ->
+                            LocalProseTranslationManager.startDownload(
+                                context = context.applicationContext,
+                                modelId = id,
+                                onError = { msg -> onShowMessage(msg) }
+                            )
+                        },
+                        onCancelDownload = { id -> LocalProseTranslationManager.cancelDownload(id) },
+                        onDeleteModel = { id ->
+                            scope.launch {
+                                LocalProseTranslationManager.deleteModel(context.applicationContext, id).fold(
+                                    onSuccess = { freed ->
+                                        onShowMessage("Modelo eliminado (${LocalProseModelCatalog.formatSizeEs(freed)} liberados)")
+                                    },
+                                    onFailure = { err ->
+                                        onShowMessage(err.message ?: "Error eliminando modelo de prosa")
+                                    }
+                                )
+                            }
+                        },
+                        onToggleAutoFallback = { LocalProseTranslationManager.setAutoFallbackEnabled(it) },
+                        onTogglePreferGpu = { LocalProseTranslationManager.setPreferGpuBackend(it) }
+                    )
+                    OfflineLanguageModelsSection(
+                        modelStatuses = mlKitStatuses,
+                        isRefreshing = isRefreshingMlKit,
+                        onRefresh = { scope.launch { MlKitLocalTranslationManager.refreshDownloadedModels() } },
+                        onDownload = { code ->
+                            scope.launch {
+                                MlKitLocalTranslationManager.downloadLanguageModel(code).onFailure { err ->
+                                    onShowMessage(err.message ?: "Error descargando modelo de idioma")
+                                }
+                            }
+                        },
+                        onDelete = { code ->
+                            scope.launch {
+                                MlKitLocalTranslationManager.deleteLanguageModel(code).onFailure { err ->
+                                    onShowMessage(err.message ?: "Error eliminando modelo de idioma")
+                                }
                             }
                         }
-                    },
-                    onDelete = { code ->
-                        scope.launch {
-                            MlKitLocalTranslationManager.deleteLanguageModel(code).onFailure { err ->
-                                onShowMessage(err.message ?: "Error eliminando modelo de idioma")
-                            }
-                        }
-                    }
-                )
+                    )
+                }
             }
         }
 

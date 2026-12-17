@@ -470,22 +470,28 @@ object BookChapterTranslator {
             return Result.failure(IllegalStateException("Este capítulo no contiene párrafos de texto traducible."))
         }
 
+        val activeLocalSpec = if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            LocalProseTranslationManager.activeSpecOrNull(modelOverride)
+        } else {
+            null
+        }
         val effectiveModel = UnifiedTranslationClient.effectiveModelId(profile, modelOverride)
             .ifBlank { profile.name }
         val engineKey = BookTranslationCache.buildEngineKey(profile, effectiveModel)
-        val engineLabel = if (effectiveModel != profile.name && effectiveModel.isNotBlank()) {
-            "${profile.name} ($effectiveModel)"
-        } else {
-            profile.name
+        val engineLabel = when {
+            activeLocalSpec != null -> "Local (${activeLocalSpec.shortName})"
+            profile.format == TranslationApiFormat.MLKIT_OFFLINE -> "Local (ML Kit)"
+            effectiveModel != profile.name && effectiveModel.isNotBlank() -> "${profile.name} ($effectiveModel)"
+            else -> profile.name
         }
 
         val rawInitialChunks: List<BookChunkWorkItem> = if (existingPartialState != null) {
             existingPartialState.chunks
         } else {
             val maxChars = options.maxChunkCharsOverride
-                ?: UnifiedTranslationClient.recommendedBookChunkMaxChars(profile)
+                ?: UnifiedTranslationClient.recommendedBookChunkMaxChars(profile, modelOverride)
             val maxSegs = options.maxSegmentsPerChunkOverride
-                ?: UnifiedTranslationClient.recommendedBookSegmentsPerChunk(profile)
+                ?: UnifiedTranslationClient.recommendedBookSegmentsPerChunk(profile, modelOverride)
             buildTranslationChunks(parsed.blocks, maxChars, maxSegs).mapIndexed { idx, segs ->
                 BookChunkWorkItem(chunkIndex = idx, segments = segs, status = BookChunkStatus.PENDING)
             }
@@ -561,8 +567,9 @@ object BookChapterTranslator {
         val pauseGate = options.pauseGate
         val clock = options.clock
         val sleeper = options.sleeper
-        val maxRetries = options.maxRetriesPerChunk ?: when (profile.format) {
-            TranslationApiFormat.MLKIT_OFFLINE -> 1
+        val maxRetries = options.maxRetriesPerChunk ?: when {
+            activeLocalSpec != null -> 2
+            profile.format == TranslationApiFormat.MLKIT_OFFLINE -> 1
             else -> 4
         }
 
@@ -589,7 +596,9 @@ object BookChapterTranslator {
         val initialPausedMs = pauseGate?.totalPausedMs() ?: 0L
         val supportsContext = profile.format == TranslationApiFormat.GEMINI_API ||
             profile.format == TranslationApiFormat.OPENAI_COMPATIBLE ||
-            profile.format == TranslationApiFormat.CUSTOM_REST_JSON
+            profile.format == TranslationApiFormat.CUSTOM_REST_JSON ||
+            activeLocalSpec != null
+        val contextLimitChars = activeLocalSpec?.maxContextExcerptChars ?: MAX_CONTEXT_EXCERPT_CHARS
         val lastProgressEmitMs = AtomicLong(0L)
         val progressLock = Any()
 
@@ -669,17 +678,17 @@ object BookChapterTranslator {
             var excerpt = ""
             var isTranslated = true
             if (chunkIndex == 0) {
-                excerpt = options.previousChapterContext.trim().takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+                excerpt = options.previousChapterContext.trim().takeLast(contextLimitChars)
             } else {
                 val prevItem = chunkStates[chunkIndex - 1]
                 if (prevItem != null) {
                     val tailSegs = prevItem.segments.takeLast(3)
                     val translatedTail = tailSegs.mapNotNull { prevItem.translatedMap[it.id]?.takeIf { t -> t.isNotBlank() } }
                     if (translatedTail.isNotEmpty()) {
-                        excerpt = translatedTail.joinToString("\n").takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+                        excerpt = translatedTail.joinToString("\n").takeLast(contextLimitChars)
                         isTranslated = true
                     } else {
-                        excerpt = tailSegs.joinToString("\n") { it.text }.takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+                        excerpt = tailSegs.joinToString("\n") { it.text }.takeLast(contextLimitChars)
                         isTranslated = false
                     }
                 }

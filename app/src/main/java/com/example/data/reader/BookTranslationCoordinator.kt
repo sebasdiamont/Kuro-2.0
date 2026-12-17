@@ -162,7 +162,10 @@ class BookTranslationCoordinator(
     val cache: BookTranslationCache,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val onReleaseOfflineTranslators: () -> Unit = { MlKitLocalTranslationManager.releaseActiveTranslators() }
+    private val onReleaseOfflineTranslators: () -> Unit = {
+        MlKitLocalTranslationManager.releaseActiveTranslators()
+        LocalProseTranslationManager.unloadModelAsync()
+    }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val runningJobs = ConcurrentHashMap<String, Job>()
@@ -875,9 +878,11 @@ object BookTranslationCoordinatorRegistry {
     private var instance: BookTranslationCoordinator? = null
 
     fun getOrCreate(context: Context): BookTranslationCoordinator {
+        val appCtx = context.applicationContext
+        LocalProseTranslationManager.init(appCtx)
         return instance ?: synchronized(this) {
             instance ?: BookTranslationCoordinator(
-                cache = BookTranslationCache(context.applicationContext)
+                cache = BookTranslationCache(appCtx)
             ).also { instance = it }
         }
     }
