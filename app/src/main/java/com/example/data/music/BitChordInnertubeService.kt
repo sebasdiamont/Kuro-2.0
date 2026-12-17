@@ -94,6 +94,10 @@ class BitChordInnertubeService(context: Context) {
             ?: obj["thumbnailRenderer"].asObj()?.get("musicAnimatedThumbnailRenderer").asObj()
                 ?.get("backupRenderer").asObj()?.get("musicThumbnailRenderer").asObj()
                 ?.get("thumbnail").asObj()?.get("thumbnails").asArr()
+            ?: obj.get("musicThumbnailRenderer").asObj()?.get("thumbnail").asObj()?.get("thumbnails").asArr()
+            ?: obj.get("thumbnailRenderer").asObj()?.get("thumbnails").asArr()
+            ?: obj.get("thumbnail").asObj()?.get("musicThumbnailRenderer").asObj()?.get("thumbnail").asObj()?.get("thumbnails").asArr()
+            ?: obj.get("thumbnail").asObj()?.get("thumbnailRenderer").asObj()?.get("thumbnails").asArr()
             ?: return ""
         val raw = arr.lastOrNull()?.asObj()?.str("url").orEmpty()
         return when {
@@ -367,10 +371,13 @@ class BitChordInnertubeService(context: Context) {
             .firstOrNull { it > 0L } ?: 0L
 
         val subtitle = listOf(col1Text, col2Text).filter { it.isNotBlank() }.joinToString(" • ")
+        val resolvedThumb = bestThumbUrl(r["thumbnail"]).ifBlank {
+            videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }.orEmpty()
+        }
         return BitChordShelfItem(
             title = title,
             subtitle = subtitle,
-            thumbnailUrl = bestThumbUrl(r["thumbnail"]),
+            thumbnailUrl = resolvedThumb,
             videoId = videoId,
             browseId = browseId,
             isArtist = browseId?.startsWith("UC") == true,
@@ -876,7 +883,7 @@ class BitChordInnertubeService(context: Context) {
             val best = formats.firstOrNull()
             if (best != null) {
                 val url = best.str("url")
-                if (probeStreamUrl(url, ua)) {
+                if (url.isNotBlank()) {
                     val codec = when {
                         best.str("mimeType").contains("opus", true) -> "Opus"
                         best.str("mimeType").contains("mp4a", true) -> "AAC"
