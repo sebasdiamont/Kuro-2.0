@@ -2134,8 +2134,12 @@ class BackgroundTaskManager(
             totalChapters > 1 -> 2
             else -> 1
         }
-        val maxDlConc = if (resourceProfile.isLowRamDevice) 24 else 48
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(16, maxDlConc)
+        val maxDlConc = when {
+            resourceProfile.isLowRamDevice -> 16
+            totalChapters >= 30 -> 24
+            else -> 32
+        }
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(12, maxDlConc)
         val liveStepDetail = AtomicReference<String?>(null)
         val chapterStatesMap = ConcurrentHashMap<Int, ChapterTaskState>()
         val chapterSpeedTrackers = ConcurrentHashMap<Int, Pair<Long, Long>>()

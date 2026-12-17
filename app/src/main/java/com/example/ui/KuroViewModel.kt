@@ -131,6 +131,7 @@ import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.TranslationProgress
 import com.example.data.web.VideoQualityOption
+import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebSeriesCrawler
 import com.example.data.web.WebTextStorage
 import com.example.data.web.WebTranslatorService
@@ -184,6 +185,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -1972,7 +1974,57 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         _mangaAutoPilotState.value = MangaAutoPilotState()
-        viewModelScope.launch(Dispatchers.IO) { manualMangaStagingStore.clear() }
+        viewModelScope.launch(Dispatchers.IO) {
+            manualMangaStagingStore.clear()
+            WebMangaCreator.clearResumeStaging(getApplication())
+        }
+    }
+
+    private fun computeStagedBuildResumeKey(chapters: List<StagedWebChapter>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update("ch:${chapters.size};".toByteArray(Charsets.UTF_8))
+        chapters.forEach { ch ->
+            digest.update(ch.pageUrl.toByteArray(Charsets.UTF_8))
+            digest.update(';'.code.toByte())
+            val sel = ch.images.filter { it.selected }
+            digest.update("n:${sel.size};".toByteArray(Charsets.UTF_8))
+            sel.firstOrNull()?.let { img ->
+                digest.update((img.highResUrl ?: img.url).toByteArray(Charsets.UTF_8))
+                digest.update(';'.code.toByte())
+            }
+            sel.lastOrNull()?.let { img ->
+                digest.update((img.highResUrl ?: img.url).toByteArray(Charsets.UTF_8))
+                digest.update(';'.code.toByte())
+            }
+        }
+        return digest.digest().take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun startOrUpdateMangaBuildForeground(
+        title: String,
+        done: Int,
+        total: Int,
+        bytes: Long,
+        speedBps: Long
+    ) {
+        VideoDownloadForegroundService.startOrUpdate(
+            context = getApplication(),
+            title = title,
+            status = "Empaquetando CBZ ($done/$total imágenes)",
+            downloadedBytes = bytes,
+            totalBytes = (total.toLong() * 450L * 1024L).coerceAtLeast(bytes.coerceAtLeast(1L)),
+            speedBps = speedBps,
+            connections = if (total >= 1500) 24 else 16
+        )
+    }
+
+    private fun stopMangaBuildForegroundIfIdle() {
+        val hasRunningBgManga = backgroundTaskManager.tasks.value.any {
+            it.targetType == CrawlTargetType.MANGA && it.status == BackgroundTaskStatus.RUNNING
+        }
+        if (!hasRunningBgManga) {
+            VideoDownloadForegroundService.stop(getApplication())
+        }
     }
 
     fun finalizeStagedWebMangaWithMeta(
@@ -2010,19 +2062,64 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         val total = validChapters.sumOf { ch -> ch.images.count { it.selected } }
         val firstCh = validChapters.first()
+        val buildTitle = st.stagedMangaTitle.ifBlank { "Manga Web" }
+        val resumeKey = if (total >= 15) computeStagedBuildResumeKey(validChapters) else null
+        val useForegroundService = total >= 25
         webMangaCreateJob?.cancel()
         webMangaCreateJob = viewModelScope.launch {
+            val prevCancelCallback = VideoDownloadForegroundService.onCancelRequested
+            val latestDone = AtomicInteger(0)
+            val latestBytes = AtomicLong(0L)
+            val lastFgUpdateMono = AtomicLong(0L)
+            val speedWindowStartMono = AtomicLong(android.os.SystemClock.elapsedRealtime())
+            val speedWindowStartBytes = AtomicLong(0L)
+            val lastSpeedBps = AtomicLong(0L)
+            if (useForegroundService) {
+                if (prevCancelCallback == null) {
+                    VideoDownloadForegroundService.onCancelRequested = { cancelWebMangaCreation() }
+                }
+                startOrUpdateMangaBuildForeground(buildTitle, 0, total, 0L, 0L)
+            }
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
-            runCatching {
-                repository.createMultiChapterMangaFromWebWithReport(
-                    title = st.stagedMangaTitle.ifBlank { "Manga Web" },
-                    author = st.stagedMangaAuthor.ifBlank { "Web" },
-                    readingDirection = st.stagedMangaDirection ?: settings.value.defaultReadingDirection,
-                    seriesId = st.stagedMangaSeriesId,
-                    chapters = validChapters,
-                    onProgress = { done, tot -> _uiState.update { s -> s.copy(webCreateProgress = done to tot) } }
-                )
-            }.onSuccess { result ->
+            try {
+                runCatching {
+                    repository.createMultiChapterMangaFromWebWithReport(
+                        title = buildTitle,
+                        author = st.stagedMangaAuthor.ifBlank { "Web" },
+                        readingDirection = st.stagedMangaDirection ?: settings.value.defaultReadingDirection,
+                        seriesId = st.stagedMangaSeriesId,
+                        chapters = validChapters,
+                        onProgress = { done, tot ->
+                            latestDone.set(done)
+                            _uiState.update { s -> s.copy(webCreateProgress = done to tot) }
+                            if (useForegroundService) {
+                                val nowMono = android.os.SystemClock.elapsedRealtime()
+                                val prevMono = lastFgUpdateMono.get()
+                                if (done == tot || (nowMono - prevMono >= 900L && lastFgUpdateMono.compareAndSet(prevMono, nowMono))) {
+                                    startOrUpdateMangaBuildForeground(buildTitle, done, tot, latestBytes.get(), lastSpeedBps.get())
+                                }
+                            }
+                        },
+                        onBytesProgress = { bytes ->
+                            latestBytes.set(bytes)
+                            if (useForegroundService) {
+                                val nowMono = android.os.SystemClock.elapsedRealtime()
+                                val winStart = speedWindowStartMono.get()
+                                val dt = nowMono - winStart
+                                if (dt >= 800L && speedWindowStartMono.compareAndSet(winStart, nowMono)) {
+                                    val prevB = speedWindowStartBytes.getAndSet(bytes)
+                                    val db = (bytes - prevB).coerceAtLeast(0L)
+                                    lastSpeedBps.set((db * 1000L) / dt.coerceAtLeast(1L))
+                                }
+                                val prevMono = lastFgUpdateMono.get()
+                                if (nowMono - prevMono >= 900L && lastFgUpdateMono.compareAndSet(prevMono, nowMono)) {
+                                    startOrUpdateMangaBuildForeground(buildTitle, latestDone.get(), total, bytes, lastSpeedBps.get())
+                                }
+                            }
+                        },
+                        resumeKey = resumeKey
+                    )
+                }.onSuccess { result ->
                 val created = result.manga
                 if (created == null) {
                     _uiState.update {
@@ -2114,6 +2211,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         webCreateProgress = null,
                         snackbarMessage = err.message ?: "No se pudo crear el manga multi-capítulo"
                     )
+                }
+            }
+            } finally {
+                if (useForegroundService) {
+                    if (prevCancelCallback == null) {
+                        VideoDownloadForegroundService.onCancelRequested = null
+                    }
+                    stopMangaBuildForegroundIfIdle()
                 }
             }
         }
@@ -2296,10 +2401,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val firstCh = validChapters.first()
         val resolvedTitle = title.trim().ifBlank { "Manga Web" }
         val direction = settings.value.defaultReadingDirection
+        val resumeKey = if (totalImages >= 15) computeStagedBuildResumeKey(validChapters) else null
 
         webMangaCreateJob?.cancel()
         webMangaCreateJob = viewModelScope.launch {
             _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
+            if (totalImages >= 25) {
+                startOrUpdateMangaBuildForeground(resolvedTitle, 0, totalImages, 0L, 0L)
+            }
+            try {
             runCatching {
                 repository.createMultiChapterMangaFromWebWithReport(
                     title = resolvedTitle,
@@ -2309,7 +2419,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     chapters = validChapters,
                     onProgress = { done, total ->
                         _uiState.update { cur -> cur.copy(webCreateProgress = done to total) }
-                    }
+                    },
+                    resumeKey = resumeKey
                 )
             }.onSuccess { result ->
                 val created = result.manga
@@ -2395,6 +2506,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 onFinished(false)
+            }
+            } finally {
+                if (totalImages >= 25) {
+                    stopMangaBuildForegroundIfIdle()
+                }
             }
         }
     }

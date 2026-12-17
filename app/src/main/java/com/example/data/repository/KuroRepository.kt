@@ -382,7 +382,8 @@ class KuroRepository(
         seriesId: String?,
         chapters: List<StagedWebChapter>,
         onProgress: (Int, Int) -> Unit,
-        onBytesProgress: (Long) -> Unit = {}
+        onBytesProgress: (Long) -> Unit = {},
+        resumeKey: String? = null
     ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
         val result = WebMangaCreator.createMultiChapterMangaWithReport(
             context = context,
@@ -392,7 +393,8 @@ class KuroRepository(
             seriesId = seriesId,
             chapters = chapters,
             onProgress = onProgress,
-            onBytesProgress = onBytesProgress
+            onBytesProgress = onBytesProgress,
+            resumeKey = resumeKey
         )
         result.manga?.let { created ->
             db.mangaDao().upsert(created.toEntity())

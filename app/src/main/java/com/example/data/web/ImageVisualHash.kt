@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import java.io.File
+import java.util.concurrent.Semaphore
 import java.util.zip.CRC32
 import kotlin.math.abs
 
@@ -13,6 +14,8 @@ import kotlin.math.abs
  * protegiendo páginas distintas de dimensiones o proporciones similares y paneles sólidos.
  */
 object ImageVisualHash {
+
+    private val bitmapDecodeSemaphore = Semaphore(4)
 
     data class VisualFingerprint(
         val dHash: Long,
@@ -58,27 +61,32 @@ object ImageVisualHash {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        val decoded = runCatching {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        }.getOrNull() ?: return VisualFingerprint(
-            dHash = 0L,
-            width = rawW,
-            height = rawH,
-            luminanceSpread = 0,
-            byteCrc32 = crc,
-            byteSize = bytes.size
-        )
-
-        return try {
-            computeFromBitmap(
-                bitmap = decoded,
-                originalWidth = rawW,
-                originalHeight = rawH,
+        bitmapDecodeSemaphore.acquireUninterruptibly()
+        try {
+            val decoded = runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            }.getOrNull() ?: return VisualFingerprint(
+                dHash = 0L,
+                width = rawW,
+                height = rawH,
+                luminanceSpread = 0,
                 byteCrc32 = crc,
                 byteSize = bytes.size
             )
+
+            return try {
+                computeFromBitmap(
+                    bitmap = decoded,
+                    originalWidth = rawW,
+                    originalHeight = rawH,
+                    byteCrc32 = crc,
+                    byteSize = bytes.size
+                )
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
         } finally {
-            if (!decoded.isRecycled) decoded.recycle()
+            bitmapDecodeSemaphore.release()
         }
     }
 
@@ -109,27 +117,32 @@ object ImageVisualHash {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        val decoded = runCatching {
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-        }.getOrNull() ?: return VisualFingerprint(
-            dHash = 0L,
-            width = rawW,
-            height = rawH,
-            luminanceSpread = 0,
-            byteCrc32 = crc,
-            byteSize = fileLen
-        )
-
-        return try {
-            computeFromBitmap(
-                bitmap = decoded,
-                originalWidth = rawW,
-                originalHeight = rawH,
+        bitmapDecodeSemaphore.acquireUninterruptibly()
+        try {
+            val decoded = runCatching {
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+            }.getOrNull() ?: return VisualFingerprint(
+                dHash = 0L,
+                width = rawW,
+                height = rawH,
+                luminanceSpread = 0,
                 byteCrc32 = crc,
                 byteSize = fileLen
             )
+
+            return try {
+                computeFromBitmap(
+                    bitmap = decoded,
+                    originalWidth = rawW,
+                    originalHeight = rawH,
+                    byteCrc32 = crc,
+                    byteSize = fileLen
+                )
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
         } finally {
-            if (!decoded.isRecycled) decoded.recycle()
+            bitmapDecodeSemaphore.release()
         }
     }
 
