@@ -112,6 +112,8 @@ import com.example.data.music.MusicPlaylist
 import com.example.data.music.MusicSearchResult
 import com.example.data.music.MusicSearchResultType
 import com.example.data.music.MusicTrack
+import com.example.data.music.YtmAccountLibraryState
+import com.example.data.music.YtmAccountSession
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
@@ -149,11 +151,15 @@ import com.example.data.ai.AiTileQualityMode
 import com.example.data.ai.LocalAiModelInstallStatus
 import com.example.data.ai.LocalAiModelManager
 import com.example.data.ai.LocalAiModelSpec
+import android.media.MediaMetadataRetriever
+import com.example.data.music.ExternalAudioFormat
+import com.example.data.music.ExternalMusicLinkResolver
 import com.example.data.web.MangaQualityEnhancerEngine
 import com.example.ui.modals.AutoMangaDownloaderUiState
 import com.example.ui.modals.AutoMangaPhase
 import com.example.ui.modals.AutoNovelDownloaderUiState
 import com.example.ui.modals.AutoNovelPhase
+import com.example.ui.modals.ExternalDownloaderMediaMode
 import com.example.ui.modals.LibraryEnhancerUiState
 import com.example.ui.modals.VideoDownloaderEntryMode
 import com.example.ui.modals.VideoDownloaderUiState
@@ -338,6 +344,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val musicPlayerState: StateFlow<MusicPlayerUiState> = musicPlayerController.state
     val musicDownloadQueue: StateFlow<List<MusicDownloadTask>> = musicDownloaderService.queue
     val musicSearchHistory: StateFlow<List<String>> = musicLibraryManager.searchHistory
+    val ytmAccountSession: StateFlow<YtmAccountSession> = kuroMusicInnertube.accountManager.session
+
+    private val _ytmLibraryState = MutableStateFlow(YtmAccountLibraryState())
+    val ytmLibraryState: StateFlow<YtmAccountLibraryState> = _ytmLibraryState.asStateFlow()
 
     data class MusicSearchUiState(
         val query: String = "",
@@ -406,6 +416,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private var musicHomeJob: Job? = null
     private var musicExploreJob: Job? = null
     private var musicDetailJob: Job? = null
+    private var ytmLibraryJob: Job? = null
 
     private val _videoDownloaderState = MutableStateFlow(VideoDownloaderUiState())
     val videoDownloaderState: StateFlow<VideoDownloaderUiState> = _videoDownloaderState.asStateFlow()
@@ -6047,9 +6058,56 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _videoDownloaderState.value = VideoDownloaderUiState(
             isOpen = true,
             mode = VideoDownloaderEntryMode.URL_SERVICE,
+            mediaMode = ExternalDownloaderMediaMode.AUTO_VIDEO,
             inputUrl = initialUrl,
             targetFolderId = folderId
         )
+    }
+
+    fun openMusicUrlDownloader(initialUrl: String = "") {
+        val current = _videoDownloaderState.value
+        if (current.isDownloading || current.isResolving || current.isPaused) {
+            _videoDownloaderState.update { it.copy(isOpen = true) }
+            return
+        }
+        _videoDownloaderState.value = VideoDownloaderUiState(
+            isOpen = true,
+            mode = VideoDownloaderEntryMode.URL_SERVICE,
+            mediaMode = ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS,
+            inputUrl = initialUrl
+        )
+    }
+
+    fun toggleExternalMusicTrack(trackId: String) {
+        _videoDownloaderState.update { st ->
+            val next = if (trackId in st.selectedMusicTrackIds) {
+                st.selectedMusicTrackIds - trackId
+            } else {
+                st.selectedMusicTrackIds + trackId
+            }
+            st.copy(selectedMusicTrackIds = next, downloadError = null, completedMusicSummary = null)
+        }
+    }
+
+    fun selectAllExternalMusicTracks(selectAll: Boolean) {
+        _videoDownloaderState.update { st ->
+            val allIds = if (selectAll) {
+                st.musicCollection?.tracks?.map { it.id }?.toSet().orEmpty()
+            } else {
+                emptySet()
+            }
+            st.copy(selectedMusicTrackIds = allIds, downloadError = null, completedMusicSummary = null)
+        }
+    }
+
+    fun selectExternalAudioFormat(format: ExternalAudioFormat) {
+        _videoDownloaderState.update {
+            it.copy(selectedAudioFormat = format, downloadError = null, completedMusicSummary = null)
+        }
+    }
+
+    fun updateExternalMusicFolderName(name: String) {
+        _videoDownloaderState.update { it.copy(musicFolderName = name) }
     }
 
     fun openWebVideoDownloader(
@@ -6217,20 +6275,72 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         if (_videoDownloaderState.value.isDownloading) return
         videoResolveJob?.cancel()
         val adGuard = settings.value.adGuardDnsEnabled
+        val forceMusic = _videoDownloaderState.value.mediaMode == ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS
+        val looksLikeMusic = ExternalMusicLinkResolver.isLikelyMusicOrPlaylistUrl(rawUrl, forceMusicMode = forceMusic)
         _videoDownloaderState.update {
             it.copy(
                 inputUrl = rawUrl,
                 isResolving = true,
-                resolveStatusText = "Conectando con servicios en línea…",
+                resolveStatusText = if (looksLikeMusic) "Analizando enlace musical…" else "Conectando con servicios en línea…",
                 resolveError = null,
                 downloadError = null,
+                detectedVideos = emptyList(),
+                selectedVideoId = null,
+                selectedOptionId = null,
+                musicCollection = null,
+                selectedMusicTrackIds = emptySet(),
                 completedVideo = null,
                 completedDeviceLocation = null,
                 completedDeviceUri = null,
-                completedFilename = null
+                completedFilename = null,
+                completedMusicSummary = null
             )
         }
         videoResolveJob = viewModelScope.launch {
+            if (looksLikeMusic) {
+                val musicRes = try {
+                    ExternalMusicLinkResolver.resolveExternalMusicLink(
+                        context = getApplication(),
+                        rawInputUrl = rawUrl,
+                        innertubeService = kuroMusicInnertube,
+                        onStatus = { msg ->
+                            _videoDownloaderState.update { st -> st.copy(resolveStatusText = msg) }
+                        }
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+                val col = musicRes.getOrNull()
+                if (col != null && col.tracks.isNotEmpty()) {
+                    _videoDownloaderState.update { st ->
+                        st.copy(
+                            isResolving = false,
+                            resolveStatusText = "",
+                            resolveError = null,
+                            pageTitle = col.title.ifBlank { st.pageTitle },
+                            serviceUsed = col.platformLabel,
+                            musicCollection = col,
+                            selectedMusicTrackIds = col.tracks.map { it.id }.toSet(),
+                            musicFolderName = col.title
+                        )
+                    }
+                    return@launch
+                }
+                if (forceMusic) {
+                    _videoDownloaderState.update { st ->
+                        st.copy(
+                            isResolving = false,
+                            resolveStatusText = "",
+                            resolveError = musicRes.exceptionOrNull()?.message
+                                ?: "No se pudieron obtener canciones desde este enlace."
+                        )
+                    }
+                    return@launch
+                }
+            }
+
             val res = try {
                 OnlineVideoDownloaderService.resolveVideoUrl(
                     context = getApplication(),
@@ -6859,6 +6969,376 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun startExternalMusicDownload() {
+        val st = _videoDownloaderState.value
+        val collection = st.musicCollection ?: return
+        val selectedTracks = collection.tracks.filter { it.id in st.selectedMusicTrackIds }
+        if (st.isDownloading || selectedTracks.isEmpty()) return
+
+        videoDownloadJob?.cancel()
+        videoDownloadCancelled = false
+        videoDownloadPaused = false
+
+        val app = getApplication<Application>()
+        val audioFormat = st.selectedAudioFormat
+        val destination = st.destination
+        val folderTitle = DeviceDownloadExporter.sanitizeFilename(
+            st.musicFolderName.ifBlank { collection.title }.ifBlank { "Musica Kuro" },
+            fallback = "Musica Kuro"
+        )
+        val totalTracks = selectedTracks.size
+
+        _videoDownloaderState.update {
+            it.copy(
+                isDownloading = true,
+                isPaused = false,
+                isPauseSupported = false,
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                speedBytesPerSec = 0L,
+                activeConnections = 1,
+                ytdlpPercent = null,
+                musicBatchCompletedCount = 0,
+                musicBatchFailedCount = 0,
+                musicBatchTotalCount = totalTracks,
+                musicBatchCurrentTitle = selectedTracks.first().title,
+                downloadStatusText = "Preparando descarga de $totalTracks canción(es)…",
+                downloadError = null,
+                completedVideo = null,
+                completedDeviceLocation = null,
+                completedDeviceUri = null,
+                completedFilename = null,
+                completedMusicSummary = null
+            )
+        }
+
+        VideoDownloadForegroundService.onCancelRequested = { cancelVideoDownloaderJob() }
+        VideoDownloadForegroundService.startOrUpdate(
+            context = app,
+            title = folderTitle,
+            status = "Descargando música (0/$totalTracks)…",
+            downloadedBytes = 0L,
+            totalBytes = totalTracks.toLong(),
+            speedBps = 0L,
+            connections = 1
+        )
+
+        videoDownloadJob = viewModelScope.launch {
+            var successCount = 0
+            var failCount = 0
+            var lastDeviceLocation: String? = null
+            var lastDeviceUri: String? = null
+            var lastFilename: String? = null
+            var lastErrorMsg: String? = null
+
+            try {
+                val targetPlaylistId = if (destination != ExternalDownloadDestination.DEVICE_ONLY && totalTracks > 1) {
+                    musicLibraryManager.createPlaylist(
+                        name = st.musicFolderName.ifBlank { collection.title }.ifBlank { "Playlist externa" },
+                        description = "Importada desde ${collection.platformLabel}"
+                    ).id
+                } else {
+                    null
+                }
+
+                val stageDir = File(musicLibraryManager.stagingDir, "ext_${System.currentTimeMillis()}").apply { mkdirs() }
+                try {
+                    for ((index, track) in selectedTracks.withIndex()) {
+                        if (videoDownloadCancelled) break
+                        val stepLabel = "${index + 1}/$totalTracks"
+                        _videoDownloaderState.update { cur ->
+                            cur.copy(
+                                musicBatchCurrentTitle = track.title,
+                                downloadedBytes = 0L,
+                                totalBytes = -1L,
+                                ytdlpPercent = null,
+                                speedBytesPerSec = 0L,
+                                downloadStatusText = "Buscando fuente ($stepLabel): ${track.title}"
+                            )
+                        }
+                        VideoDownloadForegroundService.startOrUpdate(
+                            context = app,
+                            title = folderTitle,
+                            status = "($stepLabel) ${track.title}",
+                            downloadedBytes = index.toLong(),
+                            totalBytes = totalTracks.toLong(),
+                            speedBps = 0L,
+                            connections = 1
+                        )
+
+                        try {
+                            val resolvedSource = ExternalMusicLinkResolver.resolveTrackDownloadSource(
+                                track = track,
+                                innertubeService = kuroMusicInnertube
+                            )
+                            if (videoDownloadCancelled) break
+
+                            val trackId = "ext_${UUID.randomUUID().toString().take(10)}"
+                            val baseTrackTitle = if (totalTracks == 1 && st.musicFolderName.isNotBlank()) {
+                                st.musicFolderName.trim()
+                            } else {
+                                track.title
+                            }
+                            val artistLabel = track.artist.ifBlank { "Artista desconocido" }
+                            val displayNameBase = DeviceDownloadExporter.sanitizeFilename(
+                                if (artistLabel.isNotBlank() && !artistLabel.equals("Artista desconocido", true) && !artistLabel.equals("Enlace directo", true)) {
+                                    "$artistLabel - $baseTrackTitle"
+                                } else {
+                                    baseTrackTitle
+                                },
+                                fallback = trackId
+                            )
+
+                            val stageFile = File(stageDir, "$trackId.${audioFormat.ext}")
+                            currentVideoStageFile = stageFile
+
+                            var finalMime = audioFormat.mimeType
+                            var finalExt = audioFormat.ext
+                            var downloadedViaFastDirect = false
+
+                            if (resolvedSource.isDirectAudioFile) {
+                                val directExt = resolvedSource.targetUrl.substringBefore('?').substringBefore('#')
+                                    .substringAfterLast('.', "").lowercase(Locale.ROOT)
+                                    .takeIf { it in setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "webm") }
+                                    ?: audioFormat.ext
+                                val directStage = File(stageDir, "$trackId.$directExt")
+                                currentVideoStageFile = directStage
+                                val dlRes = HighSpeedDownloadEngine.downloadToFileFast(
+                                    urlStr = resolvedSource.targetUrl,
+                                    destFile = directStage,
+                                    isCancelled = { videoDownloadCancelled },
+                                    onProgress = { snap ->
+                                        _videoDownloaderState.update { cur ->
+                                            cur.copy(
+                                                downloadedBytes = snap.downloadedBytes,
+                                                totalBytes = snap.totalBytes,
+                                                speedBytesPerSec = snap.speedBytesPerSec,
+                                                downloadStatusText = "Descargando ($stepLabel): ${track.title}"
+                                            )
+                                        }
+                                    }
+                                )
+                                finalExt = directExt
+                                finalMime = dlRes.mimeType?.takeIf { it.startsWith("audio/", true) }
+                                    ?: DeviceDownloadExporter.guessMimeType("audio.$directExt")
+                                if (directStage != stageFile && directStage.exists()) {
+                                    currentVideoStageFile = directStage
+                                }
+                                downloadedViaFastDirect = directStage.exists() && directStage.length() > 0L
+                            } else if (audioFormat == ExternalAudioFormat.M4A && resolvedSource.matchedYoutubeVideoId.isNotBlank()) {
+                                val fastStream = kuroMusicInnertube.resolvePlayableStream(resolvedSource.matchedYoutubeVideoId)
+                                if (fastStream != null && !fastStream.codecLabel.contains("webm", true) && !fastStream.codecLabel.contains("opus", true)) {
+                                    val streamTry = runCatching {
+                                        HighSpeedDownloadEngine.downloadToFileFast(
+                                            urlStr = fastStream.url,
+                                            destFile = stageFile,
+                                            extraHeaders = fastStream.headers,
+                                            maxParallelSegments = 4,
+                                            isCancelled = { videoDownloadCancelled },
+                                            onProgress = { snap ->
+                                                _videoDownloaderState.update { cur ->
+                                                    cur.copy(
+                                                        downloadedBytes = snap.downloadedBytes,
+                                                        totalBytes = snap.totalBytes,
+                                                        speedBytesPerSec = snap.speedBytesPerSec,
+                                                        activeConnections = snap.activeConnections.coerceAtLeast(1),
+                                                        downloadStatusText = "Descargando ($stepLabel): ${track.title}"
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (streamTry.isSuccess && stageFile.exists() && stageFile.length() > 4096L) {
+                                        downloadedViaFastDirect = true
+                                        finalExt = "m4a"
+                                        finalMime = "audio/mp4"
+                                    } else {
+                                        runCatching { stageFile.delete() }
+                                    }
+                                }
+                            }
+
+                            val activeFile: File
+                            if (downloadedViaFastDirect) {
+                                activeFile = currentVideoStageFile ?: stageFile
+                            } else {
+                                val ytdlpRes = YoutubeHybridExtractor.downloadWithYtdlp(
+                                    context = app,
+                                    videoUrl = resolvedSource.targetUrl,
+                                    formatSelector = "",
+                                    destFile = stageFile,
+                                    isAudioOnly = true,
+                                    isCancelled = { videoDownloadCancelled },
+                                    audioOutputFormat = audioFormat.id,
+                                    onProgress = { upd ->
+                                        _videoDownloaderState.update { cur ->
+                                            cur.copy(
+                                                ytdlpPercent = upd.percent,
+                                                downloadedBytes = if (upd.downloadedBytes > 0L) upd.downloadedBytes else cur.downloadedBytes,
+                                                totalBytes = if (upd.totalBytes > 0L) upd.totalBytes else cur.totalBytes,
+                                                speedBytesPerSec = if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else cur.speedBytesPerSec,
+                                                downloadStatusText = if (upd.stageText.isNotBlank()) {
+                                                    "Descargando ($stepLabel): ${upd.stageText}"
+                                                } else {
+                                                    "Descargando ($stepLabel): ${track.title}"
+                                                }
+                                            )
+                                        }
+                                    }
+                                )
+                                activeFile = ytdlpRes.file
+                                finalExt = activeFile.extension.ifBlank { audioFormat.ext }
+                                finalMime = ytdlpRes.mimeType ?: audioFormat.mimeType
+                            }
+
+                            if (!activeFile.exists() || activeFile.length() <= 0L) {
+                                throw IllegalStateException("Archivo de audio vacío para \"${track.title}\"")
+                            }
+
+                            val desiredDeviceFilename = "${displayNameBase}.$finalExt"
+                            lastFilename = desiredDeviceFilename
+
+                            if (destination != ExternalDownloadDestination.APP_ONLY) {
+                                val exported = DeviceDownloadExporter.saveAudioToDeviceMusic(
+                                    context = app,
+                                    sourceFile = activeFile,
+                                    desiredFilename = desiredDeviceFilename,
+                                    mimeType = finalMime,
+                                    subfolder = if (totalTracks > 1) folderTitle else ""
+                                )
+                                lastDeviceLocation = exported.displayLocation
+                                lastDeviceUri = exported.uri.toString()
+                            }
+
+                            if (destination != ExternalDownloadDestination.DEVICE_ONLY) {
+                                val destAudio = File(musicLibraryManager.audioDir, "$trackId.$finalExt")
+                                if (!activeFile.renameTo(destAudio)) {
+                                    activeFile.copyTo(destAudio, overwrite = true)
+                                    activeFile.delete()
+                                }
+                                val thumbUrl = resolvedSource.thumbnailUrl.ifBlank { track.thumbnailUrl }
+                                val coverFile = if (thumbUrl.startsWith("http", true)) {
+                                    val candidate = File(musicLibraryManager.coverDir, "$trackId.jpg")
+                                    val ok = runCatching {
+                                        HighSpeedDownloadEngine.downloadToFileFast(
+                                            urlStr = thumbUrl,
+                                            destFile = candidate,
+                                            maxParallelSegments = 1
+                                        )
+                                    }.isSuccess && candidate.exists() && candidate.length() > 256L
+                                    if (ok) candidate else {
+                                        runCatching { candidate.delete() }
+                                        null
+                                    }
+                                } else null
+
+                                val durationMs = if (track.durationSec > 0L) {
+                                    track.durationSec * 1000L
+                                } else {
+                                    val mmr = MediaMetadataRetriever()
+                                    try {
+                                        mmr.setDataSource(destAudio.absolutePath)
+                                        mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                                    } catch (_: Throwable) {
+                                        0L
+                                    } finally {
+                                        runCatching { mmr.release() }
+                                    }
+                                }
+
+                                musicLibraryManager.addDownloadedTrack(
+                                    trackId = trackId,
+                                    title = baseTrackTitle,
+                                    artist = artistLabel,
+                                    album = track.album.ifBlank { if (totalTracks > 1) st.musicFolderName.ifBlank { collection.title } else "Sencillos" },
+                                    durationMs = durationMs,
+                                    audioFile = destAudio,
+                                    coverFile = coverFile,
+                                    mimeType = finalMime,
+                                    sourceUrl = resolvedSource.targetUrl,
+                                    sourceVideoId = resolvedSource.matchedYoutubeVideoId,
+                                    targetPlaylistId = targetPlaylistId,
+                                    thumbnailUrl = thumbUrl
+                                )
+                            } else {
+                                runCatching { activeFile.delete() }
+                            }
+
+                            currentVideoStageFile = null
+                            successCount++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            failCount++
+                            lastErrorMsg = t.message
+                        }
+
+                        _videoDownloaderState.update { cur ->
+                            cur.copy(
+                                musicBatchCompletedCount = successCount + failCount,
+                                musicBatchFailedCount = failCount
+                            )
+                        }
+                    }
+                } finally {
+                    runCatching { stageDir.deleteRecursively() }
+                }
+
+                if (videoDownloadCancelled) return@launch
+
+                refreshStorageStats()
+                if (successCount > 0) {
+                    val summary = if (failCount > 0) {
+                        "$successCount de $totalTracks canción(es) descargada(s) ($failCount con error)"
+                    } else if (totalTracks == 1) {
+                        "Canción descargada"
+                    } else {
+                        "$successCount canción(es) descargada(s)"
+                    }
+                    _videoDownloaderState.update {
+                        it.copy(
+                            isDownloading = false,
+                            ytdlpPercent = null,
+                            speedBytesPerSec = 0L,
+                            downloadStatusText = "",
+                            downloadError = null,
+                            completedMusicSummary = summary,
+                            completedDeviceLocation = lastDeviceLocation,
+                            completedDeviceUri = lastDeviceUri,
+                            completedFilename = if (totalTracks > 1) folderTitle else (lastFilename ?: selectedTracks.first().title)
+                        )
+                    }
+                    showSnackbar(summary)
+                } else {
+                    _videoDownloaderState.update {
+                        it.copy(
+                            isDownloading = false,
+                            ytdlpPercent = null,
+                            speedBytesPerSec = 0L,
+                            downloadStatusText = "",
+                            downloadError = lastErrorMsg ?: "No se pudo descargar ninguna canción."
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _videoDownloaderState.update {
+                    it.copy(
+                        isDownloading = false,
+                        ytdlpPercent = null,
+                        speedBytesPerSec = 0L,
+                        downloadStatusText = "",
+                        downloadError = t.message ?: "Error al descargar la música."
+                    )
+                }
+            } finally {
+                currentVideoStageFile = null
+                VideoDownloadForegroundService.stop(app)
+            }
+        }
+    }
+
     fun cancelVideoDownloaderJob() {
         videoDownloadCancelled = true
         videoDownloadPaused = false
@@ -6886,6 +7366,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 totalBytes = -1L,
                 speedBytesPerSec = 0L,
                 ytdlpPercent = null,
+                musicBatchTotalCount = 0,
+                musicBatchCurrentTitle = "",
                 downloadStatusText = "",
                 downloadError = "Descarga cancelada."
             )
@@ -7978,6 +8460,65 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectKuroMusicTab(tab: KuroMusicTab) {
         _kuroMusicTab.value = tab
+    }
+
+    fun completeYtmSignIn(rawCookies: String) {
+        val saved = kuroMusicInnertube.accountManager.saveSessionCookies(rawCookies)
+        if (!saved) {
+            showSnackbar("No se detectó una sesión activa de YouTube Music.")
+            return
+        }
+        viewModelScope.launch {
+            kuroMusicInnertube.fetchAccountProfile()
+            showSnackbar("Cuenta de YouTube Music conectada")
+            refreshMusicHome()
+            loadYtmLibrary(force = true)
+        }
+    }
+
+    fun signOutYtmAccount() {
+        ytmLibraryJob?.cancel()
+        kuroMusicInnertube.accountManager.signOut(clearWebCookies = true)
+        _ytmLibraryState.value = YtmAccountLibraryState()
+        showSnackbar("Sesión de YouTube Music cerrada")
+        refreshMusicHome()
+    }
+
+    fun loadYtmLibraryIfNeeded() {
+        if (!ytmAccountSession.value.isSignedIn) return
+        val cur = _ytmLibraryState.value
+        if (cur.isLoading) return
+        if (cur.playlists.isNotEmpty() || cur.albums.isNotEmpty() || cur.historyTracks.isNotEmpty() || cur.artists.isNotEmpty()) {
+            return
+        }
+        loadYtmLibrary(force = true)
+    }
+
+    fun loadYtmLibrary(force: Boolean = true) {
+        if (!ytmAccountSession.value.isSignedIn) {
+            _ytmLibraryState.value = YtmAccountLibraryState()
+            return
+        }
+        if (!force && _ytmLibraryState.value.isLoading) return
+        ytmLibraryJob?.cancel()
+        _ytmLibraryState.update { it.copy(isLoading = true, error = null) }
+        ytmLibraryJob = viewModelScope.launch {
+            if (ytmAccountSession.value.accountName.isBlank()) {
+                kuroMusicInnertube.fetchAccountProfile()
+            }
+            val res = kuroMusicInnertube.fetchUserYtmLibrary()
+            res.onSuccess { lib ->
+                _ytmLibraryState.value = lib
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _ytmLibraryState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = err.message ?: "No se pudo sincronizar tu biblioteca de YouTube Music."
+                    )
+                }
+            }
+        }
     }
 
     fun loadMusicHomeIfNeeded() {

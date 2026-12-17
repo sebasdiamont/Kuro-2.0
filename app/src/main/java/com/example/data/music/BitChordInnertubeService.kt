@@ -13,6 +13,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -49,6 +50,7 @@ class KuroMusicInnertubeService(context: Context) {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val http: OkHttpClient get() = MusicStreamRegistry.sharedStreamClient
+    val accountManager: YtmAccountManager = YtmAccountManager.getInstance(appContext)
 
     private val visitorMutex = Mutex()
     @Volatile
@@ -194,6 +196,7 @@ class KuroMusicInnertubeService(context: Context) {
         origin: String? = "https://music.youtube.com",
         referer: String? = "https://music.youtube.com/",
         cookies: String? = null,
+        useYtmAuth: Boolean = false,
         client: OkHttpClient = http
     ): String? {
         val reqBuilder = Request.Builder()
@@ -207,8 +210,22 @@ class KuroMusicInnertubeService(context: Context) {
         if (!visitorData.isNullOrBlank()) {
             reqBuilder.header("X-Goog-Visitor-Id", visitorData)
         }
-        if (!cookies.isNullOrBlank()) {
-            reqBuilder.header("Cookie", cookies)
+        val authCookies = if (useYtmAuth && accountManager.hasValidSession()) {
+            accountManager.getSessionCookies()
+        } else {
+            ""
+        }
+        val effectiveCookies = authCookies.ifBlank { cookies.orEmpty() }
+        if (effectiveCookies.isNotBlank()) {
+            reqBuilder.header("Cookie", effectiveCookies)
+        }
+        if (authCookies.isNotBlank()) {
+            val originUrl = origin ?: "https://music.youtube.com"
+            YtmAccountManager.buildSapisidAuthHeader(authCookies, originUrl)?.let { sapisidAuth ->
+                reqBuilder.header("Authorization", sapisidAuth)
+            }
+            reqBuilder.header("X-Origin", originUrl)
+            reqBuilder.header("X-Goog-AuthUser", "0")
         }
         return runCatching {
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -260,7 +277,7 @@ class KuroMusicInnertubeService(context: Context) {
                 "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
             }
 
-            val raw = postInnertube(url, payload, visitorData = visitor)
+            val raw = postInnertube(url, payload, visitorData = visitor, useYtmAuth = true)
                 ?: throw IllegalStateException("No se pudo conectar con YouTube Music.")
             val root = json.parseToJsonElement(raw).asObj()
                 ?: throw IllegalStateException("Respuesta inválida de YouTube Music.")
@@ -415,7 +432,7 @@ class KuroMusicInnertubeService(context: Context) {
                 put("context", buildWebRemixContext(visitor))
                 put("browseId", "FEmusic_moods_and_genres")
             }.toString()
-            val raw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", payload, visitorData = visitor)
+            val raw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", payload, visitorData = visitor, useYtmAuth = true)
                 ?: throw IllegalStateException("No se pudieron cargar los géneros y estados de ánimo.")
             val root = json.parseToJsonElement(raw).asObj()
                 ?: throw IllegalStateException("Respuesta inválida de Explorar.")
@@ -478,7 +495,7 @@ class KuroMusicInnertubeService(context: Context) {
                     put("browseId", browseId)
                     if (params.isNotBlank()) put("params", params)
                 }.toString()
-                val raw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", payload, visitorData = visitor)
+                val raw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", payload, visitorData = visitor, useYtmAuth = true)
                     ?: throw IllegalStateException("No se pudo abrir esta categoría.")
                 val root = json.parseToJsonElement(raw).asObj()
                     ?: throw IllegalStateException("Respuesta inválida de categoría.")
@@ -517,7 +534,8 @@ class KuroMusicInnertubeService(context: Context) {
             val raw = postInnertube(
                 "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false",
                 payload,
-                visitorData = visitor
+                visitorData = visitor,
+                useYtmAuth = true
             ) ?: return@runCatching emptyList()
             val root = json.parseToJsonElement(raw).asObj() ?: return@runCatching emptyList()
             collectRenderers(root, "searchSuggestionRenderer").mapNotNull { r ->
@@ -556,7 +574,7 @@ class KuroMusicInnertubeService(context: Context) {
                 put("query", query)
                 filter.ytmParams?.let { put("params", it) }
             }.toString()
-            val raw = postInnertube("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", payload, visitorData = visitor)
+            val raw = postInnertube("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", payload, visitorData = visitor, useYtmAuth = true)
                 ?: throw IllegalStateException("No se pudo buscar en YouTube Music.")
             val root = json.parseToJsonElement(raw).asObj()
                 ?: throw IllegalStateException("Respuesta inválida de búsqueda.")
@@ -672,18 +690,22 @@ class KuroMusicInnertubeService(context: Context) {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Kuro Music Detail Page (Album / Playlist / Artist)
+    // 4. Kuro Music Detail Page (Album / Playlist / Artist + Continuations)
     // -------------------------------------------------------------------------
 
-    suspend fun fetchDetailPage(browseId: String): Result<KuroMusicDetailPage> = withContext(Dispatchers.IO) {
+    suspend fun fetchDetailPage(browseId: String, maxPages: Int = 5): Result<KuroMusicDetailPage> = withContext(Dispatchers.IO) {
         runCatching {
             val visitor = ensureVisitorData()
             val payload = buildJsonObject {
                 put("context", buildWebRemixContext(visitor))
                 put("browseId", browseId)
             }.toString()
-            val raw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", payload, visitorData = visitor)
-                ?: throw IllegalStateException("No se pudo abrir la página del contenido.")
+            val raw = postInnertube(
+                url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                bodyJson = payload,
+                visitorData = visitor,
+                useYtmAuth = true
+            ) ?: throw IllegalStateException("No se pudo abrir la página del contenido.")
             val root = json.parseToJsonElement(raw).asObj()
                 ?: throw IllegalStateException("Respuesta inválida de detalle.")
 
@@ -693,10 +715,20 @@ class KuroMusicInnertubeService(context: Context) {
             val detailHeader = collectRenderers(root, "musicResponsiveHeaderRenderer").firstOrNull()
                 ?: collectRenderers(root, "musicDetailHeaderRenderer").firstOrNull()
                 ?: collectRenderers(root, "musicImmersiveHeaderRenderer").firstOrNull()
+                ?: collectRenderers(root, "musicEditablePlaylistDetailHeaderRenderer").firstOrNull()
+                    ?.get("header").asObj()?.let { h ->
+                        h["musicResponsiveHeaderRenderer"].asObj() ?: h["musicDetailHeaderRenderer"].asObj()
+                    }
 
-            val headerTitle = runsText(detailHeader?.get("title")).trim().ifBlank {
-                if (isArtist) "Artista" else if (isAlbum) "Álbum" else "Playlist"
+            val defaultTitle = when {
+                browseId == "VLLM" || browseId == "FEmusic_liked_videos" -> "Tus Me Gusta"
+                browseId == "FEmusic_history" -> "Historial de YouTube Music"
+                isArtist -> "Artista"
+                isAlbum -> "Álbum"
+                else -> "Playlist"
             }
+
+            val headerTitle = runsText(detailHeader?.get("title")).trim().ifBlank { defaultTitle }
             val headerSubtitle = runsText(detailHeader?.get("subtitle")).trim().ifBlank {
                 runsText(detailHeader?.get("straplineTextOne")).trim()
             }
@@ -711,28 +743,53 @@ class KuroMusicInnertubeService(context: Context) {
 
             val tracks = ArrayList<MusicSearchResult>()
             val seenIds = HashSet<String>()
-            val rows = collectRenderers(root, "musicResponsiveListItemRenderer")
-            for (r in rows) {
-                val shelfItem = parseResponsiveListItemToShelf(r) ?: continue
-                val vid = shelfItem.videoId ?: continue
-                if (!seenIds.add(vid)) continue
-                val artistLabel = shelfItem.subtitle.substringBefore("•").trim()
-                    .takeIf { it.isNotBlank() && parseDurationSec(it) == 0L }
-                    ?: headerSubtitle.substringAfter("•").substringBefore("•").trim().ifBlank { headerTitle }
-                tracks.add(
-                    MusicSearchResult(
-                        id = vid,
-                        title = shelfItem.title,
-                        artist = artistLabel,
-                        album = if (isAlbum) headerTitle else "",
-                        durationSec = shelfItem.durationSec,
-                        durationText = if (shelfItem.durationSec > 0L) "%d:%02d".format(shelfItem.durationSec / 60L, shelfItem.durationSec % 60L) else "",
-                        thumbnailUrl = shelfItem.thumbnailUrl.ifBlank { headerThumb },
-                        sourceUrl = "https://music.youtube.com/watch?v=$vid",
-                        type = MusicSearchResultType.TRACK,
-                        isExplicit = shelfItem.isExplicit
+
+            fun absorbPageTracks(pageRoot: JsonObject) {
+                val rows = collectRenderers(pageRoot, "musicResponsiveListItemRenderer")
+                for (r in rows) {
+                    val shelfItem = parseResponsiveListItemToShelf(r) ?: continue
+                    val vid = shelfItem.videoId ?: continue
+                    if (!seenIds.add(vid)) continue
+                    val artistLabel = shelfItem.subtitle.substringBefore("•").trim()
+                        .takeIf { it.isNotBlank() && parseDurationSec(it) == 0L }
+                        ?: headerSubtitle.substringAfter("•").substringBefore("•").trim().ifBlank { headerTitle }
+                    tracks.add(
+                        MusicSearchResult(
+                            id = vid,
+                            title = shelfItem.title,
+                            artist = artistLabel,
+                            album = if (isAlbum) headerTitle else "",
+                            durationSec = shelfItem.durationSec,
+                            durationText = if (shelfItem.durationSec > 0L) "%d:%02d".format(shelfItem.durationSec / 60L, shelfItem.durationSec % 60L) else "",
+                            thumbnailUrl = shelfItem.thumbnailUrl.ifBlank { headerThumb },
+                            sourceUrl = "https://music.youtube.com/watch?v=$vid",
+                            type = MusicSearchResultType.TRACK,
+                            isExplicit = shelfItem.isExplicit
+                        )
                     )
-                )
+                }
+            }
+
+            absorbPageTracks(root)
+            var nextToken = extractContinuationToken(root)
+            var pagesFetched = 1
+            while (!nextToken.isNullOrBlank() && pagesFetched < maxPages.coerceIn(1, 10)) {
+                pagesFetched++
+                val contPayload = buildJsonObject {
+                    put("context", buildWebRemixContext(visitor))
+                    put("continuation", nextToken)
+                }.toString()
+                val contRaw = postInnertube(
+                    url = "https://music.youtube.com/youtubei/v1/browse?ctoken=$nextToken&continuation=$nextToken&prettyPrint=false",
+                    bodyJson = contPayload,
+                    visitorData = visitor,
+                    useYtmAuth = true
+                ) ?: break
+                val contRoot = runCatching { json.parseToJsonElement(contRaw).asObj() }.getOrNull() ?: break
+                val prevCount = tracks.size
+                absorbPageTracks(contRoot)
+                if (tracks.size == prevCount) break
+                nextToken = extractContinuationToken(contRoot)
             }
 
             val sections = parseCarouselAndPlainShelves(root)
@@ -748,6 +805,106 @@ class KuroMusicInnertubeService(context: Context) {
                 tracks = tracks,
                 sections = sections
             )
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4B. YouTube Music Account Profile & Cloud Library
+    // -------------------------------------------------------------------------
+
+    suspend fun fetchAccountProfile(): Result<YtmAccountSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!accountManager.hasValidSession()) {
+                throw IllegalStateException("No hay sesión activa de YouTube Music.")
+            }
+            val visitor = ensureVisitorData()
+            val payload = buildJsonObject {
+                put("context", buildWebRemixContext(visitor))
+            }.toString()
+            val raw = postInnertube(
+                url = "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false",
+                bodyJson = payload,
+                visitorData = visitor,
+                useYtmAuth = true
+            ) ?: throw IllegalStateException("No se pudo consultar tu cuenta de YouTube Music.")
+            val root = json.parseToJsonElement(raw).asObj()
+                ?: throw IllegalStateException("Respuesta inválida de cuenta.")
+            val header = collectRenderers(root, "activeAccountHeaderRenderer").firstOrNull()
+                ?: throw IllegalStateException("La sesión de YouTube Music caducó. Vuelve a iniciar sesión.")
+
+            val name = runsText(header["accountName"]).trim().ifBlank { "Cuenta YouTube Music" }
+            val handle = runsText(header["channelHandle"]).trim()
+            val email = runsText(header["email"]).trim()
+            val avatar = bestThumbUrl(header["accountPhoto"])
+            accountManager.updateProfile(
+                accountName = name,
+                accountHandle = handle,
+                accountEmail = email,
+                avatarUrl = avatar
+            )
+            accountManager.session.value
+        }
+    }
+
+    private suspend fun fetchLibraryShelfItems(browseId: String): List<KuroMusicShelfItem> {
+        val visitor = ensureVisitorData()
+        val payload = buildJsonObject {
+            put("context", buildWebRemixContext(visitor))
+            put("browseId", browseId)
+        }.toString()
+        val raw = postInnertube(
+            url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+            bodyJson = payload,
+            visitorData = visitor,
+            useYtmAuth = true
+        ) ?: return emptyList()
+        val root = runCatching { json.parseToJsonElement(raw).asObj() }.getOrNull() ?: return emptyList()
+        val items = ArrayList<KuroMusicShelfItem>()
+        val seen = HashSet<String>()
+
+        for (twoRow in collectRenderers(root, "musicTwoRowItemRenderer")) {
+            val wrapped = buildJsonObject { put("musicTwoRowItemRenderer", twoRow) }
+            val parsed = parseCarouselEntry(wrapped) ?: continue
+            val key = "${parsed.browseId.orEmpty()}_${parsed.videoId.orEmpty()}_${parsed.title}"
+            if (seen.add(key)) items.add(parsed)
+        }
+        for (row in collectRenderers(root, "musicResponsiveListItemRenderer")) {
+            val parsed = parseResponsiveListItemToShelf(row) ?: continue
+            val key = "${parsed.browseId.orEmpty()}_${parsed.videoId.orEmpty()}_${parsed.title}"
+            if (seen.add(key)) items.add(parsed)
+        }
+        return items
+    }
+
+    suspend fun fetchUserYtmLibrary(): Result<YtmAccountLibraryState> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!accountManager.hasValidSession()) {
+                throw IllegalStateException("Inicia sesión en YouTube Music para ver tu biblioteca.")
+            }
+            coroutineScope {
+                val playlistsJob = async { runCatching { fetchLibraryShelfItems("FEmusic_liked_playlists") }.getOrDefault(emptyList()) }
+                val albumsJob = async { runCatching { fetchLibraryShelfItems("FEmusic_liked_albums") }.getOrDefault(emptyList()) }
+                val artistsJob = async { runCatching { fetchLibraryShelfItems("FEmusic_library_corpus_track_artists") }.getOrDefault(emptyList()) }
+                val historyJob = async { runCatching { fetchLibraryShelfItems("FEmusic_history") }.getOrDefault(emptyList()) }
+
+                val rawPlaylists = playlistsJob.await()
+                val likedEntry = rawPlaylists.firstOrNull {
+                    it.browseId == "VLLM" || it.browseId == "FEmusic_liked_videos" || it.browseId == "LM"
+                }
+                val filteredPlaylists = rawPlaylists.filterNot {
+                    it.browseId == "VLLM" || it.browseId == "FEmusic_liked_videos" || it.browseId == "LM"
+                }
+                YtmAccountLibraryState(
+                    likedPlaylistBrowseId = likedEntry?.browseId ?: "VLLM",
+                    likedSongsCountHint = likedEntry?.subtitle.orEmpty(),
+                    playlists = filteredPlaylists,
+                    albums = albumsJob.await(),
+                    artists = artistsJob.await().filter { it.isArtist || it.browseId?.startsWith("UC") == true },
+                    historyTracks = historyJob.await().filter { it.isSong }.take(40),
+                    isLoading = false,
+                    error = null
+                )
+            }
         }
     }
 
@@ -769,7 +926,7 @@ class KuroMusicInnertubeService(context: Context) {
                         put("playlistId", "RDAMVM$videoId")
                     }
                 }.toString()
-                val raw = postInnertube("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", payload, visitorData = visitor)
+                val raw = postInnertube("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", payload, visitorData = visitor, useYtmAuth = true)
                     ?: return@runCatching emptyList()
                 val root = json.parseToJsonElement(raw).asObj() ?: return@runCatching emptyList()
                 val items = collectRenderers(root, "playlistPanelVideoRenderer")
@@ -815,7 +972,7 @@ class KuroMusicInnertubeService(context: Context) {
                 put("videoId", videoId)
                 put("isAudioOnly", true)
             }.toString()
-            val nextRaw = postInnertube("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", nextPayload, visitorData = visitor)
+            val nextRaw = postInnertube("https://music.youtube.com/youtubei/v1/next?prettyPrint=false", nextPayload, visitorData = visitor, useYtmAuth = true)
                 ?: return@runCatching null
             val nextRoot = json.parseToJsonElement(nextRaw).asObj() ?: return@runCatching null
             val lyricsBrowseId = collectRenderers(nextRoot, "tabRenderer")
@@ -828,7 +985,7 @@ class KuroMusicInnertubeService(context: Context) {
                 put("context", buildWebRemixContext(visitor))
                 put("browseId", lyricsBrowseId)
             }.toString()
-            val browseRaw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", browsePayload, visitorData = visitor)
+            val browseRaw = postInnertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", browsePayload, visitorData = visitor, useYtmAuth = true)
                 ?: return@runCatching null
             val browseRoot = json.parseToJsonElement(browseRaw).asObj() ?: return@runCatching null
             val shelf = collectRenderers(browseRoot, "musicDescriptionShelfRenderer").firstOrNull()

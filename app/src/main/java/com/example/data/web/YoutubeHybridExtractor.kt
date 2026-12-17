@@ -767,7 +767,8 @@ object YoutubeHybridExtractor {
         destFile: File,
         isAudioOnly: Boolean,
         isCancelled: () -> Boolean,
-        onProgress: (YtdlpProgressUpdate) -> Unit
+        onProgress: (YtdlpProgressUpdate) -> Unit,
+        audioOutputFormat: String? = null
     ): FastDownloadResult {
         onProgress(YtdlpProgressUpdate(percent = null, stageText = "Iniciando motor de descarga…"))
         if (!ensureYtdlpInitialized(context)) {
@@ -780,12 +781,19 @@ object YoutubeHybridExtractor {
         val outDir = (destFile.parentFile ?: context.cacheDir).apply { mkdirs() }
         val baseStamp = "ytdlp_${System.currentTimeMillis()}"
         val outTemplate = File(outDir, "$baseStamp.%(ext)s").absolutePath
-        val wantedExt = if (isAudioOnly) "m4a" else "mp4"
+        val cleanAudioFmt = audioOutputFormat?.trim()?.lowercase(Locale.ROOT)?.takeIf { isAudioOnly && it.isNotBlank() }
+        val wantedExt = when {
+            !isAudioOnly -> "mp4"
+            cleanAudioFmt == "mp3" -> "mp3"
+            cleanAudioFmt == "opus" || cleanAudioFmt == "webm" -> "webm"
+            else -> "m4a"
+        }
 
-        val relaxedFormat = if (isAudioOnly) {
-            "bestaudio[ext=m4a]/bestaudio/best"
-        } else {
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        val relaxedFormat = when {
+            !isAudioOnly -> "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+            cleanAudioFmt == "mp3" -> "bestaudio/best"
+            cleanAudioFmt == "opus" || cleanAudioFmt == "webm" -> "bestaudio[ext=webm]/bestaudio/best"
+            else -> "bestaudio[ext=m4a]/bestaudio/best"
         }
         val primaryFormat = when {
             formatSelector.isBlank() -> relaxedFormat
@@ -853,7 +861,11 @@ object YoutubeHybridExtractor {
                                 addOption("--extractor-args", "youtube:player_client=${attempt.playerClients}")
                             }
                             addOption("-f", attempt.formatExpr)
-                            if (!isAudioOnly) {
+                            if (isAudioOnly && cleanAudioFmt == "mp3") {
+                                addOption("-x")
+                                addOption("--audio-format", "mp3")
+                                addOption("--audio-quality", "0")
+                            } else if (!isAudioOnly) {
                                 addOption("--merge-output-format", "mp4")
                             }
                             if (cookieFile != null) {

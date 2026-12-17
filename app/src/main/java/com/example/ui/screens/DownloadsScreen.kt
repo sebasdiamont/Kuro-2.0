@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -92,6 +93,7 @@ fun DownloadsScreen(
     onOpenAutoNovel: () -> Unit,
     onGoToLibraryManga: () -> Unit = {},
     onGoToVideos: () -> Unit = {},
+    onOpenMusicDownloader: () -> Unit = {},
     onTranslateExternalBook: () -> Unit = {},
     onPauseAllTasks: () -> Unit = {},
     onResumeAllTasks: () -> Unit = {},
@@ -238,6 +240,15 @@ fun DownloadsScreen(
                                     accent = kuro.infoAccent,
                                     onClick = onOpenAutoNovel,
                                     testTag = "downloads_novel_by_url_btn"
+                                )
+                            }
+                            item {
+                                DownloadsActionPill(
+                                    icon = Icons.Default.MusicNote,
+                                    label = "Música URL",
+                                    accent = kuro.accent,
+                                    onClick = onOpenMusicDownloader,
+                                    testTag = "downloads_music_by_url_btn"
                                 )
                             }
                             item {

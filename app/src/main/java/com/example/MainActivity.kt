@@ -897,6 +897,7 @@ fun KuroLibraryApp(
                                                     onOpenCreatedBook = { viewModel.openBookFromBackgroundTask(it) },
                                                     onClearFinished = viewModel::clearFinishedBackgroundTasks,
                                                     onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
+                                                    onOpenMusicDownloader = { viewModel.openMusicUrlDownloader() },
                                                     onGoToLibraryManga = {
                                                         viewModel.setLibraryMediaShelf("manga")
                                                         viewModel.navigateToTab(NavTab.LIBRARY)
@@ -916,6 +917,8 @@ fun KuroLibraryApp(
                                             }
 
                                             NavTab.MULTIMEDIA -> {
+                                                val ytmSession by viewModel.ytmAccountSession.collectAsStateWithLifecycle()
+                                                val ytmLibrary by viewModel.ytmLibraryState.collectAsStateWithLifecycle()
                                                 val musicArtists = remember(musicTracks) { viewModel.getMusicArtists() }
                                                 val musicAlbums = remember(musicTracks) { viewModel.getMusicAlbums() }
                                                 val totalMusicBytes = remember(musicTracks) { viewModel.totalMusicLibraryBytes() }
@@ -1003,7 +1006,13 @@ fun KuroLibraryApp(
                                                     },
                                                     onDeleteVideos = viewModel::deleteVideos,
                                                     onRenameVideo = viewModel::renameVideo,
-                                                    onExportVideoToDevice = viewModel::exportVideoToDevice
+                                                    onExportVideoToDevice = viewModel::exportVideoToDevice,
+                                                    ytmSession = ytmSession,
+                                                    ytmLibrary = ytmLibrary,
+                                                    onCompleteYtmSignIn = viewModel::completeYtmSignIn,
+                                                    onSignOutYtm = viewModel::signOutYtmAccount,
+                                                    onRefreshYtmLibrary = { viewModel.loadYtmLibrary(force = true) },
+                                                    onLoadYtmLibraryIfNeeded = viewModel::loadYtmLibraryIfNeeded
                                                 )
                                             }
 
@@ -1969,7 +1978,11 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = videoDownloaderState.pageTitle.ifBlank {
-                            if (videoDownloaderState.isDownloading) "Descargando vídeo" else "Analizando vídeo"
+                            when {
+                                videoDownloaderState.isDownloading && videoDownloaderState.musicBatchTotalCount > 0 -> "Descargando música"
+                                videoDownloaderState.isDownloading -> "Descargando vídeo"
+                                else -> "Analizando enlace"
+                            }
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
@@ -1977,7 +1990,14 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.totalBytes > 0L) {
+                    val pctText = if (videoDownloaderState.isDownloading && videoDownloaderState.musicBatchTotalCount > 0) {
+                        val base = "${videoDownloaderState.musicBatchCompletedCount}/${videoDownloaderState.musicBatchTotalCount} canciones"
+                        if (videoDownloaderState.musicBatchCurrentTitle.isNotBlank()) {
+                            "$base · ${videoDownloaderState.musicBatchCurrentTitle}"
+                        } else {
+                            base
+                        }
+                    } else if (videoDownloaderState.isDownloading && videoDownloaderState.totalBytes > 0L) {
                         val pct = ((videoDownloaderState.downloadedBytes * 100L) / videoDownloaderState.totalBytes).coerceIn(0L, 100L)
                         "$pct% · ${KuroDownloadWorker.formatSpeedBytesPerSec(videoDownloaderState.speedBytesPerSec)}"
                     } else {
@@ -2090,6 +2110,16 @@ private fun VideoDownloaderModalHost(
                 viewModel.dismissVideoDownloader()
                 viewModel.openWebUrl(url)
                 viewModel.navigateToTab(NavTab.WEB)
+            },
+            onToggleMusicTrack = viewModel::toggleExternalMusicTrack,
+            onSelectAllMusicTracks = viewModel::selectAllExternalMusicTracks,
+            onSelectAudioFormat = viewModel::selectExternalAudioFormat,
+            onMusicFolderNameChange = viewModel::updateExternalMusicFolderName,
+            onStartMusicDownload = viewModel::startExternalMusicDownload,
+            onOpenKuroMusic = {
+                viewModel.dismissVideoDownloader()
+                viewModel.selectKuroMusicTab(com.example.data.music.KuroMusicTab.LIBRARY)
+                viewModel.navigateToTab(NavTab.MULTIMEDIA)
             },
             onDismiss = viewModel::dismissVideoDownloader
         )

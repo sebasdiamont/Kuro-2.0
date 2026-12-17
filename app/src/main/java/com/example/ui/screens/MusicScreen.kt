@@ -1,9 +1,17 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
 import android.text.format.Formatter
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +49,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoGraph
@@ -56,6 +65,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
@@ -66,6 +76,7 @@ import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -112,6 +123,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.model.VideoItem
 import com.example.data.model.VideoFolder
@@ -134,6 +148,10 @@ import com.example.data.music.MusicPlaylist
 import com.example.data.music.MusicSearchResult
 import com.example.data.music.MusicSearchResultType
 import com.example.data.music.MusicTrack
+import com.example.data.music.YtmAccountLibraryState
+import com.example.data.music.YtmAccountManager
+import com.example.data.music.YtmAccountSession
+import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.ui.components.KuroMusicAccentRed
 import com.example.ui.components.KuroMusicColors
@@ -241,6 +259,12 @@ fun MusicScreen(
     onDeleteVideos: (Set<String>) -> Unit = {},
     onRenameVideo: (String, String) -> Unit = { _, _ -> },
     onExportVideoToDevice: (VideoItem) -> Unit = {},
+    ytmSession: YtmAccountSession = YtmAccountSession(),
+    ytmLibrary: YtmAccountLibraryState = YtmAccountLibraryState(),
+    onCompleteYtmSignIn: (String) -> Unit = {},
+    onSignOutYtm: () -> Unit = {},
+    onRefreshYtmLibrary: () -> Unit = {},
+    onLoadYtmLibraryIfNeeded: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -263,11 +287,14 @@ fun MusicScreen(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var playlistRenameTarget by remember { mutableStateOf<MusicPlaylist?>(null) }
     var addToPlaylistTargetTrack by remember { mutableStateOf<MusicTrack?>(null) }
+    var showYtmLoginDialog by remember { mutableStateOf(false) }
+    var showYtmAccountDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(currentTab) {
+    LaunchedEffect(currentTab, ytmSession.isSignedIn) {
         when (currentTab) {
             KuroMusicTab.HOME -> onLoadHomeIfNeeded()
             KuroMusicTab.EXPLORE -> onLoadExploreIfNeeded()
+            KuroMusicTab.LIBRARY -> if (ytmSession.isSignedIn) onLoadYtmLibraryIfNeeded()
             else -> Unit
         }
     }
@@ -396,7 +423,11 @@ fun MusicScreen(
                             },
                             onAddNext = { item -> item.toMusicTrack()?.let(onAddNextInQueue) },
                             onAddEnd = { item -> item.toMusicTrack()?.let(onAddToQueueEnd) },
-                            onPlayLocalTracks = onPlayTracks
+                            onPlayLocalTracks = onPlayTracks,
+                            ytmSession = ytmSession,
+                            onAccountClick = {
+                                if (ytmSession.isSignedIn) showYtmAccountDialog = true else showYtmLoginDialog = true
+                            }
                         )
                     }
 
@@ -580,7 +611,13 @@ fun MusicScreen(
                             onRenamePlaylistRequest = { playlistRenameTarget = it },
                             onDeletePlaylist = onDeletePlaylist,
                             onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist,
-                            onImportLocalAudio = onImportLocalAudio
+                            onImportLocalAudio = onImportLocalAudio,
+                            ytmSession = ytmSession,
+                            ytmLibrary = ytmLibrary,
+                            onOpenYtmSignIn = { showYtmLoginDialog = true },
+                            onOpenYtmAccountDialog = { showYtmAccountDialog = true },
+                            onRefreshYtmLibrary = onRefreshYtmLibrary,
+                            onOpenBrowseItem = onOpenBrowseItem
                         )
                     }
 
@@ -689,6 +726,39 @@ fun MusicScreen(
             onDismiss = { addToPlaylistTargetTrack = null }
         )
     }
+
+    if (showYtmAccountDialog && ytmSession.isSignedIn) {
+        YtmAccountOverviewDialog(
+            session = ytmSession,
+            colors = bc,
+            isSyncing = ytmLibrary.isLoading,
+            onSyncNow = {
+                onRefreshYtmLibrary()
+                onRefreshHome()
+                showYtmAccountDialog = false
+            },
+            onSwitchAccount = {
+                showYtmAccountDialog = false
+                showYtmLoginDialog = true
+            },
+            onSignOut = {
+                showYtmAccountDialog = false
+                onSignOutYtm()
+            },
+            onDismiss = { showYtmAccountDialog = false }
+        )
+    }
+
+    if (showYtmLoginDialog) {
+        YtmSignInWebViewDialog(
+            colors = bc,
+            onSessionCaptured = { mergedCookies ->
+                showYtmLoginDialog = false
+                onCompleteYtmSignIn(mergedCookies)
+            },
+            onDismiss = { showYtmLoginDialog = false }
+        )
+    }
 }
 
 // =============================================================================
@@ -775,7 +845,9 @@ private fun KuroMusicHomeTab(
     onDownloadItem: (KuroMusicShelfItem) -> Unit,
     onAddNext: (KuroMusicShelfItem) -> Unit,
     onAddEnd: (KuroMusicShelfItem) -> Unit,
-    onPlayLocalTracks: (List<MusicTrack>, Int, Boolean) -> Unit
+    onPlayLocalTracks: (List<MusicTrack>, Int, Boolean) -> Unit,
+    ytmSession: YtmAccountSession = YtmAccountSession(),
+    onAccountClick: () -> Unit = {}
 ) {
     val offlineShowcase = remember(localTracks) {
         localTracks.sortedByDescending { maxOf(it.lastPlayedAt, it.addedAt) }.take(9)
@@ -792,8 +864,36 @@ private fun KuroMusicHomeTab(
                 activeDownloadsCount = activeDownloadsCount,
                 onOpenDownloads = onOpenDownloads,
                 extraAction = {
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Refresh, "Actualizar", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = onAccountClick,
+                            modifier = Modifier.size(34.dp).testTag("ytm_account_btn")
+                        ) {
+                            if (ytmSession.isSignedIn && ytmSession.avatarUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = ytmSession.avatarUrl,
+                                    contentDescription = ytmSession.accountName.ifBlank { "Cuenta YT Music" },
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .border(1.5.dp, KuroMusicAccentRed, CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = if (ytmSession.isSignedIn) "Cuenta YT Music" else "Iniciar sesión YT Music",
+                                    tint = if (ytmSession.isSignedIn) KuroMusicAccentRed else colors.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Refresh, "Actualizar", tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             )
@@ -1747,7 +1847,13 @@ private fun KuroMusicLibraryTab(
     onRenamePlaylistRequest: (MusicPlaylist) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onRemoveTrackFromPlaylist: (String, String) -> Unit,
-    onImportLocalAudio: (List<android.net.Uri>) -> Unit = {}
+    onImportLocalAudio: (List<android.net.Uri>) -> Unit = {},
+    ytmSession: YtmAccountSession = YtmAccountSession(),
+    ytmLibrary: YtmAccountLibraryState = YtmAccountLibraryState(),
+    onOpenYtmSignIn: () -> Unit = {},
+    onOpenYtmAccountDialog: () -> Unit = {},
+    onRefreshYtmLibrary: () -> Unit = {},
+    onOpenBrowseItem: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val favTracks = remember(tracks) { tracks.filter { it.isFavorite } }
@@ -2079,6 +2185,169 @@ private fun KuroMusicLibraryTab(
             Spacer(Modifier.height(10.dp))
         }
 
+        // YouTube Music Account & Cloud Library Card
+        item {
+            Surface(
+                color = colors.surfaceVariant,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 4.dp)
+                    .border(0.6.dp, colors.outline, RoundedCornerShape(16.dp))
+            ) {
+                if (!ytmSession.isSignedIn) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenYtmSignIn() }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(KuroMusicAccentRed.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.AccountCircle, null, tint = KuroMusicAccentRed, modifier = Modifier.size(26.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Conectar YouTube Music",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onBackground
+                            )
+                            Text(
+                                text = "Sincroniza tus Me Gusta, playlists, álbumes e historial",
+                                fontSize = 12.sp,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(KuroMusicAccentRed)
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = "Entrar",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                } else {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenYtmAccountDialog() }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (ytmSession.avatarUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = ytmSession.avatarUrl,
+                                    contentDescription = ytmSession.accountName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .border(1.dp, KuroMusicAccentRed, CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    tint = KuroMusicAccentRed,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ytmSession.accountName.ifBlank { "Cuenta YouTube Music" },
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val sub = ytmSession.accountHandle.ifBlank { ytmSession.accountEmail }.ifBlank { "Sesión activa en YouTube Music" }
+                                Text(
+                                    text = sub,
+                                    fontSize = 12.sp,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = onRefreshYtmLibrary, modifier = Modifier.size(34.dp)) {
+                                if (ytmLibrary.isLoading) {
+                                    CircularProgressIndicator(color = KuroMusicAccentRed, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(Icons.Rounded.Sync, "Sincronizar", tint = KuroMusicAccentRed, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = colors.outline, thickness = 0.5.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onOpenBrowseItem(
+                                        ytmLibrary.likedPlaylistBrowseId.ifBlank { "VLLM" },
+                                        "Tus Me Gusta"
+                                    )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Favorite, null, tint = KuroMusicAccentRed, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text("Tus Me Gusta (YT Music)", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
+                            if (ytmLibrary.likedSongsCountHint.isNotBlank()) {
+                                Text(ytmLibrary.likedSongsCountHint, fontSize = 12.sp, color = colors.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        HorizontalDivider(color = colors.outline, thickness = 0.5.dp, modifier = Modifier.padding(start = 45.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenBrowseItem("FEmusic_history", "Historial YT Music") }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.History, null, tint = KuroMusicAccentRed, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Text("Historial de YouTube Music", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
+                            if (ytmLibrary.historyTracks.isNotEmpty()) {
+                                Text("${ytmLibrary.historyTracks.size} pistas", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        if (!ytmLibrary.error.isNullOrBlank()) {
+                            Text(
+                                text = ytmLibrary.error,
+                                fontSize = 11.sp,
+                                color = KuroMusicAccentRed,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+
         // Apple Music / Kuro Music Link Rows
         val links = listOf(
             Triple("Descargas", "${tracks.size} pistas offline", Icons.Rounded.Download) to { onChangeDrillDown(LibraryDrillDown.SONGS) },
@@ -2161,6 +2430,60 @@ private fun KuroMusicLibraryTab(
                         Text("${pl.trackIds.size} pistas", fontSize = 12.sp, color = colors.onSurfaceVariant)
                     }
                 }
+            }
+        }
+
+        // Synced YouTube Music Cloud Playlists & Saved Albums
+        if (ytmSession.isSignedIn && ytmLibrary.playlists.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(16.dp))
+                KuroMusicCarouselShelf(
+                    shelf = KuroMusicHomeShelf(
+                        title = "Playlists de YouTube Music",
+                        subtitle = "TU BIBLIOTECA EN LA NUBE",
+                        items = ytmLibrary.playlists
+                    ),
+                    colors = colors,
+                    onItemClick = { item ->
+                        item.browseId?.takeIf { it.isNotBlank() }?.let { bId ->
+                            onOpenBrowseItem(bId, item.title)
+                        }
+                    }
+                )
+            }
+        }
+        if (ytmSession.isSignedIn && ytmLibrary.albums.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(16.dp))
+                KuroMusicCarouselShelf(
+                    shelf = KuroMusicHomeShelf(
+                        title = "Álbumes guardados en YT Music",
+                        items = ytmLibrary.albums
+                    ),
+                    colors = colors,
+                    onItemClick = { item ->
+                        item.browseId?.takeIf { it.isNotBlank() }?.let { bId ->
+                            onOpenBrowseItem(bId, item.title)
+                        }
+                    }
+                )
+            }
+        }
+        if (ytmSession.isSignedIn && ytmLibrary.artists.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(16.dp))
+                KuroMusicCarouselShelf(
+                    shelf = KuroMusicHomeShelf(
+                        title = "Artistas seguidos en YT Music",
+                        items = ytmLibrary.artists
+                    ),
+                    colors = colors,
+                    onItemClick = { item ->
+                        item.browseId?.takeIf { it.isNotBlank() }?.let { bId ->
+                            onOpenBrowseItem(bId, item.title)
+                        }
+                    }
+                )
             }
         }
 
@@ -3078,3 +3401,256 @@ private fun KuroMusicVideosTab(
         )
     }
 }
+
+// =============================================================================
+// YOUTUBE MUSIC ACCOUNT OVERVIEW & WEBVIEW SIGN-IN DIALOGS
+// =============================================================================
+
+@Composable
+private fun YtmAccountOverviewDialog(
+    session: YtmAccountSession,
+    colors: KuroMusicColors,
+    isSyncing: Boolean,
+    onSyncNow: () -> Unit,
+    onSwitchAccount: () -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (session.avatarUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = session.avatarUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, KuroMusicAccentRed, CircleShape)
+                    )
+                } else {
+                    Icon(Icons.Rounded.AccountCircle, null, tint = KuroMusicAccentRed, modifier = Modifier.size(44.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = session.accountName.ifBlank { "YouTube Music" },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = colors.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val meta = listOf(session.accountHandle, session.accountEmail)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" · ")
+                    if (meta.isNotBlank()) {
+                        Text(
+                            text = meta,
+                            fontSize = 12.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Tu sesión está cifrada localmente en este dispositivo para cargar tus Me Gusta, playlists, álbumes e historial en Kuro Music.",
+                    fontSize = 13.sp,
+                    color = colors.onSurfaceVariant
+                )
+                OutlinedButton(
+                    onClick = onSyncNow,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Sync, null, tint = KuroMusicAccentRed, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sincronizar biblioteca ahora", color = colors.onBackground)
+                }
+                OutlinedButton(
+                    onClick = onSwitchAccount,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Person, null, tint = colors.onBackground, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Cambiar de cuenta", color = colors.onBackground)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onSignOut,
+                colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
+            ) {
+                Icon(Icons.Rounded.Logout, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Cerrar sesión")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar", color = colors.onSurfaceVariant)
+            }
+        }
+    )
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YtmSignInWebViewDialog(
+    colors: KuroMusicColors,
+    onSessionCaptured: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var isLoading by remember { mutableStateOf(true) }
+    var statusText by remember { mutableStateOf("Inicia sesión con tu cuenta de Google…") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var captured by remember { mutableStateOf(false) }
+
+    fun collectAndCheckYtmCookies(forceFeedback: Boolean) {
+        if (captured) return
+        val cm = CookieManager.getInstance()
+        runCatching { cm.flush() }
+        val merged = YtmAccountManager.mergeCookieStrings(
+            runCatching { cm.getCookie("https://music.youtube.com/") }.getOrNull(),
+            runCatching { cm.getCookie("https://www.youtube.com/") }.getOrNull(),
+            runCatching { cm.getCookie("https://youtube.com/") }.getOrNull()
+        )
+        if (YtmAccountManager.hasAuthCookies(merged)) {
+            captured = true
+            onSessionCaptured(merged)
+        } else if (forceFeedback) {
+            statusText = "Aún no se detecta la sesión completa. Termina el acceso en Google y vuelve a pulsar «Listo»."
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                webViewRef?.stopLoading()
+                webViewRef?.removeAllViews()
+                webViewRef?.destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = colors.background,
+            shape = RoundedCornerShape(0.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surface)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, "Cerrar", tint = colors.onBackground)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Iniciar sesión en YouTube Music",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = statusText,
+                            fontSize = 11.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = { collectAndCheckYtmCookies(forceFeedback = true) }) {
+                        Text("Listo", color = KuroMusicAccentRed, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (isLoading) {
+                    LinearProgressIndicator(
+                        color = KuroMusicAccentRed,
+                        trackColor = colors.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                loadsImagesAutomatically = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                allowFileAccess = false
+                                allowContentAccess = false
+                                javaScriptCanOpenWindowsAutomatically = false
+                                setSupportMultipleWindows(false)
+                                userAgentString = HiddenWebViewHost.resolveBrowserUserAgent(ctx)
+                            }
+                            webChromeClient = WebChromeClient()
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val scheme = request?.url?.scheme?.lowercase(Locale.ROOT).orEmpty()
+                                    return scheme != "http" && scheme != "https"
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    isLoading = false
+                                    val u = url.orEmpty()
+                                    val host = runCatching { android.net.Uri.parse(u).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+                                    if (host == "music.youtube.com" || host.endsWith(".music.youtube.com")) {
+                                        statusText = "Verificando sesión de YouTube Music…"
+                                        collectAndCheckYtmCookies(forceFeedback = false)
+                                    } else if (host.contains("youtube.com")) {
+                                        collectAndCheckYtmCookies(forceFeedback = false)
+                                    } else {
+                                        statusText = "Completa tu inicio de sesión con Google"
+                                    }
+                                }
+                            }
+                            webViewRef = this
+                            loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&uilel=3&passive=true&continue=https%3A%2F%2Fmusic.youtube.com%2F&hl=es")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+    }
+}
+

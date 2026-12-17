@@ -159,7 +159,12 @@ object DeviceDownloadExporter {
             "webm" -> "video/webm"
             "ts" -> "video/mp2t"
             "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
             "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "ogg" -> "audio/ogg"
+            "opus" -> "audio/opus"
+            "wav" -> "audio/wav"
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
@@ -189,7 +194,13 @@ object DeviceDownloadExporter {
             m == "video/webm" -> "webm"
             m == "video/mp2t" -> "ts"
             m == "audio/mp4" || m == "audio/x-m4a" -> "m4a"
+            m == "audio/aac" -> "aac"
             m == "audio/mpeg" -> "mp3"
+            m == "audio/flac" || m == "audio/x-flac" -> "flac"
+            m == "audio/ogg" -> "ogg"
+            m == "audio/opus" -> "opus"
+            m == "audio/wav" || m == "audio/x-wav" -> "wav"
+            m == "audio/webm" -> "webm"
             m == "image/jpeg" -> "jpg"
             m == "image/png" -> "png"
             m == "image/webp" -> "webp"
@@ -415,6 +426,81 @@ object DeviceDownloadExporter {
             DeviceExportResult(
                 uri = Uri.fromFile(dest),
                 displayLocation = "Downloads/Kuro/${dest.name}",
+                finalFilename = dest.name
+            )
+        }
+    }
+
+    /**
+     * Saves an audio file directly into the public `Music/Kuro[/<subfolder>]/` library
+     * via MediaStore on Android 10+ (zero storage permissions required), so external tracks
+     * and playlists are accessible to every music player on the device.
+     */
+    suspend fun saveAudioToDeviceMusic(
+        context: Context,
+        sourceFile: File,
+        desiredFilename: String,
+        mimeType: String? = null,
+        subfolder: String = ""
+    ): DeviceExportResult = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw IOException("No hay archivo de audio válido para guardar en el dispositivo.")
+        }
+        val finalName = resolveFilenameWithExtension(desiredFilename, mimeType, sourceFile)
+        val resolvedMime = guessMimeType(finalName, mimeType)
+        val cleanSub = sanitizeFilename(subfolder, fallback = "").trim('_', ' ', '.')
+        val relPath = if (cleanSub.isNotBlank()) {
+            "${Environment.DIRECTORY_MUSIC}/Kuro/$cleanSub"
+        } else {
+            "${Environment.DIRECTORY_MUSIC}/Kuro"
+        }
+        val displayPrefix = if (cleanSub.isNotBlank()) "Música/Kuro/$cleanSub" else "Música/Kuro"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.Audio.Media.DISPLAY_NAME, finalName)
+                put(MediaStore.Audio.Media.MIME_TYPE, resolvedMime)
+                put(MediaStore.Audio.Media.RELATIVE_PATH, relPath)
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+                put(MediaStore.Audio.Media.IS_PENDING, 1)
+            }
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val uri = resolver.insert(collection, values)
+                ?: throw IOException("Android no permitió crear el audio en $displayPrefix.")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { inp ->
+                        inp.copyTo(out, bufferSize = HighSpeedDownloadEngine.COPY_BUFFER_BYTES)
+                    }
+                    out.flush()
+                } ?: throw IOException("No se pudo escribir el archivo en $displayPrefix.")
+                val doneValues = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
+                resolver.update(uri, doneValues, null, null)
+                DeviceExportResult(
+                    uri = uri,
+                    displayLocation = "$displayPrefix/$finalName",
+                    finalFilename = finalName
+                )
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        } else {
+            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir
+            val dir = if (cleanSub.isNotBlank()) File(File(baseDir, "Kuro"), cleanSub) else File(baseDir, "Kuro")
+            dir.mkdirs()
+            var dest = File(dir, finalName)
+            if (dest.exists()) {
+                val base = finalName.substringBeforeLast('.')
+                val ext = finalName.substringAfterLast('.', "")
+                dest = if (ext.isNotEmpty()) File(dir, "${base}_${System.currentTimeMillis()}.$ext")
+                else File(dir, "${finalName}_${System.currentTimeMillis()}")
+            }
+            sourceFile.copyTo(dest, overwrite = true)
+            DeviceExportResult(
+                uri = Uri.fromFile(dest),
+                displayLocation = "$displayPrefix/${dest.name}",
                 finalFilename = dest.name
             )
         }

@@ -86,8 +86,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import com.example.data.model.VideoFolder
 import com.example.data.model.VideoItem
+import com.example.data.music.ExternalAudioFormat
+import com.example.data.music.ExternalMusicCollectionResult
 import com.example.data.web.DetectedWebVideoItem
 import com.example.data.web.DynamicWebSearchVideoDownloader
 import com.example.data.web.ExternalDownloadDestination
@@ -102,9 +106,15 @@ enum class VideoDownloaderEntryMode {
     WEB_PAGE_CAPTURE
 }
 
+enum class ExternalDownloaderMediaMode {
+    AUTO_VIDEO,
+    MUSIC_AND_PLAYLISTS
+}
+
 data class VideoDownloaderUiState(
     val isOpen: Boolean = false,
     val mode: VideoDownloaderEntryMode = VideoDownloaderEntryMode.URL_SERVICE,
+    val mediaMode: ExternalDownloaderMediaMode = ExternalDownloaderMediaMode.AUTO_VIDEO,
     val inputUrl: String = "",
     val manualDownloaderPageUrl: String = "",
     val pageTitle: String = "",
@@ -135,7 +145,17 @@ data class VideoDownloaderUiState(
     val completedVideo: VideoItem? = null,
     val completedDeviceLocation: String? = null,
     val completedDeviceUri: String? = null,
-    val completedFilename: String? = null
+    val completedFilename: String? = null,
+    // External Music & Playlists
+    val selectedAudioFormat: ExternalAudioFormat = ExternalAudioFormat.M4A,
+    val musicCollection: ExternalMusicCollectionResult? = null,
+    val selectedMusicTrackIds: Set<String> = emptySet(),
+    val musicFolderName: String = "",
+    val musicBatchCompletedCount: Int = 0,
+    val musicBatchFailedCount: Int = 0,
+    val musicBatchTotalCount: Int = 0,
+    val musicBatchCurrentTitle: String = "",
+    val completedMusicSummary: String? = null
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -165,6 +185,12 @@ fun VideoDownloaderModal(
     onCancelDownload: () -> Unit,
     onPlayCompletedVideo: (VideoItem) -> Unit,
     onOpenInWebBrowser: (String) -> Unit = {},
+    onToggleMusicTrack: (String) -> Unit = {},
+    onSelectAllMusicTracks: (Boolean) -> Unit = {},
+    onSelectAudioFormat: (ExternalAudioFormat) -> Unit = {},
+    onMusicFolderNameChange: (String) -> Unit = {},
+    onStartMusicDownload: () -> Unit = {},
+    onOpenKuroMusic: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -206,6 +232,8 @@ fun VideoDownloaderModal(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val isMusicFlow = state.mediaMode == ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS ||
+                    state.musicCollection != null
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -214,10 +242,10 @@ fun VideoDownloaderModal(
                         .background(kuro.accentSubtle)
                 ) {
                     Icon(
-                        imageVector = if (state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE) {
-                            Icons.Default.VideoLibrary
-                        } else {
-                            Icons.Default.CloudDownload
+                        imageVector = when {
+                            isMusicFlow -> Icons.Default.MusicNote
+                            state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> Icons.Default.VideoLibrary
+                            else -> Icons.Default.CloudDownload
                         },
                         contentDescription = null,
                         tint = kuro.accent
@@ -225,17 +253,21 @@ fun VideoDownloaderModal(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE) {
-                            "Vídeos en esta página"
-                        } else {
-                            "Descargar vídeo por enlace"
+                        text = when {
+                            isMusicFlow -> "Descargar música o playlist"
+                            state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> "Vídeos en esta página"
+                            else -> "Descargar vídeo por enlace"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = kuro.textPrimary
                     )
                     Text(
-                        text = "Sin límite de velocidad · Flujos paralelos",
+                        text = if (isMusicFlow) {
+                            "Spotify, YT Music, SoundCloud, Deezer, Bandcamp y MP3"
+                        } else {
+                            "Sin límite de velocidad · Flujos paralelos"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = kuro.accent
                     )
@@ -252,12 +284,27 @@ fun VideoDownloaderModal(
             ) {
                 // URL Input Section (shown in URL mode, or collapsible fallback in Web mode)
                 if (state.mode == VideoDownloaderEntryMode.URL_SERVICE) {
+                    val isMusicUi = state.mediaMode == ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS ||
+                        state.musicCollection != null
                     OutlinedTextField(
                         value = state.inputUrl,
                         onValueChange = onUrlChange,
                         enabled = !state.isResolving && !state.isDownloading,
-                        label = { Text("Enlace de TikTok, Instagram, YouTube, X, etc.") },
-                        placeholder = { Text("https://www.tiktok.com/...") },
+                        label = {
+                            Text(
+                                if (isMusicUi) {
+                                    "Enlace de Spotify, YT Music, SoundCloud, etc."
+                                } else {
+                                    "Enlace de TikTok, Instagram, YouTube, X, etc."
+                                }
+                            )
+                        },
+                        placeholder = {
+                            Text(
+                                if (isMusicUi) "https://open.spotify.com/playlist/..."
+                                else "https://www.tiktok.com/..."
+                            )
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
@@ -302,7 +349,12 @@ fun VideoDownloaderModal(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("TikTok", "Instagram", "Facebook", "X / Twitter", "Reddit", "Pinterest", "Vimeo", "Dailymotion", "MP4 / M3U8").forEach { tag ->
+                        val tags = if (isMusicUi) {
+                            listOf("Spotify", "YT Music", "Playlists", "SoundCloud", "Deezer", "Apple Music", "Bandcamp", "MP3 / M4A")
+                        } else {
+                            listOf("TikTok", "Instagram", "Facebook", "X / Twitter", "Reddit", "Pinterest", "Vimeo", "Dailymotion", "MP4 / M3U8")
+                        }
+                        tags.forEach { tag ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -350,8 +402,11 @@ fun VideoDownloaderModal(
                         }
                     }
 
-                    // Manual downloader page fallback & "Descargar en la web" actions (same URL section)
-                    if (state.detectedVideos.isEmpty()) {
+                    // Manual downloader page fallback & "Descargar en la web" actions (video mode only when nothing resolved yet)
+                    if (state.detectedVideos.isEmpty() &&
+                        state.musicCollection == null &&
+                        state.mediaMode == ExternalDownloaderMediaMode.AUTO_VIDEO
+                    ) {
                         var showManualOverride by remember {
                             mutableStateOf(state.resolveError != null || state.manualDownloaderPageUrl.isNotBlank())
                         }
@@ -922,6 +977,226 @@ fun VideoDownloaderModal(
                     }
                 }
 
+                // External Music & Playlist Section (Spotify, YT Music, SoundCloud, Deezer, Apple Music, Direct Audio)
+                val musicCol = state.musicCollection
+                if (musicCol != null && musicCol.tracks.isNotEmpty()) {
+                    val selectedCount = musicCol.tracks.count { it.id in state.selectedMusicTrackIds }
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(10.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(kuro.accentSubtle)
+                            ) {
+                                if (musicCol.coverUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = musicCol.coverUrl,
+                                        contentDescription = musicCol.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.matchParentSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Default.MusicNote, null, tint = kuro.accent)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = musicCol.platformLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent
+                                )
+                                Text(
+                                    text = musicCol.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (musicCol.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = musicCol.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (musicCol.tracks.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Canciones ($selectedCount/${musicCol.tracks.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(
+                                    enabled = !state.isDownloading,
+                                    onClick = { onSelectAllMusicTracks(true) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) { Text("Todas", color = kuro.accent) }
+                                TextButton(
+                                    enabled = !state.isDownloading,
+                                    onClick = { onSelectAllMusicTracks(false) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) { Text("Ninguna", color = kuro.textSecondary) }
+                            }
+                        }
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 200.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            musicCol.tracks.forEachIndexed { idx, tr ->
+                                val isChecked = tr.id in state.selectedMusicTrackIds
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isChecked) kuro.accentSubtle.copy(alpha = 0.25f) else kuro.bgElevated)
+                                        .clickable(enabled = !state.isDownloading) { onToggleMusicTrack(tr.id) }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        enabled = !state.isDownloading,
+                                        onCheckedChange = { onToggleMusicTrack(tr.id) },
+                                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${idx + 1}. ${tr.title}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val meta = buildString {
+                                            if (tr.artist.isNotBlank()) append(tr.artist)
+                                            if (tr.durationSec > 0L) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append(formatMusicTime(tr.durationSec * 1000L))
+                                            }
+                                        }
+                                        if (meta.isNotBlank()) {
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = kuro.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Formato de audio",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExternalAudioFormat.entries.forEach { fmt ->
+                            FilterChip(
+                                selected = state.selectedAudioFormat == fmt,
+                                enabled = !state.isDownloading,
+                                onClick = { onSelectAudioFormat(fmt) },
+                                leadingIcon = { Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(fmt.label, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                )
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = state.musicFolderName,
+                        onValueChange = onMusicFolderNameChange,
+                        enabled = !state.isDownloading,
+                        label = { Text(if (musicCol.tracks.size > 1) "Nombre de la playlist / carpeta" else "Nombre de la canción") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        text = "¿Dónde guardarla?",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            Triple(ExternalDownloadDestination.APP_ONLY, "Solo en Kuro Music", Icons.Default.MusicNote),
+                            Triple(ExternalDownloadDestination.DEVICE_ONLY, "Solo en dispositivo", Icons.Default.PhoneAndroid),
+                            Triple(ExternalDownloadDestination.APP_AND_DEVICE, "Kuro y dispositivo", Icons.Default.SaveAlt)
+                        ).forEach { (dest, label, icon) ->
+                            FilterChip(
+                                selected = state.destination == dest,
+                                enabled = !state.isDownloading,
+                                onClick = { onSelectDestination(dest) },
+                                leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = kuro.accentSubtle,
+                                    selectedLabelColor = kuro.accent
+                                )
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (state.destination) {
+                            ExternalDownloadDestination.APP_ONLY ->
+                                "Se guarda dentro de la biblioteca offline de Kuro Music."
+                            ExternalDownloadDestination.DEVICE_ONLY ->
+                                "Se guarda directo en la carpeta Música/Kuro del dispositivo."
+                            ExternalDownloadDestination.APP_AND_DEVICE ->
+                                "Se guarda en Kuro Music y además en la carpeta Música/Kuro del dispositivo."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary
+                    )
+                }
+
                 // Live Download Progress Card (active or paused)
                 AnimatedVisibility(visible = state.isDownloading || state.isPaused) {
                     Surface(
@@ -965,8 +1240,21 @@ fun VideoDownloaderModal(
                                 )
                             }
 
+                            if (state.musicBatchTotalCount > 0 && state.isDownloading) {
+                                Text(
+                                    text = "${state.musicBatchCompletedCount}/${state.musicBatchTotalCount} canciones" +
+                                        if (state.musicBatchCurrentTitle.isNotBlank()) " · ${state.musicBatchCurrentTitle}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = kuro.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
                             val hasBytesProgress = state.downloadedBytes > 0L && state.totalBytes > 0L
                             val hasPctProgress = state.ytdlpPercent != null
+                            val hasBatchProgress = state.musicBatchTotalCount > 1 && state.isDownloading && !hasBytesProgress && !hasPctProgress
                             if (hasPctProgress && state.isDownloading) {
                                 LinearProgressIndicator(
                                     progress = { (state.ytdlpPercent!! / 100f).coerceIn(0f, 1f) },
@@ -979,6 +1267,14 @@ fun VideoDownloaderModal(
                                 LinearProgressIndicator(
                                     progress = { pct },
                                     color = if (state.isPaused) kuro.warning else kuro.accent,
+                                    trackColor = kuro.bgElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else if (hasBatchProgress) {
+                                val pct = (state.musicBatchCompletedCount.toFloat() / state.musicBatchTotalCount.toFloat()).coerceIn(0f, 1f)
+                                LinearProgressIndicator(
+                                    progress = { pct },
+                                    color = kuro.accent,
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1091,9 +1387,12 @@ fun VideoDownloaderModal(
                     }
                 }
 
-                val hasCompletion = state.completedVideo != null || state.completedDeviceLocation != null
+                val hasCompletion = state.completedVideo != null ||
+                    state.completedDeviceLocation != null ||
+                    !state.completedMusicSummary.isNullOrBlank()
                 if (hasCompletion) {
                     val doneVid = state.completedVideo
+                    val isMusicDone = !state.completedMusicSummary.isNullOrBlank()
                     Surface(
                         color = kuro.success.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(14.dp),
@@ -1113,7 +1412,11 @@ fun VideoDownloaderModal(
                                 Icon(Icons.Default.CheckCircle, null, tint = kuro.success)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (doneVid != null) "Guardado en Sala de Vídeos" else "Guardado en el dispositivo",
+                                        text = when {
+                                            isMusicDone -> state.completedMusicSummary!!
+                                            doneVid != null -> "Guardado en Sala de Vídeos"
+                                            else -> "Guardado en el dispositivo"
+                                        },
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = kuro.success
@@ -1137,7 +1440,18 @@ fun VideoDownloaderModal(
                                     }
                                 }
                             }
-                            if (doneVid != null) {
+                            if (isMusicDone && state.destination != ExternalDownloadDestination.DEVICE_ONLY) {
+                                Button(
+                                    onClick = onOpenKuroMusic,
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Default.MusicNote, null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Abrir en Kuro Music", fontWeight = FontWeight.Bold)
+                                }
+                            } else if (doneVid != null) {
                                 Button(
                                     onClick = { onPlayCompletedVideo(doneVid) },
                                     colors = ButtonDefaults.buttonColors(containerColor = kuro.success),
@@ -1153,7 +1467,7 @@ fun VideoDownloaderModal(
                                     onClick = {
                                         runCatching {
                                             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                                setDataAndType(Uri.parse(state.completedDeviceUri), "video/*")
+                                                setDataAndType(Uri.parse(state.completedDeviceUri), if (isMusicDone) "audio/*" else "video/*")
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(viewIntent)
@@ -1218,6 +1532,33 @@ fun VideoDownloaderModal(
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Detener análisis")
+                }
+            } else if (state.musicCollection != null && state.musicCollection.tracks.any { it.id in state.selectedMusicTrackIds }) {
+                val count = state.musicCollection.tracks.count { it.id in state.selectedMusicTrackIds }
+                Button(
+                    onClick = {
+                        val trigger = { onStartMusicDownload() }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            pendingDownloadTrigger = trigger
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            trigger()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("music_start_download_btn")
+                ) {
+                    Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (count > 1) "Descargar $count canciones" else "Descargar canción (${state.selectedAudioFormat.ext.uppercase()})",
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             } else if (selectedVideo != null && selectedOption != null) {
                 Button(

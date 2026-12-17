@@ -306,3 +306,24 @@ data class KuroMusicSearchResponse(
     val topResult: KuroMusicShelfItem? = null,
     val results: List<MusicSearchResult> = emptyList()
 )
+
+data class YtmAccountSession(
+    val isSignedIn: Boolean = false,
+    val accountName: String = "",
+    val accountHandle: String = "",
+    val accountEmail: String = "",
+    val avatarUrl: String = "",
+    val lastSyncedMs: Long = 0L
+)
+
+data class YtmAccountLibraryState(
+    val likedPlaylistBrowseId: String = "VLLM",
+    val likedSongsCountHint: String = "",
+    val playlists: List<KuroMusicShelfItem> = emptyList(),
+    val albums: List<KuroMusicShelfItem> = emptyList(),
+    val artists: List<KuroMusicShelfItem> = emptyList(),
+    val historyTracks: List<KuroMusicShelfItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
