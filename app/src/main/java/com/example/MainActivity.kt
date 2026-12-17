@@ -103,7 +103,6 @@ import com.example.data.model.KuroFeatureFlags
 import com.example.data.model.MangaItem
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
-import com.example.data.music.KuroMusicTab
 import com.example.data.web.BackgroundTaskStatus
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.KuroDownloadWorker
@@ -833,12 +832,7 @@ fun KuroLibraryApp(
                                                         viewModel.navigateToTab(NavTab.LIBRARY)
                                                     },
                                                     onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
-                                                    onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
-                                                    onOpenVideoDownloader = { viewModel.openVideoUrlDownloader() },
-                                                    onOpenMusicDownloads = {
-                                                        viewModel.selectKuroMusicTab(KuroMusicTab.HOME)
-                                                        viewModel.navigateToTab(NavTab.MULTIMEDIA)
-                                                    }
+                                                    onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() }
                                                 )
                                             }
 

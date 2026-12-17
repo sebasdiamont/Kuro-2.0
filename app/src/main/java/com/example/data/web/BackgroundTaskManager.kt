@@ -2110,7 +2110,6 @@ class BackgroundTaskManager(
         var checkpoint = initialCheckpoint
         val scannedMap = ConcurrentHashMap<Int, SerializedStagedMangaChapter>(checkpoint.scannedMangaChapters)
         val failedChaptersMap = ConcurrentHashMap<Int, String>(checkpoint.failedMangaChapterIndices)
-        val downloadedPagesMap = ConcurrentHashMap<String, SerializedDownloadedMangaPage>(checkpoint.downloadedMangaPages)
         val failedImagesByChapter = ConcurrentHashMap<Int, ConcurrentHashMap<Int, ExtractedWebImage>>()
 
         val mangaRootDir = resolveMangaOutputRootDir(task.title, task.mangaOutputRootPath)
@@ -2395,7 +2394,7 @@ class BackgroundTaskManager(
                     builtMangaId = targetMangaId,
                     scannedMangaChapters = scannedMap.toMap(),
                     failedMangaChapterIndices = failedChaptersMap.toMap(),
-                    downloadedMangaPages = downloadedPagesMap.toMap()
+                    downloadedMangaPages = emptyMap()
                 )
                 saveCheckpoint(checkpoint)
             }
@@ -2710,39 +2709,18 @@ class BackgroundTaskManager(
 
                                 // Reconcile images against already-saved files on disk (Imagen 001.<ext> etc.)
                                 val imageDetails = selectedImages.mapIndexed { imgIdx, img ->
-                                    val pageKey = "${idx}_${imgIdx}"
-                                    val recorded = downloadedPagesMap[pageKey]
-                                    val recordedFile = recorded?.filePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
-                                    val diskFile = recordedFile ?: findExistingChapterImageFile(chDir, imgIdx)
+                                    val diskFile = findExistingChapterImageFile(chDir, imgIdx)
                                     if (diskFile != null) {
-                                        val measuredBounds = if (recorded == null) {
-                                            runCatching {
-                                                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                                android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath, opts)
-                                                if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
-                                            }.getOrNull() ?: runCatching {
-                                                WebMangaCreator.parseRasterHeaderDimensions(diskFile.readBytes())
-                                            }.getOrNull()
-                                        } else null
-                                        val finalW = recorded?.width ?: measuredBounds?.first ?: img.width
-                                        val finalH = recorded?.height ?: measuredBounds?.second ?: img.height
-                                        val finalThumbWarn = recorded?.isThumbnailWarning
-                                            ?: (finalW > 0 && finalH > 0 && (maxOf(finalW, finalH) < 550 || minOf(finalW, finalH) < 320))
-                                        if (recordedFile == null) {
-                                            downloadedPagesMap[pageKey] = SerializedDownloadedMangaPage(
-                                                chapterIdx = idx,
-                                                imageIdx = imgIdx,
-                                                imageId = img.id,
-                                                filePath = diskFile.absolutePath,
-                                                ext = diskFile.extension.ifBlank { "jpg" },
-                                                urlUsed = img.highResUrl ?: img.url,
-                                                width = finalW,
-                                                height = finalH,
-                                                byteSize = diskFile.length(),
-                                                isThumbnailWarning = finalThumbWarn,
-                                                candidatesTested = 1
-                                            )
-                                        }
+                                        val measuredBounds = runCatching {
+                                            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                            android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath, opts)
+                                            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+                                        }.getOrNull() ?: runCatching {
+                                            WebMangaCreator.parseRasterHeaderDimensions(diskFile.readBytes())
+                                        }.getOrNull()
+                                        val finalW = measuredBounds?.first ?: img.width
+                                        val finalH = measuredBounds?.second ?: img.height
+                                        val finalThumbWarn = finalW > 0 && finalH > 0 && (maxOf(finalW, finalH) < 550 || minOf(finalW, finalH) < 320)
                                         ChapterImageDownloadDetail(
                                             imageIndex = imgIdx,
                                             fileName = diskFile.name,

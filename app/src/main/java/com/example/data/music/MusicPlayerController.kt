@@ -18,7 +18,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -617,7 +616,7 @@ class MusicPlayerController private constructor(
                 MusicStreamRegistry.forget(track.sourceVideoId)
             }
 
-            val resolved: ResolvedMusicStream? = try {
+            val resolved: ResolvedMusicStream? = runCatching {
                 streamResolver?.invoke(track) ?: streamUrlResolver?.invoke(track)?.let { (u, codec) ->
                     val client = MusicPlayerClient.forStreamUrl(u)
                     ResolvedMusicStream(
@@ -627,22 +626,7 @@ class MusicPlayerController private constructor(
                         headers = client.mediaHeaders()
                     )
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (_state.value.currentTrack?.id != track.id) return@launch
-                _state.update {
-                    it.copy(
-                        isBuffering = false,
-                        isPlaying = false,
-                        audioCodecLabel = "",
-                        errorMessage = error.message?.takeIf { message -> message.isNotBlank() }
-                            ?: "No se pudo obtener la transmisión de audio."
-                    )
-                }
-                syncServiceNotification()
-                return@launch
-            }
+            }.getOrNull()
 
             // Guard against rapid skips while resolving
             if (_state.value.currentTrack?.id != track.id) return@launch

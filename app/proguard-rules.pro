@@ -28,8 +28,6 @@
 -dontwarn org.tukaani.xz.**
 -dontwarn com.yausername.**
 -dontwarn okio.**
-# Rhino's optional JavaBeans bridge is JVM-only; Android has no java.beans API.
--dontwarn java.beans.**
 
 # SLF4J 1.7.x (pulled transitively by com.github.junrar:junrar:7.5.5) probes
 # org.slf4j.impl.StaticLoggerBinder inside a NoClassDefFoundError try/catch

@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Translate
@@ -119,8 +118,6 @@ fun HomeScreen(
     onSelectShelfAndOpenLibrary: (String) -> Unit = { onNavigateTab(NavTab.LIBRARY) },
     onOpenAutoManga: () -> Unit = {},
     onOpenAutoNovel: () -> Unit = {},
-    onOpenVideoDownloader: () -> Unit = {},
-    onOpenMusicDownloads: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -284,26 +281,6 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("home_empty_novel_url")
-                    )
-                    KuroActionTile(
-                        icon = Icons.Default.VideoLibrary,
-                        title = if (s.isEnglish) "Download video" else "Descargar video",
-                        subtitle = if (s.isEnglish) "YouTube and other sites" else "YouTube y otros sitios",
-                        accent = kuro.accentSecondary,
-                        onClick = onOpenVideoDownloader,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_empty_video_download")
-                    )
-                    KuroActionTile(
-                        icon = Icons.Default.MusicNote,
-                        title = if (s.isEnglish) "Download music" else "Descargar música",
-                        subtitle = if (s.isEnglish) "Find and save songs" else "Buscar y guardar canciones",
-                        accent = kuro.accent,
-                        onClick = onOpenMusicDownloads,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_empty_music_download")
                     )
                     KuroActionTile(
                         icon = Icons.Default.Translate,
@@ -619,24 +596,6 @@ fun HomeScreen(
                             accent = kuro.accent,
                             onClick = onOpenImport,
                             testTag = "home_quick_import"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.VideoLibrary,
-                            label = if (s.isEnglish) "Download video" else "Descargar video",
-                            accent = kuro.accentSecondary,
-                            onClick = onOpenVideoDownloader,
-                            testTag = "home_quick_video_download"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.MusicNote,
-                            label = if (s.isEnglish) "Download music" else "Descargar música",
-                            accent = kuro.accent,
-                            onClick = onOpenMusicDownloads,
-                            testTag = "home_quick_music_download"
                         )
                     }
                     if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {

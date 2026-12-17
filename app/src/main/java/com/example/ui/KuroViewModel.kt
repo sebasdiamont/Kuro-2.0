@@ -708,6 +708,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         musicPlayerController.streamResolver = { track ->
             kuroMusicInnertube.resolvePlayableStream(track.sourceVideoId)
         }
+        musicPlayerController.streamUrlResolver = { track ->
+            kuroMusicInnertube.resolvePlayableStreamUrl(track.sourceVideoId)
+        }
         musicPlayerController.autoPlayTracksProvider = { seed ->
             if (seed.sourceVideoId.isNotBlank()) {
                 kuroMusicInnertube.fetchUpNextRadio(seed.sourceVideoId).getOrDefault(emptyList())

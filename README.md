@@ -90,10 +90,6 @@ Kuro Library is an independent project and is not affiliated with or endorsed by
 
 Users are responsible for complying with applicable copyright laws and the terms of service of external platforms.
 
-License
-
-Kuro Library 2.0 is distributed under the GNU General Public License v3.0. The YouTube Music stream-resolution fallback is adapted from [BitChord](https://github.com/kushagrasinghx/BitChord), also licensed under GPL-3.0. See `LICENSE`.
-
 ---
 
 <p align="center">

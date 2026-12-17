@@ -5,7 +5,6 @@
 package com.example.data.music
 
 import android.content.Context
-import android.util.Log
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.YoutubeHybridExtractor
@@ -59,21 +58,11 @@ class KuroMusicInnertubeService(context: Context) {
     private val inFlightResolves = ConcurrentHashMap<String, CompletableDeferred<ResolvedMusicStream?>>()
 
     companion object {
-        private const val TAG = "KuroMusicStream"
-        private const val YTM_WEB_REMIX_FALLBACK_VERSION = "1.20260707.12.00"
+        private const val YTM_WEB_REMIX_VERSION = "1.20260707.12.00"
         private const val WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
         private const val PROBE_RANGE_END_BYTE = 16_383L
         private const val PROBE_MIN_BYTES = 2_048L
-        private val CLIENT_VERSION_PATTERN =
-            Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
-        private val VISITOR_DATA_PATTERN = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
-
-        @Volatile
-        private var cachedWebRemixVersion: String? = null
-
-        private fun webRemixVersion(): String =
-            cachedWebRemixVersion?.takeIf { it.isNotBlank() } ?: YTM_WEB_REMIX_FALLBACK_VERSION
     }
 
     // -------------------------------------------------------------------------
@@ -156,39 +145,26 @@ class KuroMusicInnertubeService(context: Context) {
             if (!forceRefresh) {
                 cachedVisitorData?.takeIf { it.isNotBlank() }?.let { return@withLock it }
             }
-            val shellHtml = try {
-                val request = Request.Builder()
-                    .url("https://music.youtube.com/")
-                    .header("User-Agent", WEB_UA)
-                    .get()
-                    .build()
-                withContext(Dispatchers.IO) {
-                    http.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) response.body?.string().orEmpty() else ""
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "No se pudo leer la configuración web de YouTube Music.", error)
-                ""
-            }
-            CLIENT_VERSION_PATTERN.find(shellHtml)?.groupValues?.getOrNull(1)
-                ?.takeIf { it.isNotBlank() }
-                ?.let { cachedWebRemixVersion = it }
-
-            val visitorFromShell = VISITOR_DATA_PATTERN.find(shellHtml)?.groupValues?.getOrNull(1).orEmpty()
-            val minted = visitorFromShell.ifBlank {
+            val minted = runCatching {
                 val bodyJson = buildJsonObject {
                     put("context", buildWebRemixContext(null))
                 }.toString()
-                val response = postInnertube(
-                    "https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false",
-                    bodyJson
-                )
-                val parsed = response?.let { json.parseToJsonElement(it).asObj() }
-                parsed?.get("responseContext").asObj()?.str("visitorData").orEmpty()
-            }
+                val resp = postInnertube("https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false", bodyJson)
+                val parsed = resp?.let { json.parseToJsonElement(it).asObj() }
+                parsed?.get("responseContext").asObj()?.str("visitorData")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: runCatching {
+                        val req = Request.Builder()
+                            .url("https://music.youtube.com/")
+                            .header("User-Agent", WEB_UA)
+                            .get()
+                            .build()
+                        http.newCall(req).execute().use { r ->
+                            val html = r.body?.string().orEmpty()
+                            Regex("\"VISITOR_DATA\"\\s*:\\s*\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1).orEmpty()
+                        }
+                    }.getOrDefault("")
+            }.getOrDefault("")
             if (minted.isNotBlank()) cachedVisitorData = minted
             minted
         }
@@ -200,7 +176,7 @@ class KuroMusicInnertubeService(context: Context) {
         return buildJsonObject {
             put("client", buildJsonObject {
                 put("clientName", "WEB_REMIX")
-                put("clientVersion", webRemixVersion())
+                put("clientVersion", YTM_WEB_REMIX_VERSION)
                 put("hl", lang)
                 put("gl", country)
                 if (!visitor.isNullOrBlank()) put("visitorData", visitor)
@@ -213,7 +189,7 @@ class KuroMusicInnertubeService(context: Context) {
         bodyJson: String,
         userAgent: String = WEB_UA,
         clientNameHeader: String = "67",
-        clientVersionHeader: String = webRemixVersion(),
+        clientVersionHeader: String = YTM_WEB_REMIX_VERSION,
         visitorData: String? = null,
         origin: String? = "https://music.youtube.com",
         referer: String? = "https://music.youtube.com/",
@@ -923,16 +899,6 @@ class KuroMusicInnertubeService(context: Context) {
             ytCookies = ytCookies
         )
         if (tier1Result != null) return tier1Result
-
-        val newPipeStream = try {
-            KuroNewPipeAudioResolver.resolve(videoId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Log.w(TAG, "NewPipe no pudo resolver el audio para videoId=$videoId.", error)
-            null
-        }
-        if (newPipeStream != null) return newPipeStream
 
         // Tier 2: Watch-page HTML ytInitialPlayerResponse + WebView JS signatureCipher deciphering
         val watchSource = runCatching {
