@@ -39,7 +39,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * BitChord-inspired Music search, album/playlist expansion, and queued multi-download engine
+ * Kuro Music-inspired Music search, album/playlist expansion, and queued multi-download engine
  * using YouTube / YouTube Music Innertube + Kuro's HighSpeedDownloadEngine & yt-dlp hybrid core.
  */
 class MusicDownloaderService(

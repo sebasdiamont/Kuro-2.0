@@ -110,15 +110,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.data.music.BitChordDetailPage
-import com.example.data.music.BitChordHomeChip
-import com.example.data.music.BitChordHomeFeed
-import com.example.data.music.BitChordHomeShelf
-import com.example.data.music.BitChordMoodGenre
-import com.example.data.music.BitChordMoodSection
-import com.example.data.music.BitChordMusicTab
-import com.example.data.music.BitChordSearchFilter
-import com.example.data.music.BitChordShelfItem
+import com.example.data.model.VideoItem
+import com.example.data.model.VideoFolder
+import com.example.data.model.VideoStorageMode
+import com.example.data.music.KuroMusicDetailPage
+import com.example.data.music.KuroMusicHomeChip
+import com.example.data.music.KuroMusicHomeFeed
+import com.example.data.music.KuroMusicHomeShelf
+import com.example.data.music.KuroMusicMoodGenre
+import com.example.data.music.KuroMusicMoodSection
+import com.example.data.music.KuroMusicTab
+import com.example.data.music.KuroMusicSearchFilter
+import com.example.data.music.KuroMusicShelfItem
 import com.example.data.music.MusicAlbumSummary
 import com.example.data.music.MusicArtistSummary
 import com.example.data.music.MusicDownloadStatus
@@ -129,12 +132,12 @@ import com.example.data.music.MusicSearchResult
 import com.example.data.music.MusicSearchResultType
 import com.example.data.music.MusicTrack
 import com.example.data.web.HighSpeedDownloadEngine
-import com.example.ui.components.BitChordAccentRed
-import com.example.ui.components.BitChordColors
-import com.example.ui.components.BitChordFloatingTabBar
-import com.example.ui.components.BitChordPillSegmentedControl
-import com.example.ui.components.rememberBitChordColors
-import com.example.ui.components.rememberBitChordDetailPalette
+import com.example.ui.components.Kuro MusicAccentRed
+import com.example.ui.components.KuroMusicColors
+import com.example.ui.components.KuroMusicFloatingTabBar
+import com.example.ui.components.Kuro MusicPillSegmentedControl
+import com.example.ui.components.rememberKuroMusicColors
+import com.example.ui.components.rememberKuro MusicDetailPalette
 import com.example.ui.modals.MusicCoverThumbnail
 import com.example.ui.modals.formatMusicTime
 import com.example.ui.theme.KuroMonoFont
@@ -185,36 +188,36 @@ fun MusicScreen(
     onAddTrackToPlaylist: (String, String) -> Unit,
     onRemoveTrackFromPlaylist: (String, String) -> Unit,
     onOpenLyricsForTrack: (MusicTrack) -> Unit,
-    // BitChord online & extended parameters (with defaults for complete safety)
-    activeTab: BitChordMusicTab = BitChordMusicTab.HOME,
-    onSelectTab: (BitChordMusicTab) -> Unit = {},
-    homeFeed: BitChordHomeFeed = BitChordHomeFeed(),
+    // Kuro Music online & extended parameters (with defaults for complete safety)
+    activeTab: KuroMusicTab = KuroMusicTab.HOME,
+    onSelectTab: (KuroMusicTab) -> Unit = {},
+    homeFeed: KuroMusicHomeFeed = KuroMusicHomeFeed(),
     selectedHomeChipParams: String? = null,
     isLoadingHome: Boolean = false,
     homeError: String? = null,
     onLoadHomeIfNeeded: () -> Unit = {},
     onRefreshHome: () -> Unit = {},
-    onSelectHomeChip: (BitChordHomeChip?) -> Unit = {},
+    onSelectHomeChip: (KuroMusicHomeChip?) -> Unit = {},
     onLoadMoreHome: () -> Unit = {},
-    exploreSections: List<BitChordMoodSection> = emptyList(),
+    exploreSections: List<KuroMusicMoodSection> = emptyList(),
     isLoadingExplore: Boolean = false,
     exploreError: String? = null,
     onLoadExploreIfNeeded: () -> Unit = {},
     onRefreshExplore: () -> Unit = {},
-    selectedMood: BitChordMoodGenre? = null,
-    moodShelves: List<BitChordHomeShelf> = emptyList(),
+    selectedMood: KuroMusicMoodGenre? = null,
+    moodShelves: List<KuroMusicHomeShelf> = emptyList(),
     isLoadingMoodDetail: Boolean = false,
-    onOpenMoodGenre: (BitChordMoodGenre) -> Unit = {},
+    onOpenMoodGenre: (KuroMusicMoodGenre) -> Unit = {},
     onCloseMoodDetail: () -> Unit = {},
-    searchFilter: BitChordSearchFilter = BitChordSearchFilter.ALL,
-    onSelectSearchFilter: (BitChordSearchFilter) -> Unit = {},
+    searchFilter: KuroMusicSearchFilter = KuroMusicSearchFilter.ALL,
+    onSelectSearchFilter: (KuroMusicSearchFilter) -> Unit = {},
     searchSuggestions: List<String> = emptyList(),
     searchHistory: List<String> = emptyList(),
-    topSearchResult: BitChordShelfItem? = null,
+    topSearchResult: KuroMusicShelfItem? = null,
     onSelectSearchHistory: (String) -> Unit = {},
     onRemoveSearchHistory: (String) -> Unit = {},
     onClearSearchHistory: () -> Unit = {},
-    activeDetailPage: BitChordDetailPage? = null,
+    activeDetailPage: KuroMusicDetailPage? = null,
     isLoadingDetail: Boolean = false,
     detailError: String? = null,
     onOpenBrowseItem: (browseId: String, titleHint: String) -> Unit = { _, _ -> },
@@ -225,14 +228,22 @@ fun MusicScreen(
         onPlayTracks(list, idx, false)
     },
     onDownloadMusicTrack: (MusicTrack) -> Unit = {},
+    videos: List<VideoItem> = emptyList(),
+    videoFolders: List<VideoFolder> = emptyList(),
+    onPlayVideo: (VideoItem) -> Unit = {},
+    onImportVideos: (List<android.net.Uri>, VideoStorageMode, String?) -> Unit = { _, _, _ -> },
+    onOpenUrlDownloader: (String?) -> Unit = {},
+    onDeleteVideos: (Set<String>) -> Unit = {},
+    onRenameVideo: (String, String) -> Unit = { _, _ -> },
+    onExportVideoToDevice: (VideoItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
-    val bc = rememberBitChordColors(isDark = kuro.isDark)
+    val bc = rememberKuroMusicColors(isDark = kuro.isDark)
 
     var localTab by remember { mutableStateOf(activeTab) }
     val currentTab = if (onSelectTab !== {}) activeTab else localTab
-    fun switchTab(next: BitChordMusicTab) {
+    fun switchTab(next: KuroMusicTab) {
         localTab = next
         onSelectTab(next)
     }
@@ -250,8 +261,8 @@ fun MusicScreen(
 
     LaunchedEffect(currentTab) {
         when (currentTab) {
-            BitChordMusicTab.HOME -> onLoadHomeIfNeeded()
-            BitChordMusicTab.EXPLORE -> onLoadExploreIfNeeded()
+            KuroMusicTab.HOME -> onLoadHomeIfNeeded()
+            KuroMusicTab.EXPLORE -> onLoadExploreIfNeeded()
             else -> Unit
         }
     }
@@ -269,7 +280,7 @@ fun MusicScreen(
             selectedArtistName != null ||
             selectedAlbumKey != null ||
             libraryDrill != LibraryDrillDown.ROOT ||
-            currentTab != BitChordMusicTab.HOME
+            currentTab != KuroMusicTab.HOME
     ) {
         when {
             showDownloadsDialog -> showDownloadsDialog = false
@@ -279,7 +290,7 @@ fun MusicScreen(
             selectedArtistName != null -> selectedArtistName = null
             selectedAlbumKey != null -> selectedAlbumKey = null
             libraryDrill != LibraryDrillDown.ROOT -> libraryDrill = LibraryDrillDown.ROOT
-            currentTab != BitChordMusicTab.HOME -> switchTab(BitChordMusicTab.HOME)
+            currentTab != KuroMusicTab.HOME -> switchTab(KuroMusicTab.HOME)
         }
     }
 
@@ -293,7 +304,7 @@ fun MusicScreen(
     ) {
         when {
             activeDetailPage != null || isLoadingDetail || !detailError.isNullOrBlank() -> {
-                BitChordDetailOverlay(
+                KuroMusicDetailOverlay(
                     detail = activeDetailPage,
                     isLoading = isLoadingDetail,
                     error = detailError,
@@ -319,7 +330,7 @@ fun MusicScreen(
             }
 
             selectedMood != null -> {
-                BitChordMoodDetailOverlay(
+                KuroMusicMoodDetailOverlay(
                     mood = selectedMood,
                     shelves = moodShelves,
                     isLoading = isLoadingMoodDetail,
@@ -347,8 +358,8 @@ fun MusicScreen(
 
             else -> {
                 when (currentTab) {
-                    BitChordMusicTab.HOME -> {
-                        BitChordHomeTab(
+                    KuroMusicTab.HOME -> {
+                        KuroMusicHomeTab(
                             colors = bc,
                             homeFeed = homeFeed,
                             selectedChipParams = selectedHomeChipParams,
@@ -384,8 +395,8 @@ fun MusicScreen(
                         )
                     }
 
-                    BitChordMusicTab.EXPLORE -> {
-                        BitChordExploreTab(
+                    KuroMusicTab.EXPLORE -> {
+                        KuroMusicExploreTab(
                             colors = bc,
                             sections = exploreSections,
                             isLoading = isLoadingExplore,
@@ -398,8 +409,8 @@ fun MusicScreen(
                         )
                     }
 
-                    BitChordMusicTab.SEARCH -> {
-                        BitChordSearchTab(
+                    KuroMusicTab.SEARCH -> {
+                        KuroMusicSearchTab(
                             colors = bc,
                             query = searchQuery,
                             selectedFilter = searchFilter,
@@ -417,21 +428,21 @@ fun MusicScreen(
                             onSelectFilter = { filter ->
                                 onSelectSearchFilter(filter)
                                 val mapped = when (filter) {
-                                    BitChordSearchFilter.SONGS, BitChordSearchFilter.VIDEOS -> MusicSearchResultType.TRACK
-                                    BitChordSearchFilter.ALBUMS -> MusicSearchResultType.ALBUM
-                                    BitChordSearchFilter.PLAYLISTS -> MusicSearchResultType.PLAYLIST
-                                    BitChordSearchFilter.ARTISTS -> MusicSearchResultType.ARTIST
-                                    BitChordSearchFilter.ALL -> null
+                                    KuroMusicSearchFilter.SONGS, KuroMusicSearchFilter.VIDEOS -> MusicSearchResultType.TRACK
+                                    KuroMusicSearchFilter.ALBUMS -> MusicSearchResultType.ALBUM
+                                    KuroMusicSearchFilter.PLAYLISTS -> MusicSearchResultType.PLAYLIST
+                                    KuroMusicSearchFilter.ARTISTS -> MusicSearchResultType.ARTIST
+                                    KuroMusicSearchFilter.ALL -> null
                                 }
                                 if (searchQuery.isNotBlank()) onSubmitSearch(mapped)
                             },
                             onSubmit = {
                                 val mapped = when (searchFilter) {
-                                    BitChordSearchFilter.SONGS, BitChordSearchFilter.VIDEOS -> MusicSearchResultType.TRACK
-                                    BitChordSearchFilter.ALBUMS -> MusicSearchResultType.ALBUM
-                                    BitChordSearchFilter.PLAYLISTS -> MusicSearchResultType.PLAYLIST
-                                    BitChordSearchFilter.ARTISTS -> MusicSearchResultType.ARTIST
-                                    BitChordSearchFilter.ALL -> null
+                                    KuroMusicSearchFilter.SONGS, KuroMusicSearchFilter.VIDEOS -> MusicSearchResultType.TRACK
+                                    KuroMusicSearchFilter.ALBUMS -> MusicSearchResultType.ALBUM
+                                    KuroMusicSearchFilter.PLAYLISTS -> MusicSearchResultType.PLAYLIST
+                                    KuroMusicSearchFilter.ARTISTS -> MusicSearchResultType.ARTIST
+                                    KuroMusicSearchFilter.ALL -> null
                                 }
                                 onSubmitSearch(mapped)
                             },
@@ -531,8 +542,8 @@ fun MusicScreen(
                         )
                     }
 
-                    BitChordMusicTab.LIBRARY -> {
-                        BitChordLibraryTab(
+                    KuroMusicTab.LIBRARY -> {
+                        KuroMusicLibraryTab(
                             colors = bc,
                             tracks = tracks,
                             playlists = playlists,
@@ -551,7 +562,7 @@ fun MusicScreen(
                             onSelectArtistName = { selectedArtistName = it },
                             onSelectAlbumKey = { selectedAlbumKey = it },
                             onOpenDownloads = { showDownloadsDialog = true },
-                            onGoSearch = { switchTab(BitChordMusicTab.SEARCH) },
+                            onGoSearch = { switchTab(KuroMusicTab.SEARCH) },
                             onPlayTracks = onPlayTracks,
                             onAddNextInQueue = onAddNextInQueue,
                             onAddToQueueEnd = onAddToQueueEnd,
@@ -566,12 +577,27 @@ fun MusicScreen(
                             onRemoveTrackFromPlaylist = onRemoveTrackFromPlaylist
                         )
                     }
+
+                    KuroMusicTab.VIDEOS -> {
+                        KuroMusicVideosTab(
+                            colors = bc,
+                            videos = videos,
+                            videoFolders = videoFolders,
+                            bottomPad = bottomScrollPad,
+                            onPlayVideo = onPlayVideo,
+                            onImportVideos = onImportVideos,
+                            onOpenUrlDownloader = onOpenUrlDownloader,
+                            onDeleteVideos = onDeleteVideos,
+                            onRenameVideo = onRenameVideo,
+                            onExportVideoToDevice = onExportVideoToDevice
+                        )
+                    }
                 }
             }
         }
 
-        // BitChord Floating Pill Tab Bar anchored cleanly at the bottom
-        BitChordFloatingTabBar(
+        // Kuro Music Floating Pill Tab Bar anchored cleanly at the bottom
+        KuroMusicFloatingTabBar(
             selectedTab = currentTab,
             onSelectTab = { next ->
                 onCloseDetailPage()
@@ -660,13 +686,13 @@ fun MusicScreen(
 }
 
 // =============================================================================
-// TOP BAR HELPER (BitChord Large Title + Download Queue Pill)
+// TOP BAR HELPER (Kuro Music Large Title + Download Queue Pill)
 // =============================================================================
 
 @Composable
-private fun BitChordPageHeader(
+private fun KuroMusicPageHeader(
     title: String,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     activeDownloadsCount: Int,
     onOpenDownloads: () -> Unit,
     extraAction: (@Composable () -> Unit)? = null
@@ -704,7 +730,7 @@ private fun BitChordPageHeader(
                     Icon(
                         imageVector = Icons.Rounded.CloudDownload,
                         contentDescription = "Cola de descargas",
-                        tint = if (activeDownloadsCount > 0) BitChordAccentRed else colors.onBackground,
+                        tint = if (activeDownloadsCount > 0) Kuro MusicAccentRed else colors.onBackground,
                         modifier = Modifier.size(18.dp)
                     )
                     if (activeDownloadsCount > 0) {
@@ -712,7 +738,7 @@ private fun BitChordPageHeader(
                             text = "$activeDownloadsCount",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = BitChordAccentRed
+                            color = Kuro MusicAccentRed
                         )
                     }
                 }
@@ -726,9 +752,9 @@ private fun BitChordPageHeader(
 // =============================================================================
 
 @Composable
-private fun BitChordHomeTab(
-    colors: BitChordColors,
-    homeFeed: BitChordHomeFeed,
+private fun KuroMusicHomeTab(
+    colors: KuroMusicColors,
+    homeFeed: KuroMusicHomeFeed,
     selectedChipParams: String?,
     isLoading: Boolean,
     error: String?,
@@ -736,13 +762,13 @@ private fun BitChordHomeTab(
     activeDownloadsCount: Int,
     bottomPad: androidx.compose.ui.unit.Dp,
     onRefresh: () -> Unit,
-    onSelectChip: (BitChordHomeChip?) -> Unit,
+    onSelectChip: (KuroMusicHomeChip?) -> Unit,
     onLoadMore: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onItemClick: (BitChordShelfItem, List<BitChordShelfItem>) -> Unit,
-    onDownloadItem: (BitChordShelfItem) -> Unit,
-    onAddNext: (BitChordShelfItem) -> Unit,
-    onAddEnd: (BitChordShelfItem) -> Unit,
+    onItemClick: (KuroMusicShelfItem, List<KuroMusicShelfItem>) -> Unit,
+    onDownloadItem: (KuroMusicShelfItem) -> Unit,
+    onAddNext: (KuroMusicShelfItem) -> Unit,
+    onAddEnd: (KuroMusicShelfItem) -> Unit,
     onPlayLocalTracks: (List<MusicTrack>, Int, Boolean) -> Unit
 ) {
     val offlineShowcase = remember(localTracks) {
@@ -754,7 +780,7 @@ private fun BitChordHomeTab(
         contentPadding = PaddingValues(bottom = bottomPad)
     ) {
         item {
-            BitChordPageHeader(
+            KuroMusicPageHeader(
                 title = "Escuchar",
                 colors = colors,
                 activeDownloadsCount = activeDownloadsCount,
@@ -767,7 +793,7 @@ private fun BitChordHomeTab(
             )
         }
 
-        // Mood / Activity Chips Strip (BitChord top chips)
+        // Mood / Activity Chips Strip (Kuro Music top chips)
         if (homeFeed.chips.isNotEmpty()) {
             item {
                 LazyRow(
@@ -779,7 +805,7 @@ private fun BitChordHomeTab(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) BitChordAccentRed else colors.surfaceVariant)
+                                .background(if (selected) Kuro MusicAccentRed else colors.surfaceVariant)
                                 .clickable {
                                     onSelectChip(if (selected) null else chip)
                                 }
@@ -806,9 +832,9 @@ private fun BitChordHomeTab(
                         .padding(vertical = 56.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    CircularProgressIndicator(color = BitChordAccentRed, modifier = Modifier.size(32.dp))
+                    CircularProgressIndicator(color = Kuro MusicAccentRed, modifier = Modifier.size(32.dp))
                     Spacer(Modifier.height(10.dp))
-                    Text("Cargando inicio BitChord…", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    Text("Cargando inicio Kuro Music…", fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
             }
         } else if (!error.isNullOrBlank() && homeFeed.shelves.isEmpty()) {
@@ -828,7 +854,7 @@ private fun BitChordHomeTab(
                         Spacer(Modifier.height(10.dp))
                         Button(
                             onClick = onRefresh,
-                            colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                            colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
                         ) { Text("Reintentar") }
                     }
                 }
@@ -885,11 +911,11 @@ private fun BitChordHomeTab(
             }
         }
 
-        // Online BitChord Shelves
+        // Online Kuro Music Shelves
         homeFeed.shelves.forEachIndexed { shelfIdx, shelf ->
             item(key = "shelf_${shelfIdx}_${shelf.title}") {
                 if (shelf.isQuickPicks) {
-                    BitChordQuickPicksShelf(
+                    Kuro MusicQuickPicksShelf(
                         shelf = shelf,
                         colors = colors,
                         onItemClick = { item -> onItemClick(item, shelf.items) },
@@ -898,7 +924,7 @@ private fun BitChordHomeTab(
                         onAddEnd = onAddEnd
                     )
                 } else {
-                    BitChordCarouselShelf(
+                    Kuro MusicCarouselShelf(
                         shelf = shelf,
                         colors = colors,
                         onItemClick = { item -> onItemClick(item, shelf.items) }
@@ -918,7 +944,7 @@ private fun BitChordHomeTab(
                 ) {
                     OutlinedButton(onClick = onLoadMore) {
                         if (isLoading) {
-                            CircularProgressIndicator(color = BitChordAccentRed, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            CircularProgressIndicator(color = Kuro MusicAccentRed, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                         }
                         Text("Cargar más mezclas", color = colors.onBackground)
@@ -930,13 +956,13 @@ private fun BitChordHomeTab(
 }
 
 @Composable
-private fun BitChordQuickPicksShelf(
-    shelf: BitChordHomeShelf,
-    colors: BitChordColors,
-    onItemClick: (BitChordShelfItem) -> Unit,
-    onDownloadItem: (BitChordShelfItem) -> Unit,
-    onAddNext: (BitChordShelfItem) -> Unit,
-    onAddEnd: (BitChordShelfItem) -> Unit
+private fun Kuro MusicQuickPicksShelf(
+    shelf: KuroMusicHomeShelf,
+    colors: KuroMusicColors,
+    onItemClick: (KuroMusicShelfItem) -> Unit,
+    onDownloadItem: (KuroMusicShelfItem) -> Unit,
+    onAddNext: (KuroMusicShelfItem) -> Unit,
+    onAddEnd: (KuroMusicShelfItem) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (shelf.subtitle.isNotBlank()) {
@@ -1034,10 +1060,10 @@ private fun BitChordQuickPicksShelf(
 }
 
 @Composable
-private fun BitChordCarouselShelf(
-    shelf: BitChordHomeShelf,
-    colors: BitChordColors,
-    onItemClick: (BitChordShelfItem) -> Unit
+private fun Kuro MusicCarouselShelf(
+    shelf: KuroMusicHomeShelf,
+    colors: KuroMusicColors,
+    onItemClick: (KuroMusicShelfItem) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         if (shelf.subtitle.isNotBlank()) {
@@ -1098,20 +1124,20 @@ private fun BitChordCarouselShelf(
 }
 
 // =============================================================================
-// TAB 2: EXPLORE (BitChord Colorful MoodGenreSleeve Cards)
+// TAB 2: EXPLORE (Kuro Music Colorful MoodGenreSleeve Cards)
 // =============================================================================
 
 @Composable
-private fun BitChordExploreTab(
-    colors: BitChordColors,
-    sections: List<BitChordMoodSection>,
+private fun KuroMusicExploreTab(
+    colors: KuroMusicColors,
+    sections: List<KuroMusicMoodSection>,
     isLoading: Boolean,
     error: String?,
     activeDownloadsCount: Int,
     bottomPad: androidx.compose.ui.unit.Dp,
     onRefresh: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onSelectMood: (BitChordMoodGenre) -> Unit
+    onSelectMood: (KuroMusicMoodGenre) -> Unit
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val columns = if (maxWidth >= 600.dp) 3 else 2
@@ -1120,7 +1146,7 @@ private fun BitChordExploreTab(
             contentPadding = PaddingValues(bottom = bottomPad)
         ) {
             item {
-                BitChordPageHeader(
+                KuroMusicPageHeader(
                     title = "Explorar",
                     colors = colors,
                     activeDownloadsCount = activeDownloadsCount,
@@ -1141,7 +1167,7 @@ private fun BitChordExploreTab(
                             .padding(vertical = 56.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        CircularProgressIndicator(color = BitChordAccentRed, modifier = Modifier.size(32.dp))
+                        CircularProgressIndicator(color = Kuro MusicAccentRed, modifier = Modifier.size(32.dp))
                         Spacer(Modifier.height(10.dp))
                         Text("Cargando géneros y ambientes…", fontSize = 13.sp, color = colors.onSurfaceVariant)
                     }
@@ -1158,7 +1184,7 @@ private fun BitChordExploreTab(
                         Spacer(Modifier.height(8.dp))
                         Button(
                             onClick = onRefresh,
-                            colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                            colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
                         ) { Text("Reintentar") }
                     }
                 }
@@ -1183,7 +1209,7 @@ private fun BitChordExploreTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         rowItems.forEach { genre ->
-                            BitChordMoodSleeveCard(
+                            Kuro MusicMoodSleeveCard(
                                 item = genre,
                                 onClick = { onSelectMood(genre) },
                                 modifier = Modifier.weight(1f)
@@ -1201,8 +1227,8 @@ private fun BitChordExploreTab(
 }
 
 @Composable
-private fun BitChordMoodSleeveCard(
-    item: BitChordMoodGenre,
+private fun Kuro MusicMoodSleeveCard(
+    item: KuroMusicMoodGenre,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1224,7 +1250,7 @@ private fun BitChordMoodSleeveCard(
             )
             .clickable { onClick() }
     ) {
-        // Left solid mood stripe matching BitChord MoodGenreSleeve
+        // Left solid mood stripe matching Kuro Music MoodGenreSleeve
         Box(
             modifier = Modifier
                 .width(6.dp)
@@ -1271,15 +1297,15 @@ private fun fallbackMoodColor(title: String): Color = when ((title.hashCode() an
 }
 
 @Composable
-private fun BitChordMoodDetailOverlay(
-    mood: BitChordMoodGenre,
-    shelves: List<BitChordHomeShelf>,
+private fun KuroMusicMoodDetailOverlay(
+    mood: KuroMusicMoodGenre,
+    shelves: List<KuroMusicHomeShelf>,
     isLoading: Boolean,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     bottomPad: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
-    onItemClick: (BitChordShelfItem) -> Unit,
-    onDownloadItem: (BitChordShelfItem) -> Unit
+    onItemClick: (KuroMusicShelfItem) -> Unit,
+    onDownloadItem: (KuroMusicShelfItem) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier
@@ -1295,7 +1321,7 @@ private fun BitChordMoodDetailOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Atrás", tint = BitChordAccentRed)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Atrás", tint = Kuro MusicAccentRed)
                 }
                 Text(
                     text = mood.title,
@@ -1308,13 +1334,13 @@ private fun BitChordMoodDetailOverlay(
         if (isLoading && shelves.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = BitChordAccentRed)
+                    CircularProgressIndicator(color = Kuro MusicAccentRed)
                 }
             }
         }
         shelves.forEach { shelf ->
             item {
-                BitChordCarouselShelf(
+                Kuro MusicCarouselShelf(
                     shelf = shelf,
                     colors = colors,
                     onItemClick = onItemClick
@@ -1330,13 +1356,13 @@ private fun BitChordMoodDetailOverlay(
 // =============================================================================
 
 @Composable
-private fun BitChordSearchTab(
-    colors: BitChordColors,
+private fun KuroMusicSearchTab(
+    colors: KuroMusicColors,
     query: String,
-    selectedFilter: BitChordSearchFilter,
+    selectedFilter: KuroMusicSearchFilter,
     suggestions: List<String>,
     searchHistory: List<String>,
-    topResult: BitChordShelfItem?,
+    topResult: KuroMusicShelfItem?,
     results: List<MusicSearchResult>,
     isSearching: Boolean,
     error: String?,
@@ -1345,7 +1371,7 @@ private fun BitChordSearchTab(
     activeDownloadsCount: Int,
     bottomPad: androidx.compose.ui.unit.Dp,
     onQueryChange: (String) -> Unit,
-    onSelectFilter: (BitChordSearchFilter) -> Unit,
+    onSelectFilter: (KuroMusicSearchFilter) -> Unit,
     onSubmit: () -> Unit,
     onClear: () -> Unit,
     onUseSuggestionOrHistory: (String) -> Unit,
@@ -1353,18 +1379,18 @@ private fun BitChordSearchTab(
     onClearHistory: () -> Unit,
     onOpenDownloads: () -> Unit,
     onPlayResult: (MusicSearchResult, List<MusicSearchResult>) -> Unit,
-    onTopResultAction: (BitChordShelfItem) -> Unit,
+    onTopResultAction: (KuroMusicShelfItem) -> Unit,
     onDownloadResult: (MusicSearchResult) -> Unit,
     onAddNext: (MusicSearchResult) -> Unit,
     onAddEnd: (MusicSearchResult) -> Unit
 ) {
-    val filters = BitChordSearchFilter.entries
+    val filters = KuroMusicSearchFilter.entries
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(bottom = 0.dp)
     ) {
-        BitChordPageHeader(
+        KuroMusicPageHeader(
             title = "Buscar",
             colors = colors,
             activeDownloadsCount = activeDownloadsCount,
@@ -1398,7 +1424,7 @@ private fun BitChordSearchTab(
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = TextStyle(color = colors.onBackground, fontSize = 15.sp),
-                    cursorBrush = SolidColor(BitChordAccentRed),
+                    cursorBrush = SolidColor(Kuro MusicAccentRed),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
                     modifier = Modifier.fillMaxWidth()
@@ -1413,8 +1439,8 @@ private fun BitChordSearchTab(
 
         Spacer(Modifier.height(10.dp))
 
-        // BitChord PillSegmentedControl for Search Filters
-        BitChordPillSegmentedControl(
+        // Kuro Music PillSegmentedControl for Search Filters
+        Kuro MusicPillSegmentedControl(
             options = filters.map { it.labelEs },
             selectedIndex = filters.indexOf(selectedFilter).coerceAtLeast(0),
             onSelect = { idx -> onSelectFilter(filters[idx]) },
@@ -1434,12 +1460,12 @@ private fun BitChordSearchTab(
             if (isSearching) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = BitChordAccentRed, modifier = Modifier.size(30.dp))
+                        CircularProgressIndicator(color = Kuro MusicAccentRed, modifier = Modifier.size(30.dp))
                     }
                 }
             } else if (!error.isNullOrBlank()) {
                 item {
-                    Text(error, color = BitChordAccentRed, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    Text(error, color = Kuro MusicAccentRed, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
                 }
             } else if (results.isEmpty() && query.isBlank()) {
                 if (searchHistory.isNotEmpty()) {
@@ -1451,7 +1477,7 @@ private fun BitChordSearchTab(
                         ) {
                             Text("Búsquedas recientes", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = colors.onBackground)
                             TextButton(onClick = onClearHistory) {
-                                Text("Limpiar", color = BitChordAccentRed, fontSize = 13.sp)
+                                Text("Limpiar", color = Kuro MusicAccentRed, fontSize = 13.sp)
                             }
                         }
                     }
@@ -1502,7 +1528,7 @@ private fun BitChordSearchTab(
                     }
                 }
 
-                // Top Result Card (BitChord style)
+                // Top Result Card (Kuro Music style)
                 if (topResult != null) {
                     item {
                         Text("Mejor resultado", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = colors.onBackground)
@@ -1546,7 +1572,7 @@ private fun BitChordSearchTab(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(BitChordAccentRed),
+                                    .background(Kuro MusicAccentRed),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -1632,12 +1658,12 @@ private fun BitChordSearchTab(
                             Icon(
                                 imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = "Descargada",
-                                tint = BitChordAccentRed,
+                                tint = Kuro MusicAccentRed,
                                 modifier = Modifier.padding(horizontal = 6.dp).size(20.dp)
                             )
                         } else if (task != null) {
                             CircularProgressIndicator(
-                                color = BitChordAccentRed,
+                                color = Kuro MusicAccentRed,
                                 strokeWidth = 2.dp,
                                 modifier = Modifier.padding(horizontal = 6.dp).size(18.dp)
                             )
@@ -1683,8 +1709,8 @@ private fun BitChordSearchTab(
 // =============================================================================
 
 @Composable
-private fun BitChordLibraryTab(
-    colors: BitChordColors,
+private fun KuroMusicLibraryTab(
+    colors: KuroMusicColors,
     tracks: List<MusicTrack>,
     playlists: List<MusicPlaylist>,
     artists: List<MusicArtistSummary>,
@@ -1744,10 +1770,10 @@ private fun BitChordLibraryTab(
                 onOpenLyrics = onOpenLyrics,
                 headerExtraAction = {
                     IconButton(onClick = { onRenamePlaylistRequest(pl) }) {
-                        Icon(Icons.Rounded.Edit, "Renombrar", tint = BitChordAccentRed)
+                        Icon(Icons.Rounded.Edit, "Renombrar", tint = Kuro MusicAccentRed)
                     }
                     IconButton(onClick = { onDeletePlaylist(pl.id); onSelectPlaylistId(null) }) {
-                        Icon(Icons.Rounded.Delete, "Eliminar playlist", tint = BitChordAccentRed)
+                        Icon(Icons.Rounded.Delete, "Eliminar playlist", tint = Kuro MusicAccentRed)
                     }
                 }
             )
@@ -1919,7 +1945,7 @@ private fun BitChordLibraryTab(
                     onBack = { onChangeDrillDown(LibraryDrillDown.ROOT) },
                     extraAction = {
                         IconButton(onClick = onCreatePlaylistRequest) {
-                            Icon(Icons.Rounded.Add, "Crear", tint = BitChordAccentRed)
+                            Icon(Icons.Rounded.Add, "Crear", tint = Kuro MusicAccentRed)
                         }
                     }
                 )
@@ -1961,20 +1987,20 @@ private fun BitChordLibraryTab(
         contentPadding = PaddingValues(bottom = bottomPad)
     ) {
         item {
-            BitChordPageHeader(
+            KuroMusicPageHeader(
                 title = "Biblioteca",
                 colors = colors,
                 activeDownloadsCount = activeDownloadsCount,
                 onOpenDownloads = onOpenDownloads,
                 extraAction = {
                     IconButton(onClick = onCreatePlaylistRequest, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Add, "Nueva playlist", tint = BitChordAccentRed, modifier = Modifier.size(22.dp))
+                        Icon(Icons.Rounded.Add, "Nueva playlist", tint = Kuro MusicAccentRed, modifier = Modifier.size(22.dp))
                     }
                 }
             )
         }
 
-        // BitChord Replay Recap Card
+        // Kuro Music Replay Recap Card
         item {
             Box(
                 modifier = Modifier
@@ -1984,7 +2010,7 @@ private fun BitChordLibraryTab(
                     .background(
                         Brush.linearGradient(
                             listOf(
-                                BitChordAccentRed.copy(alpha = 0.88f),
+                                Kuro MusicAccentRed.copy(alpha = 0.88f),
                                 Color(0xFF7D1B35),
                                 Color(0xFF1D1024)
                             )
@@ -2039,7 +2065,7 @@ private fun BitChordLibraryTab(
             Spacer(Modifier.height(10.dp))
         }
 
-        // Apple Music / BitChord Link Rows
+        // Apple Music / Kuro Music Link Rows
         val links = listOf(
             Triple("Descargas", "${tracks.size} pistas offline", Icons.Rounded.Download) to { onChangeDrillDown(LibraryDrillDown.SONGS) },
             Triple("Favoritas", "${favTracks.size} canciones", Icons.Rounded.Favorite) to { onChangeDrillDown(LibraryDrillDown.FAVORITES) },
@@ -2058,7 +2084,7 @@ private fun BitChordLibraryTab(
                     .padding(horizontal = 18.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(icon, null, tint = BitChordAccentRed, modifier = Modifier.size(22.dp))
+                Icon(icon, null, tint = Kuro MusicAccentRed, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(14.dp))
                 Text(label, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = colors.onBackground, modifier = Modifier.weight(1f))
                 Text(countText, fontSize = 13.sp, color = colors.onSurfaceVariant)
@@ -2100,10 +2126,10 @@ private fun BitChordLibraryTab(
                                 .border(0.6.dp, colors.outline, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Add, null, tint = BitChordAccentRed, modifier = Modifier.size(36.dp))
+                            Icon(Icons.Rounded.Add, null, tint = Kuro MusicAccentRed, modifier = Modifier.size(36.dp))
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text("Nueva playlist", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = BitChordAccentRed)
+                        Text("Nueva playlist", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Kuro MusicAccentRed)
                     }
                 }
                 items(playlists) { pl ->
@@ -2134,7 +2160,7 @@ private fun BitChordLibraryTab(
                 ) {
                     Text("Añadidas recientemente", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = colors.onBackground)
                     TextButton(onClick = { onPlayTracks(tracks, 0, true) }) {
-                        Text("Aleatorio", color = BitChordAccentRed, fontWeight = FontWeight.SemiBold)
+                        Text("Aleatorio", color = Kuro MusicAccentRed, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -2174,7 +2200,7 @@ private fun BitChordLibraryTab(
 @Composable
 private fun LibrarySubHeader(
     title: String,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     onBack: () -> Unit,
     extraAction: (@Composable () -> Unit)? = null
 ) {
@@ -2187,7 +2213,7 @@ private fun LibrarySubHeader(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = BitChordAccentRed)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Volver", tint = Kuro MusicAccentRed)
             }
             Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = colors.onBackground)
         }
@@ -2201,7 +2227,7 @@ private fun LibraryTrackCollectionScreen(
     subtitle: String,
     tracks: List<MusicTrack>,
     lyricsTrackIds: Set<String>,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     bottomPad: androidx.compose.ui.unit.Dp,
     onBack: () -> Unit,
     onPlay: (Int, Boolean) -> Unit,
@@ -2231,7 +2257,7 @@ private fun LibraryTrackCollectionScreen(
             ) {
                 Button(
                     onClick = { onPlay(0, false) },
-                    colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed),
+                    colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -2241,7 +2267,7 @@ private fun LibraryTrackCollectionScreen(
                 }
                 Button(
                     onClick = { onPlay(0, true) },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceVariant, contentColor = BitChordAccentRed),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceVariant, contentColor = Kuro MusicAccentRed),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -2279,7 +2305,7 @@ private fun LibraryTrackCollectionScreen(
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if (track.id in lyricsTrackIds) {
-                                Icon(Icons.Rounded.Lyrics, null, tint = BitChordAccentRed, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Rounded.Lyrics, null, tint = Kuro MusicAccentRed, modifier = Modifier.size(13.dp))
                             }
                         }
                     }
@@ -2287,7 +2313,7 @@ private fun LibraryTrackCollectionScreen(
                         Icon(
                             imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = null,
-                            tint = if (track.isFavorite) BitChordAccentRed else colors.onSurfaceVariant,
+                            tint = if (track.isFavorite) Kuro MusicAccentRed else colors.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -2301,7 +2327,7 @@ private fun LibraryTrackCollectionScreen(
                             DropdownMenuItem(text = { Text("Añadir a playlist") }, onClick = { menuOpen = false; onAddToPlaylist(track) })
                             DropdownMenuItem(text = { Text("Ver / editar letra") }, onClick = { menuOpen = false; onOpenLyrics(track) })
                             DropdownMenuItem(text = { Text("Editar metadatos") }, onClick = { menuOpen = false; onEditTrack(track) })
-                            DropdownMenuItem(text = { Text(deleteLabel, color = BitChordAccentRed) }, onClick = { menuOpen = false; onDeleteTrack(track.id) })
+                            DropdownMenuItem(text = { Text(deleteLabel, color = Kuro MusicAccentRed) }, onClick = { menuOpen = false; onDeleteTrack(track.id) })
                         }
                     }
                 }
@@ -2312,15 +2338,15 @@ private fun LibraryTrackCollectionScreen(
 }
 
 // =============================================================================
-// DETAIL OVERLAY (BitChord DetailScreen for Album / Artist / Playlist)
+// DETAIL OVERLAY (Kuro Music DetailScreen for Album / Artist / Playlist)
 // =============================================================================
 
 @Composable
-private fun BitChordDetailOverlay(
-    detail: BitChordDetailPage?,
+private fun KuroMusicDetailOverlay(
+    detail: KuroMusicDetailPage?,
     isLoading: Boolean,
     error: String?,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     localTracks: List<MusicTrack>,
     downloadQueue: List<MusicDownloadTask>,
     bottomPad: androidx.compose.ui.unit.Dp,
@@ -2333,7 +2359,7 @@ private fun BitChordDetailOverlay(
     onAddEnd: (MusicTrack) -> Unit,
     onOpenBrowseItem: (String, String) -> Unit
 ) {
-    val palette = rememberBitChordDetailPalette(
+    val palette = rememberKuro MusicDetailPalette(
         coverPath = null,
         thumbnailUrl = detail?.thumbnailUrl,
         defaultBg = colors.background
@@ -2359,7 +2385,7 @@ private fun BitChordDetailOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Atrás", tint = BitChordAccentRed)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Atrás", tint = Kuro MusicAccentRed)
                 }
             }
         }
@@ -2367,7 +2393,7 @@ private fun BitChordDetailOverlay(
         if (isLoading && detail == null) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(64.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = BitChordAccentRed)
+                    CircularProgressIndicator(color = Kuro MusicAccentRed)
                 }
             }
             return@LazyColumn
@@ -2381,7 +2407,7 @@ private fun BitChordDetailOverlay(
                 ) {
                     Text(error, color = colors.onBackground)
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)) {
+                    Button(onClick = onBack, colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)) {
                         Text("Volver")
                     }
                 }
@@ -2460,7 +2486,7 @@ private fun BitChordDetailOverlay(
                         ) {
                             Button(
                                 onClick = { onPlayTrack(asTracks.first(), asTracks) },
-                                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed),
+                                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -2472,7 +2498,7 @@ private fun BitChordDetailOverlay(
                                 onClick = { onShuffleAll(asTracks) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.surfaceVariant,
-                                    contentColor = BitChordAccentRed
+                                    contentColor = Kuro MusicAccentRed
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
@@ -2490,9 +2516,9 @@ private fun BitChordDetailOverlay(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.CloudDownload, null, tint = BitChordAccentRed, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.CloudDownload, null, tint = Kuro MusicAccentRed, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Descargar todo offline (${detail.tracks.size})", color = BitChordAccentRed, fontWeight = FontWeight.SemiBold)
+                            Text("Descargar todo offline (${detail.tracks.size})", color = Kuro MusicAccentRed, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -2563,9 +2589,9 @@ private fun BitChordDetailOverlay(
                         )
                     }
                     if (localMatch != null) {
-                        Icon(Icons.Rounded.CheckCircle, null, tint = BitChordAccentRed, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Rounded.CheckCircle, null, tint = Kuro MusicAccentRed, modifier = Modifier.size(19.dp))
                     } else if (activeTask != null) {
-                        CircularProgressIndicator(color = BitChordAccentRed, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        CircularProgressIndicator(color = Kuro MusicAccentRed, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     } else {
                         IconButton(onClick = { onDownloadTrack(r, null) }, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.Rounded.Download, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(19.dp))
@@ -2589,7 +2615,7 @@ private fun BitChordDetailOverlay(
             detail.sections.forEach { sec ->
                 item {
                     Spacer(Modifier.height(18.dp))
-                    BitChordCarouselShelf(
+                    Kuro MusicCarouselShelf(
                         shelf = sec,
                         colors = colors,
                         onItemClick = { sItem ->
@@ -2614,7 +2640,7 @@ private fun BitChordDetailOverlay(
 @Composable
 private fun DownloadQueueDialog(
     downloadQueue: List<MusicDownloadTask>,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
     onClearFinished: () -> Unit,
@@ -2636,7 +2662,7 @@ private fun DownloadQueueDialog(
                     }
                 ) {
                     TextButton(onClick = onClearFinished) {
-                        Text("Limpiar", color = BitChordAccentRed, fontSize = 12.sp)
+                        Text("Limpiar", color = Kuro MusicAccentRed, fontSize = 12.sp)
                     }
                 }
             }
@@ -2664,7 +2690,7 @@ private fun DownloadQueueDialog(
                                         Text(
                                             text = task.errorMessage?.takeIf { task.status == MusicDownloadStatus.FAILED } ?: task.statusMessage,
                                             fontSize = 11.sp,
-                                            color = if (task.status == MusicDownloadStatus.FAILED) BitChordAccentRed else colors.onSurfaceVariant,
+                                            color = if (task.status == MusicDownloadStatus.FAILED) Kuro MusicAccentRed else colors.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -2677,11 +2703,11 @@ private fun DownloadQueueDialog(
                                         }
                                         MusicDownloadStatus.FAILED, MusicDownloadStatus.CANCELLED -> {
                                             IconButton(onClick = { onRetry(task.id) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Rounded.Refresh, "Reintentar", tint = BitChordAccentRed, modifier = Modifier.size(16.dp))
+                                                Icon(Icons.Rounded.Refresh, "Reintentar", tint = Kuro MusicAccentRed, modifier = Modifier.size(16.dp))
                                             }
                                         }
                                         MusicDownloadStatus.COMPLETED -> {
-                                            Icon(Icons.Rounded.CheckCircle, null, tint = BitChordAccentRed, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.CheckCircle, null, tint = Kuro MusicAccentRed, modifier = Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -2691,12 +2717,12 @@ private fun DownloadQueueDialog(
                                     if (p != null) {
                                         LinearProgressIndicator(
                                             progress = { (p / 100f).coerceIn(0f, 1f) },
-                                            color = BitChordAccentRed,
+                                            color = Kuro MusicAccentRed,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     } else {
                                         LinearProgressIndicator(
-                                            color = BitChordAccentRed,
+                                            color = Kuro MusicAccentRed,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     }
@@ -2708,7 +2734,7 @@ private fun DownloadQueueDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = BitChordAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = Kuro MusicAccentRed) }
         }
     )
 }
@@ -2735,7 +2761,7 @@ private fun EditTrackDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(title, artist, album) },
-                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
             ) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
@@ -2767,7 +2793,7 @@ private fun CreateOrRenamePlaylistDialog(
             Button(
                 onClick = { if (name.isNotBlank()) onConfirm(name.trim()) },
                 enabled = name.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
             ) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
@@ -2800,7 +2826,7 @@ private fun LibraryAddToPlaylistDialog(
                     Button(
                         onClick = { if (newName.isNotBlank()) onCreateAndAdd(newName.trim()) },
                         enabled = newName.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Add, null)
                     }
@@ -2822,6 +2848,155 @@ private fun LibraryAddToPlaylistDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar", color = BitChordAccentRed) } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar", color = KuroMusicAccentRed) } }
     )
+}
+
+@Composable
+private fun KuroMusicVideosTab(
+    colors: KuroMusicColors,
+    videos: List<VideoItem>,
+    videoFolders: List<VideoFolder>,
+    bottomPad: androidx.compose.ui.unit.Dp,
+    onPlayVideo: (VideoItem) -> Unit,
+    onImportVideos: (List<android.net.Uri>, VideoStorageMode, String?) -> Unit,
+    onOpenUrlDownloader: (String?) -> Unit,
+    onDeleteVideos: (Set<String>) -> Unit,
+    onRenameVideo: (String, String) -> Unit,
+    onExportVideoToDevice: (VideoItem) -> Unit
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            onImportVideos(uris, VideoStorageMode.INTERNAL, null)
+        }
+    }
+
+    val filteredVideos = remember(videos, searchQuery) {
+        if (searchQuery.isBlank()) videos
+        else videos.filter { it.title.contains(searchQuery, true) || it.fileName.contains(searchQuery, true) }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = bottomPad)
+    ) {
+        item {
+            KuroMusicPageHeader(
+                title = "Vídeos y Multimedia",
+                colors = colors,
+                activeDownloadsCount = 0,
+                onOpenDownloads = {},
+                extraAction = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IconButton(onClick = { onOpenUrlDownloader(null) }) {
+                            Icon(Icons.Rounded.Download, "Descargar vídeo", tint = colors.accent)
+                        }
+                        IconButton(onClick = { importLauncher.launch(arrayOf("video/*")) }) {
+                            Icon(Icons.Rounded.Add, "Importar vídeo", tint = colors.onSurfaceVariant)
+                        }
+                    }
+                }
+            )
+        }
+
+        item {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Buscar vídeos...", color = colors.onSurfaceVariant) },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(14.dp)
+            )
+        }
+
+        if (filteredVideos.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 64.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.VideoLibrary, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("No hay vídeos descargados o importados", color = colors.onSurfaceVariant, fontSize = 14.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = { onOpenUrlDownloader(null) },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                        ) {
+                            Text("Descargar un vídeo de YouTube")
+                        }
+                    }
+                }
+            }
+        } else {
+            items(filteredVideos, key = { it.id }) { vid ->
+                Surface(
+                    color = colors.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                        .clickable { onPlayVideo(vid) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp, 44.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.outline)
+                        ) {
+                            if (!vid.thumbnailPath.isNullOrBlank() && File(vid.thumbnailPath).exists()) {
+                                AsyncImage(
+                                    model = File(vid.thumbnailPath),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.align(Alignment.Center)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = vid.title.ifBlank { vid.fileName },
+                                color = colors.onBackground,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "${android.text.format.Formatter.formatFileSize(context, vid.fileSize)} • ${vid.durationText.ifBlank { "Vídeo" }}",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp
+                            )
+                        }
+                        IconButton(onClick = { onDeleteVideos(setOf(vid.id)) }) {
+                            Icon(Icons.Rounded.Delete, "Eliminar", tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

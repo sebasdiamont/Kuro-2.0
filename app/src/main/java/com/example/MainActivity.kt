@@ -210,7 +210,7 @@ class MainActivity : ComponentActivity() {
 private fun NavTab.icon(): ImageVector = when (this) {
     NavTab.HOME -> Icons.Default.Home
     NavTab.LIBRARY -> Icons.AutoMirrored.Filled.LibraryBooks
-    NavTab.VIDEOS -> Icons.Default.VideoLibrary
+    NavTab.MULTIMEDIA -> Icons.Default.VideoLibrary
     NavTab.EDITOR -> Icons.Default.MovieFilter
     NavTab.PRIVATE -> Icons.Default.Lock
     NavTab.WEB -> Icons.Default.Public
@@ -253,7 +253,7 @@ fun KuroLibraryApp(
     val musicDownloadQueue by viewModel.musicDownloadQueue.collectAsStateWithLifecycle()
     val musicSearchUiState by viewModel.musicSearchUiState.collectAsStateWithLifecycle()
     val musicLyricsUiState by viewModel.musicLyricsUiState.collectAsStateWithLifecycle()
-    val bitChordTab by viewModel.bitChordTab.collectAsStateWithLifecycle()
+    val kuroMusicTab by viewModel.kuroMusicTab.collectAsStateWithLifecycle()
     val musicHomeUiState by viewModel.musicHomeUiState.collectAsStateWithLifecycle()
     val musicExploreUiState by viewModel.musicExploreUiState.collectAsStateWithLifecycle()
     val musicDetailUiState by viewModel.musicDetailUiState.collectAsStateWithLifecycle()
@@ -587,7 +587,7 @@ fun KuroLibraryApp(
                             .fillMaxSize()
                             .background(kuro.bgBase)
                     ) {
-                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.VIDEOS, NavTab.EDITOR, NavTab.PRIVATE, NavTab.AI_GENERATOR)) {
+                        if (uiState.currentTab !in setOf(NavTab.WEB, NavTab.MULTIMEDIA, NavTab.EDITOR, NavTab.PRIVATE, NavTab.AI_GENERATOR)) {
                             HeaderAndFilters(
                                 currentTab = uiState.currentTab,
                                 totalCount = mangas.size,
@@ -856,7 +856,7 @@ fun KuroLibraryApp(
                                                 activeShelf = uiState.libraryMediaShelf,
                                                 onShelfChange = { shelf ->
                                                     when (shelf) {
-                                                        "videos" -> viewModel.navigateToTab(NavTab.VIDEOS)
+                                                        "videos" -> viewModel.navigateToTab(NavTab.MULTIMEDIA)
                                                         "private" -> viewModel.navigateToTab(NavTab.PRIVATE)
                                                         "series" -> viewModel.navigateToTab(NavTab.SERIES)
                                                         "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
@@ -901,7 +901,7 @@ fun KuroLibraryApp(
                                                         viewModel.setLibraryMediaShelf("manga")
                                                         viewModel.navigateToTab(NavTab.LIBRARY)
                                                     },
-                                                    onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) },
+                                                    onGoToVideos = { viewModel.navigateToTab(NavTab.MULTIMEDIA) },
                                                     onTranslateExternalBook = {
                                                         externalBookTranslateLauncher.launch(arrayOf("application/epub+zip", "application/pdf", "*/*"))
                                                     },
@@ -915,7 +915,7 @@ fun KuroLibraryApp(
                                                 )
                                             }
 
-                                            NavTab.VIDEOS -> VideosScreen(
+                                            NavTab.MULTIMEDIA -> VideosScreen(
                                                  videos = videos,
                                                  folders = videoFolders,
                                                  totalInternalBytes = remember(videos) { viewModel.totalVideoInternalBytes() },
@@ -997,8 +997,8 @@ fun KuroLibraryApp(
                                                          onAddTrackToPlaylist = viewModel::addMusicTrackToPlaylist,
                                                          onRemoveTrackFromPlaylist = viewModel::removeMusicTrackFromPlaylist,
                                                          onOpenLyricsForTrack = viewModel::openLyricsForTrack,
-                                                         activeTab = bitChordTab,
-                                                         onSelectTab = viewModel::selectBitChordTab,
+                                                         activeTab = kuroMusicTab,
+                                                         onSelectTab = viewModel::selectKuroMusicTab,
                                                          homeFeed = musicHomeUiState.feed,
                                                          selectedHomeChipParams = musicHomeUiState.selectedChipParams,
                                                          isLoadingHome = musicHomeUiState.isLoading,
@@ -1068,7 +1068,7 @@ fun KuroLibraryApp(
                                                 loadThumbBytes = viewModel::loadVaultThumbBytes,
                                                 onSwitchShelf = { shelf ->
                                                     when (shelf) {
-                                                        "videos" -> viewModel.navigateToTab(NavTab.VIDEOS)
+                                                        "videos" -> viewModel.navigateToTab(NavTab.MULTIMEDIA)
                                                         "series" -> viewModel.navigateToTab(NavTab.SERIES)
                                                         "collections" -> viewModel.navigateToTab(NavTab.COLLECTIONS)
                                                         "history" -> viewModel.navigateToTab(NavTab.HISTORY)
@@ -1083,7 +1083,7 @@ fun KuroLibraryApp(
                                                 onMoveItems = viewModel::moveVaultItemsToFolder,
                                                 videoFolders = videoFolders,
                                                 onMoveVaultItemsToNormal = viewModel::moveVaultItemsOutToNormal,
-                                                onGoToVideos = { viewModel.navigateToTab(NavTab.VIDEOS) },
+                                                onGoToVideos = { viewModel.navigateToTab(NavTab.MULTIMEDIA) },
                                                 libraryMangas = mangas,
                                                 libraryVideos = videos,
                                                 onMoveMangasToVault = viewModel::moveMangasToPrivateVault,

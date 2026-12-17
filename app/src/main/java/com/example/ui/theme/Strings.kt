@@ -416,7 +416,7 @@ fun NavTab.localizedLabel(s: KuroStrings): String = when (this) {
     NavTab.LIBRARY -> s.tabLibrary
     NavTab.WEB -> s.tabWeb
     NavTab.DOWNLOADS -> s.tabDownloads
-    NavTab.VIDEOS -> s.tabVideos
+    NavTab.MULTIMEDIA -> "Kuro Music"
     NavTab.EDITOR -> s.tabEditor
     NavTab.PRIVATE -> s.tabPrivate
     NavTab.SERIES -> s.tabSeries

@@ -89,16 +89,16 @@ import com.example.data.vault.PrivateVaultManager
 import com.example.data.video.DashMediaMuxer
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.video.VideoLibraryManager
-import com.example.data.music.BitChordDetailPage
-import com.example.data.music.BitChordHomeChip
-import com.example.data.music.BitChordHomeFeed
-import com.example.data.music.BitChordHomeShelf
-import com.example.data.music.BitChordInnertubeService
-import com.example.data.music.BitChordMoodGenre
-import com.example.data.music.BitChordMoodSection
-import com.example.data.music.BitChordMusicTab
-import com.example.data.music.BitChordSearchFilter
-import com.example.data.music.BitChordShelfItem
+import com.example.data.music.KuroMusicDetailPage
+import com.example.data.music.KuroMusicHomeChip
+import com.example.data.music.KuroMusicHomeFeed
+import com.example.data.music.KuroMusicHomeShelf
+import com.example.data.music.KuroMusicInnertubeService
+import com.example.data.music.KuroMusicMoodGenre
+import com.example.data.music.KuroMusicMoodSection
+import com.example.data.music.KuroMusicTab
+import com.example.data.music.KuroMusicSearchFilter
+import com.example.data.music.KuroMusicShelfItem
 import com.example.data.music.MusicDownloaderService
 import com.example.data.music.MusicDownloadStatus
 import com.example.data.music.MusicDownloadTask
@@ -194,7 +194,7 @@ enum class NavTab(val label: String) {
     LIBRARY("Biblioteca"),
     WEB("Web"),
     DOWNLOADS("Descargas"),
-    VIDEOS("Vídeos"),
+    MULTIMEDIA("Kuro Music"),
     EDITOR("Editor"),
     PRIVATE("Privado"),
     SERIES("Series"),
@@ -327,7 +327,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val musicLibraryManager = MusicLibraryManager(application)
     private val musicLyricsStore = MusicLyricsStore(application)
     private val musicDownloaderService = MusicDownloaderService(application, musicLibraryManager)
-    private val bitChordInnertube = BitChordInnertubeService(application)
+    private val kuroMusicInnertube = KuroMusicInnertubeService(application)
     val musicPlayerController = MusicPlayerController.getInstance(application)
 
     val musicTracks: StateFlow<List<MusicTrack>> = musicLibraryManager.tracks
@@ -339,36 +339,36 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     data class MusicSearchUiState(
         val query: String = "",
-        val filter: BitChordSearchFilter = BitChordSearchFilter.ALL,
-        val topResult: BitChordShelfItem? = null,
+        val filter: KuroMusicSearchFilter = KuroMusicSearchFilter.ALL,
+        val topResult: KuroMusicShelfItem? = null,
         val results: List<MusicSearchResult> = emptyList(),
         val suggestions: List<String> = emptyList(),
         val isSearching: Boolean = false,
         val error: String? = null
     )
 
-    data class BitChordHomeUiState(
-        val feed: BitChordHomeFeed = BitChordHomeFeed(),
+    data class Kuro MusicHomeUiState(
+        val feed: KuroMusicHomeFeed = KuroMusicHomeFeed(),
         val selectedChipParams: String? = null,
         val isLoading: Boolean = false,
         val error: String? = null
     )
 
-    data class BitChordExploreUiState(
-        val sections: List<BitChordMoodSection> = emptyList(),
+    data class Kuro MusicExploreUiState(
+        val sections: List<KuroMusicMoodSection> = emptyList(),
         val isLoading: Boolean = false,
         val error: String? = null,
-        val selectedMood: BitChordMoodGenre? = null,
-        val moodShelves: List<BitChordHomeShelf> = emptyList(),
+        val selectedMood: KuroMusicMoodGenre? = null,
+        val moodShelves: List<KuroMusicHomeShelf> = emptyList(),
         val isLoadingMoodDetail: Boolean = false
     )
 
-    data class BitChordDetailUiState(
-        val stack: List<BitChordDetailPage> = emptyList(),
+    data class Kuro MusicDetailUiState(
+        val stack: List<KuroMusicDetailPage> = emptyList(),
         val isLoading: Boolean = false,
         val error: String? = null
     ) {
-        val current: BitChordDetailPage? get() = stack.lastOrNull()
+        val current: KuroMusicDetailPage? get() = stack.lastOrNull()
     }
 
     data class MusicLyricsUiState(
@@ -380,17 +380,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val searchError: String? = null
     )
 
-    private val _bitChordTab = MutableStateFlow(BitChordMusicTab.HOME)
-    val bitChordTab: StateFlow<BitChordMusicTab> = _bitChordTab.asStateFlow()
+    private val _kuroMusicTab = MutableStateFlow(KuroMusicTab.HOME)
+    val kuroMusicTab: StateFlow<KuroMusicTab> = _kuroMusicTab.asStateFlow()
 
-    private val _musicHomeUiState = MutableStateFlow(BitChordHomeUiState())
-    val musicHomeUiState: StateFlow<BitChordHomeUiState> = _musicHomeUiState.asStateFlow()
+    private val _musicHomeUiState = MutableStateFlow(Kuro MusicHomeUiState())
+    val musicHomeUiState: StateFlow<Kuro MusicHomeUiState> = _musicHomeUiState.asStateFlow()
 
-    private val _musicExploreUiState = MutableStateFlow(BitChordExploreUiState())
-    val musicExploreUiState: StateFlow<BitChordExploreUiState> = _musicExploreUiState.asStateFlow()
+    private val _musicExploreUiState = MutableStateFlow(Kuro MusicExploreUiState())
+    val musicExploreUiState: StateFlow<Kuro MusicExploreUiState> = _musicExploreUiState.asStateFlow()
 
-    private val _musicDetailUiState = MutableStateFlow(BitChordDetailUiState())
-    val musicDetailUiState: StateFlow<BitChordDetailUiState> = _musicDetailUiState.asStateFlow()
+    private val _musicDetailUiState = MutableStateFlow(Kuro MusicDetailUiState())
+    val musicDetailUiState: StateFlow<Kuro MusicDetailUiState> = _musicDetailUiState.asStateFlow()
 
     private val _musicSearchUiState = MutableStateFlow(MusicSearchUiState())
     val musicSearchUiState: StateFlow<MusicSearchUiState> = _musicSearchUiState.asStateFlow()
@@ -706,11 +706,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         musicPlayerController.streamUrlResolver = { track ->
-            bitChordInnertube.resolvePlayableStreamUrl(track.sourceVideoId)
+            kuroMusicInnertube.resolvePlayableStreamUrl(track.sourceVideoId)
         }
         musicPlayerController.autoPlayTracksProvider = { seed ->
             if (seed.sourceVideoId.isNotBlank()) {
-                bitChordInnertube.fetchUpNextRadio(seed.sourceVideoId).getOrDefault(emptyList())
+                kuroMusicInnertube.fetchUpNextRadio(seed.sourceVideoId).getOrDefault(emptyList())
             } else {
                 emptyList()
             }
@@ -7849,15 +7849,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun consumeSnackbar() = _uiState.update { it.copy(snackbarMessage = null, snackbarActionLabel = null) }
 
     // -------------------------------------------------------------------------
-    // Music Zone, BitChord Experience, Downloader, Player & Lyrics Actions
+    // Music Zone, Kuro Music Experience, Downloader, Player & Lyrics Actions
     // -------------------------------------------------------------------------
 
     fun setVideosZoneSection(section: String) {
         _uiState.update { it.copy(videosZoneSection = if (section == "music") "music" else "videos") }
     }
 
-    fun selectBitChordTab(tab: BitChordMusicTab) {
-        _bitChordTab.value = tab
+    fun selectKuroMusicTab(tab: KuroMusicTab) {
+        _kuroMusicTab.value = tab
     }
 
     fun loadMusicHomeIfNeeded() {
@@ -7872,7 +7872,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val chipParams = _musicHomeUiState.value.selectedChipParams
         _musicHomeUiState.update { it.copy(isLoading = true, error = null) }
         musicHomeJob = viewModelScope.launch {
-            val res = bitChordInnertube.fetchHomeFeed(chipParams = chipParams)
+            val res = kuroMusicInnertube.fetchHomeFeed(chipParams = chipParams)
             res.onSuccess { feed ->
                 _musicHomeUiState.update {
                     it.copy(feed = feed, isLoading = false, error = null)
@@ -7886,7 +7886,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun selectMusicHomeChip(chip: BitChordHomeChip?) {
+    fun selectMusicHomeChip(chip: KuroMusicHomeChip?) {
         _musicHomeUiState.update { it.copy(selectedChipParams = chip?.params) }
         refreshMusicHome()
     }
@@ -7897,7 +7897,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         if (cur.isLoading) return
         _musicHomeUiState.update { it.copy(isLoading = true) }
         viewModelScope.launch {
-            val res = bitChordInnertube.fetchHomeFeed(continuation = token)
+            val res = kuroMusicInnertube.fetchHomeFeed(continuation = token)
             res.onSuccess { more ->
                 _musicHomeUiState.update { st ->
                     st.copy(
@@ -7925,7 +7925,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         musicExploreJob?.cancel()
         _musicExploreUiState.update { it.copy(isLoading = true, error = null) }
         musicExploreJob = viewModelScope.launch {
-            val res = bitChordInnertube.fetchExploreMoodsAndGenres()
+            val res = kuroMusicInnertube.fetchExploreMoodsAndGenres()
             res.onSuccess { sections ->
                 _musicExploreUiState.update { it.copy(sections = sections, isLoading = false, error = null) }
             }.onFailure { err ->
@@ -7937,12 +7937,12 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openMoodGenre(mood: BitChordMoodGenre) {
+    fun openMoodGenre(mood: KuroMusicMoodGenre) {
         _musicExploreUiState.update {
             it.copy(selectedMood = mood, moodShelves = emptyList(), isLoadingMoodDetail = true)
         }
         viewModelScope.launch {
-            val res = bitChordInnertube.fetchMoodDetailShelves(mood.browseId, mood.params)
+            val res = kuroMusicInnertube.fetchMoodDetailShelves(mood.browseId, mood.params)
             _musicExploreUiState.update {
                 it.copy(
                     moodShelves = res.getOrDefault(emptyList()),
@@ -7961,7 +7961,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         musicDetailJob?.cancel()
         _musicDetailUiState.update { it.copy(isLoading = true, error = null) }
         musicDetailJob = viewModelScope.launch {
-            val res = bitChordInnertube.fetchDetailPage(browseId)
+            val res = kuroMusicInnertube.fetchDetailPage(browseId)
             res.onSuccess { page ->
                 val adjusted = if (page.title.isBlank() && titleHint.isNotBlank()) {
                     page.copy(title = titleHint)
@@ -8005,7 +8005,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun getMusicAlbums(): List<com.example.data.music.MusicAlbumSummary> =
         musicLibraryManager.groupAlbums()
 
-    fun selectMusicSearchFilter(filter: BitChordSearchFilter) {
+    fun selectMusicSearchFilter(filter: KuroMusicSearchFilter) {
         _musicSearchUiState.update { it.copy(filter = filter) }
     }
 
@@ -8019,7 +8019,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         musicSuggestionsJob = viewModelScope.launch {
             delay(260L)
-            val sug = bitChordInnertube.fetchSearchSuggestions(trimmed).getOrDefault(emptyList())
+            val sug = kuroMusicInnertube.fetchSearchSuggestions(trimmed).getOrDefault(emptyList())
             _musicSearchUiState.update { it.copy(suggestions = sug) }
         }
     }
@@ -8034,10 +8034,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         musicSearchJob?.cancel()
         musicSuggestionsJob?.cancel()
         val activeFilter = when (filterType) {
-            MusicSearchResultType.TRACK -> BitChordSearchFilter.SONGS
-            MusicSearchResultType.ALBUM -> BitChordSearchFilter.ALBUMS
-            MusicSearchResultType.PLAYLIST -> BitChordSearchFilter.PLAYLISTS
-            MusicSearchResultType.ARTIST -> BitChordSearchFilter.ARTISTS
+            MusicSearchResultType.TRACK -> KuroMusicSearchFilter.SONGS
+            MusicSearchResultType.ALBUM -> KuroMusicSearchFilter.ALBUMS
+            MusicSearchResultType.PLAYLIST -> KuroMusicSearchFilter.PLAYLISTS
+            MusicSearchResultType.ARTIST -> KuroMusicSearchFilter.ARTISTS
             null -> _musicSearchUiState.value.filter
         }
         _musicSearchUiState.update {
@@ -8049,7 +8049,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         musicSearchJob = viewModelScope.launch {
-            val res = bitChordInnertube.searchBitChord(clean, activeFilter)
+            val res = kuroMusicInnertube.searchKuro Music(clean, activeFilter)
             res.onSuccess { resp ->
                 if (resp.results.isNotEmpty() || resp.topResult != null) {
                     _musicSearchUiState.update {
@@ -8154,7 +8154,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 val plId = if (createPlaylist) {
                     musicLibraryManager.createPlaylist(
                         name = collection.title,
-                        description = "Importada desde BitChord Music"
+                        description = "Importada desde Kuro Music Music"
                     ).id
                 } else null
                 musicDownloaderService.enqueueTracks(items, targetPlaylistId = plId)
@@ -8287,7 +8287,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 trackTitle = track.title,
                 artistName = track.artist,
                 videoId = track.sourceVideoId.takeIf { it.isNotBlank() },
-                innertubeService = bitChordInnertube
+                innertubeService = kuroMusicInnertube
             ).getOrDefault(emptyList())
 
             val best = autoRes.firstOrNull { it.isSynced } ?: autoRes.firstOrNull()
@@ -8370,7 +8370,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 artistName = track.artist,
                 customQuery = customQuery,
                 videoId = track.sourceVideoId.takeIf { it.isNotBlank() },
-                innertubeService = bitChordInnertube
+                innertubeService = kuroMusicInnertube
             )
             res.onSuccess { list ->
                 _musicLyricsUiState.update { it.copy(isSearching = false, searchResults = list, searchError = null) }

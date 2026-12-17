@@ -648,9 +648,9 @@ fun HomeScreen(
                     item {
                         HomeQuickActionChip(
                             icon = Icons.Default.VideoLibrary,
-                            label = s.tabVideos,
+                            label = "Kuro Music",
                             accent = kuro.accent,
-                            onClick = { onNavigateTab(NavTab.VIDEOS) },
+                            onClick = { onNavigateTab(NavTab.MULTIMEDIA) },
                             testTag = "home_quick_videos"
                         )
                     }

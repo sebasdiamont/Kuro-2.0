@@ -143,7 +143,7 @@ enum class MusicRepeatMode {
     ONE
 }
 
-enum class BitChordEqualizerPreset(val labelEs: String, val bandGainsDb: IntArray) {
+enum class KuroMusicEqualizerPreset(val labelEs: String, val bandGainsDb: IntArray) {
     FLAT("Plano", intArrayOf(0, 0, 0, 0, 0)),
     BASS_BOOST("Graves +", intArrayOf(6, 4, 0, -1, 1)),
     VOCAL("Voces", intArrayOf(-2, 0, 4, 4, 2)),
@@ -165,7 +165,7 @@ data class MusicPlayerUiState(
     val repeatMode: MusicRepeatMode = MusicRepeatMode.OFF,
     val autoPlayEnabled: Boolean = true,
     val sleepTimerEndElapsedMs: Long? = null,
-    val equalizerPreset: BitChordEqualizerPreset = BitChordEqualizerPreset.FLAT,
+    val equalizerPreset: KuroMusicEqualizerPreset = KuroMusicEqualizerPreset.FLAT,
     val audioCodecLabel: String = "",
     val errorMessage: String? = null
 )
@@ -178,17 +178,18 @@ data class MusicLibraryIndex(
 )
 
 // -----------------------------------------------------------------------------
-// BitChord Browse / Explore / Home / Detail Models
+// Kuro Music Browse / Explore / Home / Detail Models
 // -----------------------------------------------------------------------------
 
-enum class BitChordMusicTab(val labelEs: String) {
+enum class KuroMusicTab(val labelEs: String) {
     HOME("Inicio"),
     EXPLORE("Explorar"),
     SEARCH("Buscar"),
-    LIBRARY("Biblioteca")
+    LIBRARY("Biblioteca"),
+    VIDEOS("Vídeos")
 }
 
-enum class BitChordSearchFilter(val labelEs: String, val ytmParams: String?) {
+enum class KuroMusicSearchFilter(val labelEs: String, val ytmParams: String?) {
     ALL("Todo", null),
     SONGS("Canciones", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"),
     ALBUMS("Álbumes", "EgWKAQIYAWoKEAMQBBAJEAoQBQ%3D%3D"),
@@ -197,13 +198,13 @@ enum class BitChordSearchFilter(val labelEs: String, val ytmParams: String?) {
     VIDEOS("Vídeos", "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D")
 }
 
-data class BitChordHomeChip(
+data class KuroMusicHomeChip(
     val title: String,
     val browseId: String = "FEmusic_home",
     val params: String
 )
 
-data class BitChordShelfItem(
+data class KuroMusicShelfItem(
     val title: String,
     val subtitle: String = "",
     val thumbnailUrl: String = "",
@@ -260,22 +261,22 @@ data class BitChordShelfItem(
     )
 }
 
-data class BitChordHomeShelf(
+data class KuroMusicHomeShelf(
     val title: String,
     val subtitle: String = "",
-    val items: List<BitChordShelfItem>,
+    val items: List<KuroMusicShelfItem>,
     val isQuickPicks: Boolean = false,
     val browseId: String? = null,
     val params: String? = null
 )
 
-data class BitChordHomeFeed(
-    val chips: List<BitChordHomeChip> = emptyList(),
-    val shelves: List<BitChordHomeShelf> = emptyList(),
+data class KuroMusicHomeFeed(
+    val chips: List<KuroMusicHomeChip> = emptyList(),
+    val shelves: List<KuroMusicHomeShelf> = emptyList(),
     val continuationToken: String? = null
 )
 
-data class BitChordMoodGenre(
+data class KuroMusicMoodGenre(
     val title: String,
     val browseId: String,
     val params: String,
@@ -283,12 +284,12 @@ data class BitChordMoodGenre(
     val thumbnailUrl: String? = null
 )
 
-data class BitChordMoodSection(
+data class KuroMusicMoodSection(
     val title: String,
-    val items: List<BitChordMoodGenre>
+    val items: List<KuroMusicMoodGenre>
 )
 
-data class BitChordDetailPage(
+data class KuroMusicDetailPage(
     val browseId: String,
     val title: String,
     val subtitle: String = "",
@@ -298,10 +299,10 @@ data class BitChordDetailPage(
     val isAlbum: Boolean = false,
     val isPlaylist: Boolean = false,
     val tracks: List<MusicSearchResult> = emptyList(),
-    val sections: List<BitChordHomeShelf> = emptyList()
+    val sections: List<KuroMusicHomeShelf> = emptyList()
 )
 
-data class BitChordSearchResponse(
-    val topResult: BitChordShelfItem? = null,
+data class KuroMusicSearchResponse(
+    val topResult: KuroMusicShelfItem? = null,
     val results: List<MusicSearchResult> = emptyList()
 )

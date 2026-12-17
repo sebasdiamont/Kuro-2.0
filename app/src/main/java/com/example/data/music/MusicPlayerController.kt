@@ -24,7 +24,7 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Dedicated BitChord-upgraded Music player controller powered by Media3 ExoPlayer.
+ * Dedicated Kuro Music-upgraded Music player controller powered by Media3 ExoPlayer.
  * Supports both local offline audio files and live YouTube Music audio streaming,
  * plus 5-band Equalizer presets, Sleep Timer, AutoPlay radio, and 120ms lyric sync.
  */
@@ -303,7 +303,7 @@ class MusicPlayerController private constructor(
         _state.update { it.copy(autoPlayEnabled = !it.autoPlayEnabled) }
     }
 
-    fun setEqualizerPreset(preset: BitChordEqualizerPreset) {
+    fun setEqualizerPreset(preset: KuroMusicEqualizerPreset) {
         _state.update { it.copy(equalizerPreset = preset) }
         initOrApplyEqualizer(exoPlayer.audioSessionId, preset)
     }
@@ -439,7 +439,7 @@ class MusicPlayerController private constructor(
             return
         }
 
-        // Stream directly via BitChord stream resolver
+        // Stream directly via Kuro Music stream resolver
         val resolver = streamUrlResolver
         if (resolver == null || track.sourceVideoId.isBlank()) {
             _state.update { it.copy(errorMessage = "La pista no tiene archivo local ni enlace reproducible.") }
@@ -477,14 +477,14 @@ class MusicPlayerController private constructor(
         }
     }
 
-    private fun initOrApplyEqualizer(audioSessionId: Int, preset: BitChordEqualizerPreset) {
+    private fun initOrApplyEqualizer(audioSessionId: Int, preset: KuroMusicEqualizerPreset) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
         runCatching {
             val eq = equalizer?.let { current ->
                 current
             } ?: Equalizer(0, audioSessionId).also { equalizer = it }
 
-            val isFlat = preset == BitChordEqualizerPreset.FLAT
+            val isFlat = preset == KuroMusicEqualizerPreset.FLAT
             eq.enabled = !isFlat
             if (!isFlat) {
                 val bands = eq.numberOfBands.toInt()

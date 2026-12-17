@@ -28,12 +28,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * BitChord-adapted YouTube Music Innertube + Stream Resolver client for Kuro Library 2.0.
+ * Kuro Music-adapted YouTube Music Innertube + Stream Resolver client for Kuro Library 2.0.
  * Handles session visitorData, Home feed + chips + continuation, Explore moods & genres,
  * live Search & suggestions, Album/Artist/Playlist detail pages, Up-Next Radio queues,
  * YouTube Music lyrics, and multi-client live audio stream URL resolution.
  */
-class BitChordInnertubeService(context: Context) {
+class KuroMusicInnertubeService(context: Context) {
 
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -225,13 +225,13 @@ class BitChordInnertubeService(context: Context) {
     }
 
     // -------------------------------------------------------------------------
-    // 1. BitChord Home Feed (Chips + Speed Dial + Shelves + Continuation)
+    // 1. Kuro Music Home Feed (Chips + Speed Dial + Shelves + Continuation)
     // -------------------------------------------------------------------------
 
     suspend fun fetchHomeFeed(
         chipParams: String? = null,
         continuation: String? = null
-    ): Result<BitChordHomeFeed> = withContext(Dispatchers.IO) {
+    ): Result<KuroMusicHomeFeed> = withContext(Dispatchers.IO) {
         runCatching {
             val visitor = ensureVisitorData()
             val payload = buildJsonObject {
@@ -258,11 +258,11 @@ class BitChordInnertubeService(context: Context) {
             val chips = parseHomeChips(root)
             val shelves = parseCarouselAndPlainShelves(root)
             val nextToken = extractContinuationToken(root)
-            BitChordHomeFeed(chips = chips, shelves = shelves, continuationToken = nextToken)
+            KuroMusicHomeFeed(chips = chips, shelves = shelves, continuationToken = nextToken)
         }
     }
 
-    private fun parseHomeChips(root: JsonObject): List<BitChordHomeChip> {
+    private fun parseHomeChips(root: JsonObject): List<KuroMusicHomeChip> {
         val chipRenderers = collectRenderers(root, "chipCloudChipRenderer")
         return chipRenderers.mapNotNull { chip ->
             val title = runsText(chip["text"]).trim()
@@ -270,12 +270,12 @@ class BitChordInnertubeService(context: Context) {
             val params = browseEp.str("params")
             val browseId = browseEp.str("browseId").ifBlank { "FEmusic_home" }
             if (title.isBlank() || params.isBlank()) return@mapNotNull null
-            BitChordHomeChip(title = title, browseId = browseId, params = params)
+            KuroMusicHomeChip(title = title, browseId = browseId, params = params)
         }.distinctBy { it.params }
     }
 
-    private fun parseCarouselAndPlainShelves(root: JsonElement): List<BitChordHomeShelf> {
-        val out = ArrayList<BitChordHomeShelf>()
+    private fun parseCarouselAndPlainShelves(root: JsonElement): List<KuroMusicHomeShelf> {
+        val out = ArrayList<KuroMusicHomeShelf>()
         val carousels = collectRenderers(root, "musicCarouselShelfRenderer")
         for (carousel in carousels) {
             val header = carousel["header"].asObj()?.get("musicCarouselShelfBasicHeaderRenderer").asObj()
@@ -293,7 +293,7 @@ class BitChordInnertubeService(context: Context) {
             if (items.isNotEmpty()) {
                 val hasSongsOnly = items.all { it.isSong }
                 out.add(
-                    BitChordHomeShelf(
+                    KuroMusicHomeShelf(
                         title = title,
                         subtitle = subtitle,
                         items = items,
@@ -307,7 +307,7 @@ class BitChordInnertubeService(context: Context) {
         return out
     }
 
-    private fun parseCarouselEntry(el: JsonElement): BitChordShelfItem? {
+    private fun parseCarouselEntry(el: JsonElement): KuroMusicShelfItem? {
         val obj = el.asObj() ?: return null
         obj["musicResponsiveListItemRenderer"].asObj()?.let { r ->
             return parseResponsiveListItemToShelf(r)
@@ -327,7 +327,7 @@ class BitChordInnertubeService(context: Context) {
             ?.get("browseEndpointContextMusicConfig").asObj()?.str("pageType").orEmpty()
         val isArtist = pageType.contains("ARTIST", ignoreCase = true) ||
             (browseId?.startsWith("UC") == true)
-        return BitChordShelfItem(
+        return KuroMusicShelfItem(
             title = title,
             subtitle = subtitle,
             thumbnailUrl = thumb,
@@ -339,7 +339,7 @@ class BitChordInnertubeService(context: Context) {
         )
     }
 
-    private fun parseResponsiveListItemToShelf(r: JsonObject): BitChordShelfItem? {
+    private fun parseResponsiveListItemToShelf(r: JsonObject): KuroMusicShelfItem? {
         val cols = r["flexColumns"].asArr().orEmpty()
         val col0Runs = cols.getOrNull(0).asObj()
             ?.get("musicResponsiveListItemFlexColumnRenderer").asObj()
@@ -374,7 +374,7 @@ class BitChordInnertubeService(context: Context) {
         val resolvedThumb = bestThumbUrl(r["thumbnail"]).ifBlank {
             videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }.orEmpty()
         }
-        return BitChordShelfItem(
+        return KuroMusicShelfItem(
             title = title,
             subtitle = subtitle,
             thumbnailUrl = resolvedThumb,
@@ -392,10 +392,10 @@ class BitChordInnertubeService(context: Context) {
     }
 
     // -------------------------------------------------------------------------
-    // 2. BitChord Explore (Moods & Genres)
+    // 2. Kuro Music Explore (Moods & Genres)
     // -------------------------------------------------------------------------
 
-    suspend fun fetchExploreMoodsAndGenres(): Result<List<BitChordMoodSection>> = withContext(Dispatchers.IO) {
+    suspend fun fetchExploreMoodsAndGenres(): Result<List<KuroMusicMoodSection>> = withContext(Dispatchers.IO) {
         runCatching {
             val visitor = ensureVisitorData()
             val payload = buildJsonObject {
@@ -408,7 +408,7 @@ class BitChordInnertubeService(context: Context) {
                 ?: throw IllegalStateException("Respuesta inválida de Explorar.")
 
             val grids = collectRenderers(root, "gridRenderer")
-            val sections = ArrayList<BitChordMoodSection>()
+            val sections = ArrayList<KuroMusicMoodSection>()
             for (grid in grids) {
                 val sectionTitle = runsText(
                     grid["header"].asObj()?.get("gridHeaderRenderer").asObj()?.get("title")
@@ -423,7 +423,7 @@ class BitChordInnertubeService(context: Context) {
                     val stripe = btn["solid"].asObj()?.get("leftStripeColor")?.let {
                         runCatching { it.jsonPrimitive.longOrNull }.getOrNull()
                     }
-                    BitChordMoodGenre(
+                    KuroMusicMoodGenre(
                         title = label,
                         browseId = bId,
                         params = params,
@@ -432,7 +432,7 @@ class BitChordInnertubeService(context: Context) {
                     )
                 }
                 if (buttons.isNotEmpty()) {
-                    sections.add(BitChordMoodSection(title = sectionTitle, items = buttons))
+                    sections.add(KuroMusicMoodSection(title = sectionTitle, items = buttons))
                 }
             }
 
@@ -446,17 +446,17 @@ class BitChordInnertubeService(context: Context) {
                     val stripe = btn["solid"].asObj()?.get("leftStripeColor")?.let {
                         runCatching { it.jsonPrimitive.longOrNull }.getOrNull()
                     }
-                    BitChordMoodGenre(title = label, browseId = bId, params = params, stripeColorLong = stripe)
+                    KuroMusicMoodGenre(title = label, browseId = bId, params = params, stripeColorLong = stripe)
                 }
                 if (fallbackButtons.isNotEmpty()) {
-                    sections.add(BitChordMoodSection("Estados de ánimo y géneros", fallbackButtons))
+                    sections.add(KuroMusicMoodSection("Estados de ánimo y géneros", fallbackButtons))
                 }
             }
             sections
         }
     }
 
-    suspend fun fetchMoodDetailShelves(browseId: String, params: String): Result<List<BitChordHomeShelf>> =
+    suspend fun fetchMoodDetailShelves(browseId: String, params: String): Result<List<KuroMusicHomeShelf>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val visitor = ensureVisitorData()
@@ -475,7 +475,7 @@ class BitChordInnertubeService(context: Context) {
                     val title = runsText(twoRow["title"]).trim()
                     if (title.isBlank()) return@mapNotNull null
                     val nav = twoRow["navigationEndpoint"].asObj()
-                    BitChordShelfItem(
+                    KuroMusicShelfItem(
                         title = title,
                         subtitle = runsText(twoRow["subtitle"]).trim(),
                         thumbnailUrl = bestThumbUrl(twoRow),
@@ -484,12 +484,12 @@ class BitChordInnertubeService(context: Context) {
                         params = nav?.get("browseEndpoint").asObj()?.str("params")?.takeIf { it.isNotBlank() }
                     )
                 }
-                if (gridItems.isNotEmpty()) listOf(BitChordHomeShelf("Playlists destacadas", items = gridItems)) else emptyList()
+                if (gridItems.isNotEmpty()) listOf(KuroMusicHomeShelf("Playlists destacadas", items = gridItems)) else emptyList()
             }
         }
 
     // -------------------------------------------------------------------------
-    // 3. BitChord Search + Suggestions
+    // 3. Kuro Music Search + Suggestions
     // -------------------------------------------------------------------------
 
     suspend fun fetchSearchSuggestions(query: String): Result<List<String>> = withContext(Dispatchers.IO) {
@@ -513,19 +513,19 @@ class BitChordInnertubeService(context: Context) {
         }
     }
 
-    suspend fun searchBitChord(
+    suspend fun searchKuro Music(
         rawQuery: String,
-        filter: BitChordSearchFilter
-    ): Result<BitChordSearchResponse> = withContext(Dispatchers.IO) {
+        filter: KuroMusicSearchFilter
+    ): Result<KuroMusicSearchResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val query = rawQuery.trim()
-            if (query.isBlank()) return@runCatching BitChordSearchResponse()
+            if (query.isBlank()) return@runCatching KuroMusicSearchResponse()
 
             if (query.contains("youtube.com/") || query.contains("youtu.be/") || query.contains("music.youtube.com/")) {
                 val downloader = MusicDownloaderService(appContext, MusicLibraryManager(appContext))
                 val direct = downloader.searchMusic(query, null).getOrDefault(emptyList())
                 val top = direct.firstOrNull()?.let { r ->
-                    BitChordShelfItem(
+                    KuroMusicShelfItem(
                         title = r.title,
                         subtitle = r.artist,
                         thumbnailUrl = r.thumbnailUrl,
@@ -534,7 +534,7 @@ class BitChordInnertubeService(context: Context) {
                         durationSec = r.durationSec
                     )
                 }
-                return@runCatching BitChordSearchResponse(topResult = top, results = direct)
+                return@runCatching KuroMusicSearchResponse(topResult = top, results = direct)
             }
 
             val visitor = ensureVisitorData()
@@ -557,7 +557,7 @@ class BitChordInnertubeService(context: Context) {
                 val vid = nav?.get("watchEndpoint").asObj()?.str("videoId")?.takeIf { it.isNotBlank() }
                 val bId = nav?.get("browseEndpoint").asObj()?.str("browseId")?.takeIf { it.isNotBlank() }
                 if (title.isNotBlank() && (!vid.isNullOrBlank() || !bId.isNullOrBlank())) {
-                    BitChordShelfItem(
+                    KuroMusicShelfItem(
                         title = title,
                         subtitle = subtitle,
                         thumbnailUrl = bestThumbUrl(c["thumbnail"]),
@@ -652,15 +652,15 @@ class BitChordInnertubeService(context: Context) {
                     )
                 }
             }
-            BitChordSearchResponse(topResult = topResult, results = parsedRows)
+            KuroMusicSearchResponse(topResult = topResult, results = parsedRows)
         }
     }
 
     // -------------------------------------------------------------------------
-    // 4. BitChord Detail Page (Album / Playlist / Artist)
+    // 4. Kuro Music Detail Page (Album / Playlist / Artist)
     // -------------------------------------------------------------------------
 
-    suspend fun fetchDetailPage(browseId: String): Result<BitChordDetailPage> = withContext(Dispatchers.IO) {
+    suspend fun fetchDetailPage(browseId: String): Result<KuroMusicDetailPage> = withContext(Dispatchers.IO) {
         runCatching {
             val visitor = ensureVisitorData()
             val payload = buildJsonObject {
@@ -721,7 +721,7 @@ class BitChordInnertubeService(context: Context) {
             }
 
             val sections = parseCarouselAndPlainShelves(root)
-            BitChordDetailPage(
+            KuroMusicDetailPage(
                 browseId = browseId,
                 title = headerTitle,
                 subtitle = headerSubtitle,
@@ -776,7 +776,7 @@ class BitChordInnertubeService(context: Context) {
                             id = "stream_$vid",
                             title = title,
                             artist = artist,
-                            album = "Radio BitChord",
+                            album = "Radio Kuro Music",
                             durationMs = durSec * 1000L,
                             thumbnailUrl = thumb,
                             sourceUrl = "https://music.youtube.com/watch?v=$vid",

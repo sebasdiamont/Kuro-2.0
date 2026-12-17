@@ -73,7 +73,7 @@ private val LIBRARY_GROUP_TABS = setOf(
 )
 
 private val VIDEO_GROUP_TABS = setOf(
-    NavTab.VIDEOS,
+    NavTab.MULTIMEDIA,
     NavTab.EDITOR
 )
 
@@ -94,7 +94,7 @@ fun KuroBottomNavigationBar(
         Triple(NavTab.HOME, s.tabHome, Icons.Default.Home),
         Triple(NavTab.LIBRARY, s.tabLibrary, Icons.AutoMirrored.Filled.LibraryBooks),
         Triple(NavTab.AI_GENERATOR, if (s.isEnglish) "AI Gen" else "IA Gen", Icons.Default.AutoAwesome),
-        Triple(NavTab.VIDEOS, s.tabVideos, Icons.Default.VideoLibrary),
+        Triple(NavTab.MULTIMEDIA, "Kuro Music", Icons.Default.VideoLibrary),
         Triple(NavTab.WEB, "Web", Icons.Default.Public)
     )
 
@@ -120,7 +120,7 @@ fun KuroBottomNavigationBar(
                 primaryItems.forEach { (tab, label, icon) ->
                     val selected = when (tab) {
                         NavTab.LIBRARY -> currentTab in LIBRARY_GROUP_TABS
-                        NavTab.VIDEOS -> currentTab in VIDEO_GROUP_TABS
+                        NavTab.MULTIMEDIA -> currentTab in VIDEO_GROUP_TABS
                         else -> currentTab == tab
                     }
                     DockNavItem(
@@ -246,10 +246,10 @@ fun KuroNavigationRail(
                     tag = "rail_tab_library"
                 )
                 RailItem(
-                    selected = currentTab == NavTab.VIDEOS,
+                    selected = currentTab == NavTab.MULTIMEDIA,
                     icon = Icons.Default.VideoLibrary,
-                    label = s.tabVideos,
-                    onClick = { onSelectTab(NavTab.VIDEOS) },
+                    label = "Kuro Music",
+                    onClick = { onSelectTab(NavTab.MULTIMEDIA) },
                     tag = "rail_tab_videos"
                 )
                 RailItem(

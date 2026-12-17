@@ -46,10 +46,12 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -86,7 +88,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.music.BitChordMusicTab
+import com.example.data.music.KuroMusicTab
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -97,10 +99,10 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-val BitChordAccentRed = Color(0xFFFA2D48)
+val Kuro MusicAccentRed = Color(0xFFFA2D48)
 
 @Immutable
-data class BitChordColors(
+data class KuroMusicColors(
     val isDark: Boolean,
     val background: Color,
     val surface: Color,
@@ -108,55 +110,40 @@ data class BitChordColors(
     val onBackground: Color,
     val onSurfaceVariant: Color,
     val outline: Color,
-    val accent: Color = BitChordAccentRed,
+    val accent: Color = Kuro MusicAccentRed,
     val floatingPillBg: Color,
     val floatingPillBorder: Color,
     val selectedTabPillBg: Color
 )
 
 @Composable
-fun rememberBitChordColors(isDark: Boolean): BitChordColors {
-    return remember(isDark) {
-        if (isDark) {
-            BitChordColors(
-                isDark = true,
-                background = Color(0xFF000000),
-                surface = Color(0xFF0D0D0F),
-                surfaceVariant = Color(0xFF1C1C1E),
-                onBackground = Color(0xFFFFFFFF),
-                onSurfaceVariant = Color(0xFF8E8E93),
-                outline = Color(0xFF2C2C2E),
-                accent = BitChordAccentRed,
-                floatingPillBg = Color(0xFF18181B).copy(alpha = 0.88f),
-                floatingPillBorder = Color.White.copy(alpha = 0.11f),
-                selectedTabPillBg = Color.White.copy(alpha = 0.13f)
-            )
-        } else {
-            BitChordColors(
-                isDark = false,
-                background = Color(0xFFFFFFFF),
-                surface = Color(0xFFF7F7F9),
-                surfaceVariant = Color(0xFFF2F2F7),
-                onBackground = Color(0xFF000000),
-                onSurfaceVariant = Color(0xFF6E6E73),
-                outline = Color(0xFFE5E5EA),
-                accent = BitChordAccentRed,
-                floatingPillBg = Color(0xFFF8F8FA).copy(alpha = 0.92f),
-                floatingPillBorder = Color.Black.copy(alpha = 0.08f),
-                selectedTabPillBg = Color.Black.copy(alpha = 0.08f)
-            )
-        }
+fun rememberKuroMusicColors(isDark: Boolean): KuroMusicColors {
+    val kuro = LocalKuroColors.current
+    return remember(kuro, isDark) {
+        KuroMusicColors(
+            isDark = kuro.isDark,
+            background = kuro.bgBase,
+            surface = kuro.bgCard,
+            surfaceVariant = kuro.bgElevated,
+            onBackground = kuro.textPrimary,
+            onSurfaceVariant = kuro.textSecondary,
+            outline = kuro.border,
+            accent = kuro.accent,
+            floatingPillBg = kuro.bgElevated.copy(alpha = 0.94f),
+            floatingPillBorder = kuro.border,
+            selectedTabPillBg = kuro.accent.copy(alpha = 0.2f)
+        )
     }
 }
 
 @Immutable
-data class BitChordDetailPalette(
+data class Kuro MusicDetailPalette(
     val washColor: Color,
     val deepTint: Color,
     val accentColor: Color
 )
 
-private object BitChordArtworkCache {
+private object Kuro MusicArtworkCache {
     val thumbBitmapCache = object : LruCache<String, Bitmap>(28) {}
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -169,14 +156,14 @@ private object BitChordArtworkCache {
 suspend fun loadSmallArtworkBitmap(coverPath: String?, thumbnailUrl: String?): Bitmap? =
     withContext(Dispatchers.IO) {
         val key = coverPath?.takeIf { it.isNotBlank() } ?: thumbnailUrl?.takeIf { it.isNotBlank() } ?: return@withContext null
-        BitChordArtworkCache.thumbBitmapCache.get(key)?.let { return@withContext it }
+        Kuro MusicArtworkCache.thumbBitmapCache.get(key)?.let { return@withContext it }
 
         val rawBmp = runCatching {
             val bytes = when {
                 !coverPath.isNullOrBlank() && File(coverPath).exists() -> File(coverPath).readBytes()
                 !thumbnailUrl.isNullOrBlank() && thumbnailUrl.startsWith("http") -> {
                     val req = Request.Builder().url(thumbnailUrl).get().build()
-                    BitChordArtworkCache.http.newCall(req).execute().use { resp ->
+                    Kuro MusicArtworkCache.http.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) resp.body?.bytes() else null
                     }
                 }
@@ -198,7 +185,7 @@ suspend fun loadSmallArtworkBitmap(coverPath: String?, thumbnailUrl: String?): B
 
         val scaled = Bitmap.createScaledBitmap(rawBmp, 64, 64, true)
         if (scaled !== rawBmp) rawBmp.recycle()
-        BitChordArtworkCache.thumbBitmapCache.put(key, scaled)
+        Kuro MusicArtworkCache.thumbBitmapCache.put(key, scaled)
         scaled
     }
 
@@ -267,7 +254,7 @@ private fun buildCoarseArtworkMesh(bitmap: Bitmap): Pair<ImageBitmap, List<Color
 }
 
 @Composable
-fun rememberBitChordArtworkMesh(
+fun rememberKuro MusicArtworkMesh(
     coverPath: String?,
     thumbnailUrl: String?
 ): Pair<ImageBitmap?, List<Color>> {
@@ -286,13 +273,13 @@ fun rememberBitChordArtworkMesh(
 }
 
 @Composable
-fun rememberBitChordDetailPalette(
+fun rememberKuro MusicDetailPalette(
     coverPath: String?,
     thumbnailUrl: String?,
     defaultBg: Color,
-    fallbackAccent: Color = BitChordAccentRed
-): BitChordDetailPalette {
-    val (_, swatches) = rememberBitChordArtworkMesh(coverPath, thumbnailUrl)
+    fallbackAccent: Color = Kuro MusicAccentRed
+): Kuro MusicDetailPalette {
+    val (_, swatches) = rememberKuro MusicArtworkMesh(coverPath, thumbnailUrl)
     val rawWash = remember(swatches, defaultBg) {
         swatches.maxByOrNull { c ->
             val maxC = maxOf(c.red, c.green, c.blue)
@@ -305,7 +292,7 @@ fun rememberBitChordDetailPalette(
         animationSpec = tween(550),
         label = "detailWash"
     )
-    return BitChordDetailPalette(
+    return Kuro MusicDetailPalette(
         washColor = wash,
         deepTint = lerp(wash, defaultBg, 0.65f),
         accentColor = fallbackAccent
@@ -313,18 +300,18 @@ fun rememberBitChordDetailPalette(
 }
 
 /**
- * BitChord signature Now Playing background:
+ * Kuro Music signature Now Playing background:
  * Coarse bilinear-filtered artwork mesh (keeping true cover proportions) with gentle rotational drift
  * and a vertical contrast veil for crisp typography & lyrics readability.
  */
 @Composable
-fun BitChordMeshBackdrop(
+fun KuroMusicMeshBackdrop(
     coverPath: String?,
     thumbnailUrl: String?,
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val (meshBitmap, swatches) = rememberBitChordArtworkMesh(coverPath, thumbnailUrl)
+    val (meshBitmap, swatches) = rememberKuro MusicArtworkMesh(coverPath, thumbnailUrl)
     val primaryGlow by animateColorAsState(
         targetValue = swatches.getOrNull(0) ?: Color(0xFF1F172A),
         animationSpec = tween(1400, easing = FastOutSlowInEasing),
@@ -410,14 +397,14 @@ fun BitChordMeshBackdrop(
 }
 
 /**
- * BitChord / Apple Music squircle segmented control with spring-animated sliding pill.
+ * Kuro Music / Apple Music squircle segmented control with spring-animated sliding pill.
  */
 @Composable
-fun BitChordPillSegmentedControl(
+fun Kuro MusicPillSegmentedControl(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    colors: BitChordColors,
+    colors: KuroMusicColors,
     modifier: Modifier = Modifier
 ) {
     if (options.isEmpty()) return
@@ -481,16 +468,16 @@ fun BitChordPillSegmentedControl(
 }
 
 /**
- * BitChord floating pill bottom navigation bar with animated sliding selection indicator.
+ * Kuro Music floating pill bottom navigation bar with animated sliding selection indicator.
  */
 @Composable
-fun BitChordFloatingTabBar(
-    selectedTab: BitChordMusicTab,
-    onSelectTab: (BitChordMusicTab) -> Unit,
-    colors: BitChordColors,
+fun KuroMusicFloatingTabBar(
+    selectedTab: KuroMusicTab,
+    onSelectTab: (KuroMusicTab) -> Unit,
+    colors: KuroMusicColors,
     modifier: Modifier = Modifier
 ) {
-    val tabs = BitChordMusicTab.entries
+    val tabs = KuroMusicTab.entries
     val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
     val density = LocalDensity.current
 
@@ -540,10 +527,10 @@ fun BitChordFloatingTabBar(
                     label = "tabTint_${tab.name}"
                 )
                 val icon = when (tab) {
-                    BitChordMusicTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
-                    BitChordMusicTab.EXPLORE -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
-                    BitChordMusicTab.SEARCH -> if (isSelected) Icons.Rounded.Search else Icons.Outlined.Search
-                    BitChordMusicTab.LIBRARY -> if (isSelected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
+                    KuroMusicTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
+                    KuroMusicTab.EXPLORE -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
+                    KuroMusicTab.SEARCH -> if (isSelected) Icons.Rounded.Search else Icons.Outlined.Search
+                    KuroMusicTab.LIBRARY -> if (isSelected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
                 }
                 Column(
                     modifier = Modifier
@@ -579,10 +566,10 @@ fun BitChordFloatingTabBar(
 }
 
 /**
- * BitChord / Apple Music scrub bar: thin 3.5dp resting track swelling smoothly to 7dp on touch.
+ * Kuro Music / Apple Music scrub bar: thin 3.5dp resting track swelling smoothly to 7dp on touch.
  */
 @Composable
-fun BitChordThinSlider(
+fun Kuro MusicThinSlider(
     fraction: Float,
     onSeekCommitted: (Float) -> Unit,
     onScrubFraction: ((Float?) -> Unit)? = null,

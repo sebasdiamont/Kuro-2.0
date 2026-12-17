@@ -120,18 +120,18 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.data.music.BitChordEqualizerPreset
+import com.example.data.music.KuroMusicEqualizerPreset
 import com.example.data.music.MusicLyricsEntry
 import com.example.data.music.MusicLyricsSearchCandidate
 import com.example.data.music.MusicPlayerUiState
 import com.example.data.music.MusicPlaylist
 import com.example.data.music.MusicRepeatMode
 import com.example.data.music.MusicTrack
-import com.example.ui.components.BitChordAccentRed
-import com.example.ui.components.BitChordMeshBackdrop
-import com.example.ui.components.BitChordPillSegmentedControl
-import com.example.ui.components.BitChordThinSlider
-import com.example.ui.components.rememberBitChordColors
+import com.example.ui.components.Kuro MusicAccentRed
+import com.example.ui.components.KuroMusicMeshBackdrop
+import com.example.ui.components.Kuro MusicPillSegmentedControl
+import com.example.ui.components.Kuro MusicThinSlider
+import com.example.ui.components.rememberKuroMusicColors
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.delay
@@ -142,7 +142,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Floating pill MiniPlayer modeled directly on BitChord's MiniPlayer (`56.dp` capsule,
+ * Floating pill MiniPlayer modeled directly on Kuro Music's MiniPlayer (`56.dp` capsule,
  * `40.dp` `8.dp`-rounded cover art, horizontal swipe left/right to skip Next/Previous,
  * crisp 32dp transport glyphs).
  */
@@ -159,7 +159,7 @@ fun MusicMiniPlayerBar(
 ) {
     val track = playerState.currentTrack ?: return
     val kuro = LocalKuroColors.current
-    val bc = rememberBitChordColors(isDark = kuro.isDark)
+    val bc = rememberKuroMusicColors(isDark = kuro.isDark)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val dragOffsetX = remember { Animatable(0f) }
@@ -242,7 +242,7 @@ fun MusicMiniPlayerBar(
                         }
                     },
                     fontSize = 12.sp,
-                    color = if (playerState.errorMessage != null) BitChordAccentRed else bc.onSurfaceVariant,
+                    color = if (playerState.errorMessage != null) Kuro MusicAccentRed else bc.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -302,7 +302,7 @@ private enum class NowPlayingDockMode {
 }
 
 /**
- * Full-screen BitChord NowPlaying experience with dynamic artwork mesh backdrop,
+ * Full-screen Kuro Music NowPlaying experience with dynamic artwork mesh backdrop,
  * Apple Music style cover scale physics, thin capsule scrub bar, synchronized LRC + YT Music
  * lyrics with millisecond offset tuning, Queue + AutoPlay Radio + History, Equalizer, and Sleep Timer.
  */
@@ -335,7 +335,7 @@ fun MusicPlayerSheet(
     onSearchLyricsOnline: (track: MusicTrack, customQuery: String) -> Unit,
     onClearLyricsSearch: () -> Unit,
     onToggleAutoPlay: () -> Unit = {},
-    onSelectEqualizerPreset: (BitChordEqualizerPreset) -> Unit = {},
+    onSelectEqualizerPreset: (KuroMusicEqualizerPreset) -> Unit = {},
     onSetSleepTimer: (Int?) -> Unit = {},
     onDownloadCurrentStream: (MusicTrack) -> Unit = {},
     onAdjustLyricsOffset: (trackId: String, newOffsetMs: Long) -> Unit = { _, _ -> },
@@ -396,8 +396,8 @@ fun MusicPlayerSheet(
             }
             .testTag("music_full_player_sheet")
     ) {
-        // BitChord live Artwork Mesh background
-        BitChordMeshBackdrop(
+        // Kuro Music live Artwork Mesh background
+        KuroMusicMeshBackdrop(
             coverPath = track.coverPath,
             thumbnailUrl = track.thumbnailUrl,
             isPlaying = playerState.isPlaying,
@@ -476,7 +476,7 @@ fun MusicPlayerSheet(
                     label = "nowPlayingMode"
                 ) { mode ->
                     when (mode) {
-                        NowPlayingDockMode.PLAYER -> BitChordPlayerBody(
+                        NowPlayingDockMode.PLAYER -> Kuro MusicPlayerBody(
                             track = track,
                             playerState = playerState,
                             playlistsCount = playlists.size,
@@ -493,7 +493,7 @@ fun MusicPlayerSheet(
                             onOpenEditMetadata = { showEditMetaDialog = true }
                         )
 
-                        NowPlayingDockMode.LYRICS -> BitChordLyricsPanel(
+                        NowPlayingDockMode.LYRICS -> Kuro MusicLyricsPanel(
                             track = track,
                             positionMs = playerState.positionMs,
                             isPlaying = playerState.isPlaying,
@@ -513,7 +513,7 @@ fun MusicPlayerSheet(
                             onCollapseToPlayer = { dockMode = NowPlayingDockMode.PLAYER }
                         )
 
-                        NowPlayingDockMode.QUEUE -> BitChordQueuePanel(
+                        NowPlayingDockMode.QUEUE -> Kuro MusicQueuePanel(
                             playerState = playerState,
                             onTogglePlayPause = onTogglePlayPause,
                             onToggleShuffle = onToggleShuffle,
@@ -530,7 +530,7 @@ fun MusicPlayerSheet(
 
             Spacer(Modifier.height(8.dp))
 
-            // BitChord Bottom Dock (Lyrics · Audio/Download · Queue)
+            // Kuro Music Bottom Dock (Lyrics · Audio/Download · Queue)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -538,7 +538,7 @@ fun MusicPlayerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BitChordDockIcon(
+                Kuro MusicDockIcon(
                     icon = Icons.Rounded.Lyrics,
                     label = "Letras",
                     selected = dockMode == NowPlayingDockMode.LYRICS,
@@ -552,22 +552,22 @@ fun MusicPlayerSheet(
                 )
 
                 if (track.isStreamOnly) {
-                    BitChordDockIcon(
+                    Kuro MusicDockIcon(
                         icon = Icons.Rounded.Download,
                         label = "Descargar",
                         selected = false,
                         onClick = { onDownloadCurrentStream(track) }
                     )
                 } else {
-                    BitChordDockIcon(
+                    Kuro MusicDockIcon(
                         icon = Icons.Rounded.Equalizer,
                         label = if (sleepTimerRemainingMin > 0) "${sleepTimerRemainingMin}m" else "Audio",
-                        selected = showAudioToolsSheet || playerState.equalizerPreset != BitChordEqualizerPreset.FLAT || sleepTimerRemainingMin > 0,
+                        selected = showAudioToolsSheet || playerState.equalizerPreset != KuroMusicEqualizerPreset.FLAT || sleepTimerRemainingMin > 0,
                         onClick = { showAudioToolsSheet = true }
                     )
                 }
 
-                BitChordDockIcon(
+                Kuro MusicDockIcon(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     label = "Cola (${playerState.queue.size})",
                     selected = dockMode == NowPlayingDockMode.QUEUE,
@@ -585,7 +585,7 @@ fun MusicPlayerSheet(
 
     // Audio Tools Modal (5-Band Equalizer Presets + Sleep Timer + AutoPlay)
     if (showAudioToolsSheet) {
-        BitChordAudioSettingsDialog(
+        Kuro MusicAudioSettingsDialog(
             equalizerPreset = playerState.equalizerPreset,
             sleepTimerRemainingMin = sleepTimerRemainingMin,
             autoPlayEnabled = playerState.autoPlayEnabled,
@@ -667,7 +667,7 @@ fun MusicPlayerSheet(
 }
 
 @Composable
-private fun BitChordPlayerBody(
+private fun Kuro MusicPlayerBody(
     track: MusicTrack,
     playerState: MusicPlayerUiState,
     playlistsCount: Int,
@@ -784,7 +784,7 @@ private fun BitChordPlayerBody(
                     Icon(
                         imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = "Favorita",
-                        tint = if (track.isFavorite) BitChordAccentRed else Color.White,
+                        tint = if (track.isFavorite) Kuro MusicAccentRed else Color.White,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -853,7 +853,7 @@ private fun BitChordPlayerBody(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = playerState.errorMessage,
-                color = BitChordAccentRed,
+                color = Kuro MusicAccentRed,
                 fontSize = 12.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -862,9 +862,9 @@ private fun BitChordPlayerBody(
 
         Spacer(Modifier.height(10.dp))
 
-        // BitChord ThinSlider + Elapsed / -Remaining timestamps
+        // Kuro Music ThinSlider + Elapsed / -Remaining timestamps
         Column(modifier = Modifier.fillMaxWidth()) {
-            BitChordThinSlider(
+            Kuro MusicThinSlider(
                 fraction = liveFraction,
                 onSeekCommitted = { frac ->
                     if (durMs > 0L) onSeekTo((frac * durMs).toLong())
@@ -895,7 +895,7 @@ private fun BitChordPlayerBody(
 
         Spacer(Modifier.height(16.dp))
 
-        // Centered Transport Row (BitChord style)
+        // Centered Transport Row (Kuro Music style)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -960,7 +960,7 @@ private fun BitChordPlayerBody(
 }
 
 @Composable
-private fun BitChordLyricsPanel(
+private fun Kuro MusicLyricsPanel(
     track: MusicTrack,
     positionMs: Long,
     isPlaying: Boolean,
@@ -992,7 +992,7 @@ private fun BitChordLyricsPanel(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Compact Top Dock matching BitChord's SyncedLyricsPanel header
+        // Compact Top Dock matching Kuro Music's SyncedLyricsPanel header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1231,7 +1231,7 @@ private fun LyricsPillButton(
 }
 
 @Composable
-private fun BitChordQueuePanel(
+private fun Kuro MusicQueuePanel(
     playerState: MusicPlayerUiState,
     onTogglePlayPause: () -> Unit,
     onToggleShuffle: () -> Unit,
@@ -1290,7 +1290,7 @@ private fun BitChordQueuePanel(
 
         Spacer(Modifier.height(10.dp))
 
-        // BitChord Shuffle / Repeat / AutoPlay pills row
+        // Kuro Music Shuffle / Repeat / AutoPlay pills row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1335,14 +1335,14 @@ private fun BitChordQueuePanel(
         Spacer(Modifier.height(10.dp))
 
         // Segmented toggle between Next Up Queue vs Recent History
-        BitChordPillSegmentedControl(
+        Kuro MusicPillSegmentedControl(
             options = listOf(
                 "Continuar (${playerState.queue.size})",
                 "Historial (${playerState.history.size})"
             ),
             selectedIndex = if (showHistoryTab) 1 else 0,
             onSelect = { showHistoryTab = it == 1 },
-            colors = rememberBitChordColors(isDark = true),
+            colors = rememberKuroMusicColors(isDark = true),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -1376,7 +1376,7 @@ private fun BitChordQueuePanel(
                                 text = item.title,
                                 fontSize = 14.sp,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isCurrent) BitChordAccentRed else Color.White,
+                                color = if (isCurrent) Kuro MusicAccentRed else Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1491,7 +1491,7 @@ private fun QueueModePill(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) BitChordAccentRed else Color.White,
+            tint = if (active) Kuro MusicAccentRed else Color.White,
             modifier = Modifier.size(16.dp)
         )
         Spacer(Modifier.width(4.dp))
@@ -1507,7 +1507,7 @@ private fun QueueModePill(
 }
 
 @Composable
-private fun BitChordDockIcon(
+private fun Kuro MusicDockIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     selected: Boolean,
@@ -1539,12 +1539,12 @@ private fun BitChordDockIcon(
 }
 
 @Composable
-private fun BitChordAudioSettingsDialog(
-    equalizerPreset: BitChordEqualizerPreset,
+private fun Kuro MusicAudioSettingsDialog(
+    equalizerPreset: KuroMusicEqualizerPreset,
     sleepTimerRemainingMin: Int,
     autoPlayEnabled: Boolean,
     isStreamTrack: Boolean,
-    onSelectPreset: (BitChordEqualizerPreset) -> Unit,
+    onSelectPreset: (KuroMusicEqualizerPreset) -> Unit,
     onSetSleepTimer: (Int?) -> Unit,
     onToggleAutoPlay: () -> Unit,
     onDownloadStream: () -> Unit,
@@ -1554,7 +1554,7 @@ private fun BitChordAudioSettingsDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Equalizer, null, tint = BitChordAccentRed)
+                Icon(Icons.Rounded.Equalizer, null, tint = Kuro MusicAccentRed)
                 Text("Audio y Temporizador", fontWeight = FontWeight.Bold)
             }
         },
@@ -1562,12 +1562,12 @@ private fun BitChordAudioSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Ecualizador (5 bandas)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(BitChordEqualizerPreset.entries) { preset ->
+                    items(KuroMusicEqualizerPreset.entries) { preset ->
                         val active = preset == equalizerPreset
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (active) BitChordAccentRed else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(if (active) Kuro MusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable { onSelectPreset(preset) }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
@@ -1603,7 +1603,7 @@ private fun BitChordAudioSettingsDialog(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (isSet) BitChordAccentRed else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(if (isSet) Kuro MusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable { onSetSleepTimer(mins) }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
@@ -1625,13 +1625,13 @@ private fun BitChordAudioSettingsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("AutoPlay BitChord Radio", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("AutoPlay Kuro Music Radio", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text("Añade pistas similares al finalizar la cola.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(
                         checked = autoPlayEnabled,
                         onCheckedChange = { onToggleAutoPlay() },
-                        colors = SwitchDefaults.colors(checkedTrackColor = BitChordAccentRed)
+                        colors = SwitchDefaults.colors(checkedTrackColor = Kuro MusicAccentRed)
                     )
                 }
 
@@ -1651,7 +1651,7 @@ private fun BitChordAudioSettingsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Listo", color = BitChordAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Listo", color = Kuro MusicAccentRed) }
         }
     )
 }
@@ -1686,7 +1686,7 @@ private fun AddToPlaylistModal(
                     Button(
                         onClick = { if (newName.isNotBlank()) onCreateAndAdd(newName.trim()) },
                         enabled = newName.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Add, null)
                     }
@@ -1715,7 +1715,7 @@ private fun AddToPlaylistModal(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = BitChordAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = Kuro MusicAccentRed) }
         }
     )
 }
@@ -1751,7 +1751,7 @@ private fun LyricsOnlineSearchDialog(
                     Button(
                         onClick = { onSearch(query) },
                         enabled = !isSearching,
-                        colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Search, null)
                     }
@@ -1761,10 +1761,10 @@ private fun LyricsOnlineSearchDialog(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        CircularProgressIndicator(color = BitChordAccentRed, modifier = Modifier.size(28.dp))
+                        CircularProgressIndicator(color = Kuro MusicAccentRed, modifier = Modifier.size(28.dp))
                     }
                 } else if (!error.isNullOrBlank()) {
-                    Text(error, color = BitChordAccentRed, style = MaterialTheme.typography.bodySmall)
+                    Text(error, color = Kuro MusicAccentRed, style = MaterialTheme.typography.bodySmall)
                 } else if (results.isEmpty()) {
                     Text("No se encontraron coincidencias exactas. Ajusta la búsqueda arriba.", style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -1796,7 +1796,7 @@ private fun LyricsOnlineSearchDialog(
                                             text = "${c.sourceTag} · ${if (c.isSynced) "SYNC LRC" else "PLANA"}",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (c.isSynced) BitChordAccentRed else Color.Gray
+                                            color = if (c.isSynced) Kuro MusicAccentRed else Color.Gray
                                         )
                                     }
                                     Text(
@@ -1816,7 +1816,7 @@ private fun LyricsOnlineSearchDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = BitChordAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = Kuro MusicAccentRed) }
         }
     )
 }
@@ -1851,7 +1851,7 @@ private fun ManualLyricsEditorDialog(
                 if (hasExistingLyrics) {
                     TextButton(
                         onClick = onDelete,
-                        colors = ButtonDefaults.textButtonColors(contentColor = BitChordAccentRed)
+                        colors = ButtonDefaults.textButtonColors(contentColor = Kuro MusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1864,7 +1864,7 @@ private fun ManualLyricsEditorDialog(
             Button(
                 onClick = { onSave(text) },
                 enabled = text.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
             ) {
                 Text("Guardar")
             }
@@ -1897,7 +1897,7 @@ private fun EditTrackMetaInSheetDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(title, artist, album) },
-                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
             ) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
@@ -1905,7 +1905,7 @@ private fun EditTrackMetaInSheetDialog(
 }
 
 /**
- * Shared BitChord artwork cover composable with 8dp/14dp corner radius and subtle rim border.
+ * Shared Kuro Music artwork cover composable with 8dp/14dp corner radius and subtle rim border.
  */
 @Composable
 fun MusicCoverThumbnail(

@@ -118,7 +118,7 @@ class MusicLyricsStore(context: Context) {
         artistName: String,
         customQuery: String = "",
         videoId: String? = null,
-        innertubeService: BitChordInnertubeService? = null
+        innertubeService: KuroMusicInnertubeService? = null
     ): Result<List<MusicLyricsSearchCandidate>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTitle = cleanTrackQuery(trackTitle)
