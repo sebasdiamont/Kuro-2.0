@@ -140,6 +140,21 @@ object WebMangaCreator {
         return crc.value
     }
 
+    private fun computeFileCrc32(file: File): Long {
+        val crc = CRC32()
+        val buf = ByteArray(64 * 1024)
+        runCatching {
+            FileInputStream(file).buffered(64 * 1024).use { inp ->
+                var read = inp.read(buf)
+                while (read >= 0) {
+                    if (read > 0) crc.update(buf, 0, read)
+                    read = inp.read(buf)
+                }
+            }
+        }
+        return crc.value
+    }
+
     internal fun sanitizeCbzFolderName(chapterTitle: String, chapterNum: Int): String {
         val cleaned = chapterTitle.trim()
             .replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]+"), "_")
