@@ -1002,7 +1002,9 @@ class KuroMusicInnertubeService(context: Context) {
             .filter { it.isAudioOnly && it.downloadUrl.startsWith("http") && !it.preferYtdlpDownload }
             .sortedByDescending { opt ->
                 val extBonus = if (opt.ext.equals("m4a", ignoreCase = true)) 100 else 0
-                val sizeHint = (opt.contentLengthBytes / 1024L).coerceAtMost(50_000L).toInt()
+                val sizeHint = if (opt.fileSizeBytes > 0L) {
+                    (opt.fileSizeBytes / 1024L).coerceAtMost(50_000L).toInt()
+                } else 0
                 extBonus + sizeHint
             }
 
@@ -1073,7 +1075,7 @@ class KuroMusicInnertubeService(context: Context) {
 
     /**
      * BitChord-style byte probe: tests past the 1 MiB authorization boundary when available
-     * and insists that at least 16 KiB of `audio/*` bytes arrive before trusting the URL.
+     * and insists that at least 16 KiB of audio stream bytes arrive before trusting the URL.
      */
     private fun probeStream(url: String, headers: Map<String, String>): Boolean {
         return runCatching {
