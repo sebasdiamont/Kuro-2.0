@@ -461,47 +461,47 @@ fun MangaPageTranslationOverlay(
                             .background(cleanBg)
                     )
                 } else if (isSoftBlur) {
-                    // Soft blur / diffused feather mask localized tightly on cleanRect
+                    // Soft blur / diffused feather halo around text using an organic pill shape (no box)
                     val diffuseAlpha = (effectiveBgAlpha * 0.95f).coerceIn(0.15f, 1f)
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
+                            .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
                             .size(
-                                width = with(density) { item.cleanRect.width.toDp() },
-                                height = with(density) { item.cleanRect.height.toDp() }
+                                width = with(density) { item.textRect.width.toDp() },
+                                height = with(density) { item.textRect.height.toDp() }
                             )
                             .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(percent = 50))
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
                                         item.baseBg.copy(alpha = diffuseAlpha),
-                                        item.baseBg.copy(alpha = diffuseAlpha * 0.85f),
-                                        item.baseBg.copy(alpha = diffuseAlpha * 0.35f),
+                                        item.baseBg.copy(alpha = diffuseAlpha * 0.80f),
+                                        item.baseBg.copy(alpha = diffuseAlpha * 0.25f),
                                         item.baseBg.copy(alpha = 0f)
                                     )
                                 )
                             )
                     )
                 } else {
-                    // "soft_blend" (Google Lens style default):
-                    // Organic localized mask covering ONLY the original characters with softened pill/rounded edges and smooth gradient feathering.
+                    // "soft_blend" (Google Lens style organic pill surrounding text, NO box):
                     val blendAlpha = effectiveBgAlpha.coerceIn(0.2f, 1f)
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
+                            .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
                             .size(
-                                width = with(density) { item.cleanRect.width.toDp() },
-                                height = with(density) { item.cleanRect.height.toDp() }
+                                width = with(density) { item.textRect.width.toDp() },
+                                height = with(density) { item.textRect.height.toDp() }
                             )
                             .graphicsLayer { rotationZ = item.block.rotationDeg }
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(percent = 50))
                             .background(
-                                Brush.linearGradient(
+                                Brush.radialGradient(
                                     colors = listOf(
                                         item.baseBg.copy(alpha = blendAlpha),
-                                        item.baseBg.copy(alpha = blendAlpha * 0.96f),
-                                        item.baseBg.copy(alpha = blendAlpha)
+                                        item.baseBg.copy(alpha = blendAlpha * 0.90f),
+                                        item.baseBg.copy(alpha = blendAlpha * 0.40f),
+                                        item.baseBg.copy(alpha = 0f)
                                     )
                                 )
                             )
