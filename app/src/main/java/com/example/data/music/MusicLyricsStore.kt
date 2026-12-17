@@ -61,7 +61,8 @@ class MusicLyricsStore(context: Context) {
         trackId: String,
         rawTextOrLrc: String,
         isManualEdited: Boolean,
-        sourceLabel: String = if (isManualEdited) "Manual" else "En línea"
+        sourceLabel: String = if (isManualEdited) "Manual" else "En línea",
+        offsetMs: Long = 0L
     ): MusicLyricsEntry = withContext(Dispatchers.IO) {
         val trimmed = rawTextOrLrc.trim()
         val parsedLrc = parseLrcLines(trimmed)
@@ -77,9 +78,23 @@ class MusicLyricsStore(context: Context) {
             syncedLines = parsedLrc,
             isManualEdited = isManualEdited,
             sourceLabel = sourceLabel,
+            offsetMs = offsetMs,
             updatedAtMs = System.currentTimeMillis()
         )
-        val target = fileFor(trackId)
+        writeEntryLocked(entry)
+        entry
+    }
+
+    suspend fun updateLyricsOffset(trackId: String, newOffsetMs: Long): MusicLyricsEntry? = withContext(Dispatchers.IO) {
+        val current = loadLyrics(trackId) ?: return@withContext null
+        val clamped = newOffsetMs.coerceIn(-15_000L, 15_000L)
+        val updated = current.copy(offsetMs = clamped, updatedAtMs = System.currentTimeMillis())
+        writeEntryLocked(updated)
+        updated
+    }
+
+    private fun writeEntryLocked(entry: MusicLyricsEntry) {
+        val target = fileFor(entry.trackId)
         val tmp = File(lyricsDir, "${target.name}.tmp")
         tmp.writeText(json.encodeToString(entry))
         if (!tmp.renameTo(target)) {
@@ -87,7 +102,6 @@ class MusicLyricsStore(context: Context) {
             tmp.delete()
         }
         refreshIndexSync()
-        entry
     }
 
     suspend fun deleteLyrics(trackId: String) = withContext(Dispatchers.IO) {
@@ -102,7 +116,9 @@ class MusicLyricsStore(context: Context) {
     suspend fun searchOnlineLyrics(
         trackTitle: String,
         artistName: String,
-        customQuery: String = ""
+        customQuery: String = "",
+        videoId: String? = null,
+        innertubeService: BitChordInnertubeService? = null
     ): Result<List<MusicLyricsSearchCandidate>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTitle = cleanTrackQuery(trackTitle)
@@ -159,6 +175,23 @@ class MusicLyricsStore(context: Context) {
                     }
                 }
                 if (collected.size >= 8) break
+            }
+
+            if (!videoId.isNullOrBlank() && innertubeService != null) {
+                val ytmPlain = innertubeService.fetchYtMusicLyrics(videoId)
+                if (!ytmPlain.isNullOrBlank()) {
+                    collected["ytm|$videoId"] = MusicLyricsSearchCandidate(
+                        id = "ytm_$videoId",
+                        trackName = trackTitle,
+                        artistName = artistName,
+                        albumName = "YouTube Music",
+                        durationSec = 0,
+                        plainLyrics = ytmPlain,
+                        syncedLyrics = "",
+                        instrumental = false,
+                        sourceTag = "YouTube Music"
+                    )
+                }
             }
 
             collected.values.sortedByDescending { it.isSynced }.toList()

@@ -763,7 +763,8 @@ class MusicDownloaderService(
                 mimeType = dlResult.mimeType ?: "audio/mp4",
                 sourceUrl = task.sourceUrl,
                 sourceVideoId = videoId,
-                targetPlaylistId = task.targetPlaylistId
+                targetPlaylistId = task.targetPlaylistId,
+                thumbnailUrl = resolvedThumb
             )
 
             updateTask {

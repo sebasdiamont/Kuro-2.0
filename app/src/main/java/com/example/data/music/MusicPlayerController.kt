@@ -1,7 +1,9 @@
 package com.example.data.music
 
 import android.content.Context
+import android.media.audiofx.Equalizer
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -19,10 +21,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 
 /**
- * Dedicated Music player controller powered by Media3 ExoPlayer,
- * completely independent of Kuro's video player and audiobook TTS service.
+ * Dedicated BitChord-upgraded Music player controller powered by Media3 ExoPlayer.
+ * Supports both local offline audio files and live YouTube Music audio streaming,
+ * plus 5-band Equalizer presets, Sleep Timer, AutoPlay radio, and 120ms lyric sync.
  */
 class MusicPlayerController private constructor(
     context: Context
@@ -30,11 +34,17 @@ class MusicPlayerController private constructor(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var positionTickerJob: Job? = null
+    private var streamLoadJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var autoPlayJob: Job? = null
+    private var equalizer: Equalizer? = null
 
     private val _state = MutableStateFlow(MusicPlayerUiState())
     val state: StateFlow<MusicPlayerUiState> = _state.asStateFlow()
 
     var onTrackPlayedCallback: ((trackId: String, resolvedDurationMs: Long) -> Unit)? = null
+    var streamUrlResolver: (suspend (MusicTrack) -> Pair<String, String>?)? = null
+    var autoPlayTracksProvider: (suspend (MusicTrack) -> List<MusicTrack>)? = null
 
     private val exoPlayer: ExoPlayer by lazy {
         val attrs = AudioAttributes.Builder()
@@ -58,6 +68,10 @@ class MusicPlayerController private constructor(
             if (isPlaying) startPositionTicker() else stopPositionTicker()
         }
 
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            initOrApplyEqualizer(audioSessionId, _state.value.equalizerPreset)
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                 ?: _state.value.currentTrack?.durationMs ?: 0L
@@ -68,6 +82,7 @@ class MusicPlayerController private constructor(
                     _state.value.currentTrack?.let { tr ->
                         onTrackPlayedCallback?.invoke(tr.id, dur)
                     }
+                    initOrApplyEqualizer(exoPlayer.audioSessionId, _state.value.equalizerPreset)
                     syncServiceNotification()
                 }
                 Player.STATE_ENDED -> {
@@ -92,6 +107,7 @@ class MusicPlayerController private constructor(
 
     fun playTracks(tracks: List<MusicTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        val prev = _state.value.currentTrack
         val ordered = if (shuffle) {
             val selected = tracks.getOrNull(startIndex)
             val rest = tracks.filterIndexed { i, _ -> i != startIndex }.shuffled()
@@ -100,14 +116,19 @@ class MusicPlayerController private constructor(
             tracks
         }
         val targetIdx = if (shuffle) 0 else startIndex.coerceIn(0, ordered.lastIndex)
-        _state.update {
-            it.copy(
+        val nextTrack = ordered[targetIdx]
+        _state.update { cur ->
+            val updatedHistory = if (prev != null && prev.id != nextTrack.id) {
+                (listOf(prev) + cur.history.filterNot { it.id == prev.id }).take(40)
+            } else cur.history
+            cur.copy(
                 queue = ordered,
+                history = updatedHistory,
                 currentIndex = targetIdx,
-                currentTrack = ordered[targetIdx],
+                currentTrack = nextTrack,
                 shuffleEnabled = shuffle,
                 positionMs = 0L,
-                durationMs = ordered[targetIdx].durationMs,
+                durationMs = nextTrack.durationMs,
                 errorMessage = null
             )
         }
@@ -138,12 +159,18 @@ class MusicPlayerController private constructor(
     fun jumpToQueueIndex(index: Int) {
         val cur = _state.value
         if (index !in cur.queue.indices) return
-        _state.update {
-            it.copy(
+        val prev = cur.currentTrack
+        val nextTrack = cur.queue[index]
+        _state.update { st ->
+            val updatedHistory = if (prev != null && prev.id != nextTrack.id) {
+                (listOf(prev) + st.history.filterNot { it.id == prev.id }).take(40)
+            } else st.history
+            st.copy(
+                history = updatedHistory,
                 currentIndex = index,
-                currentTrack = cur.queue[index],
+                currentTrack = nextTrack,
                 positionMs = 0L,
-                durationMs = cur.queue[index].durationMs,
+                durationMs = nextTrack.durationMs,
                 errorMessage = null
             )
         }
@@ -209,7 +236,12 @@ class MusicPlayerController private constructor(
         val nextIdx = when {
             cur.currentIndex + 1 <= cur.queue.lastIndex -> cur.currentIndex + 1
             cur.repeatMode == MusicRepeatMode.ALL -> 0
-            else -> return
+            else -> {
+                if (cur.autoPlayEnabled && cur.currentTrack != null) {
+                    triggerAutoPlayRadio(cur.currentTrack)
+                }
+                return
+            }
         }
         jumpToQueueIndex(nextIdx)
     }
@@ -267,11 +299,54 @@ class MusicPlayerController private constructor(
         }
     }
 
+    fun toggleAutoPlay() {
+        _state.update { it.copy(autoPlayEnabled = !it.autoPlayEnabled) }
+    }
+
+    fun setEqualizerPreset(preset: BitChordEqualizerPreset) {
+        _state.update { it.copy(equalizerPreset = preset) }
+        initOrApplyEqualizer(exoPlayer.audioSessionId, preset)
+    }
+
+    fun setSleepTimer(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (minutes == null || minutes <= 0) {
+            _state.update { it.copy(sleepTimerEndElapsedMs = null) }
+            return
+        }
+        val durationMs = minutes * 60_000L
+        val targetElapsed = SystemClock.elapsedRealtime() + durationMs
+        _state.update { it.copy(sleepTimerEndElapsedMs = targetElapsed) }
+        sleepTimerJob = scope.launch {
+            delay(durationMs)
+            _state.update { it.copy(sleepTimerEndElapsedMs = null) }
+            if (exoPlayer.isPlaying) {
+                exoPlayer.pause()
+            }
+        }
+    }
+
+    fun updateCurrentStreamFavoriteFlag(isFavorite: Boolean) {
+        _state.update { cur ->
+            val curTrack = cur.currentTrack ?: return@update cur
+            val updated = curTrack.copy(isFavorite = isFavorite)
+            val newQueue = cur.queue.map { if (it.id == curTrack.id) it.copy(isFavorite = isFavorite) else it }
+            cur.copy(currentTrack = updated, queue = newQueue)
+        }
+    }
+
     fun refreshTrackMetadata(updatedTracks: List<MusicTrack>) {
         val map = updatedTracks.associateBy { it.id }
+        val byVideoId = updatedTracks.filter { it.sourceVideoId.isNotBlank() }.associateBy { it.sourceVideoId }
         _state.update { cur ->
-            val newQueue = cur.queue.mapNotNull { t -> map[t.id] }
-            val newCur = cur.currentTrack?.let { map[it.id] }
+            val newQueue = cur.queue.mapNotNull { t ->
+                map[t.id] ?: byVideoId[t.sourceVideoId] ?: t.takeIf { it.isStreamOnly }
+            }
+            val curT = cur.currentTrack
+            val newCur = curT?.let {
+                map[it.id] ?: byVideoId[it.sourceVideoId] ?: it.takeIf { tr -> tr.isStreamOnly }
+            }
             val newIdx = if (newCur != null) newQueue.indexOfFirst { it.id == newCur.id } else -1
             cur.copy(
                 queue = newQueue,
@@ -287,7 +362,14 @@ class MusicPlayerController private constructor(
     }
 
     fun stopPlayback() {
+        streamLoadJob?.cancel()
+        autoPlayJob?.cancel()
+        sleepTimerJob?.cancel()
         stopPositionTicker()
+        runCatching {
+            equalizer?.release()
+            equalizer = null
+        }
         runCatching {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
@@ -312,6 +394,8 @@ class MusicPlayerController private constructor(
             MusicRepeatMode.OFF -> {
                 if (cur.currentIndex + 1 <= cur.queue.lastIndex) {
                     jumpToQueueIndex(cur.currentIndex + 1)
+                } else if (cur.autoPlayEnabled && cur.currentTrack != null) {
+                    triggerAutoPlayRadio(cur.currentTrack)
                 } else {
                     _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
                     syncServiceNotification()
@@ -320,18 +404,101 @@ class MusicPlayerController private constructor(
         }
     }
 
+    private fun triggerAutoPlayRadio(seedTrack: MusicTrack) {
+        val provider = autoPlayTracksProvider ?: return
+        autoPlayJob?.cancel()
+        autoPlayJob = scope.launch {
+            _state.update { it.copy(isBuffering = true) }
+            val nextTracks = runCatching { provider(seedTrack) }.getOrDefault(emptyList())
+            val cur = _state.value
+            val existingKeys = cur.queue.mapTo(HashSet()) { it.sourceVideoId.ifBlank { it.id } }
+            val fresh = nextTracks.filter { existingKeys.add(it.sourceVideoId.ifBlank { it.id }) }
+            if (fresh.isEmpty()) {
+                _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                syncServiceNotification()
+                return@launch
+            }
+            val startIdx = cur.queue.size
+            _state.update { it.copy(queue = it.queue + fresh, isBuffering = false) }
+            jumpToQueueIndex(startIdx)
+        }
+    }
+
     private fun loadAndPlayCurrent() {
+        streamLoadJob?.cancel()
         val track = _state.value.currentTrack ?: return
-        val file = File(track.filePath)
-        if (!file.exists() || file.length() <= 0L) {
-            _state.update { it.copy(errorMessage = "El archivo de audio no existe localmente.") }
+        val localFile = track.filePath.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (localFile != null && localFile.exists() && localFile.length() > 0L) {
+            val ext = localFile.extension.ifBlank { "m4a" }.uppercase(Locale.ROOT)
+            _state.update { it.copy(audioCodecLabel = "OFFLINE · $ext", isBuffering = false, errorMessage = null) }
+            val mediaItem = MediaItem.fromUri(Uri.fromFile(localFile))
+            exoPlayer.setMediaItem(mediaItem)
+            exoPlayer.prepare()
+            exoPlayer.play()
+            syncServiceNotification()
             return
         }
-        val mediaItem = MediaItem.fromUri(Uri.fromFile(file))
-        exoPlayer.setMediaItem(mediaItem)
-        exoPlayer.prepare()
-        exoPlayer.play()
-        syncServiceNotification()
+
+        // Stream directly via BitChord stream resolver
+        val resolver = streamUrlResolver
+        if (resolver == null || track.sourceVideoId.isBlank()) {
+            _state.update { it.copy(errorMessage = "La pista no tiene archivo local ni enlace reproducible.") }
+            return
+        }
+
+        streamLoadJob = scope.launch {
+            _state.update { it.copy(isBuffering = true, isPlaying = false, errorMessage = null, audioCodecLabel = "CONECTANDO…") }
+            val resolved = runCatching { resolver(track) }.getOrNull()
+            // Guard against rapid skips while resolving
+            if (_state.value.currentTrack?.id != track.id) return@launch
+            if (resolved == null || resolved.first.isBlank()) {
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        isPlaying = false,
+                        audioCodecLabel = "",
+                        errorMessage = "No se pudo obtener la transmisión de audio."
+                    )
+                }
+                return@launch
+            }
+            val (streamUrl, codecLabel) = resolved
+            _state.update {
+                it.copy(
+                    audioCodecLabel = "STREAM · ${codecLabel.uppercase(Locale.ROOT)}",
+                    errorMessage = null
+                )
+            }
+            val mediaItem = MediaItem.fromUri(Uri.parse(streamUrl))
+            exoPlayer.setMediaItem(mediaItem)
+            exoPlayer.prepare()
+            exoPlayer.play()
+            syncServiceNotification()
+        }
+    }
+
+    private fun initOrApplyEqualizer(audioSessionId: Int, preset: BitChordEqualizerPreset) {
+        if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
+        runCatching {
+            val eq = equalizer?.let { current ->
+                current
+            } ?: Equalizer(0, audioSessionId).also { equalizer = it }
+
+            val isFlat = preset == BitChordEqualizerPreset.FLAT
+            eq.enabled = !isFlat
+            if (!isFlat) {
+                val bands = eq.numberOfBands.toInt()
+                val range = eq.bandLevelRange
+                val minLevel = range[0].toInt()
+                val maxLevel = range[1].toInt()
+                val targetGains = preset.bandGainsDb
+                for (bandIdx in 0 until bands) {
+                    val gainDb = targetGains[bandIdx.coerceAtMost(targetGains.lastIndex)]
+                    val millibel = (gainDb * 100).coerceIn(minLevel, maxLevel).toShort()
+                    eq.setBandLevel(bandIdx.toShort(), millibel)
+                }
+            }
+        }
     }
 
     private fun startPositionTicker() {
@@ -342,7 +509,7 @@ class MusicPlayerController private constructor(
                 val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                     ?: _state.value.durationMs
                 _state.update { it.copy(positionMs = pos, durationMs = dur) }
-                delay(180L)
+                delay(120L)
             }
         }
     }

@@ -89,6 +89,16 @@ import com.example.data.vault.PrivateVaultManager
 import com.example.data.video.DashMediaMuxer
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.video.VideoLibraryManager
+import com.example.data.music.BitChordDetailPage
+import com.example.data.music.BitChordHomeChip
+import com.example.data.music.BitChordHomeFeed
+import com.example.data.music.BitChordHomeShelf
+import com.example.data.music.BitChordInnertubeService
+import com.example.data.music.BitChordMoodGenre
+import com.example.data.music.BitChordMoodSection
+import com.example.data.music.BitChordMusicTab
+import com.example.data.music.BitChordSearchFilter
+import com.example.data.music.BitChordShelfItem
 import com.example.data.music.MusicDownloaderService
 import com.example.data.music.MusicDownloadStatus
 import com.example.data.music.MusicDownloadTask
@@ -160,6 +170,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -316,6 +327,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val musicLibraryManager = MusicLibraryManager(application)
     private val musicLyricsStore = MusicLyricsStore(application)
     private val musicDownloaderService = MusicDownloaderService(application, musicLibraryManager)
+    private val bitChordInnertube = BitChordInnertubeService(application)
     val musicPlayerController = MusicPlayerController.getInstance(application)
 
     val musicTracks: StateFlow<List<MusicTrack>> = musicLibraryManager.tracks
@@ -323,13 +335,41 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val musicLyricsTrackIds: StateFlow<Set<String>> = musicLyricsStore.lyricsTrackIds
     val musicPlayerState: StateFlow<MusicPlayerUiState> = musicPlayerController.state
     val musicDownloadQueue: StateFlow<List<MusicDownloadTask>> = musicDownloaderService.queue
+    val musicSearchHistory: StateFlow<List<String>> = musicLibraryManager.searchHistory
 
     data class MusicSearchUiState(
         val query: String = "",
+        val filter: BitChordSearchFilter = BitChordSearchFilter.ALL,
+        val topResult: BitChordShelfItem? = null,
         val results: List<MusicSearchResult> = emptyList(),
+        val suggestions: List<String> = emptyList(),
         val isSearching: Boolean = false,
         val error: String? = null
     )
+
+    data class BitChordHomeUiState(
+        val feed: BitChordHomeFeed = BitChordHomeFeed(),
+        val selectedChipParams: String? = null,
+        val isLoading: Boolean = false,
+        val error: String? = null
+    )
+
+    data class BitChordExploreUiState(
+        val sections: List<BitChordMoodSection> = emptyList(),
+        val isLoading: Boolean = false,
+        val error: String? = null,
+        val selectedMood: BitChordMoodGenre? = null,
+        val moodShelves: List<BitChordHomeShelf> = emptyList(),
+        val isLoadingMoodDetail: Boolean = false
+    )
+
+    data class BitChordDetailUiState(
+        val stack: List<BitChordDetailPage> = emptyList(),
+        val isLoading: Boolean = false,
+        val error: String? = null
+    ) {
+        val current: BitChordDetailPage? get() = stack.lastOrNull()
+    }
 
     data class MusicLyricsUiState(
         val trackId: String? = null,
@@ -340,6 +380,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val searchError: String? = null
     )
 
+    private val _bitChordTab = MutableStateFlow(BitChordMusicTab.HOME)
+    val bitChordTab: StateFlow<BitChordMusicTab> = _bitChordTab.asStateFlow()
+
+    private val _musicHomeUiState = MutableStateFlow(BitChordHomeUiState())
+    val musicHomeUiState: StateFlow<BitChordHomeUiState> = _musicHomeUiState.asStateFlow()
+
+    private val _musicExploreUiState = MutableStateFlow(BitChordExploreUiState())
+    val musicExploreUiState: StateFlow<BitChordExploreUiState> = _musicExploreUiState.asStateFlow()
+
+    private val _musicDetailUiState = MutableStateFlow(BitChordDetailUiState())
+    val musicDetailUiState: StateFlow<BitChordDetailUiState> = _musicDetailUiState.asStateFlow()
+
     private val _musicSearchUiState = MutableStateFlow(MusicSearchUiState())
     val musicSearchUiState: StateFlow<MusicSearchUiState> = _musicSearchUiState.asStateFlow()
 
@@ -347,7 +399,11 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     val musicLyricsUiState: StateFlow<MusicLyricsUiState> = _musicLyricsUiState.asStateFlow()
 
     private var musicSearchJob: Job? = null
+    private var musicSuggestionsJob: Job? = null
     private var musicLyricsSearchJob: Job? = null
+    private var musicHomeJob: Job? = null
+    private var musicExploreJob: Job? = null
+    private var musicDetailJob: Job? = null
 
     private val _videoDownloaderState = MutableStateFlow(VideoDownloaderUiState())
     val videoDownloaderState: StateFlow<VideoDownloaderUiState> = _videoDownloaderState.asStateFlow()
@@ -649,6 +705,16 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 musicLibraryManager.recordPlayback(trackId, resolvedDurMs)
             }
         }
+        musicPlayerController.streamUrlResolver = { track ->
+            bitChordInnertube.resolvePlayableStreamUrl(track.sourceVideoId)
+        }
+        musicPlayerController.autoPlayTracksProvider = { seed ->
+            if (seed.sourceVideoId.isNotBlank()) {
+                bitChordInnertube.fetchUpNextRadio(seed.sourceVideoId).getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+        }
         viewModelScope.launch {
             musicLibraryManager.tracks.collect { list ->
                 musicPlayerController.refreshTrackMetadata(list)
@@ -656,10 +722,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             musicPlayerController.state
-                .map { it.currentTrack?.id }
-                .distinctUntilChanged()
-                .collect { trackId ->
-                    loadLyricsForTrack(trackId)
+                .map { it.currentTrack }
+                .distinctUntilChangedBy { it?.id }
+                .collect { track ->
+                    loadLyricsForTrack(track)
                 }
         }
     }
@@ -7783,11 +7849,144 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun consumeSnackbar() = _uiState.update { it.copy(snackbarMessage = null, snackbarActionLabel = null) }
 
     // -------------------------------------------------------------------------
-    // Music Zone, Downloader, Dedicated Player & Lyrics Actions
+    // Music Zone, BitChord Experience, Downloader, Player & Lyrics Actions
     // -------------------------------------------------------------------------
 
     fun setVideosZoneSection(section: String) {
         _uiState.update { it.copy(videosZoneSection = if (section == "music") "music" else "videos") }
+    }
+
+    fun selectBitChordTab(tab: BitChordMusicTab) {
+        _bitChordTab.value = tab
+    }
+
+    fun loadMusicHomeIfNeeded() {
+        val st = _musicHomeUiState.value
+        if (st.feed.shelves.isEmpty() && !st.isLoading) {
+            refreshMusicHome()
+        }
+    }
+
+    fun refreshMusicHome() {
+        musicHomeJob?.cancel()
+        val chipParams = _musicHomeUiState.value.selectedChipParams
+        _musicHomeUiState.update { it.copy(isLoading = true, error = null) }
+        musicHomeJob = viewModelScope.launch {
+            val res = bitChordInnertube.fetchHomeFeed(chipParams = chipParams)
+            res.onSuccess { feed ->
+                _musicHomeUiState.update {
+                    it.copy(feed = feed, isLoading = false, error = null)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _musicHomeUiState.update {
+                    it.copy(isLoading = false, error = err.message ?: "Sin conexión para cargar el inicio.")
+                }
+            }
+        }
+    }
+
+    fun selectMusicHomeChip(chip: BitChordHomeChip?) {
+        _musicHomeUiState.update { it.copy(selectedChipParams = chip?.params) }
+        refreshMusicHome()
+    }
+
+    fun loadMoreMusicHome() {
+        val cur = _musicHomeUiState.value
+        val token = cur.feed.continuationToken?.takeIf { it.isNotBlank() } ?: return
+        if (cur.isLoading) return
+        _musicHomeUiState.update { it.copy(isLoading = true) }
+        viewModelScope.launch {
+            val res = bitChordInnertube.fetchHomeFeed(continuation = token)
+            res.onSuccess { more ->
+                _musicHomeUiState.update { st ->
+                    st.copy(
+                        feed = st.feed.copy(
+                            shelves = st.feed.shelves + more.shelves,
+                            continuationToken = more.continuationToken
+                        ),
+                        isLoading = false
+                    )
+                }
+            }.onFailure {
+                _musicHomeUiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun loadMusicExploreIfNeeded() {
+        val st = _musicExploreUiState.value
+        if (st.sections.isEmpty() && !st.isLoading) {
+            refreshMusicExplore()
+        }
+    }
+
+    fun refreshMusicExplore() {
+        musicExploreJob?.cancel()
+        _musicExploreUiState.update { it.copy(isLoading = true, error = null) }
+        musicExploreJob = viewModelScope.launch {
+            val res = bitChordInnertube.fetchExploreMoodsAndGenres()
+            res.onSuccess { sections ->
+                _musicExploreUiState.update { it.copy(sections = sections, isLoading = false, error = null) }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _musicExploreUiState.update {
+                    it.copy(isLoading = false, error = err.message ?: "No se pudo cargar Explorar.")
+                }
+            }
+        }
+    }
+
+    fun openMoodGenre(mood: BitChordMoodGenre) {
+        _musicExploreUiState.update {
+            it.copy(selectedMood = mood, moodShelves = emptyList(), isLoadingMoodDetail = true)
+        }
+        viewModelScope.launch {
+            val res = bitChordInnertube.fetchMoodDetailShelves(mood.browseId, mood.params)
+            _musicExploreUiState.update {
+                it.copy(
+                    moodShelves = res.getOrDefault(emptyList()),
+                    isLoadingMoodDetail = false
+                )
+            }
+        }
+    }
+
+    fun closeMoodDetail() {
+        _musicExploreUiState.update { it.copy(selectedMood = null, moodShelves = emptyList(), isLoadingMoodDetail = false) }
+    }
+
+    fun openMusicBrowseItem(browseId: String, titleHint: String = "") {
+        if (browseId.isBlank()) return
+        musicDetailJob?.cancel()
+        _musicDetailUiState.update { it.copy(isLoading = true, error = null) }
+        musicDetailJob = viewModelScope.launch {
+            val res = bitChordInnertube.fetchDetailPage(browseId)
+            res.onSuccess { page ->
+                val adjusted = if (page.title.isBlank() && titleHint.isNotBlank()) {
+                    page.copy(title = titleHint)
+                } else page
+                _musicDetailUiState.update {
+                    it.copy(stack = it.stack + adjusted, isLoading = false, error = null)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _musicDetailUiState.update {
+                    it.copy(isLoading = false, error = err.message ?: "No se pudo abrir $titleHint.")
+                }
+            }
+        }
+    }
+
+    fun closeMusicDetailPage() {
+        musicDetailJob?.cancel()
+        _musicDetailUiState.update { st ->
+            if (st.stack.isNotEmpty()) {
+                st.copy(stack = st.stack.dropLast(1), isLoading = false, error = null)
+            } else {
+                st.copy(isLoading = false, error = null)
+            }
+        }
     }
 
     fun openMusicPlayerSheet(openToLyrics: Boolean = false) {
@@ -7806,47 +8005,141 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun getMusicAlbums(): List<com.example.data.music.MusicAlbumSummary> =
         musicLibraryManager.groupAlbums()
 
+    fun selectMusicSearchFilter(filter: BitChordSearchFilter) {
+        _musicSearchUiState.update { it.copy(filter = filter) }
+    }
+
     fun onMusicSearchQueryChange(query: String) {
         _musicSearchUiState.update { it.copy(query = query) }
+        musicSuggestionsJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length < 2 || trimmed.startsWith("http", ignoreCase = true)) {
+            _musicSearchUiState.update { it.copy(suggestions = emptyList()) }
+            return
+        }
+        musicSuggestionsJob = viewModelScope.launch {
+            delay(260L)
+            val sug = bitChordInnertube.fetchSearchSuggestions(trimmed).getOrDefault(emptyList())
+            _musicSearchUiState.update { it.copy(suggestions = sug) }
+        }
+    }
+
+    fun submitMusicSearch(filterType: MusicSearchResultType? = null) {
+        submitMusicSearch(_musicSearchUiState.value.query, filterType)
     }
 
     fun submitMusicSearch(query: String, filterType: MusicSearchResultType? = null) {
         val clean = query.trim()
         if (clean.isBlank()) return
         musicSearchJob?.cancel()
+        musicSuggestionsJob?.cancel()
+        val activeFilter = when (filterType) {
+            MusicSearchResultType.TRACK -> BitChordSearchFilter.SONGS
+            MusicSearchResultType.ALBUM -> BitChordSearchFilter.ALBUMS
+            MusicSearchResultType.PLAYLIST -> BitChordSearchFilter.PLAYLISTS
+            MusicSearchResultType.ARTIST -> BitChordSearchFilter.ARTISTS
+            null -> _musicSearchUiState.value.filter
+        }
         _musicSearchUiState.update {
-            it.copy(query = clean, isSearching = true, error = null)
+            it.copy(query = clean, filter = activeFilter, suggestions = emptyList(), isSearching = true, error = null)
+        }
+        viewModelScope.launch {
+            if (!clean.startsWith("http", ignoreCase = true)) {
+                musicLibraryManager.addSearchHistory(clean)
+            }
         }
         musicSearchJob = viewModelScope.launch {
-            val res = musicDownloaderService.searchMusic(clean, filterType)
-            res.onSuccess { items ->
-                _musicSearchUiState.update {
-                    it.copy(
-                        isSearching = false,
-                        results = items,
-                        error = if (items.isEmpty()) "No se encontraron resultados para \"$clean\"." else null
-                    )
+            val res = bitChordInnertube.searchBitChord(clean, activeFilter)
+            res.onSuccess { resp ->
+                if (resp.results.isNotEmpty() || resp.topResult != null) {
+                    _musicSearchUiState.update {
+                        it.copy(
+                            isSearching = false,
+                            topResult = resp.topResult,
+                            results = resp.results,
+                            error = null
+                        )
+                    }
+                } else {
+                    val fallback = musicDownloaderService.searchMusic(clean, filterType).getOrDefault(emptyList())
+                    _musicSearchUiState.update {
+                        it.copy(
+                            isSearching = false,
+                            topResult = null,
+                            results = fallback,
+                            error = if (fallback.isEmpty()) "No se encontraron resultados para \"$clean\"." else null
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) return@onFailure
-                _musicSearchUiState.update {
-                    it.copy(
-                        isSearching = false,
-                        error = err.message ?: "Error al buscar música."
-                    )
+                val fallback = musicDownloaderService.searchMusic(clean, filterType)
+                fallback.onSuccess { items ->
+                    _musicSearchUiState.update {
+                        it.copy(
+                            isSearching = false,
+                            topResult = null,
+                            results = items,
+                            error = if (items.isEmpty()) "No se encontraron resultados para \"$clean\"." else null
+                        )
+                    }
+                }.onFailure {
+                    _musicSearchUiState.update {
+                        it.copy(isSearching = false, error = err.message ?: "Error al buscar música.")
+                    }
                 }
             }
         }
     }
 
+    fun selectMusicSearchHistory(query: String) {
+        onMusicSearchQueryChange(query)
+        submitMusicSearch(query, null)
+    }
+
+    fun removeMusicSearchHistory(query: String) {
+        viewModelScope.launch { musicLibraryManager.removeSearchHistory(query) }
+    }
+
+    fun clearMusicSearchHistory() {
+        viewModelScope.launch { musicLibraryManager.clearSearchHistory() }
+    }
+
     fun clearMusicSearch() {
         musicSearchJob?.cancel()
-        _musicSearchUiState.value = MusicSearchUiState()
+        musicSuggestionsJob?.cancel()
+        _musicSearchUiState.update {
+            MusicSearchUiState(filter = it.filter)
+        }
     }
 
     fun downloadMusicSearchResult(result: MusicSearchResult, targetPlaylistId: String? = null) {
         musicDownloaderService.enqueueTracks(listOf(result), targetPlaylistId)
         showSnackbar("\"${result.title}\" añadida a la cola de descargas")
+    }
+
+    fun downloadMusicTrack(track: MusicTrack) {
+        val videoId = track.sourceVideoId
+        if (videoId.isBlank()) {
+            showSnackbar("No se puede descargar esta pista sin ID de origen.")
+            return
+        }
+        val res = MusicSearchResult(
+            id = videoId,
+            title = track.title,
+            artist = track.artist,
+            album = track.album,
+            durationSec = (track.durationMs / 1000L).coerceAtLeast(0L),
+            thumbnailUrl = track.thumbnailUrl,
+            sourceUrl = track.sourceUrl.ifBlank { "https://music.youtube.com/watch?v=$videoId" },
+            type = MusicSearchResultType.TRACK,
+            isExplicit = track.isExplicit
+        )
+        downloadMusicSearchResult(res, null)
+    }
+
+    fun expandAndDownloadMusicCollection(collection: MusicSearchResult, targetPlaylistId: String? = null) {
+        expandAndDownloadMusicCollection(collection = collection, createPlaylist = targetPlaylistId == null)
     }
 
     fun expandAndDownloadMusicCollection(collection: MusicSearchResult, createPlaylist: Boolean) {
@@ -7861,7 +8154,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 val plId = if (createPlaylist) {
                     musicLibraryManager.createPlaylist(
                         name = collection.title,
-                        description = "Importada desde YouTube Music"
+                        description = "Importada desde BitChord Music"
                     ).id
                 } else null
                 musicDownloaderService.enqueueTracks(items, targetPlaylistId = plId)
@@ -7877,6 +8170,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun retryMusicDownloadTask(taskId: String) = musicDownloaderService.retryTask(taskId)
 
     fun clearFinishedMusicDownloads() = musicDownloaderService.clearFinishedTasks()
+
+    fun playStreamOrLocalMusicTrack(track: MusicTrack, queue: List<MusicTrack>) {
+        val localByVid = musicTracks.value.filter { it.sourceVideoId.isNotBlank() }.associateBy { it.sourceVideoId }
+        val hydratedQueue = queue.ifEmpty { listOf(track) }.map { item ->
+            localByVid[item.sourceVideoId]?.takeIf { it.filePath.isNotBlank() } ?: item
+        }
+        val idx = hydratedQueue.indexOfFirst {
+            it.id == track.id || (track.sourceVideoId.isNotBlank() && it.sourceVideoId == track.sourceVideoId)
+        }.coerceAtLeast(0)
+        musicPlayerController.playTracks(hydratedQueue, idx, shuffle = false)
+    }
 
     fun playMusicTracks(tracks: List<MusicTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
         musicPlayerController.playTracks(tracks, startIndex, shuffle)
@@ -7912,9 +8216,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createMusicPlaylist(name: String, description: String = "") {
+    fun createMusicPlaylist(name: String, initialTrackIds: List<String> = emptyList()) {
         viewModelScope.launch {
-            musicLibraryManager.createPlaylist(name, description)
+            musicLibraryManager.createPlaylist(name, initialTrackIds = initialTrackIds)
             showSnackbar("Playlist \"$name\" creada")
         }
     }
@@ -7962,16 +8266,47 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         openMusicPlayerSheet(openToLyrics = true)
     }
 
-    private fun loadLyricsForTrack(trackId: String?) {
+    private fun loadLyricsForTrack(track: MusicTrack?) {
+        val trackId = track?.id
         if (trackId.isNullOrBlank()) {
             _musicLyricsUiState.value = MusicLyricsUiState()
             return
         }
         _musicLyricsUiState.update { it.copy(trackId = trackId, isLoading = true, searchResults = emptyList(), searchError = null) }
         viewModelScope.launch {
-            val loaded = musicLyricsStore.loadLyrics(trackId)
+            val existing = musicLyricsStore.loadLyrics(trackId)
+            if (existing != null) {
+                if (_musicLyricsUiState.value.trackId == trackId) {
+                    _musicLyricsUiState.update { it.copy(entry = existing, isLoading = false) }
+                }
+                return@launch
+            }
+
+            // Auto-fetch once when no saved lyrics exist yet; never overwrites manual/saved entries
+            val autoRes = musicLyricsStore.searchOnlineLyrics(
+                trackTitle = track.title,
+                artistName = track.artist,
+                videoId = track.sourceVideoId.takeIf { it.isNotBlank() },
+                innertubeService = bitChordInnertube
+            ).getOrDefault(emptyList())
+
+            val best = autoRes.firstOrNull { it.isSynced } ?: autoRes.firstOrNull()
+            val savedAuto = if (best != null && musicLyricsStore.loadLyrics(trackId) == null) {
+                val content = best.syncedLyrics.ifBlank { best.plainLyrics }
+                if (content.isNotBlank()) {
+                    musicLyricsStore.saveLyrics(
+                        trackId = trackId,
+                        rawTextOrLrc = content,
+                        isManualEdited = false,
+                        sourceLabel = if (best.isSynced) "${best.sourceTag} (Sync)" else best.sourceTag
+                    )
+                } else null
+            } else {
+                musicLyricsStore.loadLyrics(trackId)
+            }
+
             if (_musicLyricsUiState.value.trackId == trackId) {
-                _musicLyricsUiState.update { it.copy(entry = loaded, isLoading = false) }
+                _musicLyricsUiState.update { it.copy(entry = savedAuto, isLoading = false) }
             }
         }
     }
@@ -7998,12 +8333,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 trackId = trackId,
                 rawTextOrLrc = content,
                 isManualEdited = false,
-                sourceLabel = if (candidate.isSynced) "LRCLIB (Sincronizada)" else "LRCLIB"
+                sourceLabel = if (candidate.isSynced) "${candidate.sourceTag} (Sincronizada)" else candidate.sourceTag
             )
             if (_musicLyricsUiState.value.trackId == trackId) {
                 _musicLyricsUiState.update { it.copy(entry = saved) }
             }
             showSnackbar("Letra guardada offline")
+        }
+    }
+
+    fun adjustMusicLyricsOffset(trackId: String, newOffsetMs: Long) {
+        viewModelScope.launch {
+            val updated = musicLyricsStore.updateLyricsOffset(trackId, newOffsetMs)
+            if (updated != null && _musicLyricsUiState.value.trackId == trackId) {
+                _musicLyricsUiState.update { it.copy(entry = updated) }
+            }
         }
     }
 
@@ -8017,11 +8361,17 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun searchMusicLyricsOnline(title: String, artist: String, customQuery: String) {
+    fun searchMusicLyricsOnline(track: MusicTrack, customQuery: String) {
         musicLyricsSearchJob?.cancel()
         _musicLyricsUiState.update { it.copy(isSearching = true, searchResults = emptyList(), searchError = null) }
         musicLyricsSearchJob = viewModelScope.launch {
-            val res = musicLyricsStore.searchOnlineLyrics(title, artist, customQuery)
+            val res = musicLyricsStore.searchOnlineLyrics(
+                trackTitle = track.title,
+                artistName = track.artist,
+                customQuery = customQuery,
+                videoId = track.sourceVideoId.takeIf { it.isNotBlank() },
+                innertubeService = bitChordInnertube
+            )
             res.onSuccess { list ->
                 _musicLyricsUiState.update { it.copy(isSearching = false, searchResults = list, searchError = null) }
             }.onFailure { err ->

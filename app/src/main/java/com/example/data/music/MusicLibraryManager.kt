@@ -36,6 +36,9 @@ class MusicLibraryManager(context: Context) {
     private val _playlists = MutableStateFlow<List<MusicPlaylist>>(emptyList())
     val playlists: StateFlow<List<MusicPlaylist>> = _playlists.asStateFlow()
 
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
     suspend fun loadInitial() {
         writeMutex.withLock {
             withContext(Dispatchers.IO) {
@@ -50,6 +53,7 @@ class MusicLibraryManager(context: Context) {
                 if (!indexFile.exists()) {
                     _tracks.value = emptyList()
                     _playlists.value = emptyList()
+                    _searchHistory.value = emptyList()
                     return@withContext
                 }
                 val parsed = runCatching {
@@ -64,6 +68,7 @@ class MusicLibraryManager(context: Context) {
                 }
                 _tracks.value = validTracks
                 _playlists.value = cleanedPlaylists
+                _searchHistory.value = parsed.searchHistory.distinct().take(20)
                 if (validTracks.size != parsed.tracks.size || cleanedPlaylists != parsed.playlists) {
                     persistLocked()
                 }
@@ -75,7 +80,8 @@ class MusicLibraryManager(context: Context) {
         runCatching {
             val payload = MusicLibraryIndex(
                 tracks = _tracks.value,
-                playlists = _playlists.value
+                playlists = _playlists.value,
+                searchHistory = _searchHistory.value
             )
             val tmp = File(rootDir, "music_library.json.tmp")
             tmp.writeText(json.encodeToString(payload))
@@ -108,7 +114,9 @@ class MusicLibraryManager(context: Context) {
         mimeType: String,
         sourceUrl: String,
         sourceVideoId: String,
-        targetPlaylistId: String? = null
+        targetPlaylistId: String? = null,
+        thumbnailUrl: String = "",
+        isExplicit: Boolean = false
     ): MusicTrack = writeMutex.withLock {
         withContext(Dispatchers.IO) {
             val cleanAlbum = album.trim().ifBlank { "Sencillos" }
@@ -122,10 +130,13 @@ class MusicLibraryManager(context: Context) {
                 durationMs = durationMs.coerceAtLeast(0L),
                 filePath = audioFile.absolutePath,
                 coverPath = coverFile?.takeIf { it.exists() && it.length() > 0L }?.absolutePath,
+                thumbnailUrl = thumbnailUrl,
                 mimeType = mimeType,
                 fileSize = audioFile.length(),
                 sourceUrl = sourceUrl,
                 sourceVideoId = sourceVideoId,
+                isExplicit = isExplicit,
+                isStreamOnly = false,
                 addedAt = System.currentTimeMillis()
             )
             _tracks.value = listOf(entry) + _tracks.value.filterNot { it.id == trackId }
@@ -138,6 +149,37 @@ class MusicLibraryManager(context: Context) {
             }
             persistLocked()
             entry
+        }
+    }
+
+    suspend fun addSearchHistory(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                _searchHistory.value = (listOf(clean) + _searchHistory.value.filterNot {
+                    it.equals(clean, ignoreCase = true)
+                }).take(20)
+                persistLocked()
+            }
+        }
+    }
+
+    suspend fun removeSearchHistory(query: String) {
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                _searchHistory.value = _searchHistory.value.filterNot { it == query }
+                persistLocked()
+            }
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                _searchHistory.value = emptyList()
+                persistLocked()
+            }
         }
     }
 
@@ -328,6 +370,12 @@ class MusicLibraryManager(context: Context) {
             }
             .sortedBy { it.title.lowercase(Locale.ROOT) }
     }
+
+    fun topPlayedTracks(limit: Int = 10): List<MusicTrack> =
+        _tracks.value.filter { it.playCount > 0 }.sortedByDescending { it.playCount }.take(limit)
+
+    fun estimatedTotalPlayMs(): Long =
+        _tracks.value.sumOf { it.playCount.toLong() * it.durationMs.coerceAtLeast(120_000L) }
 
     fun totalMusicBytes(): Long = _tracks.value.sumOf { t ->
         val af = if (t.filePath.isNotBlank()) File(t.filePath).length() else 0L

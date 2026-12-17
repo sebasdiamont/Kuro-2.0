@@ -11,11 +11,14 @@ data class MusicTrack(
     val durationMs: Long = 0L,
     val filePath: String = "",
     val coverPath: String? = null,
+    val thumbnailUrl: String = "",
     val mimeType: String = "audio/mp4",
     val fileSize: Long = 0L,
     val sourceUrl: String = "",
     val sourceVideoId: String = "",
     val isFavorite: Boolean = false,
+    val isExplicit: Boolean = false,
+    val isStreamOnly: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     val lastPlayedAt: Long = 0L,
     val playCount: Int = 0
@@ -35,7 +38,8 @@ data class MusicArtistSummary(
     val name: String,
     val trackCount: Int,
     val albumCount: Int,
-    val coverPath: String?
+    val coverPath: String?,
+    val thumbnailUrl: String = ""
 )
 
 data class MusicAlbumSummary(
@@ -43,14 +47,16 @@ data class MusicAlbumSummary(
     val artist: String,
     val trackCount: Int,
     val totalDurationMs: Long,
-    val coverPath: String?
+    val coverPath: String?,
+    val thumbnailUrl: String = ""
 )
 
 @Serializable
 enum class MusicSearchResultType {
     TRACK,
     ALBUM,
-    PLAYLIST
+    PLAYLIST,
+    ARTIST
 }
 
 data class MusicSearchResult(
@@ -64,7 +70,8 @@ data class MusicSearchResult(
     val sourceUrl: String = "",
     val type: MusicSearchResultType = MusicSearchResultType.TRACK,
     val browseId: String = "",
-    val itemCountHint: Int = 0
+    val itemCountHint: Int = 0,
+    val isExplicit: Boolean = false
 )
 
 enum class MusicDownloadStatus {
@@ -109,6 +116,7 @@ data class MusicLyricsEntry(
     val syncedLines: List<SyncedLyricLine> = emptyList(),
     val isManualEdited: Boolean = false,
     val sourceLabel: String = "Manual",
+    val offsetMs: Long = 0L,
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val hasSyncedLyrics: Boolean get() = syncedLines.isNotEmpty()
@@ -123,7 +131,8 @@ data class MusicLyricsSearchCandidate(
     val durationSec: Int,
     val plainLyrics: String,
     val syncedLyrics: String,
-    val instrumental: Boolean = false
+    val instrumental: Boolean = false,
+    val sourceTag: String = "LRCLIB"
 ) {
     val isSynced: Boolean get() = syncedLyrics.isNotBlank()
 }
@@ -134,8 +143,18 @@ enum class MusicRepeatMode {
     ONE
 }
 
+enum class BitChordEqualizerPreset(val labelEs: String, val bandGainsDb: IntArray) {
+    FLAT("Plano", intArrayOf(0, 0, 0, 0, 0)),
+    BASS_BOOST("Graves +", intArrayOf(6, 4, 0, -1, 1)),
+    VOCAL("Voces", intArrayOf(-2, 0, 4, 4, 2)),
+    POP("Pop", intArrayOf(2, 3, 1, 2, 3)),
+    ROCK("Rock", intArrayOf(4, 2, -1, 3, 4)),
+    LATE_NIGHT("Nocturno", intArrayOf(-3, 2, 3, 2, -2))
+}
+
 data class MusicPlayerUiState(
     val queue: List<MusicTrack> = emptyList(),
+    val history: List<MusicTrack> = emptyList(),
     val currentIndex: Int = -1,
     val currentTrack: MusicTrack? = null,
     val isPlaying: Boolean = false,
@@ -144,11 +163,145 @@ data class MusicPlayerUiState(
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: MusicRepeatMode = MusicRepeatMode.OFF,
+    val autoPlayEnabled: Boolean = true,
+    val sleepTimerEndElapsedMs: Long? = null,
+    val equalizerPreset: BitChordEqualizerPreset = BitChordEqualizerPreset.FLAT,
+    val audioCodecLabel: String = "",
     val errorMessage: String? = null
 )
 
 @Serializable
-internal data class MusicLibraryIndex(
+data class MusicLibraryIndex(
     val tracks: List<MusicTrack> = emptyList(),
-    val playlists: List<MusicPlaylist> = emptyList()
+    val playlists: List<MusicPlaylist> = emptyList(),
+    val searchHistory: List<String> = emptyList()
+)
+
+// -----------------------------------------------------------------------------
+// BitChord Browse / Explore / Home / Detail Models
+// -----------------------------------------------------------------------------
+
+enum class BitChordMusicTab(val labelEs: String) {
+    HOME("Inicio"),
+    EXPLORE("Explorar"),
+    SEARCH("Buscar"),
+    LIBRARY("Biblioteca")
+}
+
+enum class BitChordSearchFilter(val labelEs: String, val ytmParams: String?) {
+    ALL("Todo", null),
+    SONGS("Canciones", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"),
+    ALBUMS("Álbumes", "EgWKAQIYAWoKEAMQBBAJEAoQBQ%3D%3D"),
+    ARTISTS("Artistas", "EgWKAQIgAWoKEAMQBBAJEAoQBQ%3D%3D"),
+    PLAYLISTS("Playlists", "EgWKAQIoAWoKEAMQBBAJEAoQBQ%3D%3D"),
+    VIDEOS("Vídeos", "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D")
+}
+
+data class BitChordHomeChip(
+    val title: String,
+    val browseId: String = "FEmusic_home",
+    val params: String
+)
+
+data class BitChordShelfItem(
+    val title: String,
+    val subtitle: String = "",
+    val thumbnailUrl: String = "",
+    val videoId: String? = null,
+    val browseId: String? = null,
+    val params: String? = null,
+    val isArtist: Boolean = false,
+    val isExplicit: Boolean = false,
+    val durationSec: Long = 0L
+) {
+    val isSong: Boolean get() = !videoId.isNullOrBlank()
+    fun toMusicTrack(): MusicTrack? {
+        val vid = videoId?.takeIf { it.isNotBlank() } ?: return null
+        val cleanArtist = subtitle.substringBefore("•").trim().ifBlank { "Artista desconocido" }
+        return MusicTrack(
+            id = "stream_$vid",
+            title = title.ifBlank { "Pista" },
+            artist = cleanArtist,
+            album = "YouTube Music",
+            durationMs = durationSec * 1000L,
+            filePath = "",
+            coverPath = null,
+            thumbnailUrl = thumbnailUrl,
+            mimeType = "audio/mp4",
+            fileSize = 0L,
+            sourceUrl = "https://music.youtube.com/watch?v=$vid",
+            sourceVideoId = vid,
+            isExplicit = isExplicit,
+            isStreamOnly = true
+        )
+    }
+
+    fun toSearchResult(): MusicSearchResult = MusicSearchResult(
+        id = videoId ?: browseId ?: "${title.hashCode()}",
+        title = title,
+        artist = subtitle.substringBefore("•").trim().ifBlank { "YouTube Music" },
+        album = "",
+        durationSec = durationSec,
+        durationText = if (durationSec > 0L) "%d:%02d".format(durationSec / 60L, durationSec % 60L) else "",
+        thumbnailUrl = thumbnailUrl,
+        sourceUrl = when {
+            !videoId.isNullOrBlank() -> "https://music.youtube.com/watch?v=$videoId"
+            !browseId.isNullOrBlank() -> "https://music.youtube.com/browse/$browseId"
+            else -> ""
+        },
+        type = when {
+            !videoId.isNullOrBlank() -> MusicSearchResultType.TRACK
+            isArtist -> MusicSearchResultType.ARTIST
+            browseId?.startsWith("MPREb_") == true -> MusicSearchResultType.ALBUM
+            else -> MusicSearchResultType.PLAYLIST
+        },
+        browseId = browseId.orEmpty(),
+        isExplicit = isExplicit
+    )
+}
+
+data class BitChordHomeShelf(
+    val title: String,
+    val subtitle: String = "",
+    val items: List<BitChordShelfItem>,
+    val isQuickPicks: Boolean = false,
+    val browseId: String? = null,
+    val params: String? = null
+)
+
+data class BitChordHomeFeed(
+    val chips: List<BitChordHomeChip> = emptyList(),
+    val shelves: List<BitChordHomeShelf> = emptyList(),
+    val continuationToken: String? = null
+)
+
+data class BitChordMoodGenre(
+    val title: String,
+    val browseId: String,
+    val params: String,
+    val stripeColorLong: Long? = null,
+    val thumbnailUrl: String? = null
+)
+
+data class BitChordMoodSection(
+    val title: String,
+    val items: List<BitChordMoodGenre>
+)
+
+data class BitChordDetailPage(
+    val browseId: String,
+    val title: String,
+    val subtitle: String = "",
+    val description: String = "",
+    val thumbnailUrl: String = "",
+    val isArtist: Boolean = false,
+    val isAlbum: Boolean = false,
+    val isPlaylist: Boolean = false,
+    val tracks: List<MusicSearchResult> = emptyList(),
+    val sections: List<BitChordHomeShelf> = emptyList()
+)
+
+data class BitChordSearchResponse(
+    val topResult: BitChordShelfItem? = null,
+    val results: List<MusicSearchResult> = emptyList()
 )

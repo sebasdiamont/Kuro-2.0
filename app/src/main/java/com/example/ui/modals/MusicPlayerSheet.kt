@@ -1,9 +1,21 @@
 package com.example.ui.modals
 
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +28,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -28,75 +43,109 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Lyrics
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.music.BitChordEqualizerPreset
 import com.example.data.music.MusicLyricsEntry
 import com.example.data.music.MusicLyricsSearchCandidate
 import com.example.data.music.MusicPlayerUiState
 import com.example.data.music.MusicPlaylist
 import com.example.data.music.MusicRepeatMode
 import com.example.data.music.MusicTrack
+import com.example.ui.components.BitChordAccentRed
+import com.example.ui.components.BitChordMeshBackdrop
+import com.example.ui.components.BitChordPillSegmentedControl
+import com.example.ui.components.BitChordThinSlider
+import com.example.ui.components.rememberBitChordColors
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
+/**
+ * Floating pill MiniPlayer modeled directly on BitChord's MiniPlayer (`56.dp` capsule,
+ * `40.dp` `8.dp`-rounded cover art, horizontal swipe left/right to skip Next/Previous,
+ * crisp 32dp transport glyphs).
+ */
 @Composable
 fun MusicMiniPlayerBar(
     playerState: MusicPlayerUiState,
@@ -105,114 +154,158 @@ fun MusicMiniPlayerBar(
     onNext: () -> Unit,
     onToggleFavorite: (String) -> Unit,
     onStop: () -> Unit,
+    onPrevious: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val track = playerState.currentTrack ?: return
     val kuro = LocalKuroColors.current
-    val progress = if (playerState.durationMs > 0L) {
-        (playerState.positionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val bc = rememberBitChordColors(isDark = kuro.isDark)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val dragOffsetX = remember { Animatable(0f) }
 
-    Surface(
-        color = kuro.bgCard,
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 6.dp,
+    val pillBg = if (bc.isDark) Color(0xFF17171B).copy(alpha = 0.94f) else Color(0xFFFBFBFD).copy(alpha = 0.96f)
+    val rimColor = if (bc.isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
+
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-            .border(1.dp, kuro.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpenFullPlayer)
-            .testTag("music_mini_player")
-    ) {
-        Column {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp)
-            ) {
-                MusicCoverThumbnail(
-                    coverPath = track.coverPath,
-                    size = 44.dp,
-                    cornerRadius = 10.dp
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = track.artist,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(
-                    onClick = { onToggleFavorite(track.id) },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favorita",
-                        tint = if (track.isFavorite) kuro.accent else kuro.textMuted,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(kuro.accent)
-                        .testTag("music_mini_play_pause")
-                ) {
-                    if (playerState.isBuffering) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            color = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (playerState.isPlaying) "Pausar" else "Reproducir",
-                            tint = Color.White
-                        )
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .offset { IntOffset(dragOffsetX.value.roundToInt(), 0) }
+            .shadow(
+                elevation = if (bc.isDark) 16.dp else 8.dp,
+                shape = CircleShape,
+                ambientColor = Color.Black.copy(alpha = 0.4f),
+                spotColor = Color.Black.copy(alpha = 0.4f)
+            )
+            .clip(CircleShape)
+            .background(pillBg)
+            .border(0.6.dp, rimColor, CircleShape)
+            .pointerInput(track.id) {
+                var totalDrag = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { totalDrag = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        totalDrag += dragAmount
+                        scope.launch {
+                            dragOffsetX.snapTo((dragOffsetX.value + dragAmount * 0.45f).coerceIn(-120f, 120f))
+                        }
+                    },
+                    onDragEnd = {
+                        if (abs(totalDrag) > 110f) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (totalDrag < 0f) onNext() else onPrevious()
+                        }
+                        scope.launch {
+                            dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            dragOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium))
+                        }
                     }
-                }
-                IconButton(
-                    onClick = onNext,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(Icons.Default.SkipNext, "Siguiente", tint = kuro.textPrimary)
-                }
-                IconButton(
-                    onClick = onStop,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(Icons.Default.Close, "Detener música", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                )
+            }
+            .clickable { onOpenFullPlayer() }
+            .testTag("music_mini_player")
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MusicCoverThumbnail(
+                coverPath = track.coverPath,
+                thumbnailUrl = track.thumbnailUrl,
+                modifier = Modifier.size(40.dp),
+                cornerRadius = 8.dp
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = bc.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (playerState.errorMessage != null) {
+                        playerState.errorMessage
+                    } else {
+                        buildString {
+                            append(track.artist)
+                            if (track.isStreamOnly) append(" · En línea")
+                        }
+                    },
+                    fontSize = 12.sp,
+                    color = if (playerState.errorMessage != null) BitChordAccentRed else bc.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onTogglePlayPause() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (playerState.isBuffering) {
+                    CircularProgressIndicator(
+                        color = bc.onBackground,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playerState.isPlaying) "Pausar" else "Reproducir",
+                        tint = bc.onBackground,
+                        modifier = Modifier.size(30.dp)
+                    )
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                color = kuro.accent,
-                trackColor = kuro.bgElevated,
+            Spacer(Modifier.width(4.dp))
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-            )
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onNext() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FastForward,
+                    contentDescription = "Siguiente",
+                    tint = bc.onBackground,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
     }
 }
 
+private enum class NowPlayingDockMode {
+    PLAYER,
+    LYRICS,
+    QUEUE
+}
+
+/**
+ * Full-screen BitChord NowPlaying experience with dynamic artwork mesh backdrop,
+ * Apple Music style cover scale physics, thin capsule scrub bar, synchronized LRC + YT Music
+ * lyrics with millisecond offset tuning, Queue + AutoPlay Radio + History, Equalizer, and Sleep Timer.
+ */
 @Composable
 fun MusicPlayerSheet(
     playerState: MusicPlayerUiState,
@@ -236,1035 +329,1632 @@ fun MusicPlayerSheet(
     onMoveQueueItem: (Int, Int) -> Unit,
     onAddTrackToPlaylist: (playlistId: String, trackId: String) -> Unit,
     onCreatePlaylistWithTrack: (name: String, trackId: String) -> Unit,
-    onSaveLyricsManual: (trackId: String, text: String) -> Unit,
+    onSaveLyricsManual: (trackId: String, rawLrcOrPlain: String) -> Unit,
     onApplySearchedLyrics: (trackId: String, candidate: MusicLyricsSearchCandidate) -> Unit,
     onDeleteLyrics: (trackId: String) -> Unit,
-    onSearchLyricsOnline: (title: String, artist: String, customQuery: String) -> Unit,
-    onClearLyricsSearch: () -> Unit
+    onSearchLyricsOnline: (track: MusicTrack, customQuery: String) -> Unit,
+    onClearLyricsSearch: () -> Unit,
+    onToggleAutoPlay: () -> Unit = {},
+    onSelectEqualizerPreset: (BitChordEqualizerPreset) -> Unit = {},
+    onSetSleepTimer: (Int?) -> Unit = {},
+    onDownloadCurrentStream: (MusicTrack) -> Unit = {},
+    onAdjustLyricsOffset: (trackId: String, newOffsetMs: Long) -> Unit = { _, _ -> },
+    onUpdateTrackMetadata: (trackId: String, title: String, artist: String, album: String) -> Unit = { _, _, _, _ -> }
 ) {
-    val kuro = LocalKuroColors.current
     val track = playerState.currentTrack
     if (track == null) {
         LaunchedEffect(Unit) { onDismiss() }
         return
     }
 
-    var showLyricsPane by remember(track.id, initialShowLyrics) { mutableStateOf(initialShowLyrics) }
-    var showQueueDialog by remember { mutableStateOf(false) }
-    var showPlaylistDialog by remember { mutableStateOf(false) }
-    var showLyricsEditDialog by remember { mutableStateOf(false) }
+    var dockMode by remember(initialShowLyrics) {
+        mutableStateOf(if (initialShowLyrics) NowPlayingDockMode.LYRICS else NowPlayingDockMode.PLAYER)
+    }
+    var showAudioToolsSheet by remember { mutableStateOf(false) }
+    var showAddToPlaylistDialog by remember { mutableStateOf(false) }
     var showLyricsSearchDialog by remember { mutableStateOf(false) }
-    var showDeleteLyricsConfirm by remember { mutableStateOf(false) }
-    var pendingOverwriteCandidate by remember { mutableStateOf<MusicLyricsSearchCandidate?>(null) }
+    var showLyricsEditorDialog by remember { mutableStateOf(false) }
+    var showEditMetaDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
 
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var sheetDragY by remember { mutableFloatStateOf(0f) }
 
-    val durationMs = playerState.durationMs.coerceAtLeast(1L)
-    val liveFraction = (playerState.positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    val sliderFraction = if (isScrubbing) scrubFraction else liveFraction
-    val displayPosMs = if (isScrubbing) (scrubFraction * durationMs).toLong() else playerState.positionMs
+    // Live remaining sleep timer string
+    var sleepTimerRemainingMin by remember { mutableIntStateOf(0) }
+    LaunchedEffect(playerState.sleepTimerEndElapsedMs) {
+        val target = playerState.sleepTimerEndElapsedMs
+        if (target == null) {
+            sleepTimerRemainingMin = 0
+        } else {
+            while (true) {
+                val remMs = (target - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                sleepTimerRemainingMin = ((remMs + 59_999L) / 60_000L).toInt()
+                if (remMs <= 0L) break
+                delay(15_000L)
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        kuro.accent.copy(alpha = 0.24f),
-                        kuro.bgBase,
-                        kuro.bgBase
-                    )
+            .offset { IntOffset(0, sheetDragY.roundToInt().coerceAtLeast(0)) }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { change, dragAmount ->
+                        if (dragAmount > 0f || sheetDragY > 0f) {
+                            change.consume()
+                            sheetDragY = (sheetDragY + dragAmount).coerceAtLeast(0f)
+                        }
+                    },
+                    onDragEnd = {
+                        if (sheetDragY > 210f) onDismiss()
+                        sheetDragY = 0f
+                    },
+                    onDragCancel = { sheetDragY = 0f }
                 )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            }
             .testTag("music_full_player_sheet")
     ) {
+        // BitChord live Artwork Mesh background
+        BitChordMeshBackdrop(
+            coverPath = track.coverPath,
+            thumbnailUrl = track.thumbnailUrl,
+            isPlaying = playerState.isPlaying,
+            modifier = Modifier.fillMaxSize()
+        )
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 10.dp)
         ) {
-            // Top bar
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+            // Top Apple-style drag capsule + Collapse / Quality badge
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, bottom = 8.dp)
             ) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.KeyboardArrowDown, "Minimizar reproductor", tint = kuro.textPrimary, modifier = Modifier.size(30.dp))
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (showLyricsPane) "LETRA DE LA CANCIÓN" else "REPRODUCIENDO",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.accent,
-                        letterSpacing = 1.2.sp
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(38.dp)
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.36f))
+                        .clickable { onDismiss() }
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Minimizar reproductor",
+                        tint = Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(26.dp)
                     )
-                    Text(
-                        text = track.album.ifBlank { "Biblioteca Kuro" },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = kuro.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showLyricsPane = !showLyricsPane },
-                        modifier = Modifier.size(44.dp).testTag("music_toggle_lyrics_btn")
+                if (playerState.audioCodecLabel.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(0.5.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .clickable { showAudioToolsSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lyrics,
-                            contentDescription = "Letra",
-                            tint = if (showLyricsPane) kuro.accent else kuro.textSecondary
-                        )
-                    }
-                    IconButton(
-                        onClick = { showQueueDialog = true },
-                        modifier = Modifier.size(44.dp).testTag("music_open_queue_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                            contentDescription = "Cola",
-                            tint = kuro.textSecondary
+                        Text(
+                            text = if (sleepTimerRemainingMin > 0) {
+                                "${playerState.audioCodecLabel} · ${sleepTimerRemainingMin}m"
+                            } else {
+                                playerState.audioCodecLabel
+                            },
+                            fontSize = 10.sp,
+                            fontFamily = KuroMonoFont,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.90f)
                         )
                     }
                 }
             }
 
-            if (!showLyricsPane) {
-                // Main Player Layout
-                Column(
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 12.dp)
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                    ) {
-                        MusicCoverThumbnail(
-                            coverPath = track.coverPath,
-                            size = null,
-                            cornerRadius = 22.dp,
-                            modifier = Modifier
-                                .fillMaxWidth(0.86f)
-                                .aspectRatio(1f)
-                                .border(1.dp, kuro.accent.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+            // Main center content switches cleanly across Player / Lyrics / Queue
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                AnimatedContent(
+                    targetState = dockMode,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "nowPlayingMode"
+                ) { mode ->
+                    when (mode) {
+                        NowPlayingDockMode.PLAYER -> BitChordPlayerBody(
+                            track = track,
+                            playerState = playerState,
+                            playlistsCount = playlists.size,
+                            showOverflowMenu = showOverflowMenu,
+                            onShowOverflowChange = { showOverflowMenu = it },
+                            onTogglePlayPause = onTogglePlayPause,
+                            onNext = onNext,
+                            onPrevious = onPrevious,
+                            onSeekTo = onSeekTo,
+                            onToggleFavorite = { onToggleFavorite(track.id) },
+                            onOpenAddToPlaylist = { showAddToPlaylistDialog = true },
+                            onDownloadStream = { onDownloadCurrentStream(track) },
+                            onOpenAudioTools = { showAudioToolsSheet = true },
+                            onOpenEditMetadata = { showEditMetaDialog = true }
+                        )
+
+                        NowPlayingDockMode.LYRICS -> BitChordLyricsPanel(
+                            track = track,
+                            positionMs = playerState.positionMs,
+                            isPlaying = playerState.isPlaying,
+                            lyrics = currentLyrics,
+                            isLoading = isLoadingLyrics,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onSeekTo = onSeekTo,
+                            onOpenSearchOnline = {
+                                showLyricsSearchDialog = true
+                                onSearchLyricsOnline(track, "")
+                            },
+                            onOpenManualEditor = { showLyricsEditorDialog = true },
+                            onAdjustOffset = { delta ->
+                                val next = ((currentLyrics?.offsetMs ?: 0L) + delta).coerceIn(-15_000L, 15_000L)
+                                onAdjustLyricsOffset(track.id, next)
+                            },
+                            onCollapseToPlayer = { dockMode = NowPlayingDockMode.PLAYER }
+                        )
+
+                        NowPlayingDockMode.QUEUE -> BitChordQueuePanel(
+                            playerState = playerState,
+                            onTogglePlayPause = onTogglePlayPause,
+                            onToggleShuffle = onToggleShuffle,
+                            onCycleRepeat = onCycleRepeat,
+                            onToggleAutoPlay = onToggleAutoPlay,
+                            onJumpQueueIndex = onJumpQueueIndex,
+                            onRemoveQueueIndex = onRemoveQueueIndex,
+                            onMoveQueueItem = onMoveQueueItem,
+                            onOpenAudioTools = { showAudioToolsSheet = true }
                         )
                     }
+                }
+            }
 
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        // Title + artist + quick icons
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = kuro.textPrimary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = kuro.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { showPlaylistDialog = true },
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.PlaylistAdd, "Añadir a playlist", tint = kuro.textSecondary)
-                            }
-                            IconButton(
-                                onClick = { onToggleFavorite(track.id) },
-                                modifier = Modifier.size(44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                    contentDescription = "Favorita",
-                                    tint = if (track.isFavorite) kuro.accent else kuro.textSecondary
-                                )
-                            }
-                        }
+            Spacer(Modifier.height(8.dp))
 
-                        playerState.errorMessage?.let { err ->
-                            Surface(
-                                color = kuro.danger.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = err,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.danger,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-
-                        // Seek slider + time labels
-                        Column {
-                            Slider(
-                                value = sliderFraction,
-                                onValueChange = {
-                                    isScrubbing = true
-                                    scrubFraction = it
-                                },
-                                onValueChangeFinished = {
-                                    onSeekTo((scrubFraction * durationMs).toLong())
-                                    isScrubbing = false
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = kuro.accent,
-                                    inactiveTrackColor = kuro.bgElevated
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = formatMusicTime(displayPosMs),
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textMuted
-                                )
-                                Text(
-                                    text = formatMusicTime(playerState.durationMs),
-                                    fontFamily = KuroMonoFont,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textMuted
-                                )
-                            }
-                        }
-
-                        // Playback transport controls
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            IconButton(onClick = onToggleShuffle, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    imageVector = Icons.Default.Shuffle,
-                                    contentDescription = "Aleatorio",
-                                    tint = if (playerState.shuffleEnabled) kuro.accent else kuro.textMuted
-                                )
-                            }
-                            IconButton(onClick = onPrevious, modifier = Modifier.size(52.dp)) {
-                                Icon(Icons.Default.SkipPrevious, "Anterior", tint = kuro.textPrimary, modifier = Modifier.size(34.dp))
-                            }
-                            Surface(
-                                color = kuro.accent,
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onTogglePlayPause)
-                                    .testTag("music_full_play_pause")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (playerState.isBuffering) {
-                                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
-                                    } else {
-                                        Icon(
-                                            imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = if (playerState.isPlaying) "Pausar" else "Reproducir",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(36.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            IconButton(onClick = onNext, modifier = Modifier.size(52.dp)) {
-                                Icon(Icons.Default.SkipNext, "Siguiente", tint = kuro.textPrimary, modifier = Modifier.size(34.dp))
-                            }
-                            IconButton(onClick = onCycleRepeat, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    imageVector = if (playerState.repeatMode == MusicRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                                    contentDescription = "Repetir",
-                                    tint = if (playerState.repeatMode != MusicRepeatMode.OFF) kuro.accent else kuro.textMuted
-                                )
-                            }
-                        }
-
-                        // Compact Lyrics preview card at bottom
-                        Surface(
-                            color = kuro.bgCard.copy(alpha = 0.9f),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { showLyricsPane = true }
-                                .testTag("music_lyrics_preview_card")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                            ) {
-                                Icon(Icons.Default.Lyrics, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = when {
-                                            currentLyrics?.hasSyncedLyrics == true -> "Letra sincronizada"
-                                            currentLyrics?.hasAnyLyrics == true -> "Letra guardada"
-                                            else -> "Letra de la canción"
-                                        },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary
-                                    )
-                                    val previewLine = currentLyrics?.let { entry ->
-                                        if (entry.hasSyncedLyrics) {
-                                            findActiveSyncedLineIndex(entry.syncedLines, playerState.positionMs)
-                                                .let { idx -> entry.syncedLines.getOrNull(idx)?.text }
-                                                ?: entry.syncedLines.firstOrNull()?.text
-                                        } else {
-                                            entry.plainLyrics.lineSequence().firstOrNull { it.isNotBlank() }
-                                        }
-                                    }
-                                    Text(
-                                        text = previewLine ?: "Añadir manualmente o buscar en línea",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = "Abrir",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = kuro.accent
-                                )
-                            }
+            // BitChord Bottom Dock (Lyrics · Audio/Download · Queue)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BitChordDockIcon(
+                    icon = Icons.Rounded.Lyrics,
+                    label = "Letras",
+                    selected = dockMode == NowPlayingDockMode.LYRICS,
+                    onClick = {
+                        dockMode = if (dockMode == NowPlayingDockMode.LYRICS) {
+                            NowPlayingDockMode.PLAYER
+                        } else {
+                            NowPlayingDockMode.LYRICS
                         }
                     }
+                )
+
+                if (track.isStreamOnly) {
+                    BitChordDockIcon(
+                        icon = Icons.Rounded.Download,
+                        label = "Descargar",
+                        selected = false,
+                        onClick = { onDownloadCurrentStream(track) }
+                    )
+                } else {
+                    BitChordDockIcon(
+                        icon = Icons.Rounded.Equalizer,
+                        label = if (sleepTimerRemainingMin > 0) "${sleepTimerRemainingMin}m" else "Audio",
+                        selected = showAudioToolsSheet || playerState.equalizerPreset != BitChordEqualizerPreset.FLAT || sleepTimerRemainingMin > 0,
+                        onClick = { showAudioToolsSheet = true }
+                    )
                 }
-            } else {
-                // Full Lyrics Pane (synchronized LRC + plain + management)
-                MusicLyricsFullPane(
-                    track = track,
-                    lyrics = currentLyrics,
-                    isLoading = isLoadingLyrics,
-                    positionMs = playerState.positionMs,
-                    isPlaying = playerState.isPlaying,
-                    onSeekTo = onSeekTo,
-                    onTogglePlayPause = onTogglePlayPause,
-                    onOpenEditDialog = { showLyricsEditDialog = true },
-                    onOpenSearchDialog = {
-                        onClearLyricsSearch()
-                        onSearchLyricsOnline(track.title, track.artist, "")
-                        showLyricsSearchDialog = true
-                    },
-                    onRequestDelete = { showDeleteLyricsConfirm = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
+
+                BitChordDockIcon(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = "Cola (${playerState.queue.size})",
+                    selected = dockMode == NowPlayingDockMode.QUEUE,
+                    onClick = {
+                        dockMode = if (dockMode == NowPlayingDockMode.QUEUE) {
+                            NowPlayingDockMode.PLAYER
+                        } else {
+                            NowPlayingDockMode.QUEUE
+                        }
+                    }
                 )
             }
         }
     }
 
-    // Queue Sheet Dialog
-    if (showQueueDialog) {
-        AlertDialog(
-            onDismissRequest = { showQueueDialog = false },
-            containerColor = kuro.bgCard,
-            title = {
-                Text(
-                    text = "Cola de reproducción (${playerState.queue.size})",
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.textPrimary
-                )
-            },
-            text = {
-                if (playerState.queue.isEmpty()) {
-                    Text("No hay canciones en la cola.", color = kuro.textSecondary)
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 380.dp)
-                    ) {
-                        itemsIndexed(playerState.queue, key = { i, item -> "${i}_${item.id}" }) { idx, item ->
-                            val isCurrent = idx == playerState.currentIndex
-                            Surface(
-                                color = if (isCurrent) kuro.accentSubtle.copy(alpha = 0.45f) else kuro.bgElevated,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        1.dp,
-                                        if (isCurrent) kuro.accent else kuro.border,
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onJumpQueueIndex(idx) }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                                ) {
-                                    MusicCoverThumbnail(item.coverPath, size = 38.dp, cornerRadius = 8.dp)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isCurrent) kuro.accent else kuro.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.artist,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (idx > 0) {
-                                        IconButton(onClick = { onMoveQueueItem(idx, idx - 1) }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.ArrowUpward, "Subir", tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    if (idx < playerState.queue.lastIndex) {
-                                        IconButton(onClick = { onMoveQueueItem(idx, idx + 1) }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Default.ArrowDownward, "Bajar", tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    IconButton(onClick = { onRemoveQueueIndex(idx) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Close, "Quitar", tint = kuro.danger, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showQueueDialog = false }) {
-                    Text("Cerrar", color = kuro.accent)
-                }
-            }
+    // Audio Tools Modal (5-Band Equalizer Presets + Sleep Timer + AutoPlay)
+    if (showAudioToolsSheet) {
+        BitChordAudioSettingsDialog(
+            equalizerPreset = playerState.equalizerPreset,
+            sleepTimerRemainingMin = sleepTimerRemainingMin,
+            autoPlayEnabled = playerState.autoPlayEnabled,
+            isStreamTrack = track.isStreamOnly,
+            onSelectPreset = onSelectEqualizerPreset,
+            onSetSleepTimer = onSetSleepTimer,
+            onToggleAutoPlay = onToggleAutoPlay,
+            onDownloadStream = { onDownloadCurrentStream(track) },
+            onDismiss = { showAudioToolsSheet = false }
         )
     }
 
     // Add to Playlist Dialog
-    if (showPlaylistDialog) {
-        var newPlName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showPlaylistDialog = false },
-            containerColor = kuro.bgCard,
-            title = { Text("Añadir a playlist", fontWeight = FontWeight.Bold, color = kuro.textPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newPlName,
-                            onValueChange = { newPlName = it },
-                            label = { Text("Nueva playlist") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = newPlName.isNotBlank(),
-                            onClick = {
-                                onCreatePlaylistWithTrack(newPlName.trim(), track.id)
-                                showPlaylistDialog = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                        ) {
-                            Icon(Icons.Default.Add, null)
-                        }
-                    }
-                    if (playlists.isNotEmpty()) {
-                        HorizontalDivider(color = kuro.border)
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            playlists.forEach { pl ->
-                                val alreadyIn = track.id in pl.trackIds
-                                Surface(
-                                    color = kuro.bgElevated,
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            onAddTrackToPlaylist(pl.id, track.id)
-                                            showPlaylistDialog = false
-                                        }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.padding(12.dp)
-                                    ) {
-                                        Text(pl.name, color = kuro.textPrimary, fontWeight = FontWeight.SemiBold)
-                                        Text(
-                                            text = if (alreadyIn) "Añadida" else "${pl.trackIds.size} pistas",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (alreadyIn) kuro.accent else kuro.textMuted
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    if (showAddToPlaylistDialog) {
+        AddToPlaylistModal(
+            track = track,
+            playlists = playlists,
+            onAddToExisting = { playlistId ->
+                onAddTrackToPlaylist(playlistId, track.id)
+                showAddToPlaylistDialog = false
             },
-            confirmButton = {
-                TextButton(onClick = { showPlaylistDialog = false }) { Text("Cerrar", color = kuro.textSecondary) }
-            }
+            onCreateAndAdd = { newName ->
+                onCreatePlaylistWithTrack(newName, track.id)
+                showAddToPlaylistDialog = false
+            },
+            onDismiss = { showAddToPlaylistDialog = false }
         )
     }
 
-    // Manual Add/Edit Lyrics Dialog
-    if (showLyricsEditDialog) {
-        var lyricsDraft by remember(track.id, currentLyrics) {
-            mutableStateOf(
-                currentLyrics?.rawLrc?.takeIf { it.isNotBlank() }
-                    ?: currentLyrics?.plainLyrics
-                    ?: ""
-            )
-        }
-        AlertDialog(
-            onDismissRequest = { showLyricsEditDialog = false },
-            containerColor = kuro.bgCard,
-            title = {
-                Text(
-                    text = if (currentLyrics?.hasAnyLyrics == true) "Editar letra" else "Añadir letra",
-                    fontWeight = FontWeight.Bold,
-                    color = kuro.textPrimary
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Pega texto normal o formato LRC con marcas de tiempo (ej. [00:15.20] Verso) para sincronización.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
-                    )
-                    OutlinedTextField(
-                        value = lyricsDraft,
-                        onValueChange = { lyricsDraft = it },
-                        placeholder = { Text("Escribe o pega la letra aquí...") },
-                        minLines = 8,
-                        maxLines = 14,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = lyricsDraft.isNotBlank(),
-                    onClick = {
-                        onSaveLyricsManual(track.id, lyricsDraft)
-                        showLyricsEditDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) {
-                    Text("Guardar")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLyricsEditDialog = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
-                }
-            }
-        )
-    }
-
-    // Online Lyrics Search Dialog ("Buscar letra")
+    // Search Online Lyrics Modal (LRCLIB + YouTube Music)
     if (showLyricsSearchDialog) {
-        var queryField by remember(track.id) {
-            val cleanArtist = if (track.artist.equals("Artista desconocido", true)) "" else track.artist
-            mutableStateOf(listOf(track.title, cleanArtist).filter { it.isNotBlank() }.joinToString(" "))
-        }
-        AlertDialog(
-            onDismissRequest = { showLyricsSearchDialog = false },
-            containerColor = kuro.bgCard,
-            title = { Text("Buscar letra en línea", fontWeight = FontWeight.Bold, color = kuro.textPrimary) },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = queryField,
-                            onValueChange = { queryField = it },
-                            label = { Text("Canción y artista") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            enabled = queryField.isNotBlank() && !isSearchingLyrics,
-                            onClick = { onSearchLyricsOnline(track.title, track.artist, queryField) },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(kuro.accent)
-                        ) {
-                            Icon(Icons.Default.Search, "Buscar", tint = Color.White)
-                        }
-                    }
-
-                    if (isSearchingLyrics) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(vertical = 12.dp)
-                        ) {
-                            CircularProgressIndicator(strokeWidth = 2.dp, color = kuro.accent, modifier = Modifier.size(18.dp))
-                            Text("Buscando coincidencias…", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-                        }
-                    } else if (!lyricsSearchError.isNullOrBlank()) {
-                        Text(lyricsSearchError, style = MaterialTheme.typography.bodySmall, color = kuro.danger)
-                    } else if (lyricsSearchResults.isEmpty()) {
-                        Text(
-                            "No se encontraron resultados. Prueba acortando el título o quitando etiquetas extra.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.textSecondary
-                        )
-                    } else {
-                        LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 300.dp)
-                        ) {
-                            itemsIndexed(lyricsSearchResults, key = { i, c -> "${c.id}_$i" }) { _, cand ->
-                                Surface(
-                                    color = kuro.bgElevated,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            if (currentLyrics?.isManualEdited == true || currentLyrics?.hasAnyLyrics == true) {
-                                                pendingOverwriteCandidate = cand
-                                            } else {
-                                                onApplySearchedLyrics(track.id, cand)
-                                                showLyricsSearchDialog = false
-                                            }
-                                        }
-                                ) {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(10.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = cand.trackName,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = kuro.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Surface(
-                                                color = if (cand.isSynced) kuro.accentSubtle else kuro.bgCard,
-                                                shape = RoundedCornerShape(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (cand.isSynced) "Sincronizada" else "Texto",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (cand.isSynced) kuro.accent else kuro.textMuted,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = buildString {
-                                                append(cand.artistName)
-                                                if (cand.albumName.isNotBlank()) append(" · ${cand.albumName}")
-                                                if (cand.durationSec > 0) {
-                                                    append(" (${formatMusicTime(cand.durationSec * 1000L)})")
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = kuro.textSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val snippet = (cand.plainLyrics.ifBlank { cand.syncedLyrics })
-                                            .lineSequence().filter { it.isNotBlank() }.take(2).joinToString(" / ")
-                                        if (snippet.isNotBlank()) {
-                                            Text(
-                                                text = snippet,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = kuro.textMuted,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        LyricsOnlineSearchDialog(
+            track = track,
+            results = lyricsSearchResults,
+            isSearching = isSearchingLyrics,
+            error = lyricsSearchError,
+            onSearch = { query -> onSearchLyricsOnline(track, query) },
+            onSelectCandidate = { candidate ->
+                onApplySearchedLyrics(track.id, candidate)
+                showLyricsSearchDialog = false
+                onClearLyricsSearch()
             },
-            confirmButton = {
-                TextButton(onClick = { showLyricsSearchDialog = false }) { Text("Cerrar", color = kuro.textSecondary) }
+            onDismiss = {
+                showLyricsSearchDialog = false
+                onClearLyricsSearch()
             }
         )
     }
 
-    // Overwrite protection dialog when track already has saved/manual lyrics
-    pendingOverwriteCandidate?.let { cand ->
-        AlertDialog(
-            onDismissRequest = { pendingOverwriteCandidate = null },
-            containerColor = kuro.bgCard,
-            title = { Text("¿Reemplazar letra guardada?", color = kuro.textPrimary) },
-            text = {
-                Text(
-                    text = if (currentLyrics?.isManualEdited == true) {
-                        "Esta canción ya tiene una letra editada manualmente. ¿Quieres sobrescribirla con el resultado de \"${cand.trackName}\"?"
-                    } else {
-                        "Esta canción ya tiene una letra guardada offline. ¿Quieres reemplazarla con este resultado?"
-                    },
-                    color = kuro.textSecondary
-                )
+    // Manual Lyrics / LRC Editor Modal
+    if (showLyricsEditorDialog) {
+        ManualLyricsEditorDialog(
+            track = track,
+            initialText = currentLyrics?.rawLrc?.ifBlank { currentLyrics.plainLyrics }.orEmpty(),
+            hasExistingLyrics = currentLyrics?.hasAnyLyrics == true,
+            onSave = { rawText ->
+                onSaveLyricsManual(track.id, rawText)
+                showLyricsEditorDialog = false
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onApplySearchedLyrics(track.id, cand)
-                        pendingOverwriteCandidate = null
-                        showLyricsSearchDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
-                ) {
-                    Text("Reemplazar")
-                }
+            onDelete = {
+                onDeleteLyrics(track.id)
+                showLyricsEditorDialog = false
             },
-            dismissButton = {
-                TextButton(onClick = { pendingOverwriteCandidate = null }) {
-                    Text("Mantener actual", color = kuro.textSecondary)
-                }
-            }
+            onDismiss = { showLyricsEditorDialog = false }
         )
     }
 
-    if (showDeleteLyricsConfirm) {
-        AlertDialog(
-            onDismissRequest = { showDeleteLyricsConfirm = false },
-            containerColor = kuro.bgCard,
-            title = { Text("Eliminar letra", color = kuro.textPrimary) },
-            text = { Text("Se borrará la letra guardada offline de \"${track.title}\".", color = kuro.textSecondary) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onDeleteLyrics(track.id)
-                        showDeleteLyricsConfirm = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.danger)
-                ) {
-                    Text("Eliminar")
-                }
+    // Metadata Editor Modal (only for offline tracks)
+    if (showEditMetaDialog && !track.isStreamOnly) {
+        EditTrackMetaInSheetDialog(
+            track = track,
+            onSave = { title, artist, album ->
+                onUpdateTrackMetadata(track.id, title, artist, album)
+                showEditMetaDialog = false
             },
-            dismissButton = {
-                TextButton(onClick = { showDeleteLyricsConfirm = false }) {
-                    Text("Cancelar", color = kuro.textSecondary)
-                }
-            }
+            onDismiss = { showEditMetaDialog = false }
         )
     }
 }
 
 @Composable
-private fun MusicLyricsFullPane(
+private fun BitChordPlayerBody(
     track: MusicTrack,
-    lyrics: MusicLyricsEntry?,
-    isLoading: Boolean,
-    positionMs: Long,
-    isPlaying: Boolean,
-    onSeekTo: (Long) -> Unit,
+    playerState: MusicPlayerUiState,
+    playlistsCount: Int,
+    showOverflowMenu: Boolean,
+    onShowOverflowChange: (Boolean) -> Unit,
     onTogglePlayPause: () -> Unit,
-    onOpenEditDialog: () -> Unit,
-    onOpenSearchDialog: () -> Unit,
-    onRequestDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenAddToPlaylist: () -> Unit,
+    onDownloadStream: () -> Unit,
+    onOpenAudioTools: () -> Unit,
+    onOpenEditMetadata: () -> Unit
 ) {
-    val kuro = LocalKuroColors.current
+    val durMs = playerState.durationMs.coerceAtLeast(track.durationMs).coerceAtLeast(0L)
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
+    val liveFraction = if (durMs > 0L) (playerState.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val shownMs = if (scrubFraction != null) (scrubFraction!! * durMs).toLong() else playerState.positionMs
+
+    val coverScale by animateFloatAsState(
+        targetValue = if (playerState.isPlaying) 1f else 0.88f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "coverScale"
+    )
+
     Column(
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Track mini summary + lyrics actions bar
-        Surface(
-            color = kuro.bgCard,
-            shape = RoundedCornerShape(14.dp),
+        // Large centered square cover art (scales gently like Apple Music)
+        Box(
             modifier = Modifier
+                .weight(1f, fill = true)
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(12.dp)
-            ) {
+            MusicCoverThumbnail(
+                coverPath = track.coverPath,
+                thumbnailUrl = track.thumbnailUrl,
+                cornerRadius = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .aspectRatio(1f)
+                    .graphicsLayer {
+                        scaleX = coverScale
+                        scaleY = coverScale
+                    }
+                    .shadow(
+                        elevation = if (playerState.isPlaying) 28.dp else 10.dp,
+                        shape = RoundedCornerShape(14.dp),
+                        ambientColor = Color.Black.copy(alpha = 0.65f),
+                        spotColor = Color.Black.copy(alpha = 0.65f)
+                    )
+            )
+        }
+
+        // Title + Artist + Favorite + More Actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    MusicCoverThumbnail(track.coverPath, size = 40.dp, cornerRadius = 8.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = buildString {
-                                append(track.artist)
-                                if (lyrics != null && lyrics.hasAnyLyrics) {
-                                    append(" · ")
-                                    append(lyrics.sourceLabel)
-                                    if (lyrics.isManualEdited) append(" (Editada)")
-                                }
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = kuro.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = kuro.accent
-                        )
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenSearchDialog,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).testTag("lyrics_search_online_btn")
-                    ) {
-                        Icon(Icons.Default.Search, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Buscar letra", maxLines = 1, color = kuro.textPrimary)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenEditDialog,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).testTag("lyrics_edit_manual_btn")
-                    ) {
-                        Icon(Icons.Default.Edit, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(if (lyrics?.hasAnyLyrics == true) "Editar" else "Añadir", maxLines = 1, color = kuro.textPrimary)
-                    }
-                    AnimatedVisibility(visible = lyrics?.hasAnyLyrics == true) {
-                        IconButton(
-                            onClick = onRequestDelete,
+                    Text(
+                        text = track.title,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (track.isExplicit) {
+                        Box(
                             modifier = Modifier
-                                .size(44.dp)
-                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.25f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
                         ) {
-                            Icon(Icons.Default.Delete, "Eliminar letra", tint = kuro.danger, modifier = Modifier.size(18.dp))
+                            Text("E", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = buildString {
+                        append(track.artist)
+                        if (track.album.isNotBlank() && !track.album.equals("Sencillos", true) && !track.album.equals("YouTube Music", true)) {
+                            append(" — ")
+                            append(track.album)
+                        }
+                    },
+                    fontSize = 15.sp,
+                    color = Color.White.copy(alpha = 0.74f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!track.isStreamOnly) {
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                ) {
+                    Icon(
+                        imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "Favorita",
+                        tint = if (track.isFavorite) BitChordAccentRed else Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+
+            Box {
+                IconButton(
+                    onClick = { onShowOverflowChange(true) },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "Opciones",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { onShowOverflowChange(false) }
+                ) {
+                    if (track.isStreamOnly) {
+                        DropdownMenuItem(
+                            text = { Text("Descargar offline") },
+                            leadingIcon = { Icon(Icons.Rounded.Download, null) },
+                            onClick = {
+                                onShowOverflowChange(false)
+                                onDownloadStream()
+                            }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text("Añadir a playlist ($playlistsCount)") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                            onClick = {
+                                onShowOverflowChange(false)
+                                onOpenAddToPlaylist()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Editar información") },
+                            leadingIcon = { Icon(Icons.Rounded.Edit, null) },
+                            onClick = {
+                                onShowOverflowChange(false)
+                                onOpenEditMetadata()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Ecualizador y temporizador") },
+                        leadingIcon = { Icon(Icons.Rounded.Tune, null) },
+                        onClick = {
+                            onShowOverflowChange(false)
+                            onOpenAudioTools()
+                        }
+                    )
                 }
             }
         }
 
-        // Body
-        Surface(
-            color = kuro.bgCard.copy(alpha = 0.72f),
-            shape = RoundedCornerShape(18.dp),
+        if (!playerState.errorMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = playerState.errorMessage,
+                color = BitChordAccentRed,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // BitChord ThinSlider + Elapsed / -Remaining timestamps
+        Column(modifier = Modifier.fillMaxWidth()) {
+            BitChordThinSlider(
+                fraction = liveFraction,
+                onSeekCommitted = { frac ->
+                    if (durMs > 0L) onSeekTo((frac * durMs).toLong())
+                },
+                onScrubFraction = { scrubFraction = it },
+                activeColor = Color.White,
+                trackColor = Color.White.copy(alpha = 0.25f)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = formatMusicTime(shownMs),
+                    fontFamily = KuroMonoFont,
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+                val remaining = (durMs - shownMs).coerceAtLeast(0L)
+                Text(
+                    text = if (durMs > 0L) "-${formatMusicTime(remaining)}" else "--:--",
+                    fontFamily = KuroMonoFont,
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Centered Transport Row (BitChord style)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onPrevious,
+                modifier = Modifier.size(56.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FastRewind,
+                    contentDescription = "Anterior",
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onTogglePlayPause() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (playerState.isBuffering) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(32.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playerState.isPlaying) "Pausar" else "Reproducir",
+                        tint = Color.White,
+                        modifier = Modifier.size(44.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onNext,
+                modifier = Modifier.size(56.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FastForward,
+                    contentDescription = "Siguiente",
+                    tint = Color.White,
+                    modifier = Modifier.size(38.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun BitChordLyricsPanel(
+    track: MusicTrack,
+    positionMs: Long,
+    isPlaying: Boolean,
+    lyrics: MusicLyricsEntry?,
+    isLoading: Boolean,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onOpenSearchOnline: () -> Unit,
+    onOpenManualEditor: () -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onCollapseToPlayer: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    val synced = lyrics?.syncedLines.orEmpty()
+    val offsetMs = lyrics?.offsetMs ?: 0L
+    val effectivePosMs = positionMs + offsetMs
+
+    val activeIdx = remember(synced, effectivePosMs) {
+        if (synced.isEmpty()) -1
+        else synced.indexOfLast { it.timeMs <= effectivePosMs + 180L }
+    }
+
+    LaunchedEffect(activeIdx) {
+        if (activeIdx >= 0 && synced.isNotEmpty()) {
+            runCatching {
+                listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Compact Top Dock matching BitChord's SyncedLyricsPanel header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.08f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MusicCoverThumbnail(
+                coverPath = track.coverPath,
+                thumbnailUrl = track.thumbnailUrl,
+                cornerRadius = 8.dp,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clickable { onCollapseToPlayer() }
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append(track.artist)
+                        if (lyrics != null) {
+                            append(" · ")
+                            append(lyrics.sourceLabel)
+                        }
+                    },
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.68f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = "Reproducir / Pausar",
+                    tint = Color.White
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Main Lyrics Content Area
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .border(1.dp, kuro.border, RoundedCornerShape(18.dp))
         ) {
             when {
                 isLoading -> {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        CircularProgressIndicator(color = kuro.accent)
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(30.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Text("Buscando letra sincronizada…", color = Color.White.copy(alpha = 0.72f), fontSize = 13.sp)
                     }
                 }
-                lyrics != null && lyrics.hasSyncedLyrics -> {
-                    val activeIdx = findActiveSyncedLineIndex(lyrics.syncedLines, positionMs)
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(activeIdx) {
-                        if (activeIdx >= 0 && !listState.isScrollInProgress) {
-                            val target = (activeIdx - 2).coerceAtLeast(0)
-                            listState.animateScrollToItem(target)
-                        }
-                    }
+                synced.isNotEmpty() -> {
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(vertical = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        itemsIndexed(lyrics.syncedLines, key = { i, l -> "${i}_${l.timeMs}" }) { idx, line ->
+                        itemsIndexed(synced) { idx, line ->
                             val isActive = idx == activeIdx
+                            val scale by animateFloatAsState(
+                                targetValue = if (isActive) 1.03f else 1f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "lyricScale_$idx"
+                            )
                             Text(
                                 text = line.text,
-                                style = if (isActive) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
-                                color = if (isActive) Color.White else kuro.textMuted.copy(alpha = 0.68f),
+                                fontSize = if (isActive) 24.sp else 21.sp,
+                                lineHeight = if (isActive) 31.sp else 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isActive) Color.White else Color.White.copy(alpha = 0.36f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onSeekTo(line.timeMs) }
-                                    .padding(vertical = 4.dp, horizontal = 6.dp)
+                                    .graphicsLayer {
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L))
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
                 lyrics != null && lyrics.plainLyrics.isNotBlank() -> {
-                    Column(
+                    Text(
+                        text = lyrics.plainLyrics,
+                        fontSize = 20.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.90f),
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .padding(20.dp)
-                    ) {
-                        Text(
-                            text = lyrics.plainLyrics,
-                            style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
-                            color = kuro.textPrimary
-                        )
-                    }
+                            .padding(vertical = 16.dp)
+                    )
                 }
                 else -> {
                     Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp)
+                            .align(Alignment.Center)
+                            .padding(horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Default.Lyrics, null, tint = kuro.accent.copy(alpha = 0.7f), modifier = Modifier.size(48.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.45f),
+                            modifier = Modifier.size(44.dp)
+                        )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Aún no hay letra guardada",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Sin letra guardada todavía",
                             fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary
+                            fontSize = 17.sp,
+                            color = Color.White
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Puedes escribir o pegar la letra manualmente, o buscarla en línea y guardarla offline para esta canción.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = kuro.textSecondary,
+                            text = "Busca automáticamente en LRCLIB / YouTube Music o escribe tu letra LRC manualmente.",
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.68f),
                             textAlign = TextAlign.Center
                         )
                     }
                 }
             }
         }
+
+        // Bottom Lyrics Control Row (Search LRCLIB+YTM · Sync Offset ±ms · Edit Manual)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LyricsPillButton(
+                label = "Buscar letra",
+                icon = Icons.Rounded.Search,
+                onClick = onOpenSearchOnline,
+                modifier = Modifier.weight(1f)
+            )
+            LyricsPillButton(
+                label = "Editar",
+                icon = Icons.Rounded.Edit,
+                onClick = onOpenManualEditor,
+                modifier = Modifier.weight(1f)
+            )
+            if (synced.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "-250ms",
+                        fontSize = 11.sp,
+                        fontFamily = KuroMonoFont,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onAdjustOffset(-250L) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    Text(
+                        text = if (offsetMs == 0L) "0ms" else "${if (offsetMs > 0) "+" else ""}${offsetMs}ms",
+                        fontSize = 10.sp,
+                        fontFamily = KuroMonoFont,
+                        color = Color.White.copy(alpha = 0.72f)
+                    )
+                    Text(
+                        text = "+250ms",
+                        fontSize = 11.sp,
+                        fontFamily = KuroMonoFont,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onAdjustOffset(250L) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun MusicCoverThumbnail(
-    coverPath: String?,
-    size: androidx.compose.ui.unit.Dp?,
-    cornerRadius: androidx.compose.ui.unit.Dp,
+private fun LyricsPillButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val kuro = LocalKuroColors.current
-    val baseMod = if (size != null) modifier.size(size) else modifier
-    val file = remember(coverPath) {
-        coverPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.13f))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1
+        )
     }
+}
+
+@Composable
+private fun BitChordQueuePanel(
+    playerState: MusicPlayerUiState,
+    onTogglePlayPause: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleAutoPlay: () -> Unit,
+    onJumpQueueIndex: (Int) -> Unit,
+    onRemoveQueueIndex: (Int) -> Unit,
+    onMoveQueueItem: (Int, Int) -> Unit,
+    onOpenAudioTools: () -> Unit
+) {
+    val track = playerState.currentTrack ?: return
+    var showHistoryTab by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Mini header track pill
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.White.copy(alpha = 0.08f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MusicCoverThumbnail(
+                coverPath = track.coverPath,
+                thumbnailUrl = track.thumbnailUrl,
+                cornerRadius = 8.dp,
+                modifier = Modifier.size(44.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = track.artist,
+                    fontSize = 12.sp,
+                    color = Color.White.copy(alpha = 0.68f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = "Pausar / Reproducir",
+                    tint = Color.White
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // BitChord Shuffle / Repeat / AutoPlay pills row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            QueueModePill(
+                icon = Icons.Rounded.Shuffle,
+                label = "Aleatorio",
+                active = playerState.shuffleEnabled,
+                onClick = onToggleShuffle,
+                modifier = Modifier.weight(1f)
+            )
+            QueueModePill(
+                icon = if (playerState.repeatMode == MusicRepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                label = when (playerState.repeatMode) {
+                    MusicRepeatMode.OFF -> "Repetir"
+                    MusicRepeatMode.ALL -> "Lista"
+                    MusicRepeatMode.ONE -> "1 pista"
+                },
+                active = playerState.repeatMode != MusicRepeatMode.OFF,
+                onClick = onCycleRepeat,
+                modifier = Modifier.weight(1f)
+            )
+            QueueModePill(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "AutoPlay",
+                active = playerState.autoPlayEnabled,
+                onClick = onToggleAutoPlay,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.12f))
+                    .clickable { onOpenAudioTools() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Rounded.Tune, "EQ y Timer", tint = Color.White, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Segmented toggle between Next Up Queue vs Recent History
+        BitChordPillSegmentedControl(
+            options = listOf(
+                "Continuar (${playerState.queue.size})",
+                "Historial (${playerState.history.size})"
+            ),
+            selectedIndex = if (showHistoryTab) 1 else 0,
+            onSelect = { showHistoryTab = it == 1 },
+            colors = rememberBitChordColors(isDark = true),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        if (!showHistoryTab) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                itemsIndexed(playerState.queue) { idx, item ->
+                    val isCurrent = idx == playerState.currentIndex
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isCurrent) Color.White.copy(alpha = 0.14f) else Color.Transparent)
+                            .clickable { onJumpQueueIndex(idx) }
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MusicCoverThumbnail(
+                            coverPath = item.coverPath,
+                            thumbnailUrl = item.thumbnailUrl,
+                            cornerRadius = 8.dp,
+                            modifier = Modifier.size(42.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                fontSize = 14.sp,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isCurrent) BitChordAccentRed else Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.artist,
+                                fontSize = 12.sp,
+                                color = Color.White.copy(alpha = 0.65f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (idx > 0) {
+                            IconButton(
+                                onClick = { onMoveQueueItem(idx, idx - 1) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (idx < playerState.queue.lastIndex) {
+                            IconButton(
+                                onClick = { onMoveQueueItem(idx, idx + 1) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Rounded.ArrowDownward, null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (playerState.queue.size > 1) {
+                            IconButton(
+                                onClick = { onRemoveQueueIndex(idx) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Rounded.Close, null, tint = Color.White.copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (playerState.history.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Las pistas reproducidas recientemente aparecerán aquí.",
+                        color = Color.White.copy(alpha = 0.60f),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    itemsIndexed(playerState.history) { _, histTrack ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MusicCoverThumbnail(
+                                coverPath = histTrack.coverPath,
+                                thumbnailUrl = histTrack.thumbnailUrl,
+                                cornerRadius = 8.dp,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = histTrack.title,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = histTrack.artist,
+                                    fontSize = 12.sp,
+                                    color = Color.White.copy(alpha = 0.62f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(Icons.Rounded.History, null, tint = Color.White.copy(alpha = 0.45f), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueueModePill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (active) Color.White else Color.White.copy(alpha = 0.13f))
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (active) BitChordAccentRed else Color.White,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (active) Color.Black else Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun BitChordDockIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (selected) Modifier.background(Color.White.copy(alpha = 0.18f)) else Modifier
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (selected) Color.White else Color.White.copy(alpha = 0.70f),
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.70f),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun BitChordAudioSettingsDialog(
+    equalizerPreset: BitChordEqualizerPreset,
+    sleepTimerRemainingMin: Int,
+    autoPlayEnabled: Boolean,
+    isStreamTrack: Boolean,
+    onSelectPreset: (BitChordEqualizerPreset) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit,
+    onToggleAutoPlay: () -> Unit,
+    onDownloadStream: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Equalizer, null, tint = BitChordAccentRed)
+                Text("Audio y Temporizador", fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Ecualizador (5 bandas)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(BitChordEqualizerPreset.entries) { preset ->
+                        val active = preset == equalizerPreset
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (active) BitChordAccentRed else MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { onSelectPreset(preset) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = preset.labelEs,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Rounded.Bedtime, null, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (sleepTimerRemainingMin > 0) {
+                            "Temporizador activo (${sleepTimerRemainingMin} min restantes)"
+                        } else {
+                            "Temporizador de apagado"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                val timerChoices = listOf(null to "Apagado", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "60m")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(timerChoices) { (mins, label) ->
+                        val isSet = (mins == null && sleepTimerRemainingMin == 0) ||
+                            (mins != null && sleepTimerRemainingMin in (mins - 14)..mins)
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isSet) BitChordAccentRed else MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { onSetSleepTimer(mins) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSet) Color.White else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("AutoPlay BitChord Radio", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text("Añade pistas similares al finalizar la cola.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = autoPlayEnabled,
+                        onCheckedChange = { onToggleAutoPlay() },
+                        colors = SwitchDefaults.colors(checkedTrackColor = BitChordAccentRed)
+                    )
+                }
+
+                if (isStreamTrack) {
+                    OutlinedButton(
+                        onClick = {
+                            onDownloadStream()
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Guardar pista offline en Kuro")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Listo", color = BitChordAccentRed) }
+        }
+    )
+}
+
+@Composable
+private fun AddToPlaylistModal(
+    track: MusicTrack,
+    playlists: List<MusicPlaylist>,
+    onAddToExisting: (String) -> Unit,
+    onCreateAndAdd: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newName by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Añadir a playlist", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(track.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        placeholder = { Text("Nueva playlist…") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { if (newName.isNotBlank()) onCreateAndAdd(newName.trim()) },
+                        enabled = newName.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                    ) {
+                        Icon(Icons.Rounded.Add, null)
+                    }
+                }
+                HorizontalDivider()
+                if (playlists.isEmpty()) {
+                    Text("Crea tu primera playlist arriba.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                        items(playlists.size) { i ->
+                            val pl = playlists[i]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onAddToExisting(pl.id) }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(pl.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${pl.trackIds.size} pistas", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = BitChordAccentRed) }
+        }
+    )
+}
+
+@Composable
+private fun LyricsOnlineSearchDialog(
+    track: MusicTrack,
+    results: List<MusicLyricsSearchCandidate>,
+    isSearching: Boolean,
+    error: String?,
+    onSearch: (String) -> Unit,
+    onSelectCandidate: (MusicLyricsSearchCandidate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember(track.id) { mutableStateOf("${track.artist} ${track.title}".trim()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Buscar letra (LRCLIB + YT Music)", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        label = { Text("Canción / artista") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { onSearch(query) },
+                        enabled = !isSearching,
+                        colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+                    ) {
+                        Icon(Icons.Rounded.Search, null)
+                    }
+                }
+                if (isSearching) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        CircularProgressIndicator(color = BitChordAccentRed, modifier = Modifier.size(28.dp))
+                    }
+                } else if (!error.isNullOrBlank()) {
+                    Text(error, color = BitChordAccentRed, style = MaterialTheme.typography.bodySmall)
+                } else if (results.isEmpty()) {
+                    Text("No se encontraron coincidencias exactas. Ajusta la búsqueda arriba.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(results.size) { i ->
+                            val c = results[i]
+                            Surface(
+                                tonalElevation = 2.dp,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectCandidate(c) }
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = c.trackName,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "${c.sourceTag} · ${if (c.isSynced) "SYNC LRC" else "PLANA"}",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (c.isSynced) BitChordAccentRed else Color.Gray
+                                        )
+                                    }
+                                    Text(
+                                        text = buildString {
+                                            append(c.artistName)
+                                            if (c.albumName.isNotBlank()) append(" · ${c.albumName}")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = BitChordAccentRed) }
+        }
+    )
+}
+
+@Composable
+private fun ManualLyricsEditorDialog(
+    track: MusicTrack,
+    initialText: String,
+    hasExistingLyrics: Boolean,
+    onSave: (String) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember(track.id, initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar letra — ${track.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Admite letra normal o formato LRC sincronizado ([mm:ss.xx] Línea).",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("[00:12.40] Pega o escribe la letra aquí…") },
+                    minLines = 7,
+                    maxLines = 13,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (hasExistingLyrics) {
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(contentColor = BitChordAccentRed)
+                    ) {
+                        Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Eliminar letra guardada")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(text) },
+                enabled = text.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+private fun EditTrackMetaInSheetDialog(
+    track: MusicTrack,
+    onSave: (String, String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember(track.id) { mutableStateOf(track.title) }
+    var artist by remember(track.id) { mutableStateOf(track.artist) }
+    var album by remember(track.id) { mutableStateOf(track.album) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Editar metadatos") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Título") }, singleLine = true)
+                OutlinedTextField(value = artist, onValueChange = { artist = it }, label = { Text("Artista") }, singleLine = true)
+                OutlinedTextField(value = album, onValueChange = { album = it }, label = { Text("Álbum") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(title, artist, album) },
+                colors = ButtonDefaults.buttonColors(containerColor = BitChordAccentRed)
+            ) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+/**
+ * Shared BitChord artwork cover composable with 8dp/14dp corner radius and subtle rim border.
+ */
+@Composable
+fun MusicCoverThumbnail(
+    coverPath: String?,
+    modifier: Modifier = Modifier,
+    thumbnailUrl: String = "",
+    cornerRadius: Dp = 8.dp
+) {
+    val kuro = LocalKuroColors.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val localFile = remember(coverPath) {
+        coverPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    }
+    val model: Any? = localFile ?: thumbnailUrl.takeIf { it.startsWith("http", ignoreCase = true) }
+
     Box(
-        contentAlignment = Alignment.Center,
-        modifier = baseMod
-            .clip(RoundedCornerShape(cornerRadius))
+        modifier = modifier
+            .clip(shape)
             .background(
                 Brush.linearGradient(
-                    colors = listOf(
-                        kuro.accent.copy(alpha = 0.35f),
-                        kuro.bgElevated
+                    listOf(
+                        Color(0xFF23232A),
+                        Color(0xFF141418)
                     )
                 )
             )
+            .border(0.5.dp, Color.White.copy(alpha = if (kuro.isDark) 0.10f else 0.08f), shape),
+        contentAlignment = Alignment.Center
     ) {
-        if (file != null) {
+        if (model != null) {
             AsyncImage(
-                model = file,
+                model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             Icon(
-                imageVector = Icons.Default.MusicNote,
+                imageVector = Icons.Rounded.MusicNote,
                 contentDescription = null,
-                tint = kuro.accent,
-                modifier = Modifier.size(if (size != null) size * 0.45f else 54.dp)
+                tint = Color.White.copy(alpha = 0.50f),
+                modifier = Modifier.size(22.dp)
             )
         }
     }
 }
 
-private fun findActiveSyncedLineIndex(lines: List<com.example.data.music.SyncedLyricLine>, posMs: Long): Int {
-    if (lines.isEmpty()) return -1
-    var active = -1
-    for (i in lines.indices) {
-        if (lines[i].timeMs <= posMs + 120L) active = i else break
-    }
-    return active
-}
-
 fun formatMusicTime(ms: Long): String {
-    if (ms <= 0L) return "0:00"
-    val totalSec = ms / 1000L
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
     val hours = totalSec / 3600L
     val mins = (totalSec % 3600L) / 60L
     val secs = totalSec % 60L
