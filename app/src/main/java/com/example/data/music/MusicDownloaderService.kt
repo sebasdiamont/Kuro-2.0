@@ -208,6 +208,7 @@ class MusicDownloaderService(
             MusicSearchResultType.TRACK -> "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
             MusicSearchResultType.ALBUM -> "EgWKAQIYAWoMEAMQBBAJEAoQBRAV"
             MusicSearchResultType.PLAYLIST -> "EgWKAQIoAWoMEAMQBBAJEAoQBRAV"
+            MusicSearchResultType.ARTIST -> "EgWKAQIQAWoMEAMQBBAJEAoQBRAV"
             null -> null
         }
         val body = buildJsonObject {

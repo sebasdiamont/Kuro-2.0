@@ -745,6 +745,10 @@ private fun BitChordHomeTab(
     onAddEnd: (BitChordShelfItem) -> Unit,
     onPlayLocalTracks: (List<MusicTrack>, Int, Boolean) -> Unit
 ) {
+    val offlineShowcase = remember(localTracks) {
+        localTracks.sortedByDescending { maxOf(it.lastPlayedAt, it.addedAt) }.take(9)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomPad)
@@ -831,10 +835,6 @@ private fun BitChordHomeTab(
             }
         }
 
-        // Offline Library Speed Dial / Recent Shelf at top if user already downloaded songs
-        val offlineShowcase = remember(localTracks) {
-            localTracks.sortedByDescending { maxOf(it.lastPlayedAt, it.addedAt) }.take(9)
-        }
         if (offlineShowcase.isNotEmpty()) {
             item {
                 Text(
