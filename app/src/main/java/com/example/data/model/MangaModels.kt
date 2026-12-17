@@ -300,6 +300,7 @@ data class TranslationProviderProfile(
     val extraHeadersJson: String = "",
     val timeoutSeconds: Int = 45,
     val temperature: Float = 0.15f,
+    val maxConcurrency: Int = 0, // 0 = automático según motor y RAM del dispositivo; 1..6 = límite manual
     val isBuiltIn: Boolean = false,
     val supportsMangaTextTranslation: Boolean = true,
     val supportsBookTranslation: Boolean = true
@@ -318,6 +319,7 @@ data class TranslationProviderProfile(
 
 const val FREE_BUILTIN_PROVIDER_ID = "kuro_free_default"
 const val MLKIT_OFFLINE_PROVIDER_ID = "kuro_mlkit_offline"
+const val GEMINI_BUILTIN_PROVIDER_ID = "kuro_gemini_default"
 const val MIGRATED_LEGACY_GEMINI_PROVIDER_ID = "kuro_migrated_gemini"
 
 val DEFAULT_TRANSLATION_PROVIDERS: List<TranslationProviderProfile> = listOf(
@@ -349,7 +351,22 @@ val DEFAULT_TRANSLATION_PROVIDERS: List<TranslationProviderProfile> = listOf(
         temperature = 0.0f,
         isBuiltIn = true,
         supportsMangaTextTranslation = true,
-        supportsBookTranslation = false
+        supportsBookTranslation = true
+    ),
+    TranslationProviderProfile(
+        id = GEMINI_BUILTIN_PROVIDER_ID,
+        name = "Gemini (Google AI)",
+        format = TranslationApiFormat.GEMINI_API,
+        baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        endpointPath = "",
+        modelId = "gemini-2.5-flash",
+        authMode = TranslationAuthMode.HEADER_KEY,
+        authHeaderName = "x-goog-api-key",
+        timeoutSeconds = 60,
+        temperature = 0.2f,
+        isBuiltIn = true,
+        supportsMangaTextTranslation = true,
+        supportsBookTranslation = true
     )
 )
 

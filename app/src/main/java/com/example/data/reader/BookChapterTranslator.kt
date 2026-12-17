@@ -1,16 +1,23 @@
 package com.example.data.reader
 
+import com.example.data.model.GEMINI_BUILTIN_PROVIDER_ID
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationAuthMode
 import com.example.data.model.TranslationProviderProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import java.text.BreakIterator
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class ExtractedBookBlock(
     val id: String,
@@ -30,14 +37,116 @@ data class ParsedChapterDocument(
 data class ChapterTranslationProgressInfo(
     val completedSegments: Int,
     val totalSegments: Int,
-    val stageLabel: String
-)
+    val stageLabel: String,
+    val completedBlocks: Int = 0,
+    val totalBlocks: Int = 0,
+    val pendingBlocks: Int = 0,
+    val failedBlocks: Int = 0,
+    val cachedBlocks: Int = 0,
+    val completedChapters: Int = 0,
+    val totalChapters: Int = 1,
+    val currentChapterNumber: Int = 1,
+    val currentChapterTitle: String = "",
+    val errorCount: Int = 0,
+    val retryCount: Int = 0,
+    val engineLabel: String = "",
+    val activeConcurrency: Int = 1,
+    val blocksPerMinute: Double? = null,
+    val charsPerSecond: Double? = null,
+    val etaMs: Long? = null,
+    val isPaused: Boolean = false,
+    val cooldownRemainingMs: Long = 0L
+) {
+    val progressFraction: Float
+        get() = when {
+            totalSegments > 0 -> (completedSegments.toFloat() / totalSegments.toFloat()).coerceIn(0f, 1f)
+            totalBlocks > 0 -> (completedBlocks.toFloat() / totalBlocks.toFloat()).coerceIn(0f, 1f)
+            totalChapters > 0 -> (completedChapters.toFloat() / totalChapters.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+}
 
 data class BookChapterTranslationOutcome(
     val translatedHtml: String,
     val translatedSegmentsCount: Int,
     val totalSegmentsCount: Int,
-    val detectedOrUsedModel: String
+    val detectedOrUsedModel: String,
+    val cachedSegmentsCount: Int = 0,
+    val errorCount: Int = 0,
+    val retryCount: Int = 0,
+    val tailContextText: String = "",
+    val translatedMap: Map<String, String> = emptyMap(),
+    val sourceMap: Map<String, String> = emptyMap()
+)
+
+/**
+ * Cooperative pause/resume gate for book translations that tracks paused duration separately
+ * so speed and ETA metrics reflect only active translation time.
+ */
+class BookTranslationPauseGate(
+    private val clock: () -> Long = System::currentTimeMillis
+) {
+    private val pausedFlow = MutableStateFlow(false)
+    private val pauseStartedAtMs = AtomicLong(0L)
+    private val accumulatedPausedMs = AtomicLong(0L)
+
+    val isPaused: Boolean
+        get() = pausedFlow.value
+
+    val isPausedState: StateFlow<Boolean> = pausedFlow.asStateFlow()
+
+    fun pause() {
+        if (pausedFlow.compareAndSet(false, true)) {
+            pauseStartedAtMs.set(clock())
+        }
+    }
+
+    fun resume() {
+        if (pausedFlow.compareAndSet(true, false)) {
+            val started = pauseStartedAtMs.getAndSet(0L)
+            if (started > 0L) {
+                accumulatedPausedMs.addAndGet((clock() - started).coerceAtLeast(0L))
+            }
+        }
+    }
+
+    fun totalPausedMs(): Long {
+        val acc = accumulatedPausedMs.get()
+        val started = pauseStartedAtMs.get()
+        return if (pausedFlow.value && started > 0L) {
+            acc + (clock() - started).coerceAtLeast(0L)
+        } else {
+            acc
+        }
+    }
+
+    suspend fun awaitIfPaused() {
+        if (pausedFlow.value) {
+            pausedFlow.first { !it }
+        }
+    }
+}
+
+fun interface BookSegmentTranslator {
+    suspend fun translate(
+        segments: List<BookSegmentTranslationInput>,
+        context: BookTranslationContext?
+    ): Result<Map<String, String>>
+}
+
+data class BookChapterTranslationOptions(
+    val cache: BookTranslationCache? = null,
+    val pauseGate: BookTranslationPauseGate? = null,
+    val concurrencyController: AdaptiveConcurrencyController? = null,
+    val previousChapterContext: String = "",
+    val glossaryProvider: (() -> Map<String, String>)? = null,
+    val maxRetriesPerChunk: Int? = null,
+    val maxChunkCharsOverride: Int? = null,
+    val maxSegmentsPerChunkOverride: Int? = null,
+    val segmentTranslator: BookSegmentTranslator? = null,
+    val clock: () -> Long = System::currentTimeMillis,
+    val sleeper: suspend (Long) -> Unit = { ms -> delay(ms) },
+    val onChunkCheckpoint: ((chunks: List<BookChunkWorkItem>, errorCount: Int, retryCount: Int, cachedCount: Int) -> Unit)? = null
 )
 
 enum class BookChunkStatus {
@@ -99,8 +208,11 @@ object BookChapterTranslator {
         RegexOption.IGNORE_CASE
     )
 
+    private val PLACEHOLDER_REGEX = Regex("""<!--KURO_BOOK_SEG_(seg_\d+)-->""")
+
     private const val MAX_CHUNK_CHARS = 2800
     private const val MAX_SEGMENTS_PER_CHUNK = 14
+    private const val MAX_CONTEXT_EXCERPT_CHARS = 700
 
     fun extractTranslatableBlocks(chapterHtml: String): ParsedChapterDocument {
         val originalImageCount = countImages(chapterHtml)
@@ -206,8 +318,8 @@ object BookChapterTranslator {
         maxSegmentsPerChunk: Int
     ): List<List<BookSegmentTranslationInput>> {
         if (blocks.isEmpty()) return emptyList()
-        val safeMaxChars = maxChunkChars.coerceIn(700, 12_000)
-        val safeMaxSegs = maxSegmentsPerChunk.coerceIn(2, 50)
+        val safeMaxChars = maxChunkChars.coerceIn(700, 18_000)
+        val safeMaxSegs = maxSegmentsPerChunk.coerceIn(2, 80)
 
         val preparedInputs = ArrayList<BookSegmentTranslationInput>(blocks.size)
         for (block in blocks) {
@@ -302,89 +414,43 @@ object BookChapterTranslator {
         targetLang: String,
         onProgress: (ChapterTranslationProgressInfo) -> Unit
     ): Result<BookChapterTranslationOutcome> {
-        val parsed = extractTranslatableBlocks(chapterHtml)
-        if (parsed.blocks.isEmpty()) {
-            return Result.failure(IllegalStateException("Este capítulo no contiene párrafos de texto traducible."))
-        }
-
-        val chunks = buildTranslationChunks(parsed.blocks)
-        val totalSegments = parsed.blocks.size
-        val translatedMap = LinkedHashMap<String, String>(totalSegments * 2)
-        var doneCount = 0
-
-        onProgress(
-            ChapterTranslationProgressInfo(
-                completedSegments = 0,
-                totalSegments = totalSegments,
-                stageLabel = "Preparando ${parsed.blocks.size} párrafos y encabezados..."
-            )
+        val geminiProfile = TranslationProviderProfile(
+            id = GEMINI_BUILTIN_PROVIDER_ID,
+            name = "Gemini (Google AI)",
+            format = TranslationApiFormat.GEMINI_API,
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+            modelId = modelId.trim(),
+            authMode = TranslationAuthMode.HEADER_KEY,
+            authHeaderName = "x-goog-api-key",
+            timeoutSeconds = 60,
+            temperature = 0.2f,
+            isBuiltIn = true
         )
-
-        for ((chunkIdx, chunk) in chunks.withIndex()) {
-            onProgress(
-                ChapterTranslationProgressInfo(
-                    completedSegments = doneCount,
-                    totalSegments = totalSegments,
-                    stageLabel = "Traduciendo bloque ${chunkIdx + 1} de ${chunks.size}..."
-                )
-            )
-            val result = GeminiTranslationClient.translateBookSegments(
-                apiKey = apiKey,
-                modelId = modelId,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                segments = chunk,
-                chapterTitle = chapterTitle
-            )
-            val chunkTranslations = result.getOrElse { err ->
-                return Result.failure(err)
-            }
-            for (seg in chunk) {
-                val tx = chunkTranslations[seg.id]
-                if (!tx.isNullOrBlank()) {
-                    translatedMap[seg.id] = tx
+        return translateChapterHtmlWithProvider(
+            chapterHtml = chapterHtml,
+            chapterTitle = chapterTitle,
+            profile = geminiProfile,
+            apiKey = apiKey,
+            modelOverride = modelId.trim(),
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            onProgress = onProgress
+        ).fold(
+            onSuccess = { run ->
+                when (run) {
+                    is BookChapterTranslationRun.Completed -> Result.success(run.outcome)
+                    is BookChapterTranslationRun.PartialFailure ->
+                        Result.failure(IllegalStateException(run.summaryError))
                 }
-            }
-            val completedBlocks = countCompletedBlocks(parsed.blocks, translatedMap)
-            doneCount = completedBlocks
-            onProgress(
-                ChapterTranslationProgressInfo(
-                    completedSegments = doneCount,
-                    totalSegments = totalSegments,
-                    stageLabel = "Traducidos $doneCount de $totalSegments elementos..."
-                )
-            )
-        }
-
-        onProgress(
-            ChapterTranslationProgressInfo(
-                completedSegments = totalSegments,
-                totalSegments = totalSegments,
-                stageLabel = "Reconstruyendo estructura XHTML..."
-            )
-        )
-
-        val rebuilt = reconstructTranslatedHtml(parsed, translatedMap)
-        val validation = validateTranslatedXhtml(rebuilt, parsed.originalImageCount)
-        if (!validation.isValid) {
-            return Result.failure(
-                IllegalStateException(validation.reason ?: "El XHTML traducido no superó la validación estructural.")
-            )
-        }
-
-        return Result.success(
-            BookChapterTranslationOutcome(
-                translatedHtml = rebuilt,
-                translatedSegmentsCount = translatedMap.size.coerceAtMost(totalSegments),
-                totalSegmentsCount = totalSegments,
-                detectedOrUsedModel = modelId
-            )
+            },
+            onFailure = { Result.failure(it) }
         )
     }
 
     /**
-     * Multi-provider concurrent chapter translator with bounded worker pool and per-chunk
-     * error isolation so individual chunk failures never discard already translated chunks.
+     * Multi-provider concurrent chapter translator with real adaptive concurrency enforcement,
+     * pause/resume gating, persistent segment caching & deduplication, cross-chunk context
+     * continuity, partial-response bisection, and per-chunk error isolation.
      */
     suspend fun translateChapterHtmlWithProvider(
         chapterHtml: String,
@@ -396,6 +462,7 @@ object BookChapterTranslator {
         targetLang: String,
         isLowRamDevice: Boolean = false,
         existingPartialState: BookPartialTranslationState? = null,
+        options: BookChapterTranslationOptions = BookChapterTranslationOptions(),
         onProgress: (ChapterTranslationProgressInfo) -> Unit
     ): Result<BookChapterTranslationRun> {
         val parsed = existingPartialState?.parsed ?: extractTranslatableBlocks(chapterHtml)
@@ -403,134 +470,513 @@ object BookChapterTranslator {
             return Result.failure(IllegalStateException("Este capítulo no contiene párrafos de texto traducible."))
         }
 
-        val initialChunks: List<BookChunkWorkItem> = if (existingPartialState != null) {
+        val effectiveModel = UnifiedTranslationClient.effectiveModelId(profile, modelOverride)
+            .ifBlank { profile.name }
+        val engineKey = BookTranslationCache.buildEngineKey(profile, effectiveModel)
+        val engineLabel = if (effectiveModel != profile.name && effectiveModel.isNotBlank()) {
+            "${profile.name} ($effectiveModel)"
+        } else {
+            profile.name
+        }
+
+        val rawInitialChunks: List<BookChunkWorkItem> = if (existingPartialState != null) {
             existingPartialState.chunks
         } else {
-            val maxChars = UnifiedTranslationClient.recommendedBookChunkMaxChars(profile)
-            val maxSegs = UnifiedTranslationClient.recommendedBookSegmentsPerChunk(profile)
+            val maxChars = options.maxChunkCharsOverride
+                ?: UnifiedTranslationClient.recommendedBookChunkMaxChars(profile)
+            val maxSegs = options.maxSegmentsPerChunkOverride
+                ?: UnifiedTranslationClient.recommendedBookSegmentsPerChunk(profile)
             buildTranslationChunks(parsed.blocks, maxChars, maxSegs).mapIndexed { idx, segs ->
                 BookChunkWorkItem(chunkIndex = idx, segments = segs, status = BookChunkStatus.PENDING)
             }
         }
 
+        // Pre-populate already-translated segments from persistent disk/memory cache & within-chapter dedupe
+        val cache = options.cache
+        val allSegments = rawInitialChunks.flatMap { it.segments }
+        val sourceById = LinkedHashMap<String, String>(allSegments.size)
+        allSegments.forEach { sourceById[it.id] = it.text }
+
+        val dedupeByNormText = ConcurrentHashMap<String, String>()
+        var cachedHits = 0
+        if (cache != null) {
+            val missingForCache = LinkedHashMap<String, String>()
+            val existingIds = HashSet<String>()
+            rawInitialChunks.forEach { item ->
+                item.translatedMap.forEach { (id, tx) ->
+                    if (tx.isNotBlank()) {
+                        existingIds.add(id)
+                        sourceById[id]?.let { src ->
+                            dedupeByNormText.putIfAbsent(BookTranslationCache.normalizeForHash(src), tx)
+                        }
+                    }
+                }
+            }
+            allSegments.forEach { seg ->
+                if (seg.id !in existingIds) missingForCache[seg.id] = seg.text
+            }
+            val foundInCache = cache.getSegmentsBatch(sourceLang, targetLang, engineKey, missingForCache)
+            foundInCache.forEach { (id, tx) ->
+                sourceById[id]?.let { src ->
+                    dedupeByNormText[BookTranslationCache.normalizeForHash(src)] = tx
+                }
+            }
+            cachedHits = foundInCache.size
+        }
+
+        val initialChunks = rawInitialChunks.map { item ->
+            if (item.status == BookChunkStatus.DONE) return@map item
+            val merged = LinkedHashMap<String, String>(item.translatedMap)
+            for (seg in item.segments) {
+                if (!merged.containsKey(seg.id)) {
+                    val norm = BookTranslationCache.normalizeForHash(seg.text)
+                    val hit = dedupeByNormText[norm]
+                    if (!hit.isNullOrBlank()) {
+                        merged[seg.id] = hit
+                    }
+                }
+            }
+            val allDone = item.segments.all { !merged[it.id].isNullOrBlank() }
+            if (allDone) {
+                item.copy(status = BookChunkStatus.DONE, translatedMap = merged, errorMessage = null)
+            } else if (merged.size != item.translatedMap.size) {
+                item.copy(translatedMap = merged)
+            } else {
+                item
+            }
+        }
+
         val totalSegments = parsed.blocks.size
+        val totalChunks = initialChunks.size
         val chunkStates = ConcurrentHashMap<Int, BookChunkWorkItem>()
         initialChunks.forEach { chunkStates[it.chunkIndex] = it }
 
-        val toProcess = initialChunks.filter { it.status != BookChunkStatus.DONE }
         val maxWorkers = UnifiedTranslationClient.recommendedMaxConcurrency(profile, isLowRamDevice)
-        val controller = AdaptiveConcurrencyController(
+        val controller = options.concurrencyController ?: AdaptiveConcurrencyController(
             maxUpperBound = maxWorkers,
-            initialWorkers = maxWorkers
+            initialWorkers = maxWorkers,
+            clock = options.clock,
+            sleeper = options.sleeper
         )
-        val semaphore = Semaphore(maxWorkers.coerceIn(1, 6))
-        val completedChunkCounter = AtomicInteger(initialChunks.count { it.status == BookChunkStatus.DONE })
-        val effectiveModel = UnifiedTranslationClient.effectiveModelId(profile, modelOverride)
-            .ifBlank { profile.name }
+        val pauseGate = options.pauseGate
+        val clock = options.clock
+        val sleeper = options.sleeper
+        val maxRetries = options.maxRetriesPerChunk ?: when (profile.format) {
+            TranslationApiFormat.MLKIT_OFFLINE -> 1
+            else -> 4
+        }
 
-        val alreadyCompletedMap = mergeCompletedChunkMaps(chunkStates.values)
-        val initialDoneSegments = countCompletedBlocks(parsed.blocks, alreadyCompletedMap)
-        onProgress(
-            ChapterTranslationProgressInfo(
-                completedSegments = initialDoneSegments,
-                totalSegments = totalSegments,
-                stageLabel = if (existingPartialState != null) {
-                    "Reintentando ${toProcess.size} bloque(s) pendientes con ${profile.name}..."
-                } else {
-                    "Preparando ${parsed.blocks.size} párrafos en ${initialChunks.size} bloques (${profile.name})..."
-                }
+        val translateFn = options.segmentTranslator ?: BookSegmentTranslator { segments, ctx ->
+            UnifiedTranslationClient.translateBookSegments(
+                profile = profile,
+                apiKey = apiKey,
+                modelOverride = modelOverride,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                segments = segments,
+                chapterTitle = chapterTitle,
+                contextWindow = ctx,
+                manageRetriesExternally = true
             )
-        )
+        }
+
+        val errorCounter = AtomicInteger(0)
+        val retryCounter = AtomicInteger(0)
+        val newlyTranslatedSegmentsCounter = AtomicInteger(0)
+        val newlyTranslatedCharsCounter = AtomicLong(0L)
+        val activeCooldownMs = AtomicLong(0L)
+        val startedAtMs = clock()
+        val initialPausedMs = pauseGate?.totalPausedMs() ?: 0L
+        val supportsContext = profile.format == TranslationApiFormat.GEMINI_API ||
+            profile.format == TranslationApiFormat.OPENAI_COMPATIBLE ||
+            profile.format == TranslationApiFormat.CUSTOM_REST_JSON
+        val lastProgressEmitMs = AtomicLong(0L)
+        val progressLock = Any()
+
+        fun buildProgress(stageOverride: String? = null): ChapterTranslationProgressInfo {
+            val values = chunkStates.values.toList()
+            val merged = mergeCompletedChunkMaps(values)
+            val doneSegs = countCompletedBlocks(parsed.blocks, merged, values)
+            val doneChunks = values.count { it.status == BookChunkStatus.DONE }
+            val failedChunks = values.count { it.status == BookChunkStatus.FAILED }
+            val pendingChunks = (totalChunks - doneChunks - failedChunks).coerceAtLeast(0)
+            val pausedDelta = ((pauseGate?.totalPausedMs() ?: 0L) - initialPausedMs).coerceAtLeast(0L)
+            val activeElapsed = ((clock() - startedAtMs) - pausedDelta).coerceAtLeast(0L)
+            val remainingSegs = (totalSegments - doneSegs).coerceAtLeast(0)
+            val (segsPerMin, charsPerSec, etaMs) = computeSpeedAndEta(
+                activeElapsedMs = activeElapsed,
+                newlyTranslatedSegments = newlyTranslatedSegmentsCounter.get(),
+                newlyTranslatedChars = newlyTranslatedCharsCounter.get(),
+                remainingSegments = remainingSegs
+            )
+            val cooldown = activeCooldownMs.get().coerceAtLeast(controller.remainingCooldownMs())
+            val paused = pauseGate?.isPaused == true
+            val stage = stageOverride ?: when {
+                paused -> "Traducción pausada ($doneChunks/$totalChunks bloques)"
+                cooldown > 0L -> "Límite de ${profile.name} · esperando ${(cooldown + 999L) / 1000L} s..."
+                else -> "Bloques: $doneChunks/$totalChunks · ${profile.name}"
+            }
+            return ChapterTranslationProgressInfo(
+                completedSegments = doneSegs,
+                totalSegments = totalSegments,
+                stageLabel = stage,
+                completedBlocks = doneChunks,
+                totalBlocks = totalChunks,
+                pendingBlocks = pendingChunks,
+                failedBlocks = failedChunks,
+                cachedBlocks = cachedHits,
+                currentChapterTitle = chapterTitle,
+                errorCount = errorCounter.get(),
+                retryCount = retryCounter.get(),
+                engineLabel = engineLabel,
+                activeConcurrency = controller.currentConcurrency(),
+                blocksPerMinute = segsPerMin,
+                charsPerSecond = charsPerSec,
+                etaMs = etaMs,
+                isPaused = paused,
+                cooldownRemainingMs = cooldown
+            )
+        }
+
+        fun emitProgress(stageOverride: String? = null, force: Boolean = false) {
+            val now = clock()
+            if (!force && stageOverride == null && now - lastProgressEmitMs.get() < 150L) return
+            synchronized(progressLock) {
+                if (!force && stageOverride == null && now - lastProgressEmitMs.get() < 150L) return
+                lastProgressEmitMs.set(now)
+                onProgress(buildProgress(stageOverride))
+            }
+        }
+
+        fun persistNewTranslations(segments: List<BookSegmentTranslationInput>, incoming: Map<String, String>) {
+            if (incoming.isEmpty()) return
+            val srcToTx = LinkedHashMap<String, String>(incoming.size)
+            for (seg in segments) {
+                val tx = incoming[seg.id]?.trim()
+                if (!tx.isNullOrEmpty()) {
+                    srcToTx[seg.text] = tx
+                    dedupeByNormText[BookTranslationCache.normalizeForHash(seg.text)] = tx
+                }
+            }
+            if (srcToTx.isNotEmpty()) {
+                cache?.putSegmentsBatch(sourceLang, targetLang, engineKey, srcToTx)
+            }
+        }
+
+        fun buildContextForChunk(chunkIndex: Int): BookTranslationContext? {
+            if (!supportsContext) return null
+            val glossary = options.glossaryProvider?.invoke().orEmpty()
+            var excerpt = ""
+            var isTranslated = true
+            if (chunkIndex == 0) {
+                excerpt = options.previousChapterContext.trim().takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+            } else {
+                val prevItem = chunkStates[chunkIndex - 1]
+                if (prevItem != null) {
+                    val tailSegs = prevItem.segments.takeLast(3)
+                    val translatedTail = tailSegs.mapNotNull { prevItem.translatedMap[it.id]?.takeIf { t -> t.isNotBlank() } }
+                    if (translatedTail.isNotEmpty()) {
+                        excerpt = translatedTail.joinToString("\n").takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+                        isTranslated = true
+                    } else {
+                        excerpt = tailSegs.joinToString("\n") { it.text }.takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+                        isTranslated = false
+                    }
+                }
+            }
+            val ctx = BookTranslationContext(
+                previousContextExcerpt = excerpt,
+                previousContextIsTranslated = isTranslated,
+                glossary = glossary
+            )
+            return if (ctx.isEmpty) null else ctx
+        }
+
+        fun checkpointNow() {
+            val ordered = chunkStates.values.sortedBy { it.chunkIndex }
+            options.onChunkCheckpoint?.invoke(ordered, errorCounter.get(), retryCounter.get(), cachedHits)
+        }
+
+        val toProcess = initialChunks.filter { it.status != BookChunkStatus.DONE }
+        val initialStage = when {
+            toProcess.isEmpty() -> "Capítulo recuperado desde caché ($cachedHits bloques)."
+            existingPartialState != null -> "Reanudando ${toProcess.size} bloque(s) pendientes con ${profile.name}..."
+            cachedHits > 0 -> "Preparando ${toProcess.size}/$totalChunks bloques ($cachedHits desde caché)..."
+            else -> "Preparando $totalSegments párrafos en $totalChunks bloque(s) (${profile.name})..."
+        }
+        emitProgress(initialStage, force = true)
+        if (cachedHits > 0) checkpointNow()
+
+        suspend fun translateSubsetWithBisect(
+            chunkIndex: Int,
+            subset: List<BookSegmentTranslationInput>,
+            accumulated: MutableMap<String, String>,
+            depth: Int
+        ) {
+            if (subset.isEmpty()) return
+            pauseGate?.awaitIfPaused()
+            val pending = subset.filterNot { accumulated.containsKey(it.id) }
+            if (pending.isEmpty()) return
+            val ctx = buildContextForChunk(chunkIndex)
+            val (res, elapsed) = controller.withAdaptivePermit(
+                onPauseCheck = { pauseGate?.awaitIfPaused() },
+                onCooldownTick = { rem ->
+                    activeCooldownMs.set(rem)
+                    if (rem > 0L) emitProgress(null, force = false)
+                }
+            ) {
+                val t0 = clock()
+                val r = translateFn.translate(pending, ctx)
+                r to (clock() - t0).coerceAtLeast(1L)
+            }
+            res.onSuccess { map ->
+                val valid = LinkedHashMap<String, String>()
+                for (seg in pending) {
+                    val tx = map[seg.id]?.trim()
+                    if (!tx.isNullOrEmpty()) {
+                        valid[seg.id] = tx
+                        accumulated[seg.id] = tx
+                    }
+                }
+                persistNewTranslations(pending, valid)
+                val stillMissing = pending.filterNot { accumulated.containsKey(it.id) }
+                if (stillMissing.isEmpty()) {
+                    controller.recordSuccess(elapsed)
+                } else if (stillMissing.size < pending.size && stillMissing.size >= 2 && depth < 3) {
+                    retryCounter.incrementAndGet()
+                    val mid = stillMissing.size / 2
+                    translateSubsetWithBisect(chunkIndex, stillMissing.subList(0, mid), accumulated, depth + 1)
+                    translateSubsetWithBisect(chunkIndex, stillMissing.subList(mid, stillMissing.size), accumulated, depth + 1)
+                } else if (stillMissing.size == 1 && depth < 2) {
+                    retryCounter.incrementAndGet()
+                    translateSubsetWithBisect(chunkIndex, stillMissing, accumulated, depth + 1)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                (err as? PartialTranslationException)?.partialTranslations?.let { partial ->
+                    val valid = LinkedHashMap<String, String>()
+                    for (seg in pending) {
+                        val tx = partial[seg.id]?.trim()
+                        if (!tx.isNullOrEmpty()) {
+                            valid[seg.id] = tx
+                            accumulated[seg.id] = tx
+                        }
+                    }
+                    persistNewTranslations(pending, valid)
+                }
+                controller.recordFailure(err)
+                val stillMissing = pending.filterNot { accumulated.containsKey(it.id) }
+                val isParseOrPartial = (err as? TranslationFailureException)?.category == TranslationErrorCategory.PARSE_ERROR ||
+                    err is PartialTranslationException
+                if (isParseOrPartial && stillMissing.size >= 2 && depth < 3) {
+                    retryCounter.incrementAndGet()
+                    val mid = stillMissing.size / 2
+                    translateSubsetWithBisect(chunkIndex, stillMissing.subList(0, mid), accumulated, depth + 1)
+                    translateSubsetWithBisect(chunkIndex, stillMissing.subList(mid, stillMissing.size), accumulated, depth + 1)
+                }
+            }
+        }
 
         if (toProcess.isNotEmpty()) {
+            val stopFatal = java.util.concurrent.atomic.AtomicReference<TranslationFailureException?>(null)
             coroutineScope {
                 toProcess.map { workItem ->
                     async {
-                        semaphore.withPermit {
-                            controller.awaitCooldownIfNeeded()
-                            val chunkAccumulatedMap = LinkedHashMap<String, String>(workItem.translatedMap)
-                            var resultMap: Map<String, String>? = null
-                            var lastErr: Throwable? = null
-
-                            for (attempt in 0..1) {
-                                if (attempt > 0) {
-                                    controller.awaitCooldownIfNeeded()
+                        val chunkAccumulatedMap = LinkedHashMap<String, String>(workItem.translatedMap)
+                        var lastErr: Throwable? = null
+                        var partialDropCount = 0
+                        try {
+                            for (attempt in 0..maxRetries) {
+                                pauseGate?.awaitIfPaused()
+                                val fatal = stopFatal.get()
+                                if (fatal != null) {
+                                    lastErr = fatal
+                                    break
                                 }
+
+                                // Resolve any segments duplicated by an earlier finished chunk
+                                for (seg in workItem.segments) {
+                                    if (!chunkAccumulatedMap.containsKey(seg.id)) {
+                                        val norm = BookTranslationCache.normalizeForHash(seg.text)
+                                        dedupeByNormText[norm]?.takeIf { it.isNotBlank() }?.let { hit ->
+                                            chunkAccumulatedMap[seg.id] = hit
+                                        }
+                                    }
+                                }
+
                                 val pendingSegments = workItem.segments.filterNot { chunkAccumulatedMap.containsKey(it.id) }
                                 if (pendingSegments.isEmpty()) {
-                                    resultMap = chunkAccumulatedMap
                                     lastErr = null
                                     break
                                 }
-                                val t0 = System.currentTimeMillis()
-                                val res = UnifiedTranslationClient.translateBookSegments(
-                                    profile = profile,
-                                    apiKey = apiKey,
-                                    modelOverride = modelOverride,
-                                    sourceLang = sourceLang,
-                                    targetLang = targetLang,
-                                    segments = pendingSegments,
-                                    chapterTitle = chapterTitle
-                                )
-                                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+
+                                // Deduplicate identical texts within this single request
+                                val groupedByNorm = LinkedHashMap<String, MutableList<BookSegmentTranslationInput>>()
+                                val uniqueRequestSegs = ArrayList<BookSegmentTranslationInput>(pendingSegments.size)
+                                for (seg in pendingSegments) {
+                                    val norm = BookTranslationCache.normalizeForHash(seg.text)
+                                    val group = groupedByNorm[norm]
+                                    if (group == null) {
+                                        groupedByNorm[norm] = mutableListOf(seg)
+                                        uniqueRequestSegs.add(seg)
+                                    } else {
+                                        group.add(seg)
+                                    }
+                                }
+
+                                val contextWindow = buildContextForChunk(workItem.chunkIndex)
+                                val (res, elapsed) = controller.withAdaptivePermit(
+                                    onPauseCheck = { pauseGate?.awaitIfPaused() },
+                                    onCooldownTick = { rem ->
+                                        activeCooldownMs.set(rem)
+                                        emitProgress(
+                                            if (rem > 0L) "Límite de ${profile.name} · esperando ${(rem + 999L) / 1000L} s..."
+                                            else null,
+                                            force = rem == 0L
+                                        )
+                                    }
+                                ) {
+                                    val t0 = clock()
+                                    val r = translateFn.translate(uniqueRequestSegs, contextWindow)
+                                    r to (clock() - t0).coerceAtLeast(1L)
+                                }
+
+                                val beforeSize = chunkAccumulatedMap.size
+                                fun absorbTranslations(returned: Map<String, String>) {
+                                    val newlyAdded = LinkedHashMap<String, String>()
+                                    for (rep in uniqueRequestSegs) {
+                                        val tx = returned[rep.id]?.trim()
+                                        if (!tx.isNullOrEmpty()) {
+                                            newlyAdded[rep.id] = tx
+                                            val norm = BookTranslationCache.normalizeForHash(rep.text)
+                                            groupedByNorm[norm]?.forEach { dup ->
+                                                if (!chunkAccumulatedMap.containsKey(dup.id)) {
+                                                    chunkAccumulatedMap[dup.id] = tx
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (newlyAdded.isNotEmpty()) {
+                                        persistNewTranslations(uniqueRequestSegs, newlyAdded)
+                                        val addedSegs = (chunkAccumulatedMap.size - beforeSize).coerceAtLeast(0)
+                                        if (addedSegs > 0) {
+                                            newlyTranslatedSegmentsCounter.addAndGet(addedSegs)
+                                            var chars = 0L
+                                            newlyAdded.keys.forEach { id -> chars += (sourceById[id]?.length ?: 0).toLong() }
+                                            newlyTranslatedCharsCounter.addAndGet(chars)
+                                        }
+                                    }
+                                }
+
                                 if (res.isSuccess) {
-                                    controller.recordSuccess(elapsed)
-                                    chunkAccumulatedMap.putAll(res.getOrNull().orEmpty())
-                                    resultMap = chunkAccumulatedMap
-                                    lastErr = null
-                                    break
+                                    absorbTranslations(res.getOrNull().orEmpty())
+                                    val stillMissing = workItem.segments.filterNot { chunkAccumulatedMap.containsKey(it.id) }
+                                    if (stillMissing.isEmpty()) {
+                                        controller.recordSuccess(elapsed)
+                                        lastErr = null
+                                        break
+                                    } else {
+                                        // Provider returned success but silently omitted some segments
+                                        errorCounter.incrementAndGet()
+                                        partialDropCount++
+                                        lastErr = TranslationFailureException(
+                                            category = TranslationErrorCategory.PARSE_ERROR,
+                                            userMessageEs = "Faltaron ${stillMissing.size} párrafo(s) en la respuesta del bloque ${workItem.chunkIndex + 1}.",
+                                            retryable = true
+                                        )
+                                        if (partialDropCount >= 2 && stillMissing.size >= 2) {
+                                            val mid = stillMissing.size / 2
+                                            translateSubsetWithBisect(workItem.chunkIndex, stillMissing.subList(0, mid), chunkAccumulatedMap, 0)
+                                            translateSubsetWithBisect(workItem.chunkIndex, stillMissing.subList(mid, stillMissing.size), chunkAccumulatedMap, 0)
+                                            if (workItem.segments.all { chunkAccumulatedMap.containsKey(it.id) }) {
+                                                lastErr = null
+                                                break
+                                            }
+                                        }
+                                        if (attempt < maxRetries) {
+                                            retryCounter.incrementAndGet()
+                                            emitProgress("Reintentando ${stillMissing.size} párrafo(s) faltantes...", force = false)
+                                            sleeper(500L)
+                                        }
+                                    }
                                 } else {
                                     val err = res.exceptionOrNull()!!
                                     if (err is CancellationException) throw err
                                     (err as? PartialTranslationException)?.partialTranslations?.let { partial ->
-                                        partial.forEach { (id, txt) ->
-                                            if (txt.isNotBlank()) chunkAccumulatedMap[id] = txt
-                                        }
+                                        absorbTranslations(partial)
                                     }
+                                    errorCounter.incrementAndGet()
                                     lastErr = err
                                     controller.recordFailure(err)
+
                                     val txErr = err as? TranslationFailureException
-                                    if (txErr == null || !txErr.retryable || attempt >= 1) {
+                                    if (txErr != null && txErr.category in FATAL_ABORT_CATEGORIES) {
+                                        stopFatal.compareAndSet(null, txErr)
                                         break
                                     }
-                                }
-                            }
+                                    val isPartialOrParse = txErr?.category == TranslationErrorCategory.PARSE_ERROR ||
+                                        err is PartialTranslationException
+                                    if (isPartialOrParse) {
+                                        partialDropCount++
+                                        val stillMissing = workItem.segments.filterNot { chunkAccumulatedMap.containsKey(it.id) }
+                                        if (partialDropCount >= 2 && stillMissing.size >= 2) {
+                                            val mid = stillMissing.size / 2
+                                            translateSubsetWithBisect(workItem.chunkIndex, stillMissing.subList(0, mid), chunkAccumulatedMap, 0)
+                                            translateSubsetWithBisect(workItem.chunkIndex, stillMissing.subList(mid, stillMissing.size), chunkAccumulatedMap, 0)
+                                            if (workItem.segments.all { chunkAccumulatedMap.containsKey(it.id) }) {
+                                                lastErr = null
+                                                break
+                                            }
+                                        }
+                                    }
+                                    val canRetry = (txErr?.retryable == true) && attempt < maxRetries
+                                    if (!canRetry) break
 
-                            if (resultMap != null) {
-                                val resolvedMap = LinkedHashMap<String, String>(workItem.segments.size)
-                                for (seg in workItem.segments) {
-                                    val tx = resultMap[seg.id]
-                                    if (!tx.isNullOrBlank()) {
-                                        resolvedMap[seg.id] = tx
+                                    retryCounter.incrementAndGet()
+                                    if (txErr?.category != TranslationErrorCategory.RATE_LIMIT) {
+                                        val backoff = (1_000L * (attempt + 1)).coerceAtMost(8_000L)
+                                        emitProgress("Error temporal en bloque ${workItem.chunkIndex + 1} · reintentando...", force = false)
+                                        sleeper(backoff)
+                                    } else {
+                                        emitProgress(null, force = true)
                                     }
                                 }
-                                chunkStates[workItem.chunkIndex] = workItem.copy(
-                                    status = BookChunkStatus.DONE,
-                                    translatedMap = resolvedMap,
-                                    errorMessage = null
-                                )
-                            } else {
-                                val msg = (lastErr as? TranslationFailureException)?.userMessageEs
-                                    ?: lastErr?.message
-                                    ?: "Error en el bloque ${workItem.chunkIndex + 1}."
-                                chunkStates[workItem.chunkIndex] = workItem.copy(
-                                    status = BookChunkStatus.FAILED,
-                                    translatedMap = chunkAccumulatedMap,
-                                    errorMessage = msg
-                                )
                             }
-
-                            val doneChunks = completedChunkCounter.incrementAndGet()
-                            val currentMerged = mergeCompletedChunkMaps(chunkStates.values)
-                            val doneSegs = countCompletedBlocks(parsed.blocks, currentMerged)
-                            onProgress(
-                                ChapterTranslationProgressInfo(
-                                    completedSegments = doneSegs,
-                                    totalSegments = totalSegments,
-                                    stageLabel = "Bloques procesados: $doneChunks/${initialChunks.size} · ${profile.name}"
+                        } catch (ce: CancellationException) {
+                            if (chunkAccumulatedMap.size > workItem.translatedMap.size) {
+                                chunkStates[workItem.chunkIndex] = workItem.copy(
+                                    status = BookChunkStatus.PENDING,
+                                    translatedMap = chunkAccumulatedMap
                                 )
+                                checkpointNow()
+                            }
+                            throw ce
+                        }
+
+                        val allSegmentsResolved = workItem.segments.all { !chunkAccumulatedMap[it.id].isNullOrBlank() }
+                        if (allSegmentsResolved) {
+                            val resolvedMap = LinkedHashMap<String, String>(workItem.segments.size)
+                            for (seg in workItem.segments) {
+                                resolvedMap[seg.id] = chunkAccumulatedMap[seg.id]!!
+                            }
+                            chunkStates[workItem.chunkIndex] = workItem.copy(
+                                status = BookChunkStatus.DONE,
+                                translatedMap = resolvedMap,
+                                errorMessage = null
+                            )
+                        } else {
+                            val msg = (lastErr as? TranslationFailureException)?.userMessageEs
+                                ?: lastErr?.message
+                                ?: "Error en el bloque ${workItem.chunkIndex + 1}."
+                            chunkStates[workItem.chunkIndex] = workItem.copy(
+                                status = BookChunkStatus.FAILED,
+                                translatedMap = chunkAccumulatedMap,
+                                errorMessage = msg
                             )
                         }
+
+                        checkpointNow()
+                        emitProgress(null, force = true)
                     }
                 }.awaitAll()
             }
@@ -555,20 +1001,24 @@ object BookChapterTranslator {
                     completedChunks = completedChunks,
                     failedChunks = failedList.size,
                     totalChunks = orderedChunks.size,
-                    summaryError = "${failedList.size} de ${orderedChunks.size} bloque(s) fallaron ($firstMsg). El avance ya traducido se conserva para reintentar."
+                    summaryError = "${failedList.size} de ${orderedChunks.size} bloque(s) fallaron ($firstMsg). El avance ya traducido se conserva para reanudar."
                 )
             )
         }
 
-        onProgress(
-            ChapterTranslationProgressInfo(
-                completedSegments = totalSegments,
-                totalSegments = totalSegments,
-                stageLabel = "Reconstruyendo estructura XHTML..."
+        emitProgress("Reconstruyendo estructura XHTML...", force = true)
+        return finalizePartialTranslation(partialState).map { outcome ->
+            val tail = extractTailContext(parsed.blocks, outcome.translatedMap)
+            BookChapterTranslationRun.Completed(
+                outcome.copy(
+                    cachedSegmentsCount = cachedHits,
+                    errorCount = errorCounter.get(),
+                    retryCount = retryCounter.get(),
+                    tailContextText = tail,
+                    sourceMap = sourceById
+                )
             )
-        )
-
-        return finalizePartialTranslation(partialState).map { BookChapterTranslationRun.Completed(it) }
+        }
     }
 
     fun finalizePartialTranslation(
@@ -582,15 +1032,119 @@ object BookChapterTranslator {
                 IllegalStateException(validation.reason ?: "El XHTML traducido no superó la validación estructural.")
             )
         }
-        val completedBlocks = countCompletedBlocks(partialState.parsed.blocks, merged)
+        val completedBlocks = countCompletedBlocks(partialState.parsed.blocks, merged, partialState.chunks)
         return Result.success(
             BookChapterTranslationOutcome(
                 translatedHtml = rebuilt,
                 translatedSegmentsCount = completedBlocks,
                 totalSegmentsCount = partialState.parsed.blocks.size,
-                detectedOrUsedModel = partialState.effectiveModel
+                detectedOrUsedModel = partialState.effectiveModel,
+                translatedMap = merged
             )
         )
+    }
+
+    internal fun extractTailContext(
+        blocks: List<ExtractedBookBlock>,
+        translatedMap: Map<String, String>
+    ): String {
+        val tail = blocks.takeLast(3).mapNotNull { block ->
+            val direct = translatedMap[block.id]?.takeIf { it.isNotBlank() }
+            if (direct != null) {
+                direct
+            } else {
+                val prefix = "${block.id}__part_"
+                val parts = translatedMap.entries
+                    .filter { it.key.startsWith(prefix) }
+                    .sortedBy { it.key.removePrefix(prefix).toIntOrNull() ?: 0 }
+                    .map { it.value.trim() }
+                    .filter { it.isNotEmpty() }
+                parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
+            }
+        }
+        return tail.joinToString("\n")
+            .replace(Regex("""\[\[/?(?:i|b|em|strong|br)\]\]""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .takeLast(MAX_CONTEXT_EXCERPT_CHARS)
+    }
+
+    internal fun computeSpeedAndEta(
+        activeElapsedMs: Long,
+        newlyTranslatedSegments: Int,
+        newlyTranslatedChars: Long,
+        remainingSegments: Int
+    ): Triple<Double?, Double?, Long?> {
+        if (activeElapsedMs < 1_500L || newlyTranslatedSegments < 2) {
+            return Triple(null, null, null)
+        }
+        val elapsedSec = activeElapsedMs.toDouble() / 1000.0
+        val segsPerSec = newlyTranslatedSegments.toDouble() / elapsedSec
+        val segsPerMin = segsPerSec * 60.0
+        val charsPerSec = if (newlyTranslatedChars > 0L) newlyTranslatedChars.toDouble() / elapsedSec else null
+        val etaMs = when {
+            remainingSegments <= 0 -> 0L
+            segsPerSec > 0.001 -> ((remainingSegments.toDouble() / segsPerSec) * 1000.0).toLong().coerceAtLeast(1_000L)
+            else -> null
+        }
+        return Triple(segsPerMin, charsPerSec, etaMs)
+    }
+
+    internal fun restorePartialStateFromCheckpoint(
+        chapterHtml: String,
+        checkpoint: SavedChapterTranslationCheckpoint,
+        providerName: String,
+        effectiveModel: String,
+        maxChunkChars: Int,
+        maxSegmentsPerChunk: Int
+    ): BookPartialTranslationState {
+        val parsed = extractTranslatableBlocks(chapterHtml)
+        val freshChunks = buildTranslationChunks(parsed.blocks, maxChunkChars, maxSegmentsPerChunk)
+        val savedByIdx = checkpoint.chunks.associateBy { it.chunkIndex }
+        val allSavedTranslations = LinkedHashMap<String, String>()
+        checkpoint.chunks.forEach { ch -> allSavedTranslations.putAll(ch.translatedMap) }
+
+        val restored = freshChunks.mapIndexed { idx, segs ->
+            val saved = savedByIdx[idx]
+            val merged = LinkedHashMap<String, String>()
+            for (seg in segs) {
+                val tx = saved?.translatedMap?.get(seg.id) ?: allSavedTranslations[seg.id]
+                if (!tx.isNullOrBlank()) merged[seg.id] = tx
+            }
+            val isDone = segs.all { !merged[it.id].isNullOrBlank() }
+            BookChunkWorkItem(
+                chunkIndex = idx,
+                segments = segs,
+                status = if (isDone) BookChunkStatus.DONE else BookChunkStatus.PENDING,
+                translatedMap = merged,
+                errorMessage = if (isDone) null else saved?.errorMessage
+            )
+        }
+        return BookPartialTranslationState(
+            parsed = parsed,
+            chunks = restored,
+            providerName = providerName,
+            effectiveModel = effectiveModel
+        )
+    }
+
+    private val FATAL_ABORT_CATEGORIES = setOf(
+        TranslationErrorCategory.AUTH,
+        TranslationErrorCategory.MISSING_API_KEY,
+        TranslationErrorCategory.MISSING_MODEL_ID,
+        TranslationErrorCategory.BAD_ENDPOINT,
+        TranslationErrorCategory.OFFLINE_MODEL_MISSING,
+        TranslationErrorCategory.MODEL_ERROR
+    )
+
+    internal fun isFatalErrorMessage(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase(Locale.ROOT)
+        return lower.contains("clave api") ||
+            lower.contains("credencial inválida") ||
+            lower.contains("faltan modelos sin conexión") ||
+            lower.contains("http 401") ||
+            lower.contains("http 403") ||
+            lower.contains("http 404")
     }
 
     private fun mergeCompletedChunkMaps(chunks: Iterable<BookChunkWorkItem>): Map<String, String> {
@@ -603,13 +1157,32 @@ object BookChapterTranslator {
         return merged
     }
 
-    private fun countCompletedBlocks(
+    internal fun countCompletedBlocks(
         blocks: List<ExtractedBookBlock>,
-        translatedMap: Map<String, String>
+        translatedMap: Map<String, String>,
+        chunks: Iterable<BookChunkWorkItem>? = null
     ): Int {
+        val expectedPartsByBlock: Map<String, List<String>>? = chunks?.let { list ->
+            val grouped = HashMap<String, MutableList<String>>()
+            for (item in list) {
+                for (seg in item.segments) {
+                    val splitIdx = seg.id.indexOf("__part_")
+                    if (splitIdx > 0) {
+                        val baseId = seg.id.substring(0, splitIdx)
+                        grouped.getOrPut(baseId) { ArrayList() }.add(seg.id)
+                    }
+                }
+            }
+            grouped
+        }
         return blocks.count { block ->
-            translatedMap.containsKey(block.id) ||
-                translatedMap.keys.any { k -> k.startsWith("${block.id}__part_") }
+            if (!translatedMap[block.id].isNullOrBlank()) return@count true
+            val expectedParts = expectedPartsByBlock?.get(block.id)
+            if (!expectedParts.isNullOrEmpty()) {
+                expectedParts.all { partId -> !translatedMap[partId].isNullOrBlank() }
+            } else {
+                translatedMap.entries.any { (k, v) -> k.startsWith("${block.id}__part_") && v.isNotBlank() }
+            }
         }
     }
 
@@ -617,7 +1190,8 @@ object BookChapterTranslator {
         parsed: ParsedChapterDocument,
         translations: Map<String, String>
     ): String {
-        var result = parsed.templateHtml
+        if (parsed.blocks.isEmpty()) return parsed.templateHtml
+        val replacementById = HashMap<String, String>(parsed.blocks.size * 2)
         for (block in parsed.blocks) {
             val direct = translations[block.id]
             val assembled = if (!direct.isNullOrBlank()) {
@@ -631,15 +1205,16 @@ object BookChapterTranslator {
                     .filter { it.isNotEmpty() }
                 if (partEntries.isNotEmpty()) partEntries.joinToString(" ") else null
             }
-
-            val replacementHtml = if (!assembled.isNullOrBlank()) {
+            replacementById[block.id] = if (!assembled.isNullOrBlank()) {
                 markersToSafeHtml(assembled)
             } else {
                 block.originalInnerHtml
             }
-            result = result.replace(block.placeholder, replacementHtml)
         }
-        return result
+        return PLACEHOLDER_REGEX.replace(parsed.templateHtml) { match ->
+            val segId = match.groupValues[1]
+            replacementById[segId] ?: match.value
+        }
     }
 
     fun validateTranslatedXhtml(

@@ -3,7 +3,7 @@ package com.example
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntSize
 import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
-import com.example.data.model.FREE_DEFAULT_PROVIDER_ID
+import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
 import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
 import com.example.data.reader.AdaptiveConcurrencyController
@@ -355,7 +355,7 @@ class MangaOverlayTranslationTest {
         assertEquals("mi-modelo-exacto-2026", UnifiedTranslationClient.effectiveModelId(customProfile, ""))
         assertEquals("override-manual-id", UnifiedTranslationClient.effectiveModelId(customProfile, "  override-manual-id  "))
 
-        val defaultFree = DEFAULT_TRANSLATION_PROVIDERS.firstOrNull { it.id == FREE_DEFAULT_PROVIDER_ID }
+        val defaultFree = DEFAULT_TRANSLATION_PROVIDERS.firstOrNull { it.id == FREE_BUILTIN_PROVIDER_ID }
         assertNotNull(defaultFree)
         assertFalse(defaultFree!!.requiresApiKey)
         assertFalse(defaultFree.requiresManualModelId)

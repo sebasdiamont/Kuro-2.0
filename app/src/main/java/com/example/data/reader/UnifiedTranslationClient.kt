@@ -13,6 +13,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -90,33 +93,108 @@ data class ProviderConnectionTestResult(
 )
 
 /**
+ * Optional read-only continuity context attached to book chunk translation requests.
+ * Never included in the returned "translations" array; strictly prevents drift in names,
+ * gender, tone, and dialogue register across chunks and chapters.
+ */
+data class BookTranslationContext(
+    val previousContextExcerpt: String = "",
+    val previousContextIsTranslated: Boolean = true,
+    val glossary: Map<String, String> = emptyMap()
+) {
+    val isEmpty: Boolean
+        get() = previousContextExcerpt.isBlank() && glossary.isEmpty()
+}
+
+/**
  * Dynamic concurrency & rate-limit controller shared by Manga and Book translators.
- * Prevents both single-request bottlenecks and unbounded request storms.
+ * Genuinely enforces [activeLimit] via [withAdaptivePermit] so sibling workers stop hitting
+ * the provider in parallel when a 429 occurs, honors provider Retry-After up to 120 s,
+ * and ramps concurrency back up smoothly after consecutive healthy responses.
  */
 class AdaptiveConcurrencyController(
     private val maxUpperBound: Int,
-    initialWorkers: Int
+    initialWorkers: Int,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val sleeper: suspend (Long) -> Unit = { ms -> delay(ms) }
 ) {
-    private val activeLimit = AtomicInteger(initialWorkers.coerceIn(1, maxUpperBound))
+    private val safeMax = maxUpperBound.coerceAtLeast(1)
+    private val activeLimit = AtomicInteger(initialWorkers.coerceIn(1, safeMax))
     private val cooldownUntilMs = AtomicLong(0L)
     private val consecutiveSuccesses = AtomicInteger(0)
+    private val consecutiveRateLimits = AtomicInteger(0)
+    private val inFlight = AtomicInteger(0)
+    private val permitSignal = MutableStateFlow(0L)
 
     fun currentConcurrency(): Int = activeLimit.get()
 
-    fun maxUpperBoundLimit(): Int = maxUpperBound
+    fun currentInFlight(): Int = inFlight.get()
 
-    suspend fun awaitCooldownIfNeeded() {
-        val waitMs = cooldownUntilMs.get() - System.currentTimeMillis()
-        if (waitMs in 1..15_000L) {
-            delay(waitMs)
+    fun maxUpperBoundLimit(): Int = safeMax
+
+    fun remainingCooldownMs(): Long = (cooldownUntilMs.get() - clock()).coerceAtLeast(0L)
+
+    suspend fun awaitCooldownIfNeeded(
+        onPauseCheck: (suspend () -> Unit)? = null,
+        onCooldownTick: ((Long) -> Unit)? = null
+    ) {
+        while (true) {
+            onPauseCheck?.invoke()
+            val remaining = remainingCooldownMs()
+            if (remaining <= 0L) {
+                onCooldownTick?.invoke(0L)
+                return
+            }
+            onCooldownTick?.invoke(remaining)
+            val slice = if (onPauseCheck != null || onCooldownTick != null) {
+                remaining.coerceAtMost(500L)
+            } else {
+                remaining.coerceAtMost(MAX_COOLDOWN_MS)
+            }
+            sleeper(slice)
+        }
+    }
+
+    suspend fun <T> withAdaptivePermit(
+        onPauseCheck: (suspend () -> Unit)? = null,
+        onCooldownTick: ((Long) -> Unit)? = null,
+        block: suspend () -> T
+    ): T {
+        acquirePermit(onPauseCheck, onCooldownTick)
+        return try {
+            block()
+        } finally {
+            inFlight.decrementAndGet()
+            permitSignal.update { it + 1L }
+        }
+    }
+
+    private suspend fun acquirePermit(
+        onPauseCheck: (suspend () -> Unit)?,
+        onCooldownTick: ((Long) -> Unit)?
+    ) {
+        while (true) {
+            onPauseCheck?.invoke()
+            awaitCooldownIfNeeded(onPauseCheck, onCooldownTick)
+            val snapshot = permitSignal.value
+            val current = inFlight.get()
+            val limit = activeLimit.get().coerceIn(1, safeMax)
+            if (current < limit && inFlight.compareAndSet(current, current + 1)) {
+                return
+            }
+            permitSignal.first { it != snapshot }
         }
     }
 
     fun recordSuccess(latencyMs: Long) {
+        consecutiveRateLimits.set(0)
         val streak = consecutiveSuccesses.incrementAndGet()
-        if (latencyMs < 5500L && streak >= 3) {
+        if (latencyMs < 9_000L && streak >= 3) {
             consecutiveSuccesses.set(0)
-            activeLimit.updateAndGet { cur -> (cur + 1).coerceAtMost(maxUpperBound) }
+            val previous = activeLimit.getAndUpdate { cur -> (cur + 1).coerceAtMost(safeMax) }
+            if (previous < safeMax) {
+                permitSignal.update { it + 1L }
+            }
         }
     }
 
@@ -125,15 +203,30 @@ class AdaptiveConcurrencyController(
         val failure = err as? TranslationFailureException
         when (failure?.category) {
             TranslationErrorCategory.RATE_LIMIT -> {
+                val rlCount = consecutiveRateLimits.incrementAndGet()
                 activeLimit.set(1)
-                val backoff = failure.suggestedRetryAfterMs.coerceIn(1000L, 10_000L)
-                cooldownUntilMs.set(System.currentTimeMillis() + backoff)
+                val expBackoff = (2_000L shl (rlCount - 1).coerceAtMost(4)).coerceAtMost(32_000L)
+                val backoff = if (failure.suggestedRetryAfterMs > 0L) {
+                    failure.suggestedRetryAfterMs.coerceIn(1_000L, MAX_COOLDOWN_MS)
+                } else {
+                    expBackoff
+                }
+                val targetUntil = clock() + backoff
+                cooldownUntilMs.updateAndGet { prev -> maxOf(prev, targetUntil) }
             }
             TranslationErrorCategory.TIMEOUT, TranslationErrorCategory.PROVIDER_UNAVAILABLE -> {
                 activeLimit.updateAndGet { cur -> (cur - 1).coerceAtLeast(1) }
+                if (failure.suggestedRetryAfterMs > 0L) {
+                    val targetUntil = clock() + failure.suggestedRetryAfterMs.coerceIn(1_000L, 30_000L)
+                    cooldownUntilMs.updateAndGet { prev -> maxOf(prev, targetUntil) }
+                }
             }
             else -> Unit
         }
+    }
+
+    companion object {
+        const val MAX_COOLDOWN_MS = 120_000L
     }
 }
 
@@ -145,6 +238,15 @@ object UnifiedTranslationClient {
     private const val MAX_FREE_BATCH_CHARS = 2400
     private const val MAX_FREE_BATCH_ITEMS = 16
     private const val MAX_FREE_MEMORY_CACHE_ENTRIES = 2500
+    private const val MAX_RETRY_AFTER_MS = AdaptiveConcurrencyController.MAX_COOLDOWN_MS
+    private val RETRY_DELAY_JSON_REGEX = Regex(
+        "\"retryDelay\"\\s*:\\s*\"(\\d+(?:\\.\\d+)?)\\s*(ms|s)\"",
+        RegexOption.IGNORE_CASE
+    )
+    private val RETRY_IN_MSG_REGEX = Regex(
+        """retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec(?:onds?)?|m|min(?:utes?)?)""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val baseHttpClient: OkHttpClient by lazy {
         val dispatcher = okhttp3.Dispatcher().apply {
@@ -240,25 +342,29 @@ object UnifiedTranslationClient {
 
     fun recommendedBookChunkMaxChars(profile: TranslationProviderProfile): Int {
         return when (profile.format) {
-            TranslationApiFormat.FREE_BUILTIN -> 2400
-            TranslationApiFormat.MLKIT_OFFLINE -> 1500
-            TranslationApiFormat.OPENAI_COMPATIBLE,
-            TranslationApiFormat.GEMINI_API -> 6800
-            TranslationApiFormat.CUSTOM_REST_JSON -> 3800
+            TranslationApiFormat.FREE_BUILTIN -> 2600
+            TranslationApiFormat.MLKIT_OFFLINE -> 1800
+            TranslationApiFormat.GEMINI_API -> 11_000
+            TranslationApiFormat.OPENAI_COMPATIBLE -> 9_000
+            TranslationApiFormat.CUSTOM_REST_JSON -> 4_800
         }
     }
 
     fun recommendedBookSegmentsPerChunk(profile: TranslationProviderProfile): Int {
         return when (profile.format) {
             TranslationApiFormat.FREE_BUILTIN -> 16
-            TranslationApiFormat.MLKIT_OFFLINE -> 10
-            TranslationApiFormat.OPENAI_COMPATIBLE,
-            TranslationApiFormat.GEMINI_API -> 28
-            TranslationApiFormat.CUSTOM_REST_JSON -> 16
+            TranslationApiFormat.MLKIT_OFFLINE -> 12
+            TranslationApiFormat.GEMINI_API -> 48
+            TranslationApiFormat.OPENAI_COMPATIBLE -> 36
+            TranslationApiFormat.CUSTOM_REST_JSON -> 20
         }
     }
 
     fun recommendedMaxConcurrency(profile: TranslationProviderProfile, isLowRamDevice: Boolean): Int {
+        if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) return 1
+        if (profile.maxConcurrency > 0) {
+            return profile.maxConcurrency.coerceIn(1, 6)
+        }
         return when (profile.format) {
             TranslationApiFormat.FREE_BUILTIN -> if (isLowRamDevice) 3 else 5
             TranslationApiFormat.MLKIT_OFFLINE -> 1
@@ -275,10 +381,21 @@ object UnifiedTranslationClient {
         modelOverride: String = ""
     ): ProviderConnectionTestResult = withContext(Dispatchers.IO) {
         if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            val downloaded = MlKitLocalTranslationManager.refreshDownloadedModels()
+            val names = downloaded.sorted().take(6).joinToString(", ") { MangaTranslationCatalog.labelForCode(it) }
+            val extra = if (downloaded.size > 6) " y ${downloaded.size - 6} más" else ""
             return@withContext ProviderConnectionTestResult(
                 success = true,
-                titleEs = "Proveedor local disponible",
-                detailEs = "ML Kit funciona sin internet descargando paquetes de idioma desde los ajustes."
+                titleEs = if (downloaded.isNotEmpty()) {
+                    "ML Kit listo (${downloaded.size} modelo(s) descargados)"
+                } else {
+                    "ML Kit disponible (sin modelos descargados)"
+                },
+                detailEs = if (downloaded.isNotEmpty()) {
+                    "Idiomas instalados: $names$extra. Traduce sin internet y sin clave API (calidad inferior a Gemini)."
+                } else {
+                    "Descarga los idiomas de origen y destino que necesites desde el traductor de libros o Ajustes para traducir sin conexión."
+                }
             )
         }
         if (!isInternetAvailable(context)) {
@@ -364,7 +481,9 @@ object UnifiedTranslationClient {
         sourceLang: String,
         targetLang: String,
         segments: List<BookSegmentTranslationInput>,
-        chapterTitle: String? = null
+        chapterTitle: String? = null,
+        contextWindow: BookTranslationContext? = null,
+        manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext Result.success(emptyMap())
         val entries = segments.map {
@@ -378,7 +497,9 @@ object UnifiedTranslationClient {
             targetLang = targetLang,
             entries = entries,
             isMangaMode = false,
-            chapterTitle = chapterTitle
+            chapterTitle = chapterTitle,
+            contextWindow = contextWindow,
+            manageRetriesExternally = manageRetriesExternally
         )
     }
 
@@ -397,9 +518,15 @@ object UnifiedTranslationClient {
         targetLang: String,
         entries: List<SegmentEntry>,
         isMangaMode: Boolean,
-        chapterTitle: String?
+        chapterTitle: String?,
+        contextWindow: BookTranslationContext? = null,
+        manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> {
-        val guardMs = ((profile.timeoutSeconds.coerceIn(10, 180) + 12) * 1000L)
+        val guardMs = if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            180_000L
+        } else {
+            ((profile.timeoutSeconds.coerceIn(10, 180) + 12) * 1000L)
+        }
         return try {
             withTimeout(guardMs) {
                 when (profile.format) {
@@ -413,12 +540,11 @@ object UnifiedTranslationClient {
                         )
                     }
                     TranslationApiFormat.MLKIT_OFFLINE -> {
-                        Result.failure(
-                            TranslationFailureException(
-                                category = TranslationErrorCategory.OFFLINE_MODEL_MISSING,
-                                userMessageEs = "ML Kit sin conexión requiere ejecutarse con modelos locales descargados.",
-                                retryable = false
-                            )
+                        MlKitLocalTranslationManager.translateSegmentsOffline(
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            segments = entries.map { it.id to it.text },
+                            preserveInlineMarkers = !isMangaMode
                         )
                     }
                     TranslationApiFormat.OPENAI_COMPATIBLE -> {
@@ -430,7 +556,9 @@ object UnifiedTranslationClient {
                             targetLang = targetLang,
                             entries = entries,
                             isMangaMode = isMangaMode,
-                            chapterTitle = chapterTitle
+                            chapterTitle = chapterTitle,
+                            contextWindow = contextWindow,
+                            manageRetriesExternally = manageRetriesExternally
                         )
                     }
                     TranslationApiFormat.GEMINI_API -> {
@@ -442,7 +570,9 @@ object UnifiedTranslationClient {
                             targetLang = targetLang,
                             entries = entries,
                             isMangaMode = isMangaMode,
-                            chapterTitle = chapterTitle
+                            chapterTitle = chapterTitle,
+                            contextWindow = contextWindow,
+                            manageRetriesExternally = manageRetriesExternally
                         )
                     }
                     TranslationApiFormat.CUSTOM_REST_JSON -> {
@@ -454,7 +584,8 @@ object UnifiedTranslationClient {
                             targetLang = targetLang,
                             entries = entries,
                             isMangaMode = isMangaMode,
-                            chapterTitle = chapterTitle
+                            chapterTitle = chapterTitle,
+                            contextWindow = contextWindow
                         )
                     }
                 }
@@ -924,7 +1055,9 @@ object UnifiedTranslationClient {
         targetLang: String,
         entries: List<SegmentEntry>,
         isMangaMode: Boolean,
-        chapterTitle: String?
+        chapterTitle: String?,
+        contextWindow: BookTranslationContext? = null,
+        manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> {
         val model = effectiveModelId(profile, modelOverride)
         if (model.isEmpty()) {
@@ -956,7 +1089,14 @@ object UnifiedTranslationClient {
                 )
             )
 
-        val (sysPrompt, userPrompt) = buildStructuredPrompts(sourceLang, targetLang, entries, isMangaMode, chapterTitle)
+        val (sysPrompt, userPrompt) = buildStructuredPrompts(
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            entries = entries,
+            isMangaMode = isMangaMode,
+            chapterTitle = chapterTitle,
+            contextWindow = contextWindow
+        )
         val client = clientForTimeout(profile.timeoutSeconds)
         val expectedIds = entries.map { it.id }.toSet()
 
@@ -977,9 +1117,10 @@ object UnifiedTranslationClient {
             }.toString()
         }
 
+        val maxAttempts = 2 // allows 1 compat retry if response_format is rejected
         var attempt = 0
         var allowResponseFormat = true
-        while (attempt < 2) {
+        while (attempt < maxAttempts) {
             attempt++
             val reqBuilder = Request.Builder()
                 .url(url)
@@ -997,7 +1138,7 @@ object UnifiedTranslationClient {
                             continue
                         }
                         val err = mapHttpErrorToException(code, resp.header("Retry-After"), rawBody, profile, model)
-                        if (err.retryable && attempt < 2) {
+                        if (!manageRetriesExternally && err.retryable && attempt < maxAttempts) {
                             val waitMs = err.suggestedRetryAfterMs.takeIf { it > 0 } ?: 1400L
                             delay(waitMs.coerceAtMost(8000L))
                             continue
@@ -1010,25 +1151,16 @@ object UnifiedTranslationClient {
                             TranslationFailureException(
                                 category = TranslationErrorCategory.EMPTY_RESPONSE,
                                 userMessageEs = "El modelo «$model» no devolvió contenido traducido.",
-                                retryable = false
+                                retryable = true
                             )
                         )
                     val parsed = GeminiTranslationClient.parseTranslationJsonResponse(contentText, expectedIds)
-                    if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
-                        return Result.failure(
-                            TranslationFailureException(
-                                category = TranslationErrorCategory.PARSE_ERROR,
-                                userMessageEs = "La respuesta de «$model» no respetó el formato de identificadores esperado.",
-                                retryable = false
-                            )
-                        )
-                    }
-                    return Result.success(parsed)
+                    return validateParsedCompleteness(parsed, expectedIds, model)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 val classified = classifyThrowable(t, profile)
-                if (classified.retryable && attempt < 2) {
+                if (!manageRetriesExternally && classified.retryable && attempt < maxAttempts) {
                     delay(1200L)
                     continue
                 }
@@ -1094,6 +1226,45 @@ object UnifiedTranslationClient {
     // 3. GEMINI API ADAPTER (explicit manual model ID; never substituted automatically)
     // -------------------------------------------------------------------------
 
+    internal fun shouldDisableGeminiThinking(modelId: String): Boolean {
+        val norm = modelId.trim().removePrefix("models/").lowercase(Locale.ROOT)
+        return norm.startsWith("gemini-2.5-flash")
+    }
+
+    internal fun validateParsedCompleteness(
+        parsed: Map<String, String>,
+        expectedIds: Set<String>,
+        modelLabel: String
+    ): Result<Map<String, String>> {
+        if (expectedIds.isEmpty()) return Result.success(parsed)
+        val clean = LinkedHashMap<String, String>(parsed.size)
+        for (id in expectedIds) {
+            val value = parsed[id]?.trim()
+            if (!value.isNullOrEmpty()) {
+                clean[id] = value
+            }
+        }
+        if (clean.isEmpty()) {
+            return Result.failure(
+                TranslationFailureException(
+                    category = TranslationErrorCategory.PARSE_ERROR,
+                    userMessageEs = "La respuesta de «$modelLabel» no incluyó traducciones con los IDs esperados.",
+                    retryable = true
+                )
+            )
+        }
+        val missingCount = expectedIds.size - clean.size
+        if (missingCount > 0) {
+            val primary = TranslationFailureException(
+                category = TranslationErrorCategory.PARSE_ERROR,
+                userMessageEs = "El modelo «$modelLabel» omitió $missingCount de ${expectedIds.size} párrafo(s). Reintentando solo los faltantes.",
+                retryable = true
+            )
+            return Result.failure(PartialTranslationException(clean, primary))
+        }
+        return Result.success(clean)
+    }
+
     private suspend fun translateWithGeminiApi(
         profile: TranslationProviderProfile,
         apiKey: String,
@@ -1102,7 +1273,9 @@ object UnifiedTranslationClient {
         targetLang: String,
         entries: List<SegmentEntry>,
         isMangaMode: Boolean,
-        chapterTitle: String?
+        chapterTitle: String?,
+        contextWindow: BookTranslationContext? = null,
+        manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> {
         val model = effectiveModelId(profile, modelOverride).removePrefix("models/").trim()
         if (model.isEmpty()) {
@@ -1142,39 +1315,83 @@ object UnifiedTranslationClient {
             urlBuilder.addQueryParameter("key", cleanKey)
         }
 
-        val (sysPrompt, userPrompt) = buildStructuredPrompts(sourceLang, targetLang, entries, isMangaMode, chapterTitle)
-        val bodyJson = JSONObject().apply {
-            put(
-                "systemInstruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
-            )
-            put(
-                "contents",
-                JSONArray().put(
+        val (sysPrompt, userPrompt) = buildStructuredPrompts(
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            entries = entries,
+            isMangaMode = isMangaMode,
+            chapterTitle = chapterTitle,
+            contextWindow = contextWindow
+        )
+
+        var useThinkingDisable = shouldDisableGeminiThinking(model)
+        var useResponseSchema = true
+
+        fun buildBody(): String {
+            return JSONObject().apply {
+                put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+                )
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                        }
+                    )
+                )
+                put(
+                    "generationConfig",
                     JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                        put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
+                        put("responseMimeType", "application/json")
+                        if (useThinkingDisable) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        }
+                        if (useResponseSchema) {
+                            val itemSchema = JSONObject().apply {
+                                put("type", "OBJECT")
+                                put(
+                                    "properties",
+                                    JSONObject().apply {
+                                        put("id", JSONObject().put("type", "STRING"))
+                                        put("translatedText", JSONObject().put("type", "STRING"))
+                                    }
+                                )
+                                put("required", JSONArray().put("id").put("translatedText"))
+                            }
+                            put(
+                                "responseSchema",
+                                JSONObject().apply {
+                                    put("type", "OBJECT")
+                                    put(
+                                        "properties",
+                                        JSONObject().put(
+                                            "translations",
+                                            JSONObject().put("type", "ARRAY").put("items", itemSchema)
+                                        )
+                                    )
+                                    put("required", JSONArray().put("translations"))
+                                }
+                            )
+                        }
                     }
                 )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
-                    put("responseMimeType", "application/json")
-                }
-            )
-        }.toString()
+            }.toString()
+        }
 
         val client = clientForTimeout(profile.timeoutSeconds)
         val expectedIds = entries.map { it.id }.toSet()
 
         var attempt = 0
-        while (attempt < 2) {
+        var compatFallbacks = 0
+        while (attempt < 4) {
             attempt++
             val reqBuilder = Request.Builder()
                 .url(urlBuilder.build())
-                .post(bodyJson.toRequestBody(JSON_MEDIA))
+                .post(buildBody().toRequestBody(JSON_MEDIA))
                 .header("Accept", "application/json")
             if (profile.authMode != TranslationAuthMode.QUERY_PARAM) {
                 val headerName = profile.authHeaderName.trim().ifBlank { "x-goog-api-key" }
@@ -1191,8 +1408,20 @@ object UnifiedTranslationClient {
                     val code = resp.code
                     val rawBody = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
+                        if (code == 400 && compatFallbacks < 2) {
+                            if (useThinkingDisable && rawBody.contains("thinking", ignoreCase = true)) {
+                                useThinkingDisable = false
+                                compatFallbacks++
+                                continue
+                            }
+                            if (useResponseSchema && (rawBody.contains("responseSchema", ignoreCase = true) || rawBody.contains("schema", ignoreCase = true))) {
+                                useResponseSchema = false
+                                compatFallbacks++
+                                continue
+                            }
+                        }
                         val err = mapHttpErrorToException(code, resp.header("Retry-After"), rawBody, profile, model)
-                        if (err.retryable && attempt < 2) {
+                        if (!manageRetriesExternally && err.retryable && attempt < 2) {
                             val waitMs = err.suggestedRetryAfterMs.takeIf { it > 0 } ?: 1400L
                             delay(waitMs.coerceAtMost(8000L))
                             continue
@@ -1205,25 +1434,16 @@ object UnifiedTranslationClient {
                             TranslationFailureException(
                                 category = TranslationErrorCategory.EMPTY_RESPONSE,
                                 userMessageEs = "El modelo «$model» no devolvió texto traducido.",
-                                retryable = false
+                                retryable = true
                             )
                         )
                     val parsed = GeminiTranslationClient.parseTranslationJsonResponse(candidate, expectedIds)
-                    if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
-                        return Result.failure(
-                            TranslationFailureException(
-                                category = TranslationErrorCategory.PARSE_ERROR,
-                                userMessageEs = "La respuesta de «$model» no incluyó traducciones con los IDs esperados.",
-                                retryable = false
-                            )
-                        )
-                    }
-                    return Result.success(parsed)
+                    return validateParsedCompleteness(parsed, expectedIds, model)
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 val classified = classifyThrowable(t, profile)
-                if (classified.retryable && attempt < 2) {
+                if (!manageRetriesExternally && classified.retryable && attempt < 2) {
                     delay(1200L)
                     continue
                 }
@@ -1251,7 +1471,8 @@ object UnifiedTranslationClient {
         targetLang: String,
         entries: List<SegmentEntry>,
         isMangaMode: Boolean,
-        chapterTitle: String?
+        chapterTitle: String?,
+        contextWindow: BookTranslationContext? = null
     ): Result<Map<String, String>> {
         val cleanKey = apiKey.trim()
         if (profile.requiresApiKey && cleanKey.isEmpty()) {
@@ -1287,7 +1508,14 @@ object UnifiedTranslationClient {
         }
 
         val model = effectiveModelId(profile, modelOverride)
-        val (sysPrompt, userPrompt) = buildStructuredPrompts(sourceLang, targetLang, entries, isMangaMode, chapterTitle)
+        val (sysPrompt, userPrompt) = buildStructuredPrompts(
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            entries = entries,
+            isMangaMode = isMangaMode,
+            chapterTitle = chapterTitle,
+            contextWindow = contextWindow
+        )
         val itemsArr = JSONArray().apply {
             entries.forEach { e ->
                 put(JSONObject().put("id", e.id).put("tag", e.tag).put("text", e.text))
@@ -1324,16 +1552,7 @@ object UnifiedTranslationClient {
                     return Result.failure(mapHttpErrorToException(resp.code, resp.header("Retry-After"), rawBody, profile, model))
                 }
                 val parsed = extractCustomJsonTranslations(rawBody, expectedIds, entries)
-                if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
-                    return Result.failure(
-                        TranslationFailureException(
-                            category = TranslationErrorCategory.PARSE_ERROR,
-                            userMessageEs = "No se pudieron extraer traducciones válidas de la respuesta de «${profile.name}».",
-                            retryable = false
-                        )
-                    )
-                }
-                Result.success(parsed)
+                validateParsedCompleteness(parsed, expectedIds, model.ifBlank { profile.name })
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -1395,12 +1614,39 @@ object UnifiedTranslationClient {
     // Shared Prompt Builder, Auth Headers & Error Classification
     // -------------------------------------------------------------------------
 
+    internal fun buildBookSystemPrompt(
+        sourceLabel: String,
+        targetLabel: String,
+        chapterTitle: String?,
+        contextWindow: BookTranslationContext?
+    ): String {
+        val hasContext = contextWindow != null && !contextWindow.isEmpty
+        return buildString {
+            appendLine("Eres un traductor literario profesional de novelas y libros al idioma destino: $targetLabel (idioma origen: $sourceLabel).")
+            if (!chapterTitle.isNullOrBlank()) {
+                appendLine("Capítulo actual: \"$chapterTitle\".")
+            }
+            appendLine("Reglas obligatorias de calidad y fidelidad:")
+            appendLine("1. Comprende el contexto de la escena y traduce con prosa natural, fluida y literaria en $targetLabel. Evita traducciones literales palabra por palabra o frases artificiales.")
+            appendLine("2. Mantén consistentes los nombres propios, apellidos, lugares, títulos, objetos y términos recurrentes.")
+            appendLine("3. Respeta el género, la personalidad, el registro (tú/usted, formal/coloquial) y la forma de hablar de cada personaje.")
+            appendLine("4. Conserva el tono narrativo, las emociones, los matices y el estilo de diálogos (por ejemplo, raya de diálogo o comillas naturales en $targetLabel).")
+            appendLine("5. Traduce TODOS los elementos de \"segments\" conservando EXACTAMENTE su \"id\" y su orden. NO resumas, NO omitas, NO fusiones ni inventes contenido.")
+            appendLine("6. Conserva intactos todos los marcadores de formato en línea [[i]], [[/i]], [[b]], [[/b]], [[em]], [[/em]], [[strong]], [[/strong]] y [[br]] exactamente donde correspondan.")
+            if (hasContext) {
+                appendLine("7. Los campos \"previousContext\" y \"glossary\" son SOLO referencia de continuidad. NO los vuelvas a traducir ni los incluyas dentro de \"translations\".")
+            }
+            append("Devuelve ÚNICAMENTE JSON válido con esta estructura exacta: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<texto traducido>\"}]}")
+        }
+    }
+
     private fun buildStructuredPrompts(
         sourceLang: String,
         targetLang: String,
         entries: List<SegmentEntry>,
         isMangaMode: Boolean,
-        chapterTitle: String?
+        chapterTitle: String?,
+        contextWindow: BookTranslationContext? = null
     ): Pair<String, String> {
         val targetLabel = MangaTranslationCatalog.labelForCode(targetLang)
         val sourceLabel = if (sourceLang.isBlank() || sourceLang.equals("auto", ignoreCase = true)) {
@@ -1436,20 +1682,32 @@ object UnifiedTranslationClient {
                    {"translations":[{"id":"<id exacto>","translatedText":"<traducción>"}]}
             """.trimIndent()
         } else {
-            """
-                Eres un traductor literario experto de libros al idioma destino: $targetLabel (idioma origen: $sourceLabel).
-                ${if (!chapterTitle.isNullOrBlank()) "Contexto: capítulo \"$chapterTitle\"." else ""}
-                Reglas obligatorias:
-                1. Traduce cada elemento conservando EXACTAMENTE su "id" sin omitir ni duplicar ningún párrafo.
-                2. Conserva intactos todos los marcadores de formato en línea [[i]], [[/i]], [[b]], [[/b]], [[em]], [[/em]], [[strong]], [[/strong]] y [[br]] cuando aparezcan.
-                3. Mantén el tono literario, guiones de diálogo y puntuación natural en $targetLabel.
-                4. Devuelve ÚNICAMENTE JSON válido con esta estructura exacta:
-                   {"translations":[{"id":"<id exacto>","translatedText":"<texto traducido>"}]}
-            """.trimIndent()
+            buildBookSystemPrompt(sourceLabel, targetLabel, chapterTitle, contextWindow)
         }
 
         val userPrompt = JSONObject().apply {
             put("targetLanguage", targetLabel)
+            if (!isMangaMode && contextWindow != null && !contextWindow.isEmpty) {
+                if (contextWindow.previousContextExcerpt.isNotBlank()) {
+                    put(
+                        "previousContext",
+                        JSONObject().apply {
+                            put("readOnlyDoNotTranslate", true)
+                            put("kind", if (contextWindow.previousContextIsTranslated) "previous_translation" else "previous_source")
+                            put("excerpt", contextWindow.previousContextExcerpt.take(750))
+                        }
+                    )
+                }
+                if (contextWindow.glossary.isNotEmpty()) {
+                    val glossObj = JSONObject()
+                    contextWindow.glossary.entries.take(24).forEach { (k, v) ->
+                        if (k.isNotBlank() && v.isNotBlank()) glossObj.put(k, v)
+                    }
+                    if (glossObj.length() > 0) {
+                        put("glossary", glossObj)
+                    }
+                }
+            }
             put(if (isMangaMode) "items" else "segments", itemsArray)
         }.toString()
 
@@ -1525,12 +1783,25 @@ object UnifiedTranslationClient {
                 retryable = false
             )
             httpCode == 429 -> {
-                val sec = retryAfterHeader?.trim()?.toLongOrNull()?.coerceIn(2L, 30L) ?: 3L
+                val parsedMs = parseRetryAfterMs(retryAfterHeader, rawBody)
+                val waitMs = if (parsedMs > 0L) parsedMs else 0L
+                val waitHint = if (waitMs >= 1000L) " Esperando ${(waitMs + 999L) / 1000L} s." else ""
                 TranslationFailureException(
                     category = TranslationErrorCategory.RATE_LIMIT,
-                    userMessageEs = "Límite de solicitudes alcanzado en «${profile.name}» (HTTP 429).",
+                    userMessageEs = "Límite de solicitudes alcanzado en «${profile.name}» (HTTP 429).$waitHint",
                     retryable = true,
-                    suggestedRetryAfterMs = sec * 1000L
+                    suggestedRetryAfterMs = waitMs
+                )
+            }
+            httpCode == 503 -> {
+                val parsedMs = parseRetryAfterMs(retryAfterHeader, rawBody)
+                TranslationFailureException(
+                    category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
+                    userMessageEs = serverMsg.ifBlank {
+                        "«${profile.name}» está temporalmente saturado (HTTP 503)."
+                    },
+                    retryable = true,
+                    suggestedRetryAfterMs = if (parsedMs > 0L) parsedMs else 2_500L
                 )
             }
             httpCode >= 500 -> TranslationFailureException(
@@ -1548,6 +1819,47 @@ object UnifiedTranslationClient {
                 retryable = false
             )
         }
+    }
+
+    internal fun parseRetryAfterMs(retryAfterHeader: String?, rawBody: String = ""): Long {
+        val headerTrim = retryAfterHeader?.trim().orEmpty()
+        if (headerTrim.isNotEmpty()) {
+            headerTrim.toDoubleOrNull()?.let { sec ->
+                if (sec > 0.0 && sec.isFinite()) {
+                    return (sec * 1000.0).toLong().coerceIn(1_000L, MAX_RETRY_AFTER_MS)
+                }
+            }
+            runCatching {
+                val sdf = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                val parsed = sdf.parse(headerTrim)
+                if (parsed != null) {
+                    val delta = parsed.time - System.currentTimeMillis()
+                    if (delta > 0L) return delta.coerceIn(1_000L, MAX_RETRY_AFTER_MS)
+                }
+            }
+        }
+        if (rawBody.isBlank()) return 0L
+        RETRY_DELAY_JSON_REGEX.find(rawBody)?.let { m ->
+            val num = m.groupValues[1].toDoubleOrNull()
+            val unit = m.groupValues[2].lowercase(Locale.ROOT)
+            if (num != null && num > 0.0 && num.isFinite()) {
+                val ms = if (unit == "ms") num.toLong() else (num * 1000.0).toLong()
+                return ms.coerceIn(1_000L, MAX_RETRY_AFTER_MS)
+            }
+        }
+        RETRY_IN_MSG_REGEX.find(rawBody)?.let { m ->
+            val num = m.groupValues[1].toDoubleOrNull()
+            val unit = m.groupValues[2].lowercase(Locale.ROOT)
+            if (num != null && num > 0.0 && num.isFinite()) {
+                val ms = when {
+                    unit.startsWith("ms") -> num.toLong()
+                    unit.startsWith("m") -> (num * 60_000.0).toLong()
+                    else -> (num * 1000.0).toLong()
+                }
+                return ms.coerceIn(1_000L, MAX_RETRY_AFTER_MS)
+            }
+        }
+        return 0L
     }
 
     private fun extractServerErrorMessage(rawBody: String): String {

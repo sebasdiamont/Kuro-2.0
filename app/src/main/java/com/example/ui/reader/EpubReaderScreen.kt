@@ -82,6 +82,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -118,11 +119,16 @@ import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.EpubBookSession
 import com.example.data.parser.FileParserService
+import com.example.data.reader.BookChapterSource
 import com.example.data.reader.BookChapterTranslationOutcome
 import com.example.data.reader.BookChapterTranslationRun
 import com.example.data.reader.BookChapterTranslator
 import com.example.data.reader.BookOriginalBackupManager
-import com.example.data.reader.ChapterTranslationProgressInfo
+import com.example.data.reader.BookTranslationCoordinator
+import com.example.data.reader.BookTranslationCoordinatorRegistry
+import com.example.data.reader.BookTranslationJobStatus
+import com.example.data.reader.BookTranslationStartRequest
+import com.example.data.reader.MlKitLocalTranslationManager
 import com.example.data.reader.ProviderAvailabilityState
 import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.reader.UnifiedTranslationClient
@@ -144,7 +150,8 @@ private data class PendingBookTranslationOutcome(
     val chapterIndex: Int,
     val chapterTitle: String,
     val originalHtml: String,
-    val outcome: BookChapterTranslationOutcome
+    val outcome: BookChapterTranslationOutcome,
+    val targetLang: String = "es"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -226,12 +233,7 @@ fun EpubReaderScreen(
     }
     var credentialRevision by remember { mutableIntStateOf(0) }
     val activeBookProvider = remember(translationProviders, bookTranslationProviderId) {
-        val resolved = SecureTranslationCredentialStore.resolveProvider(translationProviders, bookTranslationProviderId)
-        if (resolved.format == TranslationApiFormat.MLKIT_OFFLINE) {
-            SecureTranslationCredentialStore.resolveProvider(translationProviders, FREE_BUILTIN_PROVIDER_ID)
-        } else {
-            resolved
-        }
+        SecureTranslationCredentialStore.resolveProvider(translationProviders, bookTranslationProviderId)
     }
     val activeBookApiKey = remember(activeBookProvider.id, translationProviders, credentialRevision) {
         resolvedCredStore.getApiKey(activeBookProvider.id)
@@ -240,14 +242,23 @@ fun EpubReaderScreen(
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
     }
 
+    val translationCoordinator = remember(context) {
+        BookTranslationCoordinatorRegistry.getOrCreate(context.applicationContext)
+    }
+    val allLiveBookTx by translationCoordinator.liveStates.collectAsState()
+    val allResumableBookTx by translationCoordinator.resumableByBook.collectAsState()
+    val completedSingleTx by translationCoordinator.singleChapterCompleted.collectAsState()
+    val mlKitModelStatuses by MlKitLocalTranslationManager.modelStatuses.collectAsState()
+    val isRefreshingMlKit by MlKitLocalTranslationManager.isRefreshing.collectAsState()
+    val liveBookTx = allLiveBookTx[manga.id]
+    val resumableBookTx = allResumableBookTx[manga.id]
+    val isTranslatingBookChapter = liveBookTx?.status == BookTranslationJobStatus.RUNNING
+    val isBookTxPaused = liveBookTx?.status == BookTranslationJobStatus.PAUSED
+
     var showBookTranslatorDialog by remember { mutableStateOf(false) }
     var bookSourceLang by remember(manga.id) { mutableStateOf("auto") }
     var bookAvailability by remember { mutableStateOf(ProviderAvailabilityState.READY_FREE) }
-    var isTranslatingBookChapter by remember { mutableStateOf(false) }
-    var bookTranslationProgress by remember { mutableStateOf<ChapterTranslationProgressInfo?>(null) }
-    var bookTranslationError by remember { mutableStateOf<String?>(null) }
-    var pendingPartialBookTranslation by remember(manga.id) { mutableStateOf<BookChapterTranslationRun.PartialFailure?>(null) }
-    var bookTranslationJob by remember { mutableStateOf<Job?>(null) }
+    var localBookTranslationError by remember { mutableStateOf<String?>(null) }
     var pendingTranslationOutcome by remember { mutableStateOf<PendingBookTranslationOutcome?>(null) }
 
     val latestSettings by rememberUpdatedState(readerSettings)
@@ -359,7 +370,7 @@ fun EpubReaderScreen(
 
     DisposableEffect(manga.id) {
         onDispose {
-            bookTranslationJob?.cancel()
+            // Active book translation runs in BookTranslationCoordinator so leaving the reader preserves progress
             sessionTempChapterFiles.values.forEach { runCatching { it.delete() } }
             origPreviewChapterFiles.values.forEach { runCatching { it.delete() } }
             if (unsavedReadingSeconds > 0L) {
@@ -387,7 +398,6 @@ fun EpubReaderScreen(
 
     // Discard any read-once temporary session translations immediately when switching chapter
     LaunchedEffect(currentChapterIndex) {
-        pendingPartialBookTranslation = null
         val staleTemps = sessionTempChapterFiles.filterKeys { it != currentChapterIndex }
         if (staleTemps.isNotEmpty()) {
             staleTemps.values.forEach { runCatching { it.delete() } }
@@ -412,6 +422,40 @@ fun EpubReaderScreen(
             apiKey = activeBookApiKey,
             modelOverride = bookTranslationModelOverride
         )
+    }
+
+    LaunchedEffect(showBookTranslatorDialog) {
+        if (showBookTranslatorDialog) {
+            translationCoordinator.refreshResumableJobs()
+            MlKitLocalTranslationManager.refreshDownloadedModels()
+        }
+    }
+
+    LaunchedEffect(liveBookTx?.lastUpdatedChapterIndex, liveBookTx?.completedChapterIndices?.size) {
+        val updatedIdx = liveBookTx?.lastUpdatedChapterIndex ?: return@LaunchedEffect
+        replacedChapterIndices = withContext(Dispatchers.IO) {
+            backupManager.getReplacedChapterIndices(manga.id)
+        }
+        if (updatedIdx == currentChapterIndex && updatedIdx !in viewingOriginalChapters) {
+            sessionTempChapterFiles[updatedIdx]?.let { runCatching { it.delete() } }
+            sessionTempChapterFiles = sessionTempChapterFiles - updatedIdx
+            chapterReloadNonce++
+        }
+    }
+
+    LaunchedEffect(completedSingleTx?.timestampMs) {
+        val event = completedSingleTx ?: return@LaunchedEffect
+        if (event.bookId == manga.id) {
+            showBookTranslatorDialog = false
+            pendingTranslationOutcome = PendingBookTranslationOutcome(
+                chapterIndex = event.chapterIndex,
+                chapterTitle = event.chapterTitle,
+                originalHtml = event.originalHtml,
+                outcome = event.outcome,
+                targetLang = event.targetLang
+            )
+            translationCoordinator.consumeSingleChapterCompleted(event.timestampMs)
+        }
     }
 
     LaunchedEffect(readerSettings.epubAutoScrollEnabled, readerSettings.epubPaginatedMode) {
@@ -1405,12 +1449,25 @@ fun EpubReaderScreen(
                             },
                             modifier = Modifier.testTag("epub_bookmarks_notes_button")
                         )
+                        val txPillLabel = when {
+                            isTranslatingBookChapter -> "Trad. ${((liveBookTx?.progress?.progressFraction ?: 0f) * 100f).toInt()}%"
+                            isBookTxPaused -> "Trad. pausada"
+                            resumableBookTx != null -> "Reanudar trad."
+                            else -> "Traducir cap."
+                        }
+                        val txPillTint = when {
+                            isTranslatingBookChapter ||
+                                currentChapterIndex in replacedChapterIndices ||
+                                sessionTempChapterFiles.containsKey(currentChapterIndex) -> kuro.accent
+                            isBookTxPaused || resumableBookTx != null -> kuro.warning
+                            else -> Color.White
+                        }
                         EpubHudActionPill(
                             icon = Icons.Default.Translate,
-                            label = "Traducir cap.",
-                            accentTint = if (currentChapterIndex in replacedChapterIndices || sessionTempChapterFiles.containsKey(currentChapterIndex)) kuro.accent else Color.White,
+                            label = txPillLabel,
+                            accentTint = txPillTint,
                             onClick = {
-                                bookTranslationError = null
+                                localBookTranslationError = null
                                 showBookTranslatorDialog = true
                             },
                             modifier = Modifier.testTag("epub_translate_chapter_button")
@@ -1641,66 +1698,77 @@ fun EpubReaderScreen(
         val activeBook = session!!
         val activeCh = activeBook.chapters[currentChapterIndex]
 
-        fun launchBookChapterTranslation(retryPartial: BookChapterTranslationRun.PartialFailure?) {
-            val targetIdx = currentChapterIndex
-            val chSnapshot = activeCh
-            bookTranslationError = null
-            if (retryPartial == null) {
-                pendingPartialBookTranslation = null
-            }
-            bookTranslationJob?.cancel()
-            bookTranslationJob = scope.launch {
-                isTranslatingBookChapter = true
-                bookTranslationProgress = ChapterTranslationProgressInfo(
-                    completedSegments = 0,
-                    totalSegments = retryPartial?.partialState?.parsed?.blocks?.size ?: 1,
-                    stageLabel = if (retryPartial != null) {
-                        "Reintentando fragmentos fallidos..."
-                    } else {
-                        "Extrayendo texto del capítulo..."
-                    }
+        fun buildChapterSources(
+            indices: List<Int>,
+            autoReplace: Boolean,
+            targetLangForSave: String
+        ): List<BookChapterSource> {
+            return indices.mapNotNull { idx ->
+                val ch = activeBook.chapters.getOrNull(idx) ?: return@mapNotNull null
+                BookChapterSource(
+                    chapterIndex = idx,
+                    title = ch.title,
+                    readOriginalHtml = {
+                        backupManager.readOriginalBackup(manga.id, idx)
+                            ?: File(ch.filePath).readText()
+                    },
+                    persistTranslatedHtml = if (autoReplace) {
+                        BookTranslationCoordinator.createAndroidChapterPersister(
+                            backupManager = backupManager,
+                            bookId = manga.id,
+                            chapterIndex = idx,
+                            chapterTitle = ch.title,
+                            chapterFilePath = ch.filePath,
+                            extractDir = activeBook.extractDir,
+                            internalEpubPath = manga.internalFilePath,
+                            targetLang = targetLangForSave
+                        )
+                    } else null
                 )
-                try {
-                    val origHtml = withContext(Dispatchers.IO) {
-                        backupManager.readOriginalBackup(manga.id, targetIdx)
-                            ?: File(chSnapshot.filePath).readText()
-                    }
-                    val txResult = BookChapterTranslator.translateChapterHtmlWithProvider(
-                        chapterHtml = origHtml,
-                        chapterTitle = chSnapshot.title,
-                        profile = activeBookProvider,
-                        apiKey = activeBookApiKey,
-                        modelOverride = bookTranslationModelOverride,
-                        sourceLang = bookSourceLang,
-                        targetLang = bookTranslationTargetLang,
-                        isLowRamDevice = isLowRamDevice,
-                        existingPartialState = retryPartial?.partialState,
-                        onProgress = { info -> bookTranslationProgress = info }
-                    )
-                    txResult.onSuccess { runResult ->
-                        when (runResult) {
-                            is BookChapterTranslationRun.Completed -> {
-                                pendingPartialBookTranslation = null
-                                showBookTranslatorDialog = false
-                                pendingTranslationOutcome = PendingBookTranslationOutcome(
-                                    chapterIndex = targetIdx,
-                                    chapterTitle = chSnapshot.title,
-                                    originalHtml = origHtml,
-                                    outcome = runResult.outcome
-                                )
-                            }
-                            is BookChapterTranslationRun.PartialFailure -> {
-                                pendingPartialBookTranslation = runResult
-                                bookTranslationError = null
-                            }
-                        }
-                    }.onFailure { err ->
-                        bookTranslationError = err.message ?: "No se pudo completar la traducción."
-                    }
-                } finally {
-                    isTranslatingBookChapter = false
-                }
             }
+        }
+
+        fun startChapterRangeTranslation(
+            startIdx: Int,
+            endIdx: Int,
+            retryPartial: BookChapterTranslationRun.PartialFailure? = null
+        ) {
+            val safeStart = startIdx.coerceIn(0, activeBook.chapters.lastIndex)
+            val safeEnd = endIdx.coerceIn(safeStart, activeBook.chapters.lastIndex)
+            val indices = (safeStart..safeEnd).toList()
+            val isMulti = indices.size > 1
+            val sources = buildChapterSources(indices, autoReplace = isMulti, targetLangForSave = bookTranslationTargetLang)
+            if (sources.isEmpty()) return
+            localBookTranslationError = null
+            translationCoordinator.startOrResume(
+                BookTranslationStartRequest(
+                    bookId = manga.id,
+                    bookTitle = manga.title,
+                    chapters = sources,
+                    sourceLang = bookSourceLang,
+                    targetLang = bookTranslationTargetLang,
+                    profile = activeBookProvider,
+                    apiKey = activeBookApiKey,
+                    modelOverride = bookTranslationModelOverride,
+                    isLowRamDevice = isLowRamDevice,
+                    autoReplaceOriginal = isMulti,
+                    existingSingleChapterPartial = if (!isMulti) retryPartial?.partialState else null
+                )
+            )
+        }
+
+        val effectiveError = localBookTranslationError ?: if (
+            liveBookTx?.status == BookTranslationJobStatus.FAILED ||
+            liveBookTx?.status == BookTranslationJobStatus.PARTIAL
+        ) {
+            liveBookTx.errorMessage
+        } else {
+            null
+        }
+        val completedSummary = if (liveBookTx?.status == BookTranslationJobStatus.COMPLETED) {
+            liveBookTx.summaryMessage
+        } else {
+            null
         }
 
         BookChapterTranslationDialog(
@@ -1716,9 +1784,9 @@ fun EpubReaderScreen(
             credentialStore = resolvedCredStore,
             availability = bookAvailability,
             isTranslating = isTranslatingBookChapter,
-            progressInfo = bookTranslationProgress,
-            errorMessage = bookTranslationError,
-            partialFailure = pendingPartialBookTranslation,
+            progressInfo = liveBookTx?.progress,
+            errorMessage = effectiveError,
+            partialFailure = liveBookTx?.partialFailure,
             hasSavedReplacement = currentChapterIndex in replacedChapterIndices,
             isViewingOriginalOfReplaced = currentChapterIndex in viewingOriginalChapters,
             hasTemporarySessionTranslation = sessionTempChapterFiles.containsKey(currentChapterIndex),
@@ -1763,10 +1831,16 @@ fun EpubReaderScreen(
                 onDeleteTranslationProvider(id)
                 credentialRevision++
             },
-            onStartTranslation = { launchBookChapterTranslation(retryPartial = null) },
-            onRetryFailedChunks = { launchBookChapterTranslation(retryPartial = pendingPartialBookTranslation) },
+            onStartTranslation = { startChapterRangeTranslation(currentChapterIndex, currentChapterIndex) },
+            onRetryFailedChunks = {
+                startChapterRangeTranslation(
+                    currentChapterIndex,
+                    currentChapterIndex,
+                    retryPartial = liveBookTx?.partialFailure
+                )
+            },
             onAcceptPartialTranslation = {
-                val partial = pendingPartialBookTranslation ?: return@BookChapterTranslationDialog
+                val partial = liveBookTx?.partialFailure ?: return@BookChapterTranslationDialog
                 val targetIdx = currentChapterIndex
                 val chSnapshot = activeCh
                 scope.launch {
@@ -1775,24 +1849,23 @@ fun EpubReaderScreen(
                             ?: File(chSnapshot.filePath).readText()
                     }
                     BookChapterTranslator.finalizePartialTranslation(partial.partialState).onSuccess { outcome ->
-                        pendingPartialBookTranslation = null
+                        translationCoordinator.discardResumableJob(manga.id)
+                        localBookTranslationError = null
                         showBookTranslatorDialog = false
                         pendingTranslationOutcome = PendingBookTranslationOutcome(
                             chapterIndex = targetIdx,
                             chapterTitle = chSnapshot.title,
                             originalHtml = origHtml,
-                            outcome = outcome
+                            outcome = outcome,
+                            targetLang = bookTranslationTargetLang
                         )
                     }.onFailure { err ->
-                        bookTranslationError = err.message ?: "No se pudo ensamblar la traducción parcial."
+                        localBookTranslationError = err.message ?: "No se pudo ensamblar la traducción parcial."
                     }
                 }
             },
             onCancelTranslation = {
-                bookTranslationJob?.cancel()
-                bookTranslationJob = null
-                isTranslatingBookChapter = false
-                bookTranslationProgress = null
+                translationCoordinator.cancel(manga.id)
             },
             onToggleViewOriginalReplaced = {
                 val idx = currentChapterIndex
@@ -1858,7 +1931,58 @@ fun EpubReaderScreen(
                 chapterReloadNonce++
                 showBookTranslatorDialog = false
             },
-            onDismiss = { showBookTranslatorDialog = false }
+            onDismiss = { showBookTranslatorDialog = false },
+            isPaused = isBookTxPaused,
+            resumableJob = resumableBookTx,
+            completedSummary = completedSummary,
+            mlKitModelStatuses = mlKitModelStatuses,
+            isRefreshingMlKit = isRefreshingMlKit,
+            onRefreshMlKitModels = { scope.launch { MlKitLocalTranslationManager.refreshDownloadedModels() } },
+            onDownloadMlKitModel = { code ->
+                scope.launch {
+                    MlKitLocalTranslationManager.downloadLanguageModel(code).onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Error al descargar modelo", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDeleteMlKitModel = { code ->
+                scope.launch {
+                    MlKitLocalTranslationManager.deleteLanguageModel(code).onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Error al eliminar modelo", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onStartRangeTranslation = { sIdx, eIdx -> startChapterRangeTranslation(sIdx, eIdx) },
+            onPauseTranslation = { translationCoordinator.pause(manga.id) },
+            onResumeTranslation = { translationCoordinator.resumeIfPaused(manga.id) },
+            onResumeSavedJob = { saved ->
+                val savedProvider = SecureTranslationCredentialStore.resolveProvider(translationProviders, saved.providerId)
+                val savedKey = resolvedCredStore.getApiKey(savedProvider.id)
+                val sources = buildChapterSources(saved.chapterIndices, saved.autoReplaceOriginal, saved.targetLang)
+                if (sources.isNotEmpty()) {
+                    localBookTranslationError = null
+                    val modelOv = if (saved.modelId.isNotBlank() && saved.modelId != savedProvider.modelId && saved.modelId != savedProvider.name) {
+                        saved.modelId
+                    } else ""
+                    translationCoordinator.startOrResume(
+                        BookTranslationStartRequest(
+                            bookId = manga.id,
+                            bookTitle = manga.title,
+                            chapters = sources,
+                            sourceLang = saved.sourceLang,
+                            targetLang = saved.targetLang,
+                            profile = savedProvider,
+                            apiKey = savedKey,
+                            modelOverride = modelOv,
+                            isLowRamDevice = isLowRamDevice,
+                            autoReplaceOriginal = saved.autoReplaceOriginal,
+                            existingJobState = saved
+                        )
+                    )
+                }
+            },
+            onDiscardSavedJob = { translationCoordinator.discardResumableJob(manga.id) },
+            onDismissCompletedSummary = { translationCoordinator.dismissFinishedState(manga.id) }
         )
     }
 
@@ -1888,7 +2012,7 @@ fun EpubReaderScreen(
                             mangaId = manga.id,
                             chapterIndex = pending.chapterIndex,
                             translatedHtml = pending.outcome.translatedHtml,
-                            targetLang = bookTranslationTargetLang,
+                            targetLang = pending.targetLang,
                             modelId = pending.outcome.detectedOrUsedModel,
                             chapterTitle = pending.chapterTitle,
                             relativeZipPath = relZip

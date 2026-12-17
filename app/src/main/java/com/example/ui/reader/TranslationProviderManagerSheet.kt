@@ -72,6 +72,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.GEMINI_BUILTIN_PROVIDER_ID
+import com.example.data.model.MLKIT_OFFLINE_PROVIDER_ID
 import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationAuthMode
 import com.example.data.model.TranslationProviderProfile
@@ -291,6 +293,20 @@ fun TranslationProviderManagerSheet(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFF10B981)
                                     )
+                                } else if (profile.id == MLKIT_OFFLINE_PROVIDER_ID) {
+                                    Text(
+                                        text = "SIN RED",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF10B981)
+                                    )
+                                } else if (profile.id == GEMINI_BUILTIN_PROVIDER_ID) {
+                                    Text(
+                                        text = "ALTA CALIDAD",
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent
+                                    )
                                 }
                             }
                             Text(
@@ -310,6 +326,14 @@ fun TranslationProviderManagerSheet(
                                     text = "Modelo: pendiente de escribir manualmente",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = kuro.warning
+                                )
+                            }
+                            if (profile.maxConcurrency > 0 && profile.format != TranslationApiFormat.MLKIT_OFFLINE) {
+                                Text(
+                                    text = "Concurrencia máx.: ${profile.maxConcurrency} en paralelo",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textMuted
                                 )
                             }
                             if (!profile.isBuiltIn && profile.baseUrl.isNotBlank()) {
@@ -334,7 +358,7 @@ fun TranslationProviderManagerSheet(
                             }
                         }
 
-                        if (!profile.isBuiltIn) {
+                        if (!profile.isBuiltIn || profile.requiresApiKey) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
@@ -345,11 +369,13 @@ fun TranslationProviderManagerSheet(
                                 ) {
                                     Icon(Icons.Default.Edit, "Editar proveedor", tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(
-                                    onClick = { confirmDelete = profile },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(Icons.Default.Delete, "Eliminar proveedor", tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                if (!profile.isBuiltIn) {
+                                    IconButton(
+                                        onClick = { confirmDelete = profile },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, "Eliminar proveedor", tint = kuro.danger, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -500,7 +526,7 @@ fun TranslationProviderManagerSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TranslationProviderEditorDialog(
+internal fun TranslationProviderEditorDialog(
     initialProfile: TranslationProviderProfile,
     isNew: Boolean,
     hasStoredKey: Boolean,
@@ -523,6 +549,7 @@ private fun TranslationProviderEditorDialog(
     var extraHeadersJson by remember(initialProfile.id) { mutableStateOf(initialProfile.extraHeadersJson) }
     var timeoutSec by remember(initialProfile.id) { mutableIntStateOf(initialProfile.timeoutSeconds.coerceIn(10, 120)) }
     var temperature by remember(initialProfile.id) { mutableFloatStateOf(initialProfile.temperature.coerceIn(0f, 1.5f)) }
+    var maxConcurrency by remember(initialProfile.id) { mutableIntStateOf(initialProfile.maxConcurrency.coerceIn(0, 6)) }
 
     var newApiKeyInput by remember(initialProfile.id) { mutableStateOf("") }
     var keyRemoved by remember(initialProfile.id) { mutableStateOf(false) }
@@ -542,7 +569,8 @@ private fun TranslationProviderEditorDialog(
             authHeaderName = authHeaderName.trim(),
             extraHeadersJson = extraHeadersJson.trim(),
             timeoutSeconds = timeoutSec,
-            temperature = temperature
+            temperature = temperature,
+            maxConcurrency = maxConcurrency.coerceIn(0, 6)
         )
     }
 
@@ -572,56 +600,58 @@ private fun TranslationProviderEditorDialog(
                     modifier = Modifier.fillMaxWidth().testTag("provider_name_input")
                 )
 
-                Text("Formato de API", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    listOf(
-                        TranslationApiFormat.OPENAI_COMPATIBLE,
-                        TranslationApiFormat.GEMINI_API,
-                        TranslationApiFormat.CUSTOM_REST_JSON
-                    ).forEach { fmt ->
-                        val sel = format == fmt
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                .clickable {
-                                    format = fmt
-                                    when (fmt) {
-                                        TranslationApiFormat.OPENAI_COMPATIBLE -> {
-                                            if (baseUrl.isBlank() || baseUrl.contains("generativelanguage")) {
-                                                baseUrl = "https://api.openai.com/v1"
+                if (!initialProfile.isBuiltIn) {
+                    Text("Formato de API", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        listOf(
+                            TranslationApiFormat.OPENAI_COMPATIBLE,
+                            TranslationApiFormat.GEMINI_API,
+                            TranslationApiFormat.CUSTOM_REST_JSON
+                        ).forEach { fmt ->
+                            val sel = format == fmt
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        format = fmt
+                                        when (fmt) {
+                                            TranslationApiFormat.OPENAI_COMPATIBLE -> {
+                                                if (baseUrl.isBlank() || baseUrl.contains("generativelanguage")) {
+                                                    baseUrl = "https://api.openai.com/v1"
+                                                }
+                                                authMode = TranslationAuthMode.BEARER
+                                                authHeaderName = "Authorization"
                                             }
-                                            authMode = TranslationAuthMode.BEARER
-                                            authHeaderName = "Authorization"
-                                        }
-                                        TranslationApiFormat.GEMINI_API -> {
-                                            if (baseUrl.isBlank() || baseUrl.contains("openai.com")) {
-                                                baseUrl = "https://generativelanguage.googleapis.com/v1beta"
+                                            TranslationApiFormat.GEMINI_API -> {
+                                                if (baseUrl.isBlank() || baseUrl.contains("openai.com")) {
+                                                    baseUrl = "https://generativelanguage.googleapis.com/v1beta"
+                                                }
+                                                authMode = TranslationAuthMode.HEADER_KEY
+                                                authHeaderName = "x-goog-api-key"
                                             }
-                                            authMode = TranslationAuthMode.HEADER_KEY
-                                            authHeaderName = "x-goog-api-key"
-                                        }
-                                        TranslationApiFormat.CUSTOM_REST_JSON -> {
-                                            if (baseUrl.contains("generativelanguage") || baseUrl.contains("openai.com")) {
-                                                baseUrl = ""
+                                            TranslationApiFormat.CUSTOM_REST_JSON -> {
+                                                if (baseUrl.contains("generativelanguage") || baseUrl.contains("openai.com")) {
+                                                    baseUrl = ""
+                                                }
                                             }
+                                            else -> Unit
                                         }
-                                        else -> Unit
                                     }
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = fmt.labelEs,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                                color = if (sel) kuro.accent else kuro.textPrimary
-                            )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = fmt.labelEs,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (sel) kuro.accent else kuro.textPrimary
+                                )
+                            }
                         }
                     }
                 }
@@ -790,6 +820,30 @@ private fun TranslationProviderEditorDialog(
                     valueRange = 0f..1f,
                     colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
                 )
+
+                if (format != TranslationApiFormat.MLKIT_OFFLINE) {
+                    Text(
+                        text = if (maxConcurrency == 0) {
+                            "Concurrencia máxima: Automática"
+                        } else {
+                            "Concurrencia máxima: $maxConcurrency en paralelo"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textSecondary
+                    )
+                    Slider(
+                        value = maxConcurrency.toFloat(),
+                        onValueChange = { maxConcurrency = (it + 0.5f).toInt().coerceIn(0, 6) },
+                        valueRange = 0f..6f,
+                        steps = 5,
+                        colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                    )
+                    Text(
+                        text = "Si el proveedor limita solicitudes (HTTP 429), Kuro reduce a 1 y espera automáticamente.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+                }
 
                 OutlinedButton(
                     onClick = {

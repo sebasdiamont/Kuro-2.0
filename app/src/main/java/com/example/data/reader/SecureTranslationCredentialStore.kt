@@ -8,6 +8,7 @@ import com.example.data.local.SettingsDataStore
 import com.example.data.model.AppSettings
 import com.example.data.model.DEFAULT_TRANSLATION_PROVIDERS
 import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.GEMINI_BUILTIN_PROVIDER_ID
 import com.example.data.model.MIGRATED_LEGACY_GEMINI_PROVIDER_ID
 import com.example.data.model.MLKIT_OFFLINE_PROVIDER_ID
 import com.example.data.model.TranslationApiFormat
@@ -183,11 +184,30 @@ class SecureTranslationCredentialStore(private val context: Context) {
             DEFAULT_TRANSLATION_PROVIDERS.forEach { byId[it.id] = it }
             current.forEach { prof ->
                 if (prof.id.isNotBlank()) {
-                    byId[prof.id] = if (prof.id == FREE_BUILTIN_PROVIDER_ID || prof.id == MLKIT_OFFLINE_PROVIDER_ID) {
-                        val builtIn = DEFAULT_TRANSLATION_PROVIDERS.first { it.id == prof.id }
-                        builtIn.copy(timeoutSeconds = prof.timeoutSeconds.coerceIn(10, 120))
-                    } else {
-                        prof
+                    byId[prof.id] = when (prof.id) {
+                        FREE_BUILTIN_PROVIDER_ID, MLKIT_OFFLINE_PROVIDER_ID -> {
+                            val builtIn = DEFAULT_TRANSLATION_PROVIDERS.first { it.id == prof.id }
+                            builtIn.copy(
+                                timeoutSeconds = prof.timeoutSeconds.coerceIn(10, 120),
+                                maxConcurrency = prof.maxConcurrency.coerceIn(0, 6)
+                            )
+                        }
+                        GEMINI_BUILTIN_PROVIDER_ID -> {
+                            val builtIn = DEFAULT_TRANSLATION_PROVIDERS.first { it.id == prof.id }
+                            builtIn.copy(
+                                name = prof.name.trim().ifBlank { builtIn.name },
+                                baseUrl = prof.baseUrl.trim().ifBlank { builtIn.baseUrl },
+                                modelId = prof.modelId.trim().ifBlank { builtIn.modelId },
+                                authMode = prof.authMode,
+                                authHeaderName = prof.authHeaderName.trim().ifBlank { builtIn.authHeaderName },
+                                extraHeadersJson = prof.extraHeadersJson.trim(),
+                                timeoutSeconds = prof.timeoutSeconds.coerceIn(15, 180),
+                                temperature = prof.temperature.coerceIn(0f, 1.5f),
+                                maxConcurrency = prof.maxConcurrency.coerceIn(0, 6),
+                                isBuiltIn = true
+                            )
+                        }
+                        else -> prof.copy(maxConcurrency = prof.maxConcurrency.coerceIn(0, 6))
                     }
                 }
             }
@@ -206,6 +226,19 @@ class SecureTranslationCredentialStore(private val context: Context) {
                 } else {
                     merged.first()
                 }
+        }
+
+        fun resolvePreferredGeminiProvider(
+            providers: List<TranslationProviderProfile>,
+            hasApiKey: (String) -> Boolean
+        ): TranslationProviderProfile {
+            val merged = ensureBuiltInProviders(providers)
+            val geminiProfiles = merged.filter { it.format == TranslationApiFormat.GEMINI_API }
+            return geminiProfiles.firstOrNull { hasApiKey(it.id) && it.modelId.isNotBlank() }
+                ?: geminiProfiles.firstOrNull { hasApiKey(it.id) }
+                ?: geminiProfiles.firstOrNull { it.id == MIGRATED_LEGACY_GEMINI_PROVIDER_ID }
+                ?: geminiProfiles.firstOrNull { it.id == GEMINI_BUILTIN_PROVIDER_ID }
+                ?: DEFAULT_TRANSLATION_PROVIDERS.first { it.id == GEMINI_BUILTIN_PROVIDER_ID }
         }
     }
 }

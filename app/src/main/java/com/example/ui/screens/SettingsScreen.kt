@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,12 +55,15 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
@@ -87,6 +91,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -111,6 +116,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Tune
+import com.example.ui.reader.OfflineLanguageModelsSection
 import com.example.ui.reader.ProviderModuleTarget
 import com.example.ui.reader.TranslationProviderManagerSheet
 import com.example.data.ai.LocalAiModelSpec
@@ -123,6 +129,7 @@ import com.example.data.model.BackupExportFormat
 import com.example.data.model.BackupScope
 import com.example.data.model.DocumentTranslationProvider
 import com.example.data.model.FREE_BUILTIN_PROVIDER_ID
+import com.example.data.model.MLKIT_OFFLINE_PROVIDER_ID
 import com.example.data.model.MangaItem
 import com.example.data.model.PRESET_PALETTES
 import com.example.data.model.PrivateVaultItemMeta
@@ -132,8 +139,13 @@ import com.example.data.model.SavedCustomFont
 import com.example.data.model.ScaleMode
 import com.example.data.model.StorageType
 import com.example.data.model.SwipeSensitivity
+import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.FileParserService
+import com.example.data.reader.BookCacheStats
+import com.example.data.reader.BookTranslationCoordinator
+import com.example.data.reader.BookTranslationCoordinatorRegistry
+import com.example.data.reader.MlKitLocalTranslationManager
 import com.example.data.reader.SecureTranslationCredentialStore
 import com.example.data.reader.resolveBookProvider
 import com.example.data.reader.resolveMangaProvider
@@ -156,7 +168,9 @@ import com.example.ui.theme.LocalKuroStrings
 import com.example.ui.theme.localizedDesc
 import com.example.ui.theme.localizedLabel
 import com.example.ui.theme.parseHexColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -2201,6 +2215,11 @@ private fun SettingsDocumentTranslatorCard(
     onShowMessage: (String) -> Unit
 ) {
     val kuro = LocalKuroColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val coordinator = remember(context) { BookTranslationCoordinatorRegistry.getOrCreate(context.applicationContext) }
+    val mlKitStatuses by MlKitLocalTranslationManager.modelStatuses.collectAsState()
+    val isRefreshingMlKit by MlKitLocalTranslationManager.isRefreshing.collectAsState()
     val selectedWebProvider = DocumentTranslationProvider.fromId(settings.translatorProviderId)
     val mangaProvider = remember(settings.translationProviders, settings.readerSettings.mangaTranslationProviderId) {
         settings.resolveMangaProvider()
@@ -2210,11 +2229,30 @@ private fun SettingsDocumentTranslatorCard(
     }
     var showProviderManager by remember { mutableStateOf(false) }
     var showApiHelp by remember { mutableStateOf(false) }
+    var showOfflineModels by remember { mutableStateOf(false) }
+    var cacheStats by remember { mutableStateOf<BookCacheStats?>(null) }
     var mangaModelOverrideDraft by remember(settings.readerSettings.mangaTranslationModelOverride) {
         mutableStateOf(settings.readerSettings.mangaTranslationModelOverride)
     }
     var bookModelOverrideDraft by remember(settings.bookTranslationModelOverride) {
         mutableStateOf(settings.bookTranslationModelOverride)
+    }
+    val preferredGemini = remember(settings.translationProviders, showProviderManager) {
+        SecureTranslationCredentialStore.resolvePreferredGeminiProvider(settings.translationProviders) {
+            credentialStore.hasApiKey(it)
+        }
+    }
+    val geminiHasKey = remember(preferredGemini.id, showProviderManager) {
+        credentialStore.hasApiKey(preferredGemini.id)
+    }
+
+    LaunchedEffect(showOfflineModels) {
+        if (showOfflineModels) {
+            MlKitLocalTranslationManager.refreshDownloadedModels()
+        }
+    }
+    LaunchedEffect(Unit) {
+        cacheStats = withContext(Dispatchers.IO) { coordinator.cache.getStats() }
     }
 
     SettingsSectionCard(title = "Traductor de libros, manga y documentos", icon = Icons.Default.Translate) {
@@ -2315,6 +2353,89 @@ private fun SettingsDocumentTranslatorCard(
             }
         }
 
+        Spacer(modifier = Modifier.height(10.dp))
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(kuro.bgElevated)
+                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Text(
+                text = "Motor rápido para libros y novelas",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = bookProvider.id == FREE_BUILTIN_PROVIDER_ID,
+                    onClick = {
+                        onUpdateSettings { it.copy(bookTranslationProviderId = FREE_BUILTIN_PROVIDER_ID) }
+                        onShowMessage("Motor de libros: Gratuito integrado")
+                    },
+                    label = { Text("Gratuito", maxLines = 1, softWrap = false) }
+                )
+                FilterChip(
+                    selected = bookProvider.format == TranslationApiFormat.MLKIT_OFFLINE,
+                    onClick = {
+                        onUpdateSettings { it.copy(bookTranslationProviderId = MLKIT_OFFLINE_PROVIDER_ID) }
+                        showOfflineModels = true
+                        onShowMessage("Motor de libros: Local sin conexión (ML Kit)")
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.PhoneAndroid, null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("Local (ML Kit)", maxLines = 1, softWrap = false) }
+                )
+                FilterChip(
+                    selected = bookProvider.format == TranslationApiFormat.GEMINI_API,
+                    onClick = {
+                        onUpdateSettings { it.copy(bookTranslationProviderId = preferredGemini.id) }
+                        if (!geminiHasKey) {
+                            showProviderManager = true
+                        }
+                        onShowMessage("Motor de libros: ${preferredGemini.name}")
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.AutoAwesome, null, modifier = Modifier.size(15.dp))
+                    },
+                    label = { Text("Gemini", maxLines = 1, softWrap = false) }
+                )
+            }
+            Text(
+                text = when (bookProvider.format) {
+                    TranslationApiFormat.GEMINI_API ->
+                        if (geminiHasKey) "Gemini ofrece la mayor calidad literaria y coherencia usando bloques y contexto."
+                        else "Gemini ofrece la mayor calidad literaria, pero requiere configurar tu clave API en Proveedores."
+                    TranslationApiFormat.MLKIT_OFFLINE ->
+                        "Traducción rápida y sin internet en el dispositivo. Descarga abajo los idiomas necesarios. Su calidad literaria es inferior a Gemini."
+                    TranslationApiFormat.FREE_BUILTIN ->
+                        "Opción sencilla sin claves ni cuentas (requiere internet)."
+                    else -> "Proveedor personalizado activo: ${bookProvider.name}."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = kuro.textSecondary
+            )
+            if (bookProvider.format == TranslationApiFormat.GEMINI_API && !geminiHasKey) {
+                OutlinedButton(
+                    onClick = { showProviderManager = true },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Key, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Configurar clave API de Gemini", color = kuro.accent)
+                }
+            }
+        }
+
         if (settings.translatorUiAdvancedMode) {
             Spacer(modifier = Modifier.height(10.dp))
             Column(
@@ -2354,7 +2475,7 @@ private fun SettingsDocumentTranslatorCard(
                     )
                 }
 
-                if (!mangaProvider.isBuiltIn) {
+                if (!mangaProvider.isBuiltIn || mangaProvider.requiresManualModelId) {
                     OutlinedTextField(
                         value = mangaModelOverrideDraft,
                         onValueChange = {
@@ -2370,7 +2491,7 @@ private fun SettingsDocumentTranslatorCard(
                     )
                 }
 
-                if (!bookProvider.isBuiltIn) {
+                if (!bookProvider.isBuiltIn || bookProvider.requiresManualModelId) {
                     OutlinedTextField(
                         value = bookModelOverrideDraft,
                         onValueChange = {
@@ -2396,6 +2517,125 @@ private fun SettingsDocumentTranslatorCard(
                     Spacer(Modifier.width(8.dp))
                     Text("Gestionar proveedores y APIs externas", maxLines = 1, softWrap = false)
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(kuro.bgElevated)
+                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            val downloadedCount = mlKitStatuses.values.count { it.isDownloaded }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showOfflineModels = !showOfflineModels }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.PhoneAndroid, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                    Column {
+                        Text(
+                            text = "Modelos de idioma sin conexión (ML Kit)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = if (downloadedCount > 0) {
+                                "$downloadedCount modelo(s) descargado(s) en el dispositivo"
+                            } else {
+                                "Descarga solo los idiomas que necesites (sin API)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textSecondary
+                        )
+                    }
+                }
+                Icon(
+                    if (showOfflineModels) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (showOfflineModels) "Ocultar modelos" else "Mostrar modelos",
+                    tint = kuro.textSecondary
+                )
+            }
+            AnimatedVisibility(visible = showOfflineModels) {
+                OfflineLanguageModelsSection(
+                    modelStatuses = mlKitStatuses,
+                    isRefreshing = isRefreshingMlKit,
+                    onRefresh = { scope.launch { MlKitLocalTranslationManager.refreshDownloadedModels() } },
+                    onDownload = { code ->
+                        scope.launch {
+                            MlKitLocalTranslationManager.downloadLanguageModel(code).onFailure { err ->
+                                onShowMessage(err.message ?: "Error descargando modelo de idioma")
+                            }
+                        }
+                    },
+                    onDelete = { code ->
+                        scope.launch {
+                            MlKitLocalTranslationManager.deleteLanguageModel(code).onFailure { err ->
+                                onShowMessage(err.message ?: "Error eliminando modelo de idioma")
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(kuro.bgElevated)
+                .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "Caché de traducciones de libros",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.textPrimary
+                )
+                val stats = cacheStats
+                Text(
+                    text = if (stats == null) {
+                        "Calculando uso en disco..."
+                    } else {
+                        val base = "${stats.entryCount} bloques · ${BookTranslationCoordinator.formatBytesEs(stats.totalBytes)}"
+                        if (stats.resumableJobCount > 0) "$base · ${stats.resumableJobCount} pendiente(s)" else base
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textSecondary
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { coordinator.cache.clearSegmentCache() }
+                        cacheStats = withContext(Dispatchers.IO) { coordinator.cache.getStats() }
+                        onShowMessage("Caché de traducciones de libros limpiada")
+                    }
+                },
+                enabled = (cacheStats?.entryCount ?: 0) > 0,
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Icon(Icons.Default.CleaningServices, null, tint = kuro.accent, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Limpiar", color = kuro.textPrimary, style = MaterialTheme.typography.labelSmall)
             }
         }
 
