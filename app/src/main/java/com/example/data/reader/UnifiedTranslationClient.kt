@@ -7,8 +7,14 @@ import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationAuthMode
 import com.example.data.model.TranslationProviderProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.FormBody
@@ -23,9 +29,11 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 enum class TranslationErrorCategory {
     NO_INTERNET,
@@ -44,7 +52,7 @@ enum class TranslationErrorCategory {
     LOCAL_ERROR
 }
 
-class TranslationFailureException(
+open class TranslationFailureException(
     val category: TranslationErrorCategory,
     val userMessageEs: String,
     val retryable: Boolean,
@@ -480,7 +488,7 @@ object UnifiedTranslationClient {
     ): Result<Map<String, String>> {
         if (entries.isEmpty()) return Result.success(emptyMap())
         val normTarget = normalizeFreeLangCode(targetLang)
-        val out = java.util.concurrent.ConcurrentHashMap<String, String>(entries.size)
+        val out = ConcurrentHashMap<String, String>(entries.size)
 
         // 1. Resolve in-memory cached entries & deduplicate identical texts within this batch
         val duplicateMap = LinkedHashMap<String, MutableList<SegmentEntry>>()
@@ -512,15 +520,14 @@ object UnifiedTranslationClient {
         val batches = groupForFreeEndpoint(uniquePending)
         val client = clientForTimeout(profile.timeoutSeconds)
         val endpoint = profile.baseUrl.trim().ifBlank { FREE_GTX_ENDPOINT }
-        val batchSemaphore = kotlinx.coroutines.sync.Semaphore(4)
-        val firstFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val batchSemaphore = Semaphore(4)
+        val firstFailure = AtomicReference<Throwable?>(null)
 
-        kotlinx.coroutines.coroutineScope {
-            batches.map { batch ->
-                kotlinx.coroutines.async {
-                    batchSemaphore.acquire()
-                    try {
-                        val res = translateFreeBatchRecursive(
+        coroutineScope<Unit> {
+            val jobs: List<Deferred<Unit>> = batches.map { batch ->
+                async<Unit> {
+                    batchSemaphore.withPermit {
+                        val res: Result<Map<String, String>> = translateFreeBatchRecursive(
                             client = client,
                             endpoint = endpoint,
                             sourceLang = sourceLang,
@@ -545,6 +552,7 @@ object UnifiedTranslationClient {
                                 }
                             }
                         }.onFailure { err ->
+                            if (err is CancellationException) throw err
                             firstFailure.compareAndSet(null, err)
                             val partial = (err as? PartialTranslationException)?.partialTranslations
                             if (!partial.isNullOrEmpty()) {
@@ -564,11 +572,10 @@ object UnifiedTranslationClient {
                                 }
                             }
                         }
-                    } finally {
-                        batchSemaphore.release()
                     }
                 }
-            }.forEach { it.await() }
+            }
+            jobs.awaitAll()
         }
 
         val ordered = LinkedHashMap<String, String>(entries.size)
@@ -576,7 +583,11 @@ object UnifiedTranslationClient {
 
         val failure = firstFailure.get()
         if (failure != null) {
-            val txFail = (failure as? TranslationFailureException) ?: classifyThrowable(failure, profile, isFreeBuiltIn = true)
+            val txFail: TranslationFailureException = when (failure) {
+                is PartialTranslationException -> failure.primaryFailure
+                is TranslationFailureException -> failure
+                else -> classifyThrowable(failure, profile, isFreeBuiltIn = true)
+            }
             return if (ordered.isNotEmpty()) {
                 Result.failure(PartialTranslationException(ordered, txFail))
             } else {
@@ -655,11 +666,11 @@ object UnifiedTranslationClient {
 
         // Delimiters altered/dropped or batch failed: bisect in parallel cleanly while preserving any successful half
         val mid = batch.size / 2
-        val (leftRes, rightRes) = kotlinx.coroutines.coroutineScope {
-            val leftDef = kotlinx.coroutines.async {
+        val (leftRes, rightRes) = coroutineScope<Pair<Result<Map<String, String>>, Result<Map<String, String>>>> {
+            val leftDef: Deferred<Result<Map<String, String>>> = async {
                 translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(0, mid), preserveInlineMarkers, depth + 1)
             }
-            val rightDef = kotlinx.coroutines.async {
+            val rightDef: Deferred<Result<Map<String, String>>> = async {
                 translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(mid, batch.size), preserveInlineMarkers, depth + 1)
             }
             leftDef.await() to rightDef.await()
@@ -667,15 +678,25 @@ object UnifiedTranslationClient {
 
         val merged = LinkedHashMap<String, String>(batch.size)
         leftRes.onSuccess { merged.putAll(it) }
-            .onFailure { err -> (err as? PartialTranslationException)?.partialTranslations?.let { merged.putAll(it) } }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                (err as? PartialTranslationException)?.partialTranslations?.let { merged.putAll(it) }
+            }
         rightRes.onSuccess { merged.putAll(it) }
-            .onFailure { err -> (err as? PartialTranslationException)?.partialTranslations?.let { merged.putAll(it) } }
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                (err as? PartialTranslationException)?.partialTranslations?.let { merged.putAll(it) }
+            }
 
-        val subErr = leftRes.exceptionOrNull() ?: rightRes.exceptionOrNull()
+        val subErr: Throwable? = leftRes.exceptionOrNull() ?: rightRes.exceptionOrNull()
         return if (subErr == null) {
             Result.success(merged)
         } else {
-            val txErr = (subErr as? TranslationFailureException) ?: classifyThrowable(subErr, null, isFreeBuiltIn = true)
+            val txErr: TranslationFailureException = when (subErr) {
+                is PartialTranslationException -> subErr.primaryFailure
+                is TranslationFailureException -> subErr
+                else -> classifyThrowable(subErr, null, isFreeBuiltIn = true)
+            }
             if (merged.isNotEmpty()) {
                 Result.failure(PartialTranslationException(merged, txErr))
             } else {

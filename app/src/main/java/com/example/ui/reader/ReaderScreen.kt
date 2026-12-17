@@ -1593,8 +1593,11 @@ fun ReaderScreen(
                     val regionLabel = when (editBlock.regionType) {
                         MangaTextRegionType.DIALOGUE_BUBBLE -> "Burbuja de diálogo"
                         MangaTextRegionType.NARRATION_BOX -> "Cuadro de narración"
+                        MangaTextRegionType.SMALL_DIALOGUE -> "Diálogo pequeño"
+                        MangaTextRegionType.VERTICAL_TEXT -> "Texto vertical"
+                        MangaTextRegionType.CURVED_TEXT -> "Texto curvado"
                         MangaTextRegionType.SFX_ONOMATOPOEIA -> "Onomatopeya / Rótulo"
-                        MangaTextRegionType.FREE_SCENE_TEXT -> "Texto libre"
+                        MangaTextRegionType.OUTSIDE_BUBBLE -> "Texto libre"
                     }
                     AlertDialog(
                         onDismissRequest = { editingBubbleRequest = null },
