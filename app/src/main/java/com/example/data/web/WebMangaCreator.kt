@@ -128,7 +128,10 @@ object WebMangaCreator {
     ): Boolean {
         val maxDim = maxOf(w, h)
         val minDim = minOf(w, h)
-        return minDim < 120 || maxDim < 180
+        if (minDim < 120 || maxDim < 180) return true
+        if (WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) && maxDim < 720) return true
+        if (domWidth >= 600 && w in 1 until ((domWidth * 0.62f).toInt())) return true
+        return false
     }
 
     private fun computeCrc32(bytes: ByteArray): Long {
@@ -1894,7 +1897,7 @@ object WebMangaCreator {
             return acceptCandidateOutcome(rawOutcome.first, rawOutcome.second, rawOutcome.third, spec)
         }
 
-        // Phase 1: Single unified network pass — never re-tests identical URLs
+        // Phase 1: Single unified network pass — never re-tests identical URLs and never stops early on small/thumb candidates
         for (i in candidatesToTest.indices) {
             if (isCancelledOrPaused()) {
                 return FetchAttemptResult(error = "Pausado")
@@ -1907,11 +1910,16 @@ object WebMangaCreator {
                 else -> 1
             }
             val isFullQualityHit = testCandidateSpec(spec, maxRetries = retriesForSpec)
+            val currentBest = bestPayload
+            val currentIsVerifiedOriginal = currentBest != null &&
+                !currentBest.isThumbnailWarning &&
+                !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
+                maxOf(currentBest.width, currentBest.height) >= 720
             val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
             }
-            if (isFullQualityHit && (!remainingNonSpeculativeUpgrades || spec.url == baseHighResUrl || i >= baseIndex)) {
+            if (isFullQualityHit && currentIsVerifiedOriginal && (!remainingNonSpeculativeUpgrades || spec.url == baseHighResUrl || i >= baseIndex)) {
                 break
             }
         }
@@ -2775,12 +2783,16 @@ object WebMangaCreator {
                     }
                     val body = resp.body ?: return@withHostConcurrencyPermit null
                     val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
-                    val expectedLen = body.contentLength().takeIf { it in 1024L..24_000_000L }?.toInt() ?: (256 * 1024)
+                    val rawContentLength = body.contentLength()
+                    val expectedLen = rawContentLength.takeIf { it in 1024L..24_000_000L }?.toInt() ?: (256 * 1024)
                     val bytes = readImageResponseBytes(
                         inputStream = body.byteStream(),
                         expectedLength = expectedLen,
                         isCancelledOrPaused = isCancelledOrPaused
                     )
+                    if (rawContentLength > 0L && bytes.size.toLong() < rawContentLength) {
+                        throw IOException("Descarga de imagen incompleta (${bytes.size}/$rawContentLength bytes)")
+                    }
                     return Triple(bytes, contentType, currentUrl)
                 }
             } ?: return null
@@ -2857,6 +2869,9 @@ object WebMangaCreator {
         }
 
         val realExt = detectImageExtension(bytes, contentType, url) ?: return null
+        if (!isRasterContainerComplete(bytes, realExt)) {
+            return null
+        }
         val headerBounds = parseRasterHeaderDimensions(bytes)
         if (headerBounds != null) {
             return Triple(bytes, realExt, headerBounds)
@@ -2894,6 +2909,51 @@ object WebMangaCreator {
         }
 
         return null
+    }
+
+    internal fun isRasterContainerComplete(bytes: ByteArray, ext: String): Boolean {
+        if (bytes.size < 32) return false
+        return when (ext.lowercase()) {
+            "jpg", "jpeg" -> {
+                if (bytes[0] != 0xFF.toByte() || bytes[1] != 0xD8.toByte()) return false
+                val scanStart = (bytes.size - 128).coerceAtLeast(2)
+                var hasEoi = false
+                for (i in bytes.size - 2 downTo scanStart) {
+                    if (bytes[i] == 0xFF.toByte() && bytes[i + 1] == 0xD9.toByte()) {
+                        hasEoi = true
+                        break
+                    }
+                }
+                hasEoi
+            }
+            "png" -> {
+                if (bytes[0] != 0x89.toByte() || bytes[1] != 0x50.toByte() || bytes[2] != 0x4E.toByte() || bytes[3] != 0x47.toByte()) {
+                    return false
+                }
+                val tailStart = (bytes.size - 32).coerceAtLeast(8)
+                var hasIend = false
+                for (i in bytes.size - 8 downTo tailStart) {
+                    if (bytes[i] == 0x49.toByte() && bytes[i + 1] == 0x45.toByte() &&
+                        bytes[i + 2] == 0x4E.toByte() && bytes[i + 3] == 0x44.toByte()
+                    ) {
+                        hasIend = true
+                        break
+                    }
+                }
+                hasIend
+            }
+            "webp" -> {
+                if (bytes[0] != 0x52.toByte() || bytes[1] != 0x49.toByte() || bytes[2] != 0x46.toByte() || bytes[3] != 0x46.toByte()) {
+                    return false
+                }
+                val riffLen = ((bytes[4].toInt() and 0xFF)) or
+                    ((bytes[5].toInt() and 0xFF) shl 8) or
+                    ((bytes[6].toInt() and 0xFF) shl 16) or
+                    ((bytes[7].toInt() and 0xFF) shl 24)
+                riffLen <= 0 || (riffLen.toLong() + 8L) <= (bytes.size.toLong() + 8L)
+            }
+            else -> true
+        }
     }
 
     internal fun parseRasterHeaderDimensions(bytes: ByteArray): Pair<Int, Int>? {

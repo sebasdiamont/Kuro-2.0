@@ -2590,6 +2590,51 @@ object WebSeriesCrawler {
             }
         }
 
+        // 2. Direct SSR / Themesia / Madara / script-array HTTP fast path (skips full WebView visual load)
+        val cookies = HiddenWebViewHost.getCookiesForUrl(url)
+        val html = httpGetText(url, cookies = cookies, referer = url)
+        if (!html.isNullOrBlank() && !isCloudflareChallengeText(html)) {
+            val scriptImages = parseThemesiaReaderScriptImages(html, url)
+            val directImages = if (scriptImages.size >= 2) {
+                scriptImages
+            } else {
+                parseGenericHtmlMangaImages(html, url)
+            }
+            val validNonThumb = directImages.count { img ->
+                val target = img.highResUrl ?: img.url
+                target.startsWith("http", ignoreCase = true) && !WebPageImageScanner.isLikelyThumbnailUrl(target)
+            }
+            if (directImages.size >= 2 && validNonThumb >= 2 && directImages.none { it.url.startsWith("blob:", ignoreCase = true) }) {
+                val upgraded = directImages.mapIndexed { idx, img ->
+                    val rawMain = img.highResUrl ?: img.url
+                    val derived = WebMangaCreator.deriveFullResolutionCandidates(rawMain, includeSpeculative = false)
+                    val allCands = (derived + img.candidateUrls + listOfNotNull(img.highResUrl, img.url))
+                        .map { WebMangaCreator.normalizeFetchUrl(it, url) }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    val nonThumbTop = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) } ?: rawMain
+                    img.copy(
+                        id = "http_m_${chapterLink.index}_$idx",
+                        url = nonThumbTop,
+                        highResUrl = nonThumbTop,
+                        candidateUrls = allCands,
+                        selected = true
+                    )
+                }
+                return CrawledChapterMangaResult(
+                    stagedChapter = StagedWebChapter(
+                        id = "crawl_http_${chapterLink.index}_${System.currentTimeMillis()}",
+                        chapterNumber = chapterLink.index,
+                        title = chapterLink.title.ifBlank { extractTitleTag(html).ifBlank { "Capítulo ${chapterLink.index}" } },
+                        pageUrl = url,
+                        userAgent = HiddenWebViewHost.resolveBrowserUserAgent(context),
+                        cookies = cookies,
+                        images = upgraded
+                    )
+                )
+            }
+        }
+
         return null
     }
 
@@ -2673,13 +2718,16 @@ object WebSeriesCrawler {
                 else resolveAbsUrl(baseUrl, c)
             }.distinct()
             if (seen.add(abs)) {
+                val derived = WebMangaCreator.deriveFullResolutionCandidates(abs, includeSpeculative = false)
+                val allCands = (derived + normExtras + abs).distinct()
+                val preferred = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) } ?: abs
                 out.add(
                     ExtractedWebImage(
                         id = "himg_${out.size}",
-                        url = abs,
-                        highResUrl = abs,
+                        url = preferred,
+                        highResUrl = preferred,
                         selected = true,
-                        candidateUrls = (listOf(abs) + normExtras).distinct()
+                        candidateUrls = allCands
                     )
                 )
             }
@@ -2822,13 +2870,15 @@ object WebSeriesCrawler {
             stage = "WEBVIEW_UNIFIED_SCAN",
             message = "Reconociendo imágenes en capítulo ${chapterLink.index} con WebView real: ${KuroDiagnostics.sanitizeUrl(chapterLink.url)}"
         )
+        val interceptedNetworkImgs = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
         val outcome = runOffscreenScriptWithRetryOutcome(
             context = context,
             targetUrl = chapterLink.url,
             script = WebPageImageScanner.PAGE_IMAGE_SCANNER_JS,
             adGuardEnabled = adGuardEnabled,
             allowImagesAndLazyScroll = true,
-            onStatus = onStatus
+            onStatus = onStatus,
+            capturedImageUrlsOut = interceptedNetworkImgs
         )
         val raw = outcome.rawJson
         if (raw.isNullOrBlank() || raw == "null") {
@@ -2896,22 +2946,73 @@ object WebSeriesCrawler {
         }
 
         val filteredDraft = draft?.let { WebPageImageScanner.filterRelevantMangaDraft(it) }
-        val capturedImages = filteredDraft?.images
+        val baseCaptured = filteredDraft?.images
             ?.filter { img ->
                 img.selected ||
                     (!img.highResUrl.isNullOrBlank() && !img.qualityReason.contains("fuera del visor", ignoreCase = true)) ||
                     (img.width == 0 && img.height == 0 && !img.qualityReason.contains("fuera del visor", ignoreCase = true) && !img.qualityReason.contains("miniatura", ignoreCase = true))
             }
             ?.ifEmpty { filteredDraft.images }
-            ?.mapIndexed { idx, img ->
+            .orEmpty()
+
+        val noiseImagePattern = Regex("""(favicon|logo|avatar|icon|badge|emoji|spinner|loader|loading|blank|placeholder|ads?|doubleclick|banner)""", RegexOption.IGNORE_CASE)
+        val filteredNetworkImgs = synchronized(interceptedNetworkImgs) {
+            interceptedNetworkImgs.filter { u ->
+                !noiseImagePattern.containsMatchIn(u.substringAfterLast('/')) &&
+                    !WebPageImageScanner.isLikelyThumbnailUrl(u)
+            }
+        }
+
+        val combinedList = if (baseCaptured.size < 2 && filteredNetworkImgs.size >= 2) {
+            filteredNetworkImgs.mapIndexed { idx, netUrl ->
+                val derived = WebMangaCreator.deriveFullResolutionCandidates(netUrl, includeSpeculative = false)
+                val allCands = (derived + netUrl).distinct()
+                val preferred = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) } ?: netUrl
+                ExtractedWebImage(
+                    id = "cimg_${chapterLink.index}_$idx",
+                    url = preferred,
+                    highResUrl = preferred,
+                    selected = true,
+                    candidateUrls = allCands
+                )
+            }
+        } else {
+            val domKnownUrls = baseCaptured.flatMap { it.candidateUrls + listOfNotNull(it.url, it.highResUrl) }.toSet()
+            val extraNetworkImgs = filteredNetworkImgs
+                .filter { it !in domKnownUrls && !domKnownUrls.any { d -> d.contains(it.substringAfterLast('/')) } }
+                .take(4)
+            val upgradedCaptured = baseCaptured.mapIndexed { idx, img ->
+                val rawTarget = img.highResUrl ?: img.url
+                val derived = WebMangaCreator.deriveFullResolutionCandidates(rawTarget, includeSpeculative = false)
+                val allCands = (derived + img.candidateUrls + listOfNotNull(img.highResUrl, img.url))
+                    .map { WebMangaCreator.normalizeFetchUrl(it, resolvedPageUrl) }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                val bestNonThumb = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
                 img.copy(
                     id = "cimg_${chapterLink.index}_$idx",
+                    url = bestNonThumb ?: img.url,
+                    highResUrl = bestNonThumb ?: img.highResUrl,
+                    candidateUrls = allCands,
                     selected = true
                 )
             }
-            .orEmpty()
+            if (upgradedCaptured.isEmpty() && extraNetworkImgs.isNotEmpty()) {
+                extraNetworkImgs.mapIndexed { idx, u ->
+                    ExtractedWebImage(
+                        id = "cimg_${chapterLink.index}_net_$idx",
+                        url = u,
+                        highResUrl = u,
+                        selected = true,
+                        candidateUrls = listOf(u)
+                    )
+                }
+            } else {
+                upgradedCaptured
+            }
+        }
 
-        if (draft == null || capturedImages.isEmpty()) {
+        if (draft == null || combinedList.isEmpty()) {
             return CrawledChapterMangaResult(
                 null,
                 outcome.errorReason ?: "No se detectaron imágenes válidas en el capítulo"
@@ -2927,7 +3028,7 @@ object WebSeriesCrawler {
                 userAgent = HiddenWebViewHost.stripWebViewToken(draft.userAgent)
                     .ifBlank { HiddenWebViewHost.resolveBrowserUserAgent(context) },
                 cookies = cookies,
-                images = capturedImages
+                images = combinedList
             )
         )
     }
@@ -2956,7 +3057,8 @@ object WebSeriesCrawler {
         script: String,
         adGuardEnabled: Boolean,
         allowImagesAndLazyScroll: Boolean = false,
-        onStatus: ((String) -> Unit)? = null
+        onStatus: ((String) -> Unit)? = null,
+        capturedImageUrlsOut: MutableSet<String>? = null
     ): OffscreenScriptOutcome {
         var lastOutcome = OffscreenScriptOutcome(null, "Error de carga")
         for (attempt in 0..1) {
@@ -2966,7 +3068,8 @@ object WebSeriesCrawler {
                 script = script,
                 adGuardEnabled = adGuardEnabled,
                 allowImagesAndLazyScroll = allowImagesAndLazyScroll,
-                onStatus = onStatus
+                onStatus = onStatus,
+                capturedImageUrlsOut = capturedImageUrlsOut
             )
             if (!res.rawJson.isNullOrBlank() && res.rawJson != "null") return res
             lastOutcome = res
@@ -2988,7 +3091,8 @@ object WebSeriesCrawler {
         script: String,
         adGuardEnabled: Boolean,
         allowImagesAndLazyScroll: Boolean = false,
-        onStatus: ((String) -> Unit)? = null
+        onStatus: ((String) -> Unit)? = null,
+        capturedImageUrlsOut: MutableSet<String>? = null
     ): OffscreenScriptOutcome {
         var challengeEverDetected = false
         return withTimeoutOrNull(OFFSCREEN_SCRIPT_TIMEOUT_MS) {
@@ -3061,19 +3165,29 @@ object WebSeriesCrawler {
                             return 'CHALLENGE';
                           }
                           var ready = document.readyState === 'complete';
+                          var interactiveOrComplete = document.readyState !== 'loading';
                           var imgs = document.querySelectorAll('img');
                           var largeMedia = 0;
+                          var directUrlMedia = 0;
+                          var hasBlobOrCanvas = document.querySelectorAll('canvas').length > 0;
                           for (var i = 0; i < imgs.length; i++) {
                             var el = imgs[i];
+                            var rawCur = el.currentSrc || el.getAttribute('src') || '';
+                            if (rawCur.indexOf('blob:') === 0) hasBlobOrCanvas = true;
                             var r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-                            var hasLazy = !!(el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('data-url'));
+                            var hasLazy = !!(el.getAttribute('data-full') || el.getAttribute('data-full-url') || el.getAttribute('data-src') || el.getAttribute('data-original') || el.getAttribute('data-lazy-src') || el.getAttribute('data-srcset') || el.getAttribute('data-url'));
+                            var directValidSrc = rawCur && rawCur.indexOf('http') === 0 && !/(blank|placeholder|spinner|loading|loader|1x1|favicon|avatar)/i.test(rawCur);
                             var inReader = !!(el.closest && el.closest('.reading-content, #readerarea, .container-chapter-reader, #_imageList, .chapter-content, .page-break, .viewer_img, main'));
                             if (hasLazy || inReader || (el.naturalWidth || 0) >= 200 || r.width >= 200 || r.height >= 200) {
                               largeMedia++;
                             }
+                            if ((hasLazy || directValidSrc) && !isCf) {
+                              directUrlMedia++;
+                            }
                           }
                           var canvasLen = document.querySelectorAll('canvas').length;
                           var scriptsHaveMedia = /(ts_reader|chapterImages|chapter_data|pageList|imageList|"images"\s*:)/i.test(document.documentElement ? document.documentElement.innerHTML : '');
+                          if (interactiveOrComplete && !hasBlobOrCanvas && (directUrlMedia >= 2 || scriptsHaveMedia)) return 'FAST_DIRECT';
                           return (ready && (largeMedia >= 2 || canvasLen >= 1 || scriptsHaveMedia)) ? 'READY' : 'WAIT';
                         })();
                         """.trimIndent()
@@ -3415,6 +3529,7 @@ object WebSeriesCrawler {
                         webView.evaluateJavascript(readinessProbeJs) { probeResult ->
                             if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
                             val isChallenge = probeResult?.contains("CHALLENGE") == true
+                            val isFastDirect = probeResult?.contains("FAST_DIRECT") == true
                             val isReady = probeResult?.contains("READY") == true
                             if (isChallenge) {
                                 challengeEverDetected = true
@@ -3427,6 +3542,14 @@ object WebSeriesCrawler {
                                     webView.postDelayed({
                                         pollReadinessAndExtract(activeGen, attempt + 1, challengeNotified = true)
                                     }, 450L)
+                                }
+                                return@evaluateJavascript
+                            }
+                            if (isFastDirect && allowImagesAndLazyScroll) {
+                                // Direct URLs / scripts already present: hydrate lazy attrs and extract immediately without waiting for visual paint/scroll
+                                webView.evaluateJavascript(WebPageImageScanner.PAGE_LAZY_HYDRATION_JS) { _ ->
+                                    if (!cont.isActive || destroyed || hasCompletedExtraction || activeGen != generation) return@evaluateJavascript
+                                    runFinalExtraction(challengeStuck = false)
                                 }
                                 return@evaluateJavascript
                             }
@@ -3454,6 +3577,7 @@ object WebSeriesCrawler {
                     }
 
                     var hasAnyMainPageFinished = false
+                    val networkImgPattern = Regex("""\.(?:jpe?g|png|webp|avif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE)
                     webView.webChromeClient = WebChromeClient()
                     webView.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
@@ -3475,11 +3599,22 @@ object WebSeriesCrawler {
                             view: WebView?,
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
-                            if (!adGuardEnabled) return null
+                            val reqUrl = request?.url?.toString().orEmpty()
                             val host = request?.url?.host?.lowercase() ?: return null
-                            return if (AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
-                                WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                            } else null
+                            if (adGuardEnabled && AdGuardDnsBlocker.isHostBlocked(host, useAdGuardDns = true, allowRemoteDoH = false)) {
+                                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                            }
+                            if (allowImagesAndLazyScroll && capturedImageUrlsOut != null && reqUrl.startsWith("http", ignoreCase = true)) {
+                                val accept = request?.requestHeaders?.get("Accept").orEmpty()
+                                val dest = request?.requestHeaders?.get("Sec-Fetch-Dest").orEmpty()
+                                if (dest.equals("image", ignoreCase = true) ||
+                                    accept.contains("image/", ignoreCase = true) ||
+                                    networkImgPattern.containsMatchIn(reqUrl)
+                                ) {
+                                    capturedImageUrlsOut.add(reqUrl)
+                                }
+                            }
+                            return null
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {

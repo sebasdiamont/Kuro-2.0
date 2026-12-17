@@ -423,7 +423,7 @@ object BookChapterTranslator {
             maxUpperBound = maxWorkers,
             initialWorkers = maxWorkers
         )
-        val semaphore = Semaphore(maxWorkers.coerceIn(1, 3))
+        val semaphore = Semaphore(maxWorkers.coerceIn(1, 6))
         val completedChunkCounter = AtomicInteger(initialChunks.count { it.status == BookChunkStatus.DONE })
         val effectiveModel = UnifiedTranslationClient.effectiveModelId(profile, modelOverride)
             .ifBlank { profile.name }
@@ -448,12 +448,19 @@ object BookChapterTranslator {
                     async {
                         semaphore.withPermit {
                             controller.awaitCooldownIfNeeded()
+                            val chunkAccumulatedMap = LinkedHashMap<String, String>(workItem.translatedMap)
                             var resultMap: Map<String, String>? = null
                             var lastErr: Throwable? = null
 
                             for (attempt in 0..1) {
                                 if (attempt > 0) {
                                     controller.awaitCooldownIfNeeded()
+                                }
+                                val pendingSegments = workItem.segments.filterNot { chunkAccumulatedMap.containsKey(it.id) }
+                                if (pendingSegments.isEmpty()) {
+                                    resultMap = chunkAccumulatedMap
+                                    lastErr = null
+                                    break
                                 }
                                 val t0 = System.currentTimeMillis()
                                 val res = UnifiedTranslationClient.translateBookSegments(
@@ -462,18 +469,24 @@ object BookChapterTranslator {
                                     modelOverride = modelOverride,
                                     sourceLang = sourceLang,
                                     targetLang = targetLang,
-                                    segments = workItem.segments,
+                                    segments = pendingSegments,
                                     chapterTitle = chapterTitle
                                 )
                                 val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                                 if (res.isSuccess) {
                                     controller.recordSuccess(elapsed)
-                                    resultMap = res.getOrNull()
+                                    chunkAccumulatedMap.putAll(res.getOrNull().orEmpty())
+                                    resultMap = chunkAccumulatedMap
                                     lastErr = null
                                     break
                                 } else {
                                     val err = res.exceptionOrNull()!!
                                     if (err is CancellationException) throw err
+                                    (err as? PartialTranslationException)?.partialTranslations?.let { partial ->
+                                        partial.forEach { (id, txt) ->
+                                            if (txt.isNotBlank()) chunkAccumulatedMap[id] = txt
+                                        }
+                                    }
                                     lastErr = err
                                     controller.recordFailure(err)
                                     val txErr = err as? TranslationFailureException
@@ -502,6 +515,7 @@ object BookChapterTranslator {
                                     ?: "Error en el bloque ${workItem.chunkIndex + 1}."
                                 chunkStates[workItem.chunkIndex] = workItem.copy(
                                     status = BookChunkStatus.FAILED,
+                                    translatedMap = chunkAccumulatedMap,
                                     errorMessage = msg
                                 )
                             }

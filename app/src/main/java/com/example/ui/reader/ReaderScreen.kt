@@ -59,6 +59,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
@@ -141,9 +142,11 @@ import com.example.data.parser.ReaderDocumentSession
 import com.example.data.parser.ReaderPageDecodeResult
 import com.example.data.reader.MangaChapterTranslationCoordinator
 import com.example.data.reader.MangaProgressUiVisibility
+import com.example.data.reader.MangaTextRegionType
 import com.example.data.reader.PageTranslationResult
 import com.example.data.reader.PageTranslationStatus
 import com.example.data.reader.SecureTranslationCredentialStore
+import com.example.data.reader.TranslatedTextBlockOverlay
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -206,6 +209,8 @@ fun ReaderScreen(
     var resetZoomSignal by remember { mutableIntStateOf(0) }
     var cascadeAutoScrollPaused by remember(manga.id) { mutableStateOf(false) }
     var autoPageAdvancePaused by remember(manga.id) { mutableStateOf(false) }
+    var editingBubbleRequest by remember(manga.id) { mutableStateOf<Pair<Int, TranslatedTextBlockOverlay>?>(null) }
+    var confirmReprocessWithManualEdits by remember { mutableStateOf(false) }
 
     val resolvedCredStore = remember(translationCredentialStore, context) {
         translationCredentialStore ?: SecureTranslationCredentialStore(context.applicationContext)
@@ -312,7 +317,9 @@ fun ReaderScreen(
         showBookmarksSheet,
         showThumbnailsSheet,
         showChaptersSheet,
-        showJumpDialog
+        showJumpDialog,
+        editingBubbleRequest,
+        confirmReprocessWithManualEdits
     ) {
         if (showControls &&
             readerSettings.autoHideControls &&
@@ -320,7 +327,9 @@ fun ReaderScreen(
             !showBookmarksSheet &&
             !showThumbnailsSheet &&
             !showChaptersSheet &&
-            !showJumpDialog
+            !showJumpDialog &&
+            editingBubbleRequest == null &&
+            !confirmReprocessWithManualEdits
         ) {
             delay(3600)
             showControls = false
@@ -537,10 +546,12 @@ fun ReaderScreen(
                         showSettingsSheet,
                         showChaptersSheet,
                         showThumbnailsSheet,
-                        showBookmarksSheet
+                        showBookmarksSheet,
+                        editingBubbleRequest
                     ) {
                         if (!readerSettings.cascadeAutoScrollEnabled || cascadeAutoScrollPaused ||
-                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
+                            isPinchingWebtoon || showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet ||
+                            editingBubbleRequest != null
                         ) {
                             return@LaunchedEffect
                         }
@@ -655,9 +666,8 @@ fun ReaderScreen(
                                     resetZoomSignal = resetZoomSignal,
                                     translationResult = translatedPages[pageNum],
                                     showTranslationOverlay = isTranslationEnabled && pageNum in activeChapterScope.third,
-                                    translationFontScale = readerSettings.mangaTranslationFontScale,
-                                    translationColorMode = readerSettings.mangaTranslationColorMode,
-                                    translationPresentation = readerSettings.mangaTranslationPresentation,
+                                    translationSettings = readerSettings,
+                                    onEditTranslationBlock = { block -> editingBubbleRequest = pageNum to block },
                                     onRetryTranslation = { translationCoordinator.translateCurrentPageNow(pageNum) },
                                     onSkipTranslation = { translationCoordinator.skipFailedPage(pageNum) },
                                     onToggleControls = { showControls = !showControls },
@@ -705,11 +715,13 @@ fun ReaderScreen(
                         showChaptersSheet,
                         showThumbnailsSheet,
                         showBookmarksSheet,
+                        editingBubbleRequest,
                         pagerState.currentPage,
                         totalSlots
                     ) {
                         if (!readerSettings.autoPageAdvanceEnabled || autoPageAdvancePaused || isZoomed ||
-                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet
+                            showSettingsSheet || showChaptersSheet || showThumbnailsSheet || showBookmarksSheet ||
+                            editingBubbleRequest != null
                         ) {
                             return@LaunchedEffect
                         }
@@ -763,9 +775,8 @@ fun ReaderScreen(
                                             resetZoomSignal = resetZoomSignal,
                                             translationResult = translatedPages[leftPage],
                                             showTranslationOverlay = isTranslationEnabled && leftPage in activeChapterScope.third,
-                                            translationFontScale = readerSettings.mangaTranslationFontScale,
-                                            translationColorMode = readerSettings.mangaTranslationColorMode,
-                                            translationPresentation = readerSettings.mangaTranslationPresentation,
+                                            translationSettings = readerSettings,
+                                            onEditTranslationBlock = { block -> editingBubbleRequest = leftPage to block },
                                             onRetryTranslation = { translationCoordinator.translateCurrentPageNow(leftPage) },
                                             onSkipTranslation = { translationCoordinator.skipFailedPage(leftPage) },
                                             tapMode = ReaderSlotTapMode.DOUBLE_LEFT,
@@ -789,9 +800,8 @@ fun ReaderScreen(
                                             resetZoomSignal = resetZoomSignal,
                                             translationResult = translatedPages[rightPage],
                                             showTranslationOverlay = isTranslationEnabled && rightPage in activeChapterScope.third,
-                                            translationFontScale = readerSettings.mangaTranslationFontScale,
-                                            translationColorMode = readerSettings.mangaTranslationColorMode,
-                                            translationPresentation = readerSettings.mangaTranslationPresentation,
+                                            translationSettings = readerSettings,
+                                            onEditTranslationBlock = { block -> editingBubbleRequest = rightPage to block },
                                             onRetryTranslation = { translationCoordinator.translateCurrentPageNow(rightPage) },
                                             onSkipTranslation = { translationCoordinator.skipFailedPage(rightPage) },
                                             tapMode = ReaderSlotTapMode.DOUBLE_RIGHT,
@@ -816,9 +826,8 @@ fun ReaderScreen(
                                 resetZoomSignal = resetZoomSignal,
                                 translationResult = translatedPages[singlePage],
                                 showTranslationOverlay = isTranslationEnabled && singlePage in activeChapterScope.third,
-                                translationFontScale = readerSettings.mangaTranslationFontScale,
-                                translationColorMode = readerSettings.mangaTranslationColorMode,
-                                translationPresentation = readerSettings.mangaTranslationPresentation,
+                                translationSettings = readerSettings,
+                                onEditTranslationBlock = { block -> editingBubbleRequest = singlePage to block },
                                 onRetryTranslation = { translationCoordinator.translateCurrentPageNow(singlePage) },
                                 onSkipTranslation = { translationCoordinator.skipFailedPage(singlePage) },
                                 tapMode = ReaderSlotTapMode.SINGLE_PAGE,
@@ -1567,7 +1576,161 @@ fun ReaderScreen(
                         },
                         onReprocessChapter = {
                             isTranslationEnabled = true
-                            translationCoordinator.retryChapterOrErrors(onlyFailed = false)
+                            if (translationCoordinator.hasManualEditsInChapter()) {
+                                confirmReprocessWithManualEdits = true
+                            } else {
+                                translationCoordinator.retryChapterOrErrors(onlyFailed = false, overwriteManualEdits = false)
+                            }
+                        }
+                    )
+                }
+
+                // Manual Edit Dialog when tapping any translated bubble
+                editingBubbleRequest?.let { (editPageNum, editBlock) ->
+                    var editedDraft by remember(editPageNum, editBlock.id) {
+                        mutableStateOf(editBlock.translatedText)
+                    }
+                    val regionLabel = when (editBlock.regionType) {
+                        MangaTextRegionType.DIALOGUE_BUBBLE -> "Burbuja de diálogo"
+                        MangaTextRegionType.NARRATION_BOX -> "Cuadro de narración"
+                        MangaTextRegionType.SFX_ONOMATOPOEIA -> "Onomatopeya / Rótulo"
+                        MangaTextRegionType.FREE_SCENE_TEXT -> "Texto libre"
+                    }
+                    AlertDialog(
+                        onDismissRequest = { editingBubbleRequest = null },
+                        containerColor = kuro.bgCard,
+                        title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, null, tint = kuro.accent, modifier = Modifier.size(20.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Editar traducción",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = kuro.textPrimary
+                                    )
+                                    Text(
+                                        text = "Pág. $editPageNum · $regionLabel" + if (editBlock.isManuallyEdited) " · Editado" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (editBlock.isManuallyEdited) kuro.accent else kuro.textMuted
+                                    )
+                                }
+                            }
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                if (editBlock.originalText.isNotBlank()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(kuro.bgElevated)
+                                            .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Original (${editBlock.detectedLanguageCode.uppercase()})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textMuted
+                                        )
+                                        Text(
+                                            text = editBlock.originalText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = editedDraft,
+                                    onValueChange = { editedDraft = it },
+                                    label = { Text("Texto traducido") },
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    modifier = Modifier.fillMaxWidth().testTag("manga_edit_bubble_input")
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = editedDraft.trim().isNotEmpty(),
+                                onClick = {
+                                    translationCoordinator.updateBlockTranslation(
+                                        pageNumber = editPageNum,
+                                        blockId = editBlock.id,
+                                        newTranslatedText = editedDraft.trim()
+                                    )
+                                    editingBubbleRequest = null
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                modifier = Modifier.testTag("manga_edit_bubble_save")
+                            ) { Text("Guardar") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { editingBubbleRequest = null }) {
+                                Text("Cancelar", color = kuro.textSecondary)
+                            }
+                        }
+                    )
+                }
+
+                // Protect manual edits when user requests re-translating the entire chapter
+                if (confirmReprocessWithManualEdits) {
+                    AlertDialog(
+                        onDismissRequest = { confirmReprocessWithManualEdits = false },
+                        containerColor = kuro.bgCard,
+                        title = {
+                            Text(
+                                text = "Ediciones manuales detectadas",
+                                color = kuro.textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "Este capítulo tiene burbujas editadas manualmente. ¿Quieres conservar tus ediciones o volver a traducir también esas burbujas?",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                        },
+                        confirmButton = {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = {
+                                        confirmReprocessWithManualEdits = false
+                                        translationCoordinator.retryChapterOrErrors(
+                                            onlyFailed = false,
+                                            overwriteManualEdits = false
+                                        )
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Conservar ediciones manuales")
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    TextButton(onClick = { confirmReprocessWithManualEdits = false }) {
+                                        Text("Cancelar", color = kuro.textSecondary)
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            confirmReprocessWithManualEdits = false
+                                            translationCoordinator.retryChapterOrErrors(
+                                                onlyFailed = false,
+                                                overwriteManualEdits = true
+                                            )
+                                        }
+                                    ) {
+                                        Text("Sobrescribir todo", color = kuro.danger)
+                                    }
+                                }
+                            }
                         }
                     )
                 }
@@ -1594,9 +1757,8 @@ private fun ReaderPageSlot(
     resetZoomSignal: Int,
     translationResult: PageTranslationResult? = null,
     showTranslationOverlay: Boolean = false,
-    translationFontScale: Float = 1.0f,
-    translationColorMode: String = "auto",
-    translationPresentation: String = "inpaint",
+    translationSettings: ReaderSettings = ReaderSettings(),
+    onEditTranslationBlock: ((TranslatedTextBlockOverlay) -> Unit)? = null,
     onRetryTranslation: () -> Unit = {},
     onSkipTranslation: (() -> Unit)? = null,
     tapMode: ReaderSlotTapMode = ReaderSlotTapMode.SINGLE_PAGE,
@@ -1855,11 +2017,23 @@ private fun ReaderPageSlot(
                     bitmapWidth = bitmap.width,
                     bitmapHeight = bitmap.height,
                     contentScale = effectiveContentScale,
-                    fontScale = translationFontScale,
-                    colorMode = translationColorMode,
-                    presentation = translationPresentation,
+                    fontScale = translationSettings.mangaTranslationFontScale,
+                    colorMode = translationSettings.mangaTranslationColorMode,
+                    presentation = translationSettings.mangaTranslationPresentation,
+                    fontFamilyKey = translationSettings.mangaTranslationFontFamily,
+                    fontWeightKey = translationSettings.mangaTranslationFontWeight,
+                    textAlignKey = translationSettings.mangaTranslationTextAlign,
+                    lineHeightMult = translationSettings.mangaTranslationLineHeightMult,
+                    autoFit = translationSettings.mangaTranslationAutoFit,
+                    fixedFontSp = translationSettings.mangaTranslationFixedFontSp,
+                    customTextColorHex = translationSettings.mangaTranslationTextColorHex,
+                    customBgColorHex = translationSettings.mangaTranslationBgColorHex,
+                    bgOpacity = translationSettings.mangaTranslationBgOpacity,
+                    innerPaddingDp = translationSettings.mangaTranslationInnerPaddingDp,
+                    verticalPosKey = translationSettings.mangaTranslationVerticalPos,
                     onRetryPage = onRetryTranslation,
                     onSkipPage = onSkipTranslation,
+                    onEditBlock = onEditTranslationBlock,
                     modifier = Modifier.fillMaxSize()
                 )
             }

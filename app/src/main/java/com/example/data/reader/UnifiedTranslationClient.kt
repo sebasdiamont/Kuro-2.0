@@ -52,6 +52,17 @@ class TranslationFailureException(
     cause: Throwable? = null
 ) : IOException(userMessageEs, cause)
 
+class PartialTranslationException(
+    val partialTranslations: Map<String, String>,
+    val primaryFailure: TranslationFailureException
+) : TranslationFailureException(
+    category = primaryFailure.category,
+    userMessageEs = primaryFailure.userMessageEs,
+    retryable = primaryFailure.retryable,
+    suggestedRetryAfterMs = primaryFailure.suggestedRetryAfterMs,
+    cause = primaryFailure
+)
+
 enum class ProviderAvailabilityState(val labelEs: String) {
     READY_FREE("Servicio gratuito listo"),
     READY_EXTERNAL("Proveedor listo"),
@@ -84,6 +95,8 @@ class AdaptiveConcurrencyController(
 
     fun currentConcurrency(): Int = activeLimit.get()
 
+    fun maxUpperBoundLimit(): Int = maxUpperBound
+
     suspend fun awaitCooldownIfNeeded() {
         val waitMs = cooldownUntilMs.get() - System.currentTimeMillis()
         if (waitMs in 1..15_000L) {
@@ -105,7 +118,7 @@ class AdaptiveConcurrencyController(
         when (failure?.category) {
             TranslationErrorCategory.RATE_LIMIT -> {
                 activeLimit.set(1)
-                val backoff = failure.suggestedRetryAfterMs.coerceIn(1200L, 12_000L)
+                val backoff = failure.suggestedRetryAfterMs.coerceIn(1000L, 10_000L)
                 cooldownUntilMs.set(System.currentTimeMillis() + backoff)
             }
             TranslationErrorCategory.TIMEOUT, TranslationErrorCategory.PROVIDER_UNAVAILABLE -> {
@@ -121,25 +134,55 @@ object UnifiedTranslationClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private const val FREE_GTX_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
     private const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-    private const val MAX_FREE_BATCH_CHARS = 1800
-    private const val MAX_FREE_BATCH_ITEMS = 12
+    private const val MAX_FREE_BATCH_CHARS = 2400
+    private const val MAX_FREE_BATCH_ITEMS = 16
+    private const val MAX_FREE_MEMORY_CACHE_ENTRIES = 2500
 
     private val baseHttpClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
-            .connectTimeout(16, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(24, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .dispatcher(dispatcher)
+            .connectTimeout(14, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
 
+    private val clientsByTimeout = java.util.concurrent.ConcurrentHashMap<Int, OkHttpClient>()
+    private val freeTranslationCache = object : LinkedHashMap<String, String>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
+            size > MAX_FREE_MEMORY_CACHE_ENTRIES
+    }
+
+    private fun freeCacheKey(sourceLang: String, targetLang: String, preserveInlineMarkers: Boolean, text: String): String =
+        "$sourceLang|$targetLang|${if (preserveInlineMarkers) 1 else 0}|$text"
+
+    private fun getCachedFreeTranslation(key: String): String? = synchronized(freeTranslationCache) {
+        freeTranslationCache[key]
+    }
+
+    private fun putCachedFreeTranslation(key: String, value: String) {
+        if (value.isBlank()) return
+        synchronized(freeTranslationCache) {
+            freeTranslationCache[key] = value
+        }
+    }
+
     private fun clientForTimeout(timeoutSeconds: Int): OkHttpClient {
-        val safeSec = timeoutSeconds.coerceIn(10, 180).toLong()
-        return baseHttpClient.newBuilder()
-            .connectTimeout(minOf(20L, safeSec), TimeUnit.SECONDS)
-            .readTimeout(safeSec, TimeUnit.SECONDS)
-            .writeTimeout(minOf(30L, safeSec), TimeUnit.SECONDS)
-            .build()
+        val safeSec = timeoutSeconds.coerceIn(10, 180)
+        return clientsByTimeout.getOrPut(safeSec) {
+            val secL = safeSec.toLong()
+            baseHttpClient.newBuilder()
+                .connectTimeout(minOf(16L, secL), TimeUnit.SECONDS)
+                .readTimeout(secL, TimeUnit.SECONDS)
+                .writeTimeout(minOf(24L, secL), TimeUnit.SECONDS)
+                .build()
+        }
     }
 
     fun isInternetAvailable(context: Context): Boolean {
@@ -189,7 +232,7 @@ object UnifiedTranslationClient {
 
     fun recommendedBookChunkMaxChars(profile: TranslationProviderProfile): Int {
         return when (profile.format) {
-            TranslationApiFormat.FREE_BUILTIN -> 1950
+            TranslationApiFormat.FREE_BUILTIN -> 2400
             TranslationApiFormat.MLKIT_OFFLINE -> 1500
             TranslationApiFormat.OPENAI_COMPATIBLE,
             TranslationApiFormat.GEMINI_API -> 6800
@@ -199,7 +242,7 @@ object UnifiedTranslationClient {
 
     fun recommendedBookSegmentsPerChunk(profile: TranslationProviderProfile): Int {
         return when (profile.format) {
-            TranslationApiFormat.FREE_BUILTIN -> 12
+            TranslationApiFormat.FREE_BUILTIN -> 16
             TranslationApiFormat.MLKIT_OFFLINE -> 10
             TranslationApiFormat.OPENAI_COMPATIBLE,
             TranslationApiFormat.GEMINI_API -> 28
@@ -209,7 +252,7 @@ object UnifiedTranslationClient {
 
     fun recommendedMaxConcurrency(profile: TranslationProviderProfile, isLowRamDevice: Boolean): Int {
         return when (profile.format) {
-            TranslationApiFormat.FREE_BUILTIN -> if (isLowRamDevice) 1 else 2
+            TranslationApiFormat.FREE_BUILTIN -> if (isLowRamDevice) 3 else 5
             TranslationApiFormat.MLKIT_OFFLINE -> 1
             TranslationApiFormat.OPENAI_COMPATIBLE,
             TranslationApiFormat.GEMINI_API -> if (isLowRamDevice) 2 else 3
@@ -435,26 +478,112 @@ object UnifiedTranslationClient {
         entries: List<SegmentEntry>,
         preserveInlineMarkers: Boolean
     ): Result<Map<String, String>> {
-        val out = LinkedHashMap<String, String>(entries.size)
-        val batches = groupForFreeEndpoint(entries)
+        if (entries.isEmpty()) return Result.success(emptyMap())
+        val normTarget = normalizeFreeLangCode(targetLang)
+        val out = java.util.concurrent.ConcurrentHashMap<String, String>(entries.size)
+
+        // 1. Resolve in-memory cached entries & deduplicate identical texts within this batch
+        val duplicateMap = LinkedHashMap<String, MutableList<SegmentEntry>>()
+        val uniquePending = ArrayList<SegmentEntry>(entries.size)
+        for (entry in entries) {
+            val normSrc = resolveBatchSourceLang(sourceLang, listOf(entry))
+            val cKey = freeCacheKey(normSrc, normTarget, preserveInlineMarkers, entry.text)
+            val cached = getCachedFreeTranslation(cKey)
+            if (cached != null) {
+                out[entry.id] = cached
+                continue
+            }
+            val groupKey = "$normSrc\u0000${entry.text}"
+            val group = duplicateMap[groupKey]
+            if (group == null) {
+                duplicateMap[groupKey] = mutableListOf(entry)
+                uniquePending += entry
+            } else {
+                group.add(entry)
+            }
+        }
+
+        if (uniquePending.isEmpty()) {
+            val ordered = LinkedHashMap<String, String>(entries.size)
+            entries.forEach { e -> out[e.id]?.let { ordered[e.id] = it } }
+            return Result.success(ordered)
+        }
+
+        val batches = groupForFreeEndpoint(uniquePending)
         val client = clientForTimeout(profile.timeoutSeconds)
         val endpoint = profile.baseUrl.trim().ifBlank { FREE_GTX_ENDPOINT }
+        val batchSemaphore = kotlinx.coroutines.sync.Semaphore(4)
+        val firstFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
 
-        for (batch in batches) {
-            val resolved = translateFreeBatchRecursive(
-                client = client,
-                endpoint = endpoint,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                batch = batch,
-                preserveInlineMarkers = preserveInlineMarkers,
-                depth = 0
-            ).getOrElse { err ->
-                return Result.failure(err)
-            }
-            out.putAll(resolved)
+        kotlinx.coroutines.coroutineScope {
+            batches.map { batch ->
+                kotlinx.coroutines.async {
+                    batchSemaphore.acquire()
+                    try {
+                        val res = translateFreeBatchRecursive(
+                            client = client,
+                            endpoint = endpoint,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            batch = batch,
+                            preserveInlineMarkers = preserveInlineMarkers,
+                            depth = 0
+                        )
+                        res.onSuccess { map ->
+                            batch.forEach { repEntry ->
+                                val tx = map[repEntry.id]
+                                if (!tx.isNullOrBlank()) {
+                                    val normSrc = resolveBatchSourceLang(sourceLang, listOf(repEntry))
+                                    putCachedFreeTranslation(
+                                        freeCacheKey(normSrc, normTarget, preserveInlineMarkers, repEntry.text),
+                                        tx
+                                    )
+                                    val groupKey = "$normSrc\u0000${repEntry.text}"
+                                    duplicateMap[groupKey]?.forEach { dup ->
+                                        out[dup.id] = tx
+                                    }
+                                }
+                            }
+                        }.onFailure { err ->
+                            firstFailure.compareAndSet(null, err)
+                            val partial = (err as? PartialTranslationException)?.partialTranslations
+                            if (!partial.isNullOrEmpty()) {
+                                batch.forEach { repEntry ->
+                                    val tx = partial[repEntry.id]
+                                    if (!tx.isNullOrBlank()) {
+                                        val normSrc = resolveBatchSourceLang(sourceLang, listOf(repEntry))
+                                        putCachedFreeTranslation(
+                                            freeCacheKey(normSrc, normTarget, preserveInlineMarkers, repEntry.text),
+                                            tx
+                                        )
+                                        val groupKey = "$normSrc\u0000${repEntry.text}"
+                                        duplicateMap[groupKey]?.forEach { dup ->
+                                            out[dup.id] = tx
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        batchSemaphore.release()
+                    }
+                }
+            }.forEach { it.await() }
         }
-        return Result.success(out)
+
+        val ordered = LinkedHashMap<String, String>(entries.size)
+        entries.forEach { e -> out[e.id]?.let { ordered[e.id] = it } }
+
+        val failure = firstFailure.get()
+        if (failure != null) {
+            val txFail = (failure as? TranslationFailureException) ?: classifyThrowable(failure, profile, isFreeBuiltIn = true)
+            return if (ordered.isNotEmpty()) {
+                Result.failure(PartialTranslationException(ordered, txFail))
+            } else {
+                Result.failure(txFail)
+            }
+        }
+        return Result.success(ordered)
     }
 
     internal fun groupForFreeEndpoint(entries: List<SegmentEntry>): List<List<SegmentEntry>> {
@@ -509,25 +638,50 @@ object UnifiedTranslationClient {
             }
         }
 
-        val translatedBlock = executeFreeGtxWithRetry(client, endpoint, normSource, normTarget, joinedPayload)
-            .getOrElse { return Result.failure(it) }
-
-        val splitByIds = parseFreeDelimitedBatch(translatedBlock, batch, preserveInlineMarkers)
-        if (splitByIds != null) {
-            return Result.success(splitByIds)
+        val gtxRes = executeFreeGtxWithRetry(client, endpoint, normSource, normTarget, joinedPayload)
+        if (gtxRes.isSuccess) {
+            val splitByIds = parseFreeDelimitedBatch(gtxRes.getOrThrow(), batch, preserveInlineMarkers)
+            if (splitByIds != null) {
+                return Result.success(splitByIds)
+            }
+        } else if (depth >= 2 && batch.size > 4) {
+            // Avoid excessive recursive fanout on systemic errors, but still preserve partial rescues
+            val err = gtxRes.exceptionOrNull()!!
+            val txErr = (err as? TranslationFailureException) ?: classifyThrowable(err, null, isFreeBuiltIn = true)
+            if (txErr.category == TranslationErrorCategory.NO_INTERNET || txErr.category == TranslationErrorCategory.BAD_ENDPOINT) {
+                return Result.failure(txErr)
+            }
         }
 
-        // Delimiters were altered/dropped on this batch: split cleanly in half so IDs NEVER get merged
+        // Delimiters altered/dropped or batch failed: bisect in parallel cleanly while preserving any successful half
         val mid = batch.size / 2
-        val left = translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(0, mid), preserveInlineMarkers, depth + 1)
-            .getOrElse { return Result.failure(it) }
-        delay(120L)
-        val right = translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(mid, batch.size), preserveInlineMarkers, depth + 1)
-            .getOrElse { return Result.failure(it) }
+        val (leftRes, rightRes) = kotlinx.coroutines.coroutineScope {
+            val leftDef = kotlinx.coroutines.async {
+                translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(0, mid), preserveInlineMarkers, depth + 1)
+            }
+            val rightDef = kotlinx.coroutines.async {
+                translateFreeBatchRecursive(client, endpoint, sourceLang, targetLang, batch.subList(mid, batch.size), preserveInlineMarkers, depth + 1)
+            }
+            leftDef.await() to rightDef.await()
+        }
+
         val merged = LinkedHashMap<String, String>(batch.size)
-        merged.putAll(left)
-        merged.putAll(right)
-        return Result.success(merged)
+        leftRes.onSuccess { merged.putAll(it) }
+            .onFailure { err -> (err as? PartialTranslationException)?.partialTranslations?.let { merged.putAll(it) } }
+        rightRes.onSuccess { merged.putAll(it) }
+            .onFailure { err -> (err as? PartialTranslationException)?.partialTranslations?.let { merged.putAll(it) } }
+
+        val subErr = leftRes.exceptionOrNull() ?: rightRes.exceptionOrNull()
+        return if (subErr == null) {
+            Result.success(merged)
+        } else {
+            val txErr = (subErr as? TranslationFailureException) ?: classifyThrowable(subErr, null, isFreeBuiltIn = true)
+            if (merged.isNotEmpty()) {
+                Result.failure(PartialTranslationException(merged, txErr))
+            } else {
+                Result.failure(txErr)
+            }
+        }
     }
 
     private fun resolveBatchSourceLang(sourceLang: String, batch: List<SegmentEntry>): String {
@@ -558,8 +712,12 @@ object UnifiedTranslationClient {
             if (txErr == null || !txErr.retryable || attempt >= 3) {
                 return Result.failure(err ?: TranslationFailureException(TranslationErrorCategory.PROVIDER_UNAVAILABLE, "Error del servicio gratuito.", false))
             }
-            val backoff = txErr.suggestedRetryAfterMs.takeIf { it > 0 } ?: (attempt * 1100L)
-            delay(backoff.coerceAtMost(8000L))
+            val backoff = when {
+                txErr.suggestedRetryAfterMs > 0 -> txErr.suggestedRetryAfterMs
+                txErr.category == TranslationErrorCategory.RATE_LIMIT -> attempt * 1200L
+                else -> attempt * 350L
+            }
+            delay(backoff.coerceAtMost(6000L))
         }
         return Result.failure(lastError ?: IOException("Servicio gratuito no disponible temporalmente."))
     }

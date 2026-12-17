@@ -264,6 +264,7 @@ class PersistentKuroWebHolder(
     }
     private val directExtractBuffers = ConcurrentHashMap<String, Pair<String, StringBuilder>>()
     private val sniffedVideosByTab = ConcurrentHashMap<String, MutableList<SniffedVideoStream>>()
+    private val sniffedImagesByTab = ConcurrentHashMap<String, MutableList<String>>()
     var onBlobDownloadCaptured: ((file: File, filename: String, mimeType: String?) -> Unit)? = null
     var onBlobDownloadError: ((String) -> Unit)? = null
     var onManualBlobImagesResolved: ((String) -> Unit)? = null
@@ -275,6 +276,28 @@ class PersistentKuroWebHolder(
     var onInteractiveAssetsPrepared: ((String) -> Unit)? = null
     var onLongPressLink: ((url: String, type: Int) -> Unit)? = null
     var onLongPressLinkDetails: ((url: String, text: String, imgUrl: String, type: Int) -> Unit)? = null
+
+    fun recordSniffedImage(tabId: String, imageUrl: String) {
+        if (!imageUrl.startsWith("http", ignoreCase = true)) return
+        val list = sniffedImagesByTab.getOrPut(tabId) {
+            Collections.synchronizedList(mutableListOf())
+        }
+        synchronized(list) {
+            if (!list.contains(imageUrl)) {
+                if (list.size >= 180) list.removeAt(0)
+                list.add(imageUrl)
+            }
+        }
+    }
+
+    fun clearSniffedImages(tabId: String) {
+        sniffedImagesByTab[tabId]?.clear()
+    }
+
+    fun getSniffedImages(tabId: String): List<String> {
+        val list = sniffedImagesByTab[tabId] ?: return emptyList()
+        return synchronized(list) { list.toList() }
+    }
 
     fun recordSniffedVideo(tabId: String, stream: SniffedVideoStream) {
         val list = sniffedVideosByTab.getOrPut(tabId) {
@@ -1341,6 +1364,11 @@ fun WebBrowserScreen(
                         activeWebTabId,
                         SniffedVideoStream(url = reqUrl, referer = refHeader, userAgent = uaHeader)
                     )
+                } else if (reqUrl.startsWith("http", ignoreCase = true) &&
+                    (request.requestHeaders?.get("Sec-Fetch-Dest").equals("image", ignoreCase = true) ||
+                        Regex("""\.(?:jpe?g|png|webp|avif|bmp)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(reqUrl))
+                ) {
+                    webHolder.recordSniffedImage(activeWebTabId, reqUrl)
                 }
                 return null
             }
@@ -1365,6 +1393,7 @@ fun WebBrowserScreen(
                 isPageLoading = true
                 blockedMainHost = null
                 webHolder.clearSniffedVideos(activeWebTabId)
+                webHolder.clearSniffedImages(activeWebTabId)
                 if (!url.isNullOrBlank()) {
                     activeLoadedUrl = url
                     omniboxText = url
@@ -6875,7 +6904,7 @@ private suspend fun hydrateWebViewForImageScan(
             webView.evaluateJavascript("window.scrollTo($origX, $origY);", null)
         }
         delay(90L)
-    } else if (pending > 0 || unhydratedLazy > 0 || smallLoaded > 0) {
+    } else if (unhydratedLazy > 0 || smallLoaded > 0) {
         val decodeStart = SystemClock.elapsedRealtime()
         while (SystemClock.elapsedRealtime() - decodeStart < maxDecodeWaitMs) {
             delay(130L)

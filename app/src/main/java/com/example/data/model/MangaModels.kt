@@ -407,8 +407,19 @@ data class ReaderSettings(
     val mangaTranslationGeminiModel: String = "", // deprecated legacy field kept only for JSON schema compatibility
     val mangaTranslationAdvancedUi: Boolean = false,
     val mangaTranslationFontScale: Float = 1.0f, // 0.75f..1.45f
-    val mangaTranslationColorMode: String = "auto", // "auto" | "light_box" | "dark_box" | "violet_accent"
+    val mangaTranslationColorMode: String = "auto", // "auto" | "light_box" | "dark_box" | "violet_accent" | "custom"
     val mangaTranslationPresentation: String = "inpaint", // "inpaint" | "translucent" | "outline"
+    val mangaTranslationFontFamily: String = "default", // "default" | "sans" | "serif" | "mono"
+    val mangaTranslationFontWeight: String = "default", // "default" | "normal" | "medium" | "semibold" | "bold"
+    val mangaTranslationTextAlign: String = "center", // "left" | "center" | "right"
+    val mangaTranslationLineHeightMult: Float = 1.25f, // 1.00f..1.60f
+    val mangaTranslationAutoFit: Boolean = true,
+    val mangaTranslationFixedFontSp: Float = 12f, // 7f..24f
+    val mangaTranslationTextColorHex: String = "",
+    val mangaTranslationBgColorHex: String = "",
+    val mangaTranslationBgOpacity: Float = -1f, // -1f = follow presentation default
+    val mangaTranslationInnerPaddingDp: Float = 3.0f, // 0f..10f
+    val mangaTranslationVerticalPos: String = "center", // "top" | "center" | "bottom"
     val mangaTranslationStrictBubbleSplit: Boolean = true,
     val mangaTranslationTranslateSfx: Boolean = true,
     val mangaTranslationFallbackOffline: Boolean = true,

@@ -128,6 +128,8 @@ import com.example.ui.modals.InAppTranslationPortalDialog
 import com.example.ui.modals.LibraryEnhancerModal
 import com.example.ui.modals.LibraryTranslateModal
 import com.example.ui.modals.MangaDetailsModal
+import com.example.ui.modals.MusicMiniPlayerBar
+import com.example.ui.modals.MusicPlayerSheet
 import com.example.ui.modals.WebCaptureFinalizeDialog
 import com.example.ui.modals.WebCaptureRetryDialog
 import com.example.ui.modals.WebNovelCaptureModal
@@ -145,6 +147,7 @@ import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.MusicScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PrivateVaultScreen
 import com.example.ui.screens.RestorePreviewModal
@@ -243,6 +246,13 @@ fun KuroLibraryApp(
     val vaultUnlocked by viewModel.vaultUnlocked.collectAsStateWithLifecycle()
     val vaultFolders by viewModel.vaultFolders.collectAsStateWithLifecycle()
     val enhancerState by viewModel.enhancerState.collectAsStateWithLifecycle()
+    val musicTracks by viewModel.musicTracks.collectAsStateWithLifecycle()
+    val musicPlaylists by viewModel.musicPlaylists.collectAsStateWithLifecycle()
+    val musicLyricsTrackIds by viewModel.musicLyricsTrackIds.collectAsStateWithLifecycle()
+    val musicPlayerState by viewModel.musicPlayerState.collectAsStateWithLifecycle()
+    val musicDownloadQueue by viewModel.musicDownloadQueue.collectAsStateWithLifecycle()
+    val musicSearchUiState by viewModel.musicSearchUiState.collectAsStateWithLifecycle()
+    val musicLyricsUiState by viewModel.musicLyricsUiState.collectAsStateWithLifecycle()
     val incompleteMangaIds = remember(offlineStatuses) {
         offlineStatuses.filterValues { !it.isComplete }.keys
     }
@@ -452,6 +462,7 @@ fun KuroLibraryApp(
     val shouldInterceptBack = uiState.activeVideo != null ||
         (uiState.activeReaderManga != null && !uiState.isReaderMinimized) ||
         uiState.showAudiobookSheet ||
+        uiState.showMusicPlayerSheet ||
         uiState.activeChapterMonitorTaskId != null ||
         uiState.showBackgroundTasksModal ||
         uiState.crawlExtractionReport != null ||
@@ -935,7 +946,48 @@ fun KuroLibraryApp(
                                                  vaultFolders = vaultFolders,
                                                  onMoveVideosToVault = viewModel::moveVideosToPrivateVault,
                                                  onUnlockVault = viewModel::unlockVault,
-                                                 onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) }
+                                                 onGoToPrivateVault = { viewModel.navigateToTab(NavTab.PRIVATE) },
+                                                 activeMediaSection = uiState.videosZoneSection,
+                                                 onMediaSectionChange = viewModel::setVideosZoneSection,
+                                                 musicSectionContent = {
+                                                     val musicArtists = remember(musicTracks) { viewModel.getMusicArtists() }
+                                                     val musicAlbums = remember(musicTracks) { viewModel.getMusicAlbums() }
+                                                     val totalMusicBytes = remember(musicTracks) { viewModel.totalMusicLibraryBytes() }
+                                                     MusicScreen(
+                                                         tracks = musicTracks,
+                                                         playlists = musicPlaylists,
+                                                         artists = musicArtists,
+                                                         albums = musicAlbums,
+                                                         lyricsTrackIds = musicLyricsTrackIds,
+                                                         playerState = musicPlayerState,
+                                                         downloadQueue = musicDownloadQueue,
+                                                         searchQuery = musicSearchUiState.query,
+                                                         searchResults = musicSearchUiState.results,
+                                                         isSearching = musicSearchUiState.isSearching,
+                                                         searchError = musicSearchUiState.error,
+                                                         totalMusicBytes = totalMusicBytes,
+                                                         onSearchQueryChange = viewModel::onMusicSearchQueryChange,
+                                                         onSubmitSearch = viewModel::submitMusicSearch,
+                                                         onClearSearch = viewModel::clearMusicSearch,
+                                                         onDownloadSearchResult = viewModel::downloadMusicSearchResult,
+                                                         onExpandAndDownloadCollection = viewModel::expandAndDownloadMusicCollection,
+                                                         onCancelDownloadTask = viewModel::cancelMusicDownloadTask,
+                                                         onRetryDownloadTask = viewModel::retryMusicDownloadTask,
+                                                         onClearFinishedDownloads = viewModel::clearFinishedMusicDownloads,
+                                                         onPlayTracks = viewModel::playMusicTracks,
+                                                         onAddNextInQueue = viewModel::addMusicNextInQueue,
+                                                         onAddToQueueEnd = viewModel::addMusicToQueueEnd,
+                                                         onToggleFavorite = viewModel::toggleMusicFavorite,
+                                                         onUpdateTrackMeta = viewModel::updateMusicTrackMetadata,
+                                                         onDeleteTrack = viewModel::deleteMusicTrack,
+                                                         onCreatePlaylist = viewModel::createMusicPlaylist,
+                                                         onRenamePlaylist = viewModel::renameMusicPlaylist,
+                                                         onDeletePlaylist = viewModel::deleteMusicPlaylist,
+                                                         onAddTrackToPlaylist = viewModel::addMusicTrackToPlaylist,
+                                                         onRemoveTrackFromPlaylist = viewModel::removeMusicTrackFromPlaylist,
+                                                         onOpenLyricsForTrack = viewModel::openLyricsForTrack
+                                                     )
+                                                 }
                                              )
 
                                             NavTab.EDITOR -> {
@@ -1162,6 +1214,21 @@ fun KuroLibraryApp(
                                     }
                                 }
                             }
+                        }
+
+                        if (musicPlayerState.currentTrack != null &&
+                            !uiState.showMusicPlayerSheet &&
+                            uiState.activeVideo == null &&
+                            (activeReader == null || uiState.isReaderMinimized)
+                        ) {
+                            MusicMiniPlayerBar(
+                                playerState = musicPlayerState,
+                                onOpenFullPlayer = { viewModel.openMusicPlayerSheet(openToLyrics = false) },
+                                onTogglePlayPause = viewModel.musicPlayerController::togglePlayPause,
+                                onNext = viewModel.musicPlayerController::playNext,
+                                onToggleFavorite = viewModel::toggleMusicFavorite,
+                                onStop = viewModel.musicPlayerController::stopPlayback
+                            )
                         }
                     }
                 }
@@ -1665,6 +1732,37 @@ fun KuroLibraryApp(
                 controller = viewModel.audiobookController,
                 onPersistVoicePrefs = viewModel::persistAudiobookPrefs,
                 onDismiss = viewModel::dismissAudiobookSheet
+            )
+        }
+
+        if (uiState.showMusicPlayerSheet) {
+            MusicPlayerSheet(
+                playerState = musicPlayerState,
+                playlists = musicPlaylists,
+                currentLyrics = musicLyricsUiState.entry,
+                isLoadingLyrics = musicLyricsUiState.isLoading,
+                lyricsSearchResults = musicLyricsUiState.searchResults,
+                isSearchingLyrics = musicLyricsUiState.isSearching,
+                lyricsSearchError = musicLyricsUiState.searchError,
+                initialShowLyrics = uiState.musicPlayerOpenToLyrics,
+                onDismiss = viewModel::dismissMusicPlayerSheet,
+                onTogglePlayPause = viewModel.musicPlayerController::togglePlayPause,
+                onNext = viewModel.musicPlayerController::playNext,
+                onPrevious = viewModel.musicPlayerController::playPrevious,
+                onSeekTo = viewModel.musicPlayerController::seekTo,
+                onToggleShuffle = viewModel.musicPlayerController::toggleShuffle,
+                onCycleRepeat = viewModel.musicPlayerController::cycleRepeatMode,
+                onToggleFavorite = viewModel::toggleMusicFavorite,
+                onJumpQueueIndex = viewModel.musicPlayerController::jumpToQueueIndex,
+                onRemoveQueueIndex = viewModel.musicPlayerController::removeFromQueue,
+                onMoveQueueItem = viewModel.musicPlayerController::moveQueueItem,
+                onAddTrackToPlaylist = viewModel::addMusicTrackToPlaylist,
+                onCreatePlaylistWithTrack = viewModel::createMusicPlaylistWithTrack,
+                onSaveLyricsManual = viewModel::saveMusicLyricsManual,
+                onApplySearchedLyrics = viewModel::applySearchedMusicLyrics,
+                onDeleteLyrics = viewModel::deleteMusicLyrics,
+                onSearchLyricsOnline = viewModel::searchMusicLyricsOnline,
+                onClearLyricsSearch = viewModel::clearMusicLyricsSearch
             )
         }
 

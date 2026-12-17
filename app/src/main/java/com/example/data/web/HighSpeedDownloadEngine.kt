@@ -181,7 +181,26 @@ object HighSpeedDownloadEngine {
         val parent = destFile.parentFile ?: return
         runCatching { File(parent, "${destFile.name}.kuro.part").delete() }
         runCatching { File(parent, "${destFile.name}.kuro.part.meta").delete() }
+        runCatching { File(parent, "${destFile.name}.mux.tmp").delete() }
         runCatching { File(parent, "${destFile.name}.hls_stage").deleteRecursively() }
+        runCatching {
+            parent.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n.startsWith("${destFile.name}.multi.") ||
+                    n.startsWith("${destFile.name}.part") ||
+                    (n.startsWith("${destFile.name}.") && (n.endsWith(".part") || n.endsWith(".tmp")))
+                ) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private fun isYouTubeCdnUrl(urlStr: String): Boolean {
+        val lower = urlStr.lowercase(Locale.ROOT)
+        return lower.contains("googlevideo.com") ||
+            lower.contains("youtube.com") ||
+            lower.contains("youtu.be")
     }
 
     private fun absorbCookieHeader(jar: LinkedHashMap<String, String>, header: String?) {
@@ -234,7 +253,7 @@ object HighSpeedDownloadEngine {
         var currentUrl = urlStr.trim()
         var currentReferer = referer
 
-        // 1. Try HEAD with redirect resolution
+        // 1. Probe via single-pass GET Range: bytes=0-0 (avoids HEAD rejections/stalls on CDNs like googlevideo.com)
         var hop = 0
         while (hop < 8) {
             hop++
@@ -242,58 +261,8 @@ object HighSpeedDownloadEngine {
             val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
             val conn = (parsed.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 20_000
-                requestMethod = "HEAD"
-                applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
-            }
-            try {
-                val code = conn.responseCode
-                conn.headerFields?.forEach { (k, vals) ->
-                    if (k.equals("Set-Cookie", ignoreCase = true)) {
-                        vals.forEach { sc -> absorbCookieHeader(jar, sc.substringBefore(';')) }
-                    }
-                }
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: break
-                    currentReferer = currentUrl
-                    currentUrl = URL(parsed, loc).toString()
-                    continue
-                }
-                if (code in 200..299) {
-                    val len = conn.contentLengthLong
-                    val acceptRanges = conn.getHeaderField("Accept-Ranges")?.lowercase(Locale.ROOT).orEmpty()
-                    val mime = conn.contentType?.substringBefore(';')?.trim()
-                    val disp = conn.getHeaderField("Content-Disposition")
-                    if (len > 0L && acceptRanges.contains("bytes")) {
-                        return@withContext RemoteResourceProbe(
-                            finalUrl = currentUrl,
-                            contentLength = len,
-                            supportsRanges = true,
-                            mimeType = mime,
-                            contentDisposition = disp,
-                            resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
-                        )
-                    }
-                }
-                break
-            } finally {
-                conn.disconnect()
-            }
-        }
-
-        // 2. Probe via GET Range: bytes=0-0 (handles servers blocking HEAD or omitting Accept-Ranges on HEAD)
-        hop = 0
-        currentUrl = urlStr.trim()
-        currentReferer = referer
-        while (hop < 8) {
-            hop++
-            val parsed = URL(currentUrl)
-            val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 20_000
+                connectTimeout = 10_000
+                readTimeout = 12_000
                 requestMethod = "GET"
                 applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
                 setRequestProperty("Range", "bytes=0-0")
@@ -325,17 +294,69 @@ object HighSpeedDownloadEngine {
                         resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
                     )
                 }
-                val len = conn.contentLengthLong
-                return@withContext RemoteResourceProbe(
-                    finalUrl = currentUrl,
-                    contentLength = len,
-                    supportsRanges = false,
-                    mimeType = mime,
-                    contentDisposition = disp,
-                    resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
-                )
+                if (code in 200..299) {
+                    val len = conn.contentLengthLong
+                    val acceptRanges = conn.getHeaderField("Accept-Ranges")?.lowercase(Locale.ROOT).orEmpty()
+                    return@withContext RemoteResourceProbe(
+                        finalUrl = currentUrl,
+                        contentLength = len,
+                        supportsRanges = len > 0L && acceptRanges.contains("bytes"),
+                        mimeType = mime,
+                        contentDisposition = disp,
+                        resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
+                    )
+                }
+                break
             } finally {
-                conn.disconnect()
+                runCatching { conn.disconnect() }
+            }
+        }
+
+        // 2. Fallback to HEAD if Range GET was rejected (e.g. HTTP 416/405)
+        hop = 0
+        currentUrl = urlStr.trim()
+        currentReferer = referer
+        while (hop < 8) {
+            hop++
+            val parsed = URL(currentUrl)
+            val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
+            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                requestMethod = "HEAD"
+                applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
+            }
+            try {
+                val code = conn.responseCode
+                conn.headerFields?.forEach { (k, vals) ->
+                    if (k.equals("Set-Cookie", ignoreCase = true)) {
+                        vals.forEach { sc -> absorbCookieHeader(jar, sc.substringBefore(';')) }
+                    }
+                }
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: break
+                    currentReferer = currentUrl
+                    currentUrl = URL(parsed, loc).toString()
+                    continue
+                }
+                if (code in 200..299) {
+                    val len = conn.contentLengthLong
+                    val acceptRanges = conn.getHeaderField("Accept-Ranges")?.lowercase(Locale.ROOT).orEmpty()
+                    val mime = conn.contentType?.substringBefore(';')?.trim()
+                    val disp = conn.getHeaderField("Content-Disposition")
+                    return@withContext RemoteResourceProbe(
+                        finalUrl = currentUrl,
+                        contentLength = len,
+                        supportsRanges = len > 0L && acceptRanges.contains("bytes"),
+                        mimeType = mime,
+                        contentDisposition = disp,
+                        resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
+                    )
+                }
+                break
+            } finally {
+                runCatching { conn.disconnect() }
             }
         }
 
@@ -397,7 +418,9 @@ object HighSpeedDownloadEngine {
             totalBytes >= MULTI_STREAM_MIN_BYTES &&
             maxParallelSegments > 1
         ) {
+            val isYtCdn = isYouTubeCdnUrl(targetUrl)
             val segmentCount = when {
+                isYtCdn -> maxParallelSegments.coerceIn(2, 3) // Avoid Google CDN connection throttling/0% stalls
                 totalBytes >= 24L * 1024L * 1024L -> maxParallelSegments.coerceIn(4, 16)
                 totalBytes >= 6L * 1024L * 1024L -> maxParallelSegments.coerceIn(4, 10)
                 else -> maxParallelSegments.coerceIn(2, 6)
@@ -497,6 +520,7 @@ object HighSpeedDownloadEngine {
         if (activeRanges.size <= 1 && initialDoneBytes == 0L) error("Segmentación no aplicable")
 
         val downloadedCounter = AtomicLong(initialDoneBytes)
+        val lastProgressMono = AtomicLong(monoMs())
         val rangeCursor = Array(activeRanges.size) { idx -> AtomicLong(activeRanges[idx].first) }
         val activeConnections = AtomicInteger(0)
         val peakSpeed = AtomicLong(0L)
@@ -540,85 +564,114 @@ object HighSpeedDownloadEngine {
             }
         }
 
+        onProgress(
+            DownloadProgressSnapshot(
+                downloadedBytes = initialDoneBytes.coerceAtMost(totalBytes),
+                totalBytes = totalBytes,
+                speedBytesPerSec = 0L,
+                activeConnections = activeRanges.size.coerceAtLeast(1)
+            )
+        )
+
         try {
             RandomAccessFile(tmpPart, "rw").use { raf ->
                 if (raf.length() != totalBytes) raf.setLength(totalBytes)
                 val channel: FileChannel = raf.channel
                 coroutineScope {
-                    activeRanges.forEachIndexed { rIdx, range ->
-                        launch(Dispatchers.IO) {
-                            var remainingStart = range.first
-                            val rangeEnd = range.last
-                            var attempt = 0
-                            while (remainingStart <= rangeEnd) {
-                                if (isPaused()) {
-                                    saveResumeMeta()
-                                    throw DownloadPausedException(downloadedCounter.get())
-                                }
-                                if (isCancelled()) throw CancellationException("Descarga cancelada")
-                                attempt++
-                                activeConnections.incrementAndGet()
-                                var conn: HttpURLConnection? = null
-                                try {
-                                    conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                                        instanceFollowRedirects = true
-                                        connectTimeout = 20_000
-                                        readTimeout = 45_000
-                                        requestMethod = "GET"
-                                        applyHeaders(this, userAgent, referer, cookies, extraHeaders)
-                                        setRequestProperty("Range", "bytes=$remainingStart-$rangeEnd")
-                                    }
-                                    val code = conn.responseCode
-                                    if (validateMediaPayload && isRejectedNonMediaMime(conn.contentType)) {
-                                        throw IOException("El servidor devolvió contenido no multimedia (${conn.contentType}).")
-                                    }
-                                    if (code != 206 && !(code == 200 && remainingStart == 0L && rangeEnd == totalBytes - 1L)) {
-                                        throw IOException("Rango rechazado (HTTP $code)")
-                                    }
-                                    val expectedForSegment = (rangeEnd - remainingStart) + 1L
-                                    var writtenInAttempt = 0L
-                                    BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { bis ->
-                                        val buf = ByteArray(STREAM_BUFFER_BYTES)
-                                        while (writtenInAttempt < expectedForSegment) {
-                                            if (isPaused()) {
-                                                rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
-                                                saveResumeMeta()
-                                                throw DownloadPausedException(downloadedCounter.get())
-                                            }
-                                            if (isCancelled()) throw CancellationException("Descarga cancelada")
-                                            val toRead = minOf(buf.size.toLong(), expectedForSegment - writtenInAttempt).toInt()
-                                            val n = bis.read(buf, 0, toRead)
-                                            if (n <= 0) break
-                                            val byteBuf = ByteBuffer.wrap(buf, 0, n)
-                                            var writePos = remainingStart + writtenInAttempt
-                                            while (byteBuf.hasRemaining()) {
-                                                val wrote = channel.write(byteBuf, writePos)
-                                                writePos += wrote
-                                            }
-                                            writtenInAttempt += n
-                                            rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
-                                            downloadedCounter.addAndGet(n.toLong())
-                                            emitSpeedProgress()
-                                        }
-                                    }
-                                    remainingStart += writtenInAttempt
-                                    rangeCursor[rIdx].set(remainingStart)
-                                    if (remainingStart <= rangeEnd) {
-                                        throw IOException("Segmento incompleto ($remainingStart/$rangeEnd)")
-                                    }
-                                } catch (e: Throwable) {
-                                    if (e is DownloadPausedException || isPaused()) {
+                    val watchdog = launch(Dispatchers.IO) {
+                        while (!isCancelled() && !isPaused()) {
+                            kotlinx.coroutines.delay(1500L)
+                            val idleMs = monoMs() - lastProgressMono.get()
+                            val madeZeroBytes = downloadedCounter.get() == initialDoneBytes
+                            if ((madeZeroBytes && idleMs > 12_000L) || idleMs > 25_000L) {
+                                throw IOException("La conexión paralela no recibe datos; cambiando de método.")
+                            }
+                        }
+                    }
+                    try {
+                        activeRanges.forEachIndexed { rIdx, range ->
+                            launch(Dispatchers.IO) {
+                                var remainingStart = range.first
+                                val rangeEnd = range.last
+                                var attempt = 0
+                                while (remainingStart <= rangeEnd) {
+                                    if (isPaused()) {
                                         saveResumeMeta()
                                         throw DownloadPausedException(downloadedCounter.get())
                                     }
-                                    if (e is CancellationException || isCancelled()) throw CancellationException("Descarga cancelada")
-                                    if (attempt >= 3) throw e
-                                } finally {
-                                    activeConnections.decrementAndGet()
-                                    conn?.disconnect()
+                                    if (isCancelled()) throw CancellationException("Descarga cancelada")
+                                    attempt++
+                                    activeConnections.incrementAndGet()
+                                    var conn: HttpURLConnection? = null
+                                    try {
+                                        conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                                            instanceFollowRedirects = true
+                                            connectTimeout = 12_000
+                                            readTimeout = 20_000
+                                            requestMethod = "GET"
+                                            applyHeaders(this, userAgent, referer, cookies, extraHeaders)
+                                            setRequestProperty("Range", "bytes=$remainingStart-$rangeEnd")
+                                        }
+                                        val code = conn.responseCode
+                                        if (validateMediaPayload && isRejectedNonMediaMime(conn.contentType)) {
+                                            throw IOException("El servidor devolvió contenido no multimedia (${conn.contentType}).")
+                                        }
+                                        if (code == 403 || code == 410) {
+                                            throw IOException("Enlace temporal rechazado o caducado (HTTP $code)")
+                                        }
+                                        if (code != 206 && !(code == 200 && remainingStart == 0L && rangeEnd == totalBytes - 1L)) {
+                                            throw IOException("Rango rechazado (HTTP $code)")
+                                        }
+                                        val expectedForSegment = (rangeEnd - remainingStart) + 1L
+                                        var writtenInAttempt = 0L
+                                        BufferedInputStream(conn.inputStream, STREAM_BUFFER_BYTES).use { bis ->
+                                            val buf = ByteArray(STREAM_BUFFER_BYTES)
+                                            while (writtenInAttempt < expectedForSegment) {
+                                                if (isPaused()) {
+                                                    rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
+                                                    saveResumeMeta()
+                                                    throw DownloadPausedException(downloadedCounter.get())
+                                                }
+                                                if (isCancelled()) throw CancellationException("Descarga cancelada")
+                                                val toRead = minOf(buf.size.toLong(), expectedForSegment - writtenInAttempt).toInt()
+                                                val n = bis.read(buf, 0, toRead)
+                                                if (n <= 0) break
+                                                val byteBuf = ByteBuffer.wrap(buf, 0, n)
+                                                var writePos = remainingStart + writtenInAttempt
+                                                while (byteBuf.hasRemaining()) {
+                                                    val wrote = channel.write(byteBuf, writePos)
+                                                    writePos += wrote
+                                                }
+                                                writtenInAttempt += n
+                                                rangeCursor[rIdx].set(remainingStart + writtenInAttempt)
+                                                val nowTotal = downloadedCounter.addAndGet(n.toLong())
+                                                lastProgressMono.set(monoMs())
+                                                emitSpeedProgress(force = (nowTotal == initialDoneBytes + n))
+                                            }
+                                        }
+                                        remainingStart += writtenInAttempt
+                                        rangeCursor[rIdx].set(remainingStart)
+                                        if (remainingStart <= rangeEnd) {
+                                            throw IOException("Segmento incompleto ($remainingStart/$rangeEnd)")
+                                        }
+                                    } catch (e: Throwable) {
+                                        if (e is DownloadPausedException || isPaused()) {
+                                            saveResumeMeta()
+                                            throw DownloadPausedException(downloadedCounter.get())
+                                        }
+                                        if (e is CancellationException || isCancelled()) throw CancellationException("Descarga cancelada")
+                                        if (attempt >= 2 || e.message?.contains("403") == true || e.message?.contains("410") == true) {
+                                            throw e
+                                        }
+                                    } finally {
+                                        activeConnections.decrementAndGet()
+                                        runCatching { conn?.disconnect() }
+                                    }
                                 }
                             }
                         }
+                    } finally {
+                        watchdog.cancel()
                     }
                 }
                 channel.force(false)
@@ -699,8 +752,8 @@ object HighSpeedDownloadEngine {
             val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
             val conn = (parsedUrl.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 25_000
-                readTimeout = 90_000
+                connectTimeout = 15_000
+                readTimeout = 25_000
                 requestMethod = "GET"
                 applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
                 if (existingOffset > 0L) {
@@ -749,6 +802,16 @@ object HighSpeedDownloadEngine {
                 var lastTickBytes = bytesWritten
                 var smoothedSpeed = 0L
                 var peakSpeed = 0L
+                var emittedFirstRead = false
+
+                onProgress(
+                    DownloadProgressSnapshot(
+                        downloadedBytes = bytesWritten,
+                        totalBytes = totalLen,
+                        speedBytesPerSec = 0L,
+                        activeConnections = 1
+                    )
+                )
 
                 val rawIn: InputStream = when (conn.contentEncoding?.lowercase(Locale.ROOT).orEmpty()) {
                     "gzip" -> GZIPInputStream(conn.inputStream)
@@ -771,7 +834,8 @@ object HighSpeedDownloadEngine {
                             bytesWritten += n
                             val now = monoMs()
                             val dt = now - lastTickMono
-                            if (dt >= 160L) {
+                            if (!emittedFirstRead || dt >= 160L) {
+                                emittedFirstRead = true
                                 val delta = (bytesWritten - lastTickBytes).coerceAtLeast(0L)
                                 val inst = (delta * 1000L) / dt.coerceAtLeast(1L)
                                 smoothedSpeed = if (smoothedSpeed == 0L) inst else ((smoothedSpeed * 3L + inst * 7L) / 10L)

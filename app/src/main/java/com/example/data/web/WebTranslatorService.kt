@@ -12,15 +12,22 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.OutputStreamWriter
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
 data class TranslationProgress(
@@ -48,8 +55,23 @@ data class TranslatorConfig(
 object WebTranslatorService {
 
     private const val MAX_CHUNK_CHARS = 3600
-    private const val IN_PAGE_CHUNK_CHARS = 1800
-    private val inPageBatchSemaphore = Semaphore(2)
+    private const val IN_PAGE_CHUNK_CHARS = 2200
+    private val inPageBatchSemaphore = Semaphore(4)
+
+    private val sharedHttpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 24
+            maxRequestsPerHost = 10
+        }
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(12, 2, TimeUnit.MINUTES))
+            .dispatcher(dispatcher)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(14, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     suspend fun translateTextNodesBatch(
         items: List<Pair<Int, String>>,
@@ -99,10 +121,11 @@ object WebTranslatorService {
 
         val mid = items.size / 2
         coroutineContext.ensureActive()
-        val left = translateNodesRecursive(items.subList(0, mid), sourceLang, targetLang)
-        coroutineContext.ensureActive()
-        val right = translateNodesRecursive(items.subList(mid, items.size), sourceLang, targetLang)
-        return left + right
+        return coroutineScope {
+            val left = async { translateNodesRecursive(items.subList(0, mid), sourceLang, targetLang) }
+            val right = async { translateNodesRecursive(items.subList(mid, items.size), sourceLang, targetLang) }
+            left.await() + right.await()
+        }
     }
 
     suspend fun translateText(
@@ -208,8 +231,9 @@ object WebTranslatorService {
             batches.add(currentBatch)
         }
 
-        val translatedByOrigIndex = HashMap<Int, ExtractedNovelChapter>(prepared.size)
-        var cumulativeDone = 0
+        val translatedByOrigIndex = ConcurrentHashMap<Int, ExtractedNovelChapter>(prepared.size)
+        val cumulativeDone = AtomicInteger(0)
+        val progressMutex = Mutex()
 
         suspend fun translateSinglePreparedChapter(
             prep: PreparedChapter,
@@ -231,7 +255,7 @@ object WebTranslatorService {
                 onChunkProgress = { chunkDone, chunkTot ->
                     onProgress(
                         TranslationProgress(
-                            currentChapter = (cumulativeDone + 1).coerceAtMost(prepared.size),
+                            currentChapter = (cumulativeDone.get() + 1).coerceAtMost(prepared.size),
                             totalChapters = prepared.size,
                             currentChunk = chunkDone,
                             totalChunks = chunkTot,
@@ -305,41 +329,51 @@ object WebTranslatorService {
             )
             val mid = group.size / 2
             coroutineContext.ensureActive()
-            val left = translateSubGroup(group.subList(0, mid), batchIdx)
-            coroutineContext.ensureActive()
-            val right = translateSubGroup(group.subList(mid, group.size), batchIdx)
-            return left + right
+            return coroutineScope {
+                val left = async { translateSubGroup(group.subList(0, mid), batchIdx) }
+                val right = async { translateSubGroup(group.subList(mid, group.size), batchIdx) }
+                left.await() + right.await()
+            }
         }
 
-        batches.forEachIndexed { bIdx, batch ->
-            coroutineContext.ensureActive()
-            onProgress(
-                TranslationProgress(
-                    currentChapter = (cumulativeDone + 1).coerceAtMost(prepared.size),
-                    totalChapters = prepared.size,
-                    currentChunk = bIdx + 1,
-                    totalChunks = batches.size,
-                    chapterTitle = if (batch.size == 1) {
-                        batch.first().sourceChapter.title
-                    } else {
-                        "Lote ${bIdx + 1}/${batches.size} (${batch.size} cap. agrupados)"
+        val batchSem = Semaphore(maxConcurrency.coerceIn(2, 4))
+        coroutineScope {
+            batches.mapIndexed { bIdx, batch ->
+                async {
+                    batchSem.withPermit {
+                        coroutineContext.ensureActive()
+                        onProgress(
+                            TranslationProgress(
+                                currentChapter = (cumulativeDone.get() + 1).coerceAtMost(prepared.size),
+                                totalChapters = prepared.size,
+                                currentChunk = bIdx + 1,
+                                totalChunks = batches.size,
+                                chapterTitle = if (batch.size == 1) {
+                                    batch.first().sourceChapter.title
+                                } else {
+                                    "Lote ${bIdx + 1}/${batches.size} (${batch.size} cap. agrupados)"
+                                }
+                            )
+                        )
+                        val batchTranslated = translateSubGroup(batch, bIdx)
+                        batch.forEachIndexed { localIdx, prep ->
+                            translatedByOrigIndex[prep.originalIndex] = batchTranslated[localIdx]
+                        }
+                        val doneTotal = cumulativeDone.addAndGet(batch.size)
+                        progressMutex.withLock {
+                            onBatchComplete(
+                                GroupedBatchCheckpointUpdate(
+                                    batchIndex = bIdx + 1,
+                                    totalBatches = batches.size,
+                                    translatedCountTotal = doneTotal,
+                                    totalChapters = prepared.size,
+                                    batchChapters = batchTranslated
+                                )
+                            )
+                        }
                     }
-                )
-            )
-            val batchTranslated = translateSubGroup(batch, bIdx)
-            batch.forEachIndexed { localIdx, prep ->
-                translatedByOrigIndex[prep.originalIndex] = batchTranslated[localIdx]
-            }
-            cumulativeDone += batch.size
-            onBatchComplete(
-                GroupedBatchCheckpointUpdate(
-                    batchIndex = bIdx + 1,
-                    totalBatches = batches.size,
-                    translatedCountTotal = cumulativeDone,
-                    totalChapters = prepared.size,
-                    batchChapters = batchTranslated
-                )
-            )
+                }
+            }.awaitAll()
         }
 
         chapters.mapIndexed { idx, orig ->
@@ -459,76 +493,82 @@ object WebTranslatorService {
     }
 
     private fun callGoogleGtxTranslate(text: String, sourceLang: String, targetLang: String): String {
-        val sl = URLEncoder.encode(sourceLang.ifBlank { "auto" }, "UTF-8")
-        val tl = URLEncoder.encode(targetLang.ifBlank { "es" }, "UTF-8")
-        val endpoint = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t")
-        val conn = (endpoint.openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = 10_000
-            readTimeout = 16_000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Android) KuroLibrary/2.5")
-            setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-        }
-        return try {
-            val body = "q=${URLEncoder.encode(text, "UTF-8")}"
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(body)
-                writer.flush()
-            }
-            val code = conn.responseCode
+        val url = "https://translate.googleapis.com/translate_a/single".toHttpUrl().newBuilder()
+            .addQueryParameter("client", "gtx")
+            .addQueryParameter("sl", sourceLang.ifBlank { "auto" })
+            .addQueryParameter("tl", targetLang.ifBlank { "es" })
+            .addQueryParameter("dt", "t")
+            .build()
+        val formBody = FormBody.Builder(Charsets.UTF_8)
+            .add("q", text)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .post(formBody)
+            .header("User-Agent", "Mozilla/5.0 (Android) KuroLibrary/2.5")
+            .build()
+
+        sharedHttpClient.newCall(request).execute().use { response ->
+            val code = response.code
             if (code == 429 || code == 503) {
-                val retryAfterSec = conn.getHeaderField("Retry-After")?.trim()?.toLongOrNull() ?: 2L
+                val retryAfterSec = response.header("Retry-After")?.trim()?.toLongOrNull() ?: 2L
                 throw RateLimitedException(retryAfterSec * 1000L, "Límite temporal del servidor traductor (HTTP $code).")
             }
-            if (code !in 200..299) {
+            if (!response.isSuccessful) {
                 throw IllegalStateException("Error del traductor (HTTP $code).")
             }
-            val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val root = JSONArray(response)
+            val body = response.body?.string().orEmpty()
+            val root = JSONArray(body)
             val segments = root.optJSONArray(0)
                 ?: throw IllegalStateException("Respuesta de traducción inesperada.")
-            buildString {
+            return buildString {
                 for (i in 0 until segments.length()) {
                     val seg = segments.optJSONArray(i) ?: continue
-                    val part = seg.optString(0, "")
-                    append(part)
+                    append(seg.optString(0, ""))
                 }
             }
-        } finally {
-            conn.disconnect()
         }
     }
 
-    private fun callMyMemoryTranslate(text: String, sourceLang: String, targetLang: String): String {
+    private suspend fun callMyMemoryTranslate(text: String, sourceLang: String, targetLang: String): String {
         val subChunks = splitIntoChunks(text, 460)
-        val out = StringBuilder()
-        for (sub in subChunks) {
-            val q = URLEncoder.encode(sub, "UTF-8")
-            val pair = URLEncoder.encode("${sourceLang}|${targetLang}", "UTF-8")
-            val url = URL("https://api.mymemory.translated.net/get?q=$q&langpair=$pair")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
-                setRequestProperty("User-Agent", "KuroLibrary/2.5")
-            }
-            try {
-                if (conn.responseCode !in 200..299) {
-                    throw IllegalStateException("MyMemory HTTP ${conn.responseCode}")
-                }
-                val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(raw)
-                val translated = json.optJSONObject("responseData")?.optString("translatedText", "")
-                if (translated.isNullOrBlank()) {
-                    throw IllegalStateException("MyMemory devolvió texto vacío")
-                }
-                out.append(translated)
-            } finally {
-                conn.disconnect()
-            }
+        if (subChunks.size == 1) {
+            return callMyMemorySingle(subChunks.first(), sourceLang, targetLang)
         }
-        return out.toString()
+        val subSem = Semaphore(3)
+        return coroutineScope {
+            subChunks.mapIndexed { idx, sub ->
+                async {
+                    subSem.withPermit {
+                        idx to callMyMemorySingle(sub, sourceLang, targetLang)
+                    }
+                }
+            }.awaitAll()
+        }.sortedBy { it.first }.joinToString("") { it.second }
+    }
+
+    private fun callMyMemorySingle(sub: String, sourceLang: String, targetLang: String): String {
+        val url = "https://api.mymemory.translated.net/get".toHttpUrl().newBuilder()
+            .addQueryParameter("q", sub)
+            .addQueryParameter("langpair", "${sourceLang}|${targetLang}")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .header("User-Agent", "KuroLibrary/2.5")
+            .build()
+        sharedHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("MyMemory HTTP ${response.code}")
+            }
+            val raw = response.body?.string().orEmpty()
+            val json = JSONObject(raw)
+            val translated = json.optJSONObject("responseData")?.optString("translatedText", "")
+            if (translated.isNullOrBlank()) {
+                throw IllegalStateException("MyMemory devolvió texto vacío")
+            }
+            return translated
+        }
     }
 
     internal fun splitIntoChunks(text: String, maxChars: Int): List<String> {

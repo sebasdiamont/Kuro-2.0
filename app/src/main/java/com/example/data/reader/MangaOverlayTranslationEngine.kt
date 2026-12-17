@@ -128,7 +128,8 @@ data class TranslatedTextBlockOverlay(
     val cleanTop: Float = normTop,
     val cleanRight: Float = normRight,
     val cleanBottom: Float = normBottom,
-    val backgroundColorHex: String? = null
+    val backgroundColorHex: String? = null,
+    val isManuallyEdited: Boolean = false
 )
 
 data class PageTranslationResult(
@@ -1124,9 +1125,11 @@ class MangaChapterTranslationCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val isLowRam = FileParserService.isLowRamDevice(context)
-    private val workerSemaphore = Semaphore(if (isLowRam) 2 else 3)
+    private val workerSemaphore = Semaphore(if (isLowRam) 3 else 5)
+    private val ocrSemaphore = Semaphore(if (isLowRam) 2 else 3)
     private val clientMutex = Mutex()
     private val cacheMutex = Mutex()
+    private val pageClaimLock = Any()
     private val diskCache = MangaTranslationCache(context)
     private val remoteModelManager by lazy { RemoteModelManager.getInstance() }
     private val languageIdentifier: LanguageIdentifier by lazy {
@@ -1189,6 +1192,7 @@ class MangaChapterTranslationCoordinator(
     private val analyzedPagesCounter = AtomicInteger(0)
     private val detectedBlocksCounter = AtomicInteger(0)
     private val translatedBlocksCounter = AtomicInteger(0)
+    private val manualOverridesByPage = ConcurrentHashMap<Int, List<CachedManualBlockOverride>>()
 
     init {
         scope.launch {
@@ -1204,6 +1208,9 @@ class MangaChapterTranslationCoordinator(
     }
 
     fun deleteCachedChapter(mangaId: String, chapterKey: String, targetLang: String) {
+        if (mangaId == activeMangaId && chapterKey == activeChapterKey && targetLang.equals(activeTargetLang, ignoreCase = true)) {
+            manualOverridesByPage.clear()
+        }
         scope.launch(Dispatchers.IO) {
             diskCache.deleteChapterCache(mangaId, chapterKey, targetLang)
             _cacheInventory.value = diskCache.getCacheInventory()
@@ -1486,14 +1493,43 @@ class MangaChapterTranslationCoordinator(
             return
         }
 
-        // Pre-populate session results from persistent offline cache when enabled (read-only lookup)
-        if (offlineCacheEnabled && (_pageResults.value.isEmpty() || chapterChanged || langsOrRulesChanged || !wasEnabled)) {
+        // Pre-populate session results from persistent offline cache and/or saved manual edits
+        if (_pageResults.value.isEmpty() || chapterChanged || langsOrRulesChanged || !wasEnabled) {
             scope.launch(Dispatchers.IO) {
-                val cachedMap = diskCache.loadAllCachedPagesForChapter(mangaId, chapterKey, cleanTarget)
-                if (cachedMap.isNotEmpty() && chapterKey == activeChapterKey && activeEnabled) {
+                val overrides = diskCache.loadManualOverridesForChapter(mangaId, chapterKey, cleanTarget)
+                val groupedOverrides = overrides.groupBy { it.pageNumber }
+                if (chapterKey == activeChapterKey) {
+                    manualOverridesByPage.clear()
+                    manualOverridesByPage.putAll(groupedOverrides)
+                }
+
+                val cachedMap = if (offlineCacheEnabled) {
+                    diskCache.loadAllCachedPagesForChapter(mangaId, chapterKey, cleanTarget)
+                } else {
+                    emptyMap()
+                }
+                val manualPagesMap = diskCache.loadManualEditedPagesForChapter(mangaId, chapterKey, cleanTarget)
+                val combined = LinkedHashMap<Int, PageTranslationResult>(cachedMap.size + manualPagesMap.size)
+                cachedMap.forEach { (p, r) -> combined[p] = r }
+                manualPagesMap.forEach { (p, r) ->
+                    val existing = combined[p]
+                    if (existing == null || r.blocks.any { it.isManuallyEdited }) {
+                        combined[p] = applyOverridesToPageResult(r, groupedOverrides[p].orEmpty())
+                    }
+                }
+                if (groupedOverrides.isNotEmpty()) {
+                    combined.keys.toList().forEach { p ->
+                        val ov = groupedOverrides[p].orEmpty()
+                        if (ov.isNotEmpty()) {
+                            combined[p]?.let { combined[p] = applyOverridesToPageResult(it, ov) }
+                        }
+                    }
+                }
+
+                if (combined.isNotEmpty() && chapterKey == activeChapterKey && activeEnabled) {
                     var cachedBlocks = 0
                     var cachedPages = 0
-                    cachedMap.values.forEach { res ->
+                    combined.values.forEach { res ->
                         if (res.status == PageTranslationStatus.DONE && res.pageNumber in activeChapterRange) {
                             cachedPages++
                             cachedBlocks += res.blocks.size
@@ -1501,8 +1537,11 @@ class MangaChapterTranslationCoordinator(
                     }
                     _pageResults.update { cur ->
                         val merged = cur.toMutableMap()
-                        cachedMap.forEach { (p, r) ->
-                            if (merged[p] == null) merged[p] = r
+                        combined.forEach { (p, r) ->
+                            val curPage = merged[p]
+                            if (curPage == null || r.blocks.any { it.isManuallyEdited }) {
+                                merged[p] = r
+                            }
                         }
                         merged
                     }
@@ -1560,12 +1599,92 @@ class MangaChapterTranslationCoordinator(
         }
     }
 
-    fun translateCurrentPageNow(pageNumber: Int) {
+    fun hasManualEditsInChapter(): Boolean {
+        if (manualOverridesByPage.values.any { it.isNotEmpty() }) return true
+        return _pageResults.value.values.any { page -> page.blocks.any { it.isManuallyEdited } }
+    }
+
+    fun hasManualEditsInPage(pageNumber: Int): Boolean {
+        if (!manualOverridesByPage[pageNumber].isNullOrEmpty()) return true
+        return _pageResults.value[pageNumber]?.blocks?.any { it.isManuallyEdited } == true
+    }
+
+    /**
+     * Immediately updates a single translated block's text in-place without re-running OCR or AI,
+     * preserving geometry/style and persisting across sessions for this manga/chapter/page/language.
+     */
+    fun updateBlockTranslation(pageNumber: Int, blockId: String, newTranslatedText: String) {
+        val currentPageResult = _pageResults.value[pageNumber] ?: return
+        var editedBlock: TranslatedTextBlockOverlay? = null
+        val updatedBlocks = currentPageResult.blocks.map { blk ->
+            if (blk.id == blockId) {
+                blk.copy(
+                    translatedText = newTranslatedText,
+                    isManuallyEdited = true
+                ).also { editedBlock = it }
+            } else {
+                blk
+            }
+        }
+        val targetBlock = editedBlock ?: return
+        val updatedPageResult = currentPageResult.copy(blocks = updatedBlocks)
+
+        _pageResults.update { cur ->
+            val next = cur.toMutableMap()
+            next[pageNumber] = updatedPageResult
+            next
+        }
+
+        val now = System.currentTimeMillis()
+        manualOverridesByPage.compute(pageNumber) { _, list ->
+            val base = list.orEmpty().filterNot { it.blockId == targetBlock.id }
+            base + CachedManualBlockOverride(
+                pageNumber = pageNumber,
+                blockId = targetBlock.id,
+                originalText = targetBlock.originalText,
+                editedText = targetBlock.translatedText,
+                normLeft = targetBlock.normLeft,
+                normTop = targetBlock.normTop,
+                normRight = targetBlock.normRight,
+                normBottom = targetBlock.normBottom,
+                updatedAtMs = now
+            )
+        }
+
+        val mId = activeMangaId
+        val mTitle = activeMangaTitle
+        val cKey = activeChapterKey
+        val cTitle = activeChapterTitle
+        val tLang = activeTargetLang
+        val totalP = (activeChapterRange.last - activeChapterRange.first + 1).coerceAtLeast(1)
+        val saveOffline = activeOfflineCacheEnabled
+        scope.launch(Dispatchers.IO) {
+            diskCache.saveManualEditedPageAndOverride(
+                mangaId = mId,
+                mangaTitle = mTitle,
+                chapterKey = cKey,
+                chapterTitle = cTitle,
+                targetLang = tLang,
+                totalPages = totalP,
+                result = updatedPageResult,
+                editedBlock = targetBlock,
+                alsoSaveToOfflineCache = saveOffline
+            )
+            if (saveOffline) {
+                _cacheInventory.value = diskCache.getCacheInventory()
+            }
+        }
+    }
+
+    fun translateCurrentPageNow(pageNumber: Int, overwriteManualEdits: Boolean = false) {
         val session = activeSessionRef ?: return
         currentAnchorPage = pageNumber.coerceIn(activeChapterRange.first, activeChapterRange.last)
         if (!activeEnabled) return
         wasExplicitlyCancelled = false
         scope.launch {
+            if (overwriteManualEdits) {
+                manualOverridesByPage.remove(currentAnchorPage)
+            }
             cacheMutex.withLock {
                 _pageResults.update { cur ->
                     val next = cur.toMutableMap()
@@ -1573,14 +1692,28 @@ class MangaChapterTranslationCoordinator(
                     next
                 }
             }
-            processSinglePage(session, currentAnchorPage, bypassCacheRead = true)
+            processSinglePage(
+                session = session,
+                pageNumber = currentAnchorPage,
+                bypassCacheRead = true,
+                preserveManualEdits = !overwriteManualEdits
+            )
         }
     }
 
-    fun retryChapterOrErrors(onlyFailed: Boolean = false) {
+    fun retryChapterOrErrors(onlyFailed: Boolean = false, overwriteManualEdits: Boolean = false) {
         if (!activeEnabled || activeSessionRef == null) return
         wasExplicitlyCancelled = false
+        val mId = activeMangaId
+        val cKey = activeChapterKey
+        val tLang = activeTargetLang
         scope.launch {
+            if (!onlyFailed && overwriteManualEdits) {
+                manualOverridesByPage.clear()
+                withContext(Dispatchers.IO) {
+                    diskCache.clearManualEditsForChapter(mId, cKey, tLang)
+                }
+            }
             cacheMutex.withLock {
                 _pageResults.update { cur ->
                     if (onlyFailed) {
@@ -1668,31 +1801,39 @@ class MangaChapterTranslationCoordinator(
                 }
             }
 
-            while (isActive) {
-                ensureActive()
-                if (launchMangaId != activeMangaId ||
-                    launchChapterKey != activeChapterKey ||
-                    launchSource != activeSourceLang ||
-                    launchTarget != activeTargetLang ||
-                    launchProfile.id != activeProviderProfile.id ||
-                    !activeEnabled ||
-                    wasExplicitlyCancelled
-                ) {
-                    return@launch
+            if (onlyAnchorPage) {
+                val anchor = claimNextPendingPage(range, onlyAnchorPage = true, expectedChapterKey = launchChapterKey)
+                if (anchor != null) {
+                    processSinglePage(session, anchor, bypassCacheRead = false)
                 }
-
-                concurrencyController.awaitCooldownIfNeeded()
-                val nextBatch = pickNextPendingPages(range, onlyAnchorPage)
-                if (nextBatch.isEmpty()) break
-
+            } else {
+                val workerSlots = concurrencyController.maxUpperBoundLimit().coerceIn(1, 5)
                 coroutineScope {
-                    nextBatch.map { pageNum ->
+                    List(workerSlots) {
                         async {
-                            processSinglePage(session, pageNum, bypassCacheRead = false)
+                            while (isActive) {
+                                ensureActive()
+                                if (launchMangaId != activeMangaId ||
+                                    launchChapterKey != activeChapterKey ||
+                                    launchSource != activeSourceLang ||
+                                    launchTarget != activeTargetLang ||
+                                    launchProfile.id != activeProviderProfile.id ||
+                                    !activeEnabled ||
+                                    wasExplicitlyCancelled
+                                ) {
+                                    break
+                                }
+                                concurrencyController.awaitCooldownIfNeeded()
+                                val nextPage = claimNextPendingPage(
+                                    range = range,
+                                    onlyAnchorPage = false,
+                                    expectedChapterKey = launchChapterKey
+                                ) ?: break
+                                processSinglePage(session, nextPage, bypassCacheRead = false)
+                            }
                         }
                     }.awaitAll()
                 }
-                if (onlyAnchorPage) break
             }
 
             if (launchChapterKey == activeChapterKey && activeEnabled) {
@@ -1702,18 +1843,35 @@ class MangaChapterTranslationCoordinator(
         }
     }
 
-    private fun pickNextPendingPages(range: IntRange, onlyAnchorPage: Boolean): List<Int> {
+    private fun claimNextPendingPage(
+        range: IntRange,
+        onlyAnchorPage: Boolean,
+        expectedChapterKey: String
+    ): Int? = synchronized(pageClaimLock) {
+        if (expectedChapterKey != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@synchronized null
         val snapshot = _pageResults.value
         val ordered = if (onlyAnchorPage) {
             listOf(currentAnchorPage.coerceIn(range.first, range.last))
         } else {
             MangaTranslationTextUtils.computePagePriorityOrder(range, currentAnchorPage)
         }
-        val batchLimit = concurrencyController.currentConcurrency().coerceIn(1, 3)
-        return ordered.filter { pageNum ->
+        val candidate = ordered.firstOrNull { pageNum ->
             val st = snapshot[pageNum]?.status
             st == null || st == PageTranslationStatus.PENDING
-        }.take(batchLimit)
+        } ?: return@synchronized null
+
+        _pageResults.update { cur ->
+            val curSt = cur[candidate]?.status
+            if (curSt != null && curSt != PageTranslationStatus.PENDING) return@update cur
+            val next = cur.toMutableMap()
+            next[candidate] = PageTranslationResult(
+                pageNumber = candidate,
+                status = PageTranslationStatus.PROCESSING,
+                providerLabel = activeProviderProfile.name
+            )
+            next
+        }
+        candidate
     }
 
     private fun updateStage(stage: MangaTranslationStage) {
@@ -1724,7 +1882,8 @@ class MangaChapterTranslationCoordinator(
     private suspend fun processSinglePage(
         session: ReaderDocumentSession,
         pageNumber: Int,
-        bypassCacheRead: Boolean
+        bypassCacheRead: Boolean,
+        preserveManualEdits: Boolean = true
     ) {
         val mangaIdAtStart = activeMangaId
         val chapterKeyAtStart = activeChapterKey
@@ -1741,9 +1900,11 @@ class MangaChapterTranslationCoordinator(
             val existing = _pageResults.value[pageNumber]
             if (!bypassCacheRead &&
                 (existing?.status == PageTranslationStatus.DONE ||
-                    existing?.status == PageTranslationStatus.PROCESSING ||
                     existing?.status == PageTranslationStatus.SKIPPED)
             ) {
+                return@withPermit
+            }
+            if (!bypassCacheRead && existing?.status == PageTranslationStatus.ERROR) {
                 return@withPermit
             }
 
@@ -1818,43 +1979,47 @@ class MangaChapterTranslationCoordinator(
                 var primaryScript = MangaOcrScript.JAPANESE
 
                 if (inspection.needsTiling) {
-                    for (tile in inspection.tiles) {
-                        if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
-                            return@withPermit
-                        }
-                        var tileBmp: Bitmap? = null
-                        try {
-                            tileBmp = withContext(Dispatchers.Default) {
-                                AdaptiveMangaImageProcessor.createTileBitmap(workingBitmap, tile)
+                    ocrSemaphore.withPermit {
+                        for (tile in inspection.tiles) {
+                            if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
+                                return@withPermit
                             }
-                            val inputImage = withContext(Dispatchers.Default) {
-                                InputImage.fromBitmap(tileBmp, 0)
-                            }
-                            val (visionText, ocrScript) = withTimeout(14_000L) {
-                                runOcrWithAutoSelection(inputImage, sourceAtStart)
-                            }
-                            primaryScript = ocrScript
-                            val tileCandidates = extractCandidatesFromVisionText(
-                                visionText = visionText,
-                                ocrScript = ocrScript,
-                                sampler = sampler,
-                                tileSpec = tile,
-                                analysisWidth = workingBitmap.width,
-                                analysisHeight = workingBitmap.height
-                            )
-                            allRawCandidates.addAll(tileCandidates)
-                        } finally {
-                            if (tileBmp != null && !tileBmp.isRecycled) {
-                                tileBmp.recycle()
+                            var tileBmp: Bitmap? = null
+                            try {
+                                tileBmp = withContext(Dispatchers.Default) {
+                                    AdaptiveMangaImageProcessor.createTileBitmap(workingBitmap, tile)
+                                }
+                                val inputImage = withContext(Dispatchers.Default) {
+                                    InputImage.fromBitmap(tileBmp, 0)
+                                }
+                                val (visionText, ocrScript) = withTimeout(14_000L) {
+                                    runOcrWithAutoSelection(inputImage, sourceAtStart)
+                                }
+                                primaryScript = ocrScript
+                                val tileCandidates = extractCandidatesFromVisionText(
+                                    visionText = visionText,
+                                    ocrScript = ocrScript,
+                                    sampler = sampler,
+                                    tileSpec = tile,
+                                    analysisWidth = workingBitmap.width,
+                                    analysisHeight = workingBitmap.height
+                                )
+                                allRawCandidates.addAll(tileCandidates)
+                            } finally {
+                                if (tileBmp != null && !tileBmp.isRecycled) {
+                                    tileBmp.recycle()
+                                }
                             }
                         }
                     }
                 } else {
-                    val inputImage = withContext(Dispatchers.Default) {
-                        InputImage.fromBitmap(workingBitmap, 0)
-                    }
-                    val (visionText, ocrScript) = withTimeout(16_000L) {
-                        runOcrWithAutoSelection(inputImage, sourceAtStart)
+                    val (visionText, ocrScript) = ocrSemaphore.withPermit {
+                        val inputImage = withContext(Dispatchers.Default) {
+                            InputImage.fromBitmap(workingBitmap, 0)
+                        }
+                        withTimeout(16_000L) {
+                            runOcrWithAutoSelection(inputImage, sourceAtStart)
+                        }
                     }
                     primaryScript = ocrScript
                     allRawCandidates.addAll(
@@ -1984,11 +2149,18 @@ class MangaChapterTranslationCoordinator(
 
                     var providerMap: Map<String, String>? = null
                     var providerError: Throwable? = null
+                    val accumulatedPartialMap = LinkedHashMap<String, String>(payloadInputs.size)
 
                     for (attempt in 0..1) {
                         if (attempt > 0) {
                             updateStage(MangaTranslationStage.RETRYING_TASK)
                             concurrencyController.awaitCooldownIfNeeded()
+                        }
+                        val remainingInputs = payloadInputs.filterNot { accumulatedPartialMap.containsKey(it.id) }
+                        if (remainingInputs.isEmpty()) {
+                            providerMap = accumulatedPartialMap
+                            providerError = null
+                            break
                         }
                         val reqStart = System.currentTimeMillis()
                         val res = UnifiedTranslationClient.translateMangaBlocks(
@@ -1997,16 +2169,20 @@ class MangaChapterTranslationCoordinator(
                             modelOverride = modelOverrideAtStart,
                             sourceLang = sourceAtStart,
                             targetLang = targetAtStart,
-                            blocks = payloadInputs
+                            blocks = remainingInputs
                         )
                         val latencyMs = (System.currentTimeMillis() - reqStart).coerceAtLeast(1L)
                         if (res.isSuccess) {
                             concurrencyController.recordSuccess(latencyMs)
-                            providerMap = res.getOrNull()
+                            accumulatedPartialMap.putAll(res.getOrNull().orEmpty())
+                            providerMap = accumulatedPartialMap
                             providerError = null
                             break
                         } else {
                             val err = res.exceptionOrNull()!!
+                            (err as? PartialTranslationException)?.partialTranslations?.let { partial ->
+                                accumulatedPartialMap.putAll(partial)
+                            }
                             providerError = err
                             concurrencyController.recordFailure(err)
                             val txErr = err as? TranslationFailureException
@@ -2037,16 +2213,71 @@ class MangaChapterTranslationCoordinator(
                         }
                     } else if (activeFallbackOffline && isLanguageModelAlreadyDownloaded(targetAtStart) && isLanguageModelAlreadyDownloaded(effectiveSource)) {
                         usedProviderLabel = "ML Kit (Respaldo)"
-                        val translatedOffline = translateWithOfflineMlKit(
-                            chapterKeyAtStart = chapterKeyAtStart,
-                            effectiveSource = effectiveSource,
-                            targetAtStart = targetAtStart,
-                            indexedInputs = indexedInputs,
-                            workingBitmap = workingBitmap,
+                        val missingInputs = indexedInputs.filterNot { (id, _) ->
+                            val tx = accumulatedPartialMap[id]?.trim()
+                            !tx.isNullOrBlank()
+                        }
+                        indexedInputs.forEach { (id, item) ->
+                            val partialTx = accumulatedPartialMap[id]?.trim()
+                            if (!partialTx.isNullOrBlank()) {
+                                blocksOut += buildOverlayBlock(
+                                    blockId = id,
+                                    extraction = item,
+                                    translatedText = partialTx,
+                                    detectedLang = effectiveSource,
+                                    bitmap = workingBitmap
+                                )
+                            }
+                        }
+                        if (missingInputs.isNotEmpty()) {
+                            val translatedOffline = translateWithOfflineMlKit(
+                                chapterKeyAtStart = chapterKeyAtStart,
+                                effectiveSource = effectiveSource,
+                                targetAtStart = targetAtStart,
+                                indexedInputs = missingInputs,
+                                workingBitmap = workingBitmap,
+                                pageNumber = pageNumber,
+                                primaryError = providerError
+                            ) ?: return@withPermit
+                            blocksOut.addAll(translatedOffline)
+                        }
+                    } else if (accumulatedPartialMap.isNotEmpty()) {
+                        // Preserve partial translated bubbles instead of discarding the page on error
+                        updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
+                        usedProviderLabel = "${profileAtStart.name} (Parcial)"
+                        indexedInputs.forEach { (id, item) ->
+                            val translated = accumulatedPartialMap[id]?.trim()
+                            if (!translated.isNullOrBlank()) {
+                                blocksOut += buildOverlayBlock(
+                                    blockId = id,
+                                    extraction = item,
+                                    translatedText = translated,
+                                    detectedLang = effectiveSource,
+                                    bitmap = workingBitmap
+                                )
+                            }
+                        }
+                        val partialResult = PageTranslationResult(
                             pageNumber = pageNumber,
-                            primaryError = providerError
-                        ) ?: return@withPermit
-                        blocksOut.addAll(translatedOffline)
+                            status = PageTranslationStatus.ERROR,
+                            blocks = blocksOut,
+                            detectedLanguageCode = effectiveSource,
+                            fromCache = false,
+                            errorMessage = (providerError as? TranslationFailureException)?.userMessageEs
+                                ?: providerError?.message
+                                ?: "Traducción parcial en página $pageNumber",
+                            providerLabel = usedProviderLabel
+                        )
+                        if (chapterKeyAtStart == activeChapterKey && activeEnabled && !wasExplicitlyCancelled) {
+                            translatedBlocksCounter.addAndGet(blocksOut.size)
+                            _pageResults.update { cur ->
+                                val next = cur.toMutableMap()
+                                next[pageNumber] = partialResult
+                                next
+                            }
+                            recomputeProgress(lastError = partialResult.errorMessage)
+                        }
+                        return@withPermit
                     } else {
                         throw providerError ?: TranslationFailureException(
                             category = TranslationErrorCategory.PROVIDER_UNAVAILABLE,
@@ -2056,14 +2287,36 @@ class MangaChapterTranslationCoordinator(
                     }
                 }
 
+                // Apply preserved manual overrides cleanly without silently overwriting user edits
+                val finalBlocks = if (preserveManualEdits) {
+                    val pageOverrides = manualOverridesByPage[pageNumber].orEmpty()
+                    if (pageOverrides.isEmpty()) {
+                        blocksOut
+                    } else {
+                        blocksOut.map { blk ->
+                            val matched = findMatchingManualOverride(blk, pageOverrides)
+                            if (matched != null) {
+                                blk.copy(
+                                    translatedText = matched.editedText,
+                                    isManuallyEdited = true
+                                )
+                            } else {
+                                blk
+                            }
+                        }
+                    }
+                } else {
+                    blocksOut
+                }
+
                 // Step 10: Apply translations to page & optionally persist to cache
                 updateStage(MangaTranslationStage.APPLYING_TRANSLATIONS)
-                translatedBlocksCounter.addAndGet(blocksOut.size)
+                translatedBlocksCounter.addAndGet(finalBlocks.size)
 
                 val pageDone = PageTranslationResult(
                     pageNumber = pageNumber,
                     status = PageTranslationStatus.DONE,
-                    blocks = blocksOut,
+                    blocks = finalBlocks,
                     detectedLanguageCode = effectiveSource,
                     fromCache = false,
                     providerLabel = usedProviderLabel
@@ -2313,6 +2566,11 @@ class MangaChapterTranslationCoordinator(
             if (scriptGuess == MangaOcrScript.KOREAN) return "ko"
             if (scriptGuess == MangaOcrScript.JAPANESE) return "ja"
 
+            val cachedLatinChapterLang = detectedChapterLangCode
+            if (scriptGuess == MangaOcrScript.LATIN && cachedLatinChapterLang != null) {
+                return cachedLatinChapterLang
+            }
+
             val identified = runCatching {
                 awaitTask(languageIdentifier.identifyLanguage(combined))
             }.getOrNull()
@@ -2326,6 +2584,60 @@ class MangaChapterTranslationCoordinator(
             MangaOcrScript.CHINESE -> "zh"
             MangaOcrScript.LATIN -> detectedChapterLangCode ?: "en"
         }
+    }
+
+    private fun applyOverridesToPageResult(
+        result: PageTranslationResult,
+        overrides: List<CachedManualBlockOverride>
+    ): PageTranslationResult {
+        if (overrides.isEmpty() || result.blocks.isEmpty()) return result
+        var changed = false
+        val updated = result.blocks.map { blk ->
+            val match = findMatchingManualOverride(blk, overrides)
+            if (match != null && (blk.translatedText != match.editedText || !blk.isManuallyEdited)) {
+                changed = true
+                blk.copy(translatedText = match.editedText, isManuallyEdited = true)
+            } else {
+                blk
+            }
+        }
+        return if (changed) result.copy(blocks = updated) else result
+    }
+
+    private fun findMatchingManualOverride(
+        block: TranslatedTextBlockOverlay,
+        overrides: List<CachedManualBlockOverride>
+    ): CachedManualBlockOverride? {
+        if (overrides.isEmpty()) return null
+        overrides.firstOrNull { it.blockId == block.id }?.let { return it }
+        val cx = (block.normLeft + block.normRight) * 0.5f
+        val cy = (block.normTop + block.normBottom) * 0.5f
+        val bArea = ((block.normRight - block.normLeft) * (block.normBottom - block.normTop)).coerceAtLeast(1e-6f)
+        var best: CachedManualBlockOverride? = null
+        var bestScore = 0f
+        for (ov in overrides) {
+            val interL = maxOf(block.normLeft, ov.normLeft)
+            val interT = maxOf(block.normTop, ov.normTop)
+            val interR = minOf(block.normRight, ov.normRight)
+            val interB = minOf(block.normBottom, ov.normBottom)
+            val interArea = if (interR > interL && interB > interT) (interR - interL) * (interB - interT) else 0f
+            val ovArea = ((ov.normRight - ov.normLeft) * (ov.normBottom - ov.normTop)).coerceAtLeast(1e-6f)
+            val union = (bArea + ovArea - interArea).coerceAtLeast(1e-6f)
+            val iou = interArea / union
+            val centerInside = cx in ov.normLeft..ov.normRight && cy in ov.normTop..ov.normBottom
+            val sameOriginal = ov.originalText.isNotBlank() &&
+                ov.originalText.trim().equals(block.originalText.trim(), ignoreCase = true)
+            val score = when {
+                sameOriginal && (centerInside || iou >= 0.25f) -> 1.0f + iou
+                iou >= 0.45f -> iou
+                else -> 0f
+            }
+            if (score > bestScore) {
+                bestScore = score
+                best = ov
+            }
+        }
+        return best
     }
 
     private fun buildOverlayBlock(

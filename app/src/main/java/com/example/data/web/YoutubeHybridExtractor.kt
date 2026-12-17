@@ -61,6 +61,7 @@ object YoutubeHybridExtractor {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val initMutex = Mutex()
     private val updateMutex = Mutex()
+    private val activeYtdlpProcessIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     @Volatile
     private var ytdlpInitialized = false
@@ -70,6 +71,22 @@ object YoutubeHybridExtractor {
 
     @Volatile
     private var ytdlpNightlyCheckedThisSession = false
+
+    data class YtdlpProgressUpdate(
+        val percent: Float? = null,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long = -1L,
+        val speedBytesPerSec: Long = 0L,
+        val etaSec: Long = -1L,
+        val stageText: String = ""
+    )
+
+    fun cancelAllYtdlpProcesses() {
+        val snapshot = synchronized(activeYtdlpProcessIds) { activeYtdlpProcessIds.toList() }
+        snapshot.forEach { pid ->
+            runCatching { YoutubeDL.getInstance().destroyProcessById(pid) }
+        }
+    }
 
     private fun JsonElement?.asObj(): JsonObject? = this as? JsonObject
     private fun JsonElement?.asArr(): JsonArray? = this as? JsonArray
@@ -294,12 +311,14 @@ object YoutubeHybridExtractor {
         ytCookies: String
     ): ResolvedVideoSource? {
         if (!ensureYtdlpInitialized(context)) return null
-        ensureYtdlpUpdated(context, forceNightly = false)
         val attempts = listOf(
-            "android_vr,tv" to false,
-            "tv,web_safari,android_vr" to true
+            Triple("android_vr,tv", false, false),
+            Triple("tv,web_safari,android_vr", true, true)
         )
-        for ((playerClients, useCookies) in attempts) {
+        for ((playerClients, useCookies, tryUpdateFirst) in attempts) {
+            if (tryUpdateFirst) {
+                ensureYtdlpUpdated(context, forceNightly = false)
+            }
             val cookieFile = if (useCookies) writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com") else null
             try {
                 val info: VideoInfo = withContext(Dispatchers.IO) {
@@ -308,6 +327,7 @@ object YoutubeHybridExtractor {
                         addOption("--no-warnings")
                         addOption("--no-update")
                         addOption("--force-ipv4")
+                        addOption("--socket-timeout", "12")
                         addOption("--extractor-args", "youtube:player_client=$playerClients")
                         if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
                     }
@@ -716,18 +736,14 @@ object YoutubeHybridExtractor {
         destFile: File,
         isAudioOnly: Boolean,
         isCancelled: () -> Boolean,
-        onProgress: (percent: Float, statusLine: String) -> Unit
+        onProgress: (YtdlpProgressUpdate) -> Unit
     ): FastDownloadResult {
+        onProgress(YtdlpProgressUpdate(percent = null, stageText = "Iniciando motor de descarga…"))
         if (!ensureYtdlpInitialized(context)) {
             throw IOException("No se pudo inicializar el motor yt-dlp en este dispositivo.")
         }
         val isYoutube = videoUrl.contains("youtube.com", ignoreCase = true) ||
             videoUrl.contains("youtu.be", ignoreCase = true)
-
-        if (isYoutube) {
-            onProgress(0f, "Verificando motor YouTube…")
-            ensureYtdlpUpdated(context, forceNightly = false)
-        }
 
         val ytCookies = if (isYoutube) HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/") else ""
         val outDir = (destFile.parentFile ?: context.cacheDir).apply { mkdirs() }
@@ -764,7 +780,7 @@ object YoutubeHybridExtractor {
             for ((idx, attempt) in attempts.withIndex()) {
                 if (isCancelled()) throw CancellationException("Descarga cancelada")
                 if (attempt.tryNightlyUpdateFirst) {
-                    onProgress(0f, "Actualizando extractor YouTube…")
+                    onProgress(YtdlpProgressUpdate(percent = null, stageText = "Actualizando extractor YouTube…"))
                     ensureYtdlpUpdated(context, forceNightly = true)
                 }
 
@@ -777,8 +793,16 @@ object YoutubeHybridExtractor {
                     writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com")
                 } else null
                 val processId = "kuro_yt_${UUID.randomUUID()}"
+                activeYtdlpProcessIds.add(processId)
 
                 try {
+                    onProgress(
+                        YtdlpProgressUpdate(
+                            percent = null,
+                            stageText = if (idx == 0) "Conectando con YouTube…" else "Reintentando estrategia alternativa…"
+                        )
+                    )
+                    var lastKnownTotalBytes = -1L
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
                             addOption("--no-playlist")
@@ -786,9 +810,10 @@ object YoutubeHybridExtractor {
                             addOption("--no-warnings")
                             addOption("--newline")
                             addOption("--force-ipv4")
-                            addOption("--concurrent-fragments", if (idx == 0) "6" else "4")
-                            addOption("--retries", "3")
-                            addOption("--fragment-retries", "3")
+                            addOption("--socket-timeout", "15")
+                            addOption("--concurrent-fragments", if (idx == 0) "4" else "3")
+                            addOption("--retries", "2")
+                            addOption("--fragment-retries", "2")
                             addOption("--buffer-size", "16k")
                             if (attempt.clearCache) {
                                 addOption("--rm-cache-dir")
@@ -813,7 +838,7 @@ object YoutubeHybridExtractor {
                                     break
                                 }
                                 try {
-                                    Thread.sleep(250L)
+                                    Thread.sleep(200L)
                                 } catch (_: InterruptedException) {
                                     break
                                 }
@@ -825,9 +850,9 @@ object YoutubeHybridExtractor {
                                 if (isCancelled()) {
                                     runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
                                 } else {
-                                    val pct = progress.coerceIn(0f, 100f)
-                                    val detail = if (etaSec > 0) "${pct.toInt()}% · ETA ${etaSec}s" else line.take(60)
-                                    onProgress(pct, detail)
+                                    val parsed = parseYtdlpProgressLine(progress, etaSec, line, lastKnownTotalBytes)
+                                    if (parsed.totalBytes > 0L) lastKnownTotalBytes = parsed.totalBytes
+                                    onProgress(parsed)
                                 }
                             }
                         } finally {
@@ -869,6 +894,7 @@ object YoutubeHybridExtractor {
                 } catch (t: Throwable) {
                     lastError = t
                 } finally {
+                    activeYtdlpProcessIds.remove(processId)
                     runCatching { cookieFile?.delete() }
                 }
             }
@@ -878,6 +904,73 @@ object YoutubeHybridExtractor {
                 outDir.listFiles()?.filter { it.name.startsWith(baseStamp) && it != destFile }?.forEach { it.delete() }
             }
         }
+    }
+
+    internal fun parseYtdlpProgressLine(
+        rawProgress: Float,
+        etaSec: Long,
+        rawLine: String,
+        previousTotalBytes: Long = -1L
+    ): YtdlpProgressUpdate {
+        val line = rawLine.trim()
+        val pctFromRegex = Regex("""(\d+(?:\.\d+)?)%""").find(line)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val resolvedPct: Float? = when {
+            rawProgress in 0f..100f -> rawProgress
+            pctFromRegex != null -> pctFromRegex.coerceIn(0f, 100f)
+            else -> null
+        }
+        val totalBytesMatch = Regex("""\bof\s+~?\s*([\d.]+)\s*(GiB|GB|MiB|MB|KiB|KB|B)\b""", RegexOption.IGNORE_CASE)
+            .find(line)
+        val parsedTotal = totalBytesMatch?.let { m ->
+            parseHumanSizeToBytes(m.groupValues[1], m.groupValues[2])
+        } ?: previousTotalBytes
+        val speedMatch = Regex("""\bat\s+~?\s*([\d.]+)\s*(GiB|GB|MiB|MB|KiB|KB|B)/s""", RegexOption.IGNORE_CASE)
+            .find(line)
+        val parsedSpeed = speedMatch?.let { m ->
+            parseHumanSizeToBytes(m.groupValues[1], m.groupValues[2])
+        } ?: 0L
+        val computedDone = if (parsedTotal > 0L && resolvedPct != null) {
+            ((resolvedPct / 100f) * parsedTotal).toLong().coerceIn(0L, parsedTotal)
+        } else {
+            0L
+        }
+        val stageText = when {
+            line.contains("[Merger]", ignoreCase = true) || line.contains("Merging formats", ignoreCase = true) ->
+                "Combinando vídeo y audio…"
+            line.contains("[Fixup", ignoreCase = true) ->
+                "Finalizando contenedor multimedia…"
+            line.contains("[ExtractAudio]", ignoreCase = true) ->
+                "Extrayendo pista de audio…"
+            resolvedPct != null && etaSec > 0 ->
+                "${resolvedPct.toInt()}% · ETA ${etaSec}s"
+            resolvedPct != null ->
+                "${resolvedPct.toInt()}%"
+            line.contains("Destination:", ignoreCase = true) ->
+                "Preparando descarga…"
+            else -> ""
+        }
+        return YtdlpProgressUpdate(
+            percent = resolvedPct,
+            downloadedBytes = computedDone,
+            totalBytes = parsedTotal,
+            speedBytesPerSec = parsedSpeed,
+            etaSec = etaSec,
+            stageText = stageText
+        )
+    }
+
+    private fun parseHumanSizeToBytes(numStr: String, unit: String): Long {
+        val value = numStr.toDoubleOrNull() ?: return -1L
+        val mult = when (unit.lowercase(Locale.ROOT)) {
+            "gib" -> 1024.0 * 1024.0 * 1024.0
+            "gb" -> 1000.0 * 1000.0 * 1000.0
+            "mib" -> 1024.0 * 1024.0
+            "mb" -> 1000.0 * 1000.0
+            "kib" -> 1024.0
+            "kb" -> 1000.0
+            else -> 1.0
+        }
+        return (value * mult).toLong().coerceAtLeast(0L)
     }
 
     private fun formatYtdlpFailureMessage(err: Throwable?): String {

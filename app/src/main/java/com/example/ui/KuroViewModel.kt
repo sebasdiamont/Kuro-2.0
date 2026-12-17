@@ -89,6 +89,19 @@ import com.example.data.vault.PrivateVaultManager
 import com.example.data.video.DashMediaMuxer
 import com.example.data.video.VideoDownloadForegroundService
 import com.example.data.video.VideoLibraryManager
+import com.example.data.music.MusicDownloaderService
+import com.example.data.music.MusicDownloadStatus
+import com.example.data.music.MusicDownloadTask
+import com.example.data.music.MusicLibraryManager
+import com.example.data.music.MusicLyricsEntry
+import com.example.data.music.MusicLyricsSearchCandidate
+import com.example.data.music.MusicLyricsStore
+import com.example.data.music.MusicPlayerController
+import com.example.data.music.MusicPlayerUiState
+import com.example.data.music.MusicPlaylist
+import com.example.data.music.MusicSearchResult
+import com.example.data.music.MusicSearchResultType
+import com.example.data.music.MusicTrack
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
@@ -194,6 +207,10 @@ data class KuroUiState(
     // Video & Private Vault Active Playback
     val activeVideo: VideoItem? = null,
     val activePrivateItemId: String? = null,
+    // Music Zone & Dedicated Music Player
+    val videosZoneSection: String = "videos",
+    val showMusicPlayerSheet: Boolean = false,
+    val musicPlayerOpenToLyrics: Boolean = false,
     // Audiobook
     val showAudiobookSheet: Boolean = false,
     // Web Browser & Capture (Multi-Tab)
@@ -295,6 +312,42 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     val videos: StateFlow<List<VideoItem>> = videoLibraryManager.videos
     val videoFolders: StateFlow<List<VideoFolder>> = videoLibraryManager.folders
+
+    private val musicLibraryManager = MusicLibraryManager(application)
+    private val musicLyricsStore = MusicLyricsStore(application)
+    private val musicDownloaderService = MusicDownloaderService(application, musicLibraryManager)
+    val musicPlayerController = MusicPlayerController.getInstance(application)
+
+    val musicTracks: StateFlow<List<MusicTrack>> = musicLibraryManager.tracks
+    val musicPlaylists: StateFlow<List<MusicPlaylist>> = musicLibraryManager.playlists
+    val musicLyricsTrackIds: StateFlow<Set<String>> = musicLyricsStore.lyricsTrackIds
+    val musicPlayerState: StateFlow<MusicPlayerUiState> = musicPlayerController.state
+    val musicDownloadQueue: StateFlow<List<MusicDownloadTask>> = musicDownloaderService.queue
+
+    data class MusicSearchUiState(
+        val query: String = "",
+        val results: List<MusicSearchResult> = emptyList(),
+        val isSearching: Boolean = false,
+        val error: String? = null
+    )
+
+    data class MusicLyricsUiState(
+        val trackId: String? = null,
+        val entry: MusicLyricsEntry? = null,
+        val isLoading: Boolean = false,
+        val searchResults: List<MusicLyricsSearchCandidate> = emptyList(),
+        val isSearching: Boolean = false,
+        val searchError: String? = null
+    )
+
+    private val _musicSearchUiState = MutableStateFlow(MusicSearchUiState())
+    val musicSearchUiState: StateFlow<MusicSearchUiState> = _musicSearchUiState.asStateFlow()
+
+    private val _musicLyricsUiState = MutableStateFlow(MusicLyricsUiState())
+    val musicLyricsUiState: StateFlow<MusicLyricsUiState> = _musicLyricsUiState.asStateFlow()
+
+    private var musicSearchJob: Job? = null
+    private var musicLyricsSearchJob: Job? = null
 
     private val _videoDownloaderState = MutableStateFlow(VideoDownloaderUiState())
     val videoDownloaderState: StateFlow<VideoDownloaderUiState> = _videoDownloaderState.asStateFlow()
@@ -503,12 +556,13 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     val freshJob = async { repository.initializeIfFresh() }
                     val offlineJob = async { offlineStatusStore.awaitWarmUp() }
                     val videoJob = async { videoLibraryManager.awaitWarmUp() }
+                    val musicJob = async { musicLibraryManager.loadInitial() }
                     val notesJob = async { bookNotesStore.awaitWarmUp() }
                     val batchJob = async { crawlBatchStore.awaitWarmUp() }
                     val doneAsync = async { settingsStore.isOnboardingCompleted() }
                     val cfgAsync = async { settingsStore.getSettings() }
                     val manualAsync = async { manualMangaStagingStore.load() }
-                    awaitAll(freshJob, offlineJob, videoJob, notesJob, batchJob)
+                    awaitAll(freshJob, offlineJob, videoJob, musicJob, notesJob, batchJob)
                     Triple(doneAsync.await(), cfgAsync.await(), manualAsync.await())
                 }
             }
@@ -590,6 +644,24 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        musicPlayerController.onTrackPlayedCallback = { trackId, resolvedDurMs ->
+            viewModelScope.launch {
+                musicLibraryManager.recordPlayback(trackId, resolvedDurMs)
+            }
+        }
+        viewModelScope.launch {
+            musicLibraryManager.tracks.collect { list ->
+                musicPlayerController.refreshTrackMetadata(list)
+            }
+        }
+        viewModelScope.launch {
+            musicPlayerController.state
+                .map { it.currentTrack?.id }
+                .distinctUntilChanged()
+                .collect { trackId ->
+                    loadLyricsForTrack(trackId)
+                }
+        }
     }
 
     override fun onCleared() {
@@ -627,6 +699,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val st = _uiState.value
         if (st.activeVideo != null) {
             closeVideoPlayer()
+            return true
+        }
+        if (st.showMusicPlayerSheet) {
+            dismissMusicPlayerSheet()
             return true
         }
         if (st.showAudiobookSheet) {
@@ -6045,16 +6121,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val notifTitle = customTitle.ifBlank { video.title }.ifBlank { "Descargando vídeo" }
         val initialConns = when {
             option.preferYtdlpDownload -> 4
+            option.id.startsWith("yt_") && option.isDashMuxedPair -> 4
+            option.id.startsWith("yt_") -> 3
             option.isDashMuxedPair -> HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS + 4
             option.isHls -> HighSpeedDownloadEngine.DEFAULT_HLS_CONCURRENCY
             else -> HighSpeedDownloadEngine.DEFAULT_MAX_PARALLEL_SEGMENTS
         }
         val initialStatus = when {
             resumeStageFilePath != null -> "Reanudando descarga…"
-            option.preferYtdlpDownload -> "Descargando con motor avanzado (yt-dlp)…"
-            option.isDashMuxedPair -> "Descargando vídeo y audio DASH en paralelo…"
-            option.isHls -> "Descargando segmentos HLS en paralelo…"
-            else -> "Descargando a máxima velocidad…"
+            option.preferYtdlpDownload -> "Conectando con motor avanzado (yt-dlp)…"
+            option.isDashMuxedPair -> "Conectando flujos de vídeo y audio…"
+            option.isHls -> "Leyendo segmentos HLS…"
+            else -> "Conectando con el servidor…"
         }
 
         if (resumeStageFilePath == null) {
@@ -6081,7 +6159,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 speedBytesPerSec = 0L,
                 activeConnections = initialConns,
                 isPauseSupported = pauseSupported,
-                ytdlpPercent = if (option.preferYtdlpDownload) 0f else null,
+                ytdlpPercent = null,
                 downloadStatusText = initialStatus,
                 downloadError = null,
                 completedVideo = null,
@@ -6118,7 +6196,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 _videoDownloaderState.update { st ->
                     st.copy(
                         isPauseSupported = false,
-                        ytdlpPercent = 0f,
+                        ytdlpPercent = null,
                         speedBytesPerSec = 0L,
                         activeConnections = 4,
                         downloadStatusText = statusLabel
@@ -6131,33 +6209,55 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     destFile = stageFile,
                     isAudioOnly = option.isAudioOnly,
                     isCancelled = { videoDownloadCancelled },
-                    onProgress = { pct, detail ->
+                    onProgress = { upd ->
                         val now = System.currentTimeMillis()
-                        val msg = if (detail.isNotBlank()) "$statusLabel ($detail)" else statusLabel
-                        if (pct >= 99.5f || now - lastUiEmitMs >= 160L) {
+                        val msg = if (upd.stageText.isNotBlank()) "$statusLabel (${upd.stageText})" else statusLabel
+                        val pct = upd.percent
+                        val forceUi = pct == null || pct >= 99.5f || upd.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L
+                        if (forceUi || now - lastUiEmitMs >= 160L) {
                             lastUiEmitMs = now
                             _videoDownloaderState.update { st ->
+                                val resolvedTotal = when {
+                                    upd.totalBytes > 0L -> upd.totalBytes
+                                    st.totalBytes > 0L -> st.totalBytes
+                                    option.fileSizeBytes > 0L -> option.fileSizeBytes
+                                    else -> -1L
+                                }
+                                val resolvedDone = when {
+                                    upd.downloadedBytes > 0L -> upd.downloadedBytes
+                                    resolvedTotal > 0L && pct != null -> ((pct / 100f) * resolvedTotal).toLong().coerceIn(0L, resolvedTotal)
+                                    else -> st.downloadedBytes
+                                }
                                 st.copy(
                                     ytdlpPercent = pct,
+                                    downloadedBytes = resolvedDone,
+                                    totalBytes = resolvedTotal,
+                                    speedBytesPerSec = if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else st.speedBytesPerSec,
                                     downloadStatusText = msg
                                 )
                             }
                         }
                         if (now - lastServiceNotifMs >= 450L) {
                             lastServiceNotifMs = now
-                            val syntheticTotal = if (option.fileSizeBytes > 0L) option.fileSizeBytes else 100L
-                            val syntheticDone = if (option.fileSizeBytes > 0L) {
-                                ((pct / 100f) * option.fileSizeBytes).toLong()
-                            } else {
-                                pct.toLong().coerceIn(0L, 100L)
+                            val currentSt = _videoDownloaderState.value
+                            val notifTotal = when {
+                                upd.totalBytes > 0L -> upd.totalBytes
+                                currentSt.totalBytes > 0L -> currentSt.totalBytes
+                                pct != null -> 100L
+                                else -> -1L
+                            }
+                            val notifDone = when {
+                                upd.downloadedBytes > 0L -> upd.downloadedBytes
+                                notifTotal > 0L && pct != null -> ((pct / 100f) * notifTotal).toLong().coerceIn(0L, notifTotal)
+                                else -> 0L
                             }
                             VideoDownloadForegroundService.startOrUpdate(
                                 context = app,
                                 title = notifTitle,
                                 status = msg,
-                                downloadedBytes = syntheticDone,
-                                totalBytes = syntheticTotal,
-                                speedBps = 0L,
+                                downloadedBytes = notifDone,
+                                totalBytes = notifTotal,
+                                speedBps = upd.speedBytesPerSec,
                                 connections = 4
                             )
                         }
@@ -6245,7 +6345,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                     if (snap.totalBytes > 0L) vTotal.set(snap.totalBytes)
                                     vSpeed.set(snap.speedBytesPerSec)
                                     vConns.set(snap.activeConnections)
-                                    emitDashProgress()
+                                    emitDashProgress(force = snap.downloadedBytes > 0L && _videoDownloaderState.value.downloadedBytes == 0L)
                                 }
                             )
                         }
@@ -6576,6 +6676,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelVideoDownloaderJob() {
         videoDownloadCancelled = true
         videoDownloadPaused = false
+        YoutubeHybridExtractor.cancelAllYtdlpProcesses()
         videoDownloadJob?.cancel()
         VideoDownloadForegroundService.stop(getApplication())
         currentVideoStageFile?.let { f ->
@@ -6595,6 +6696,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 pausedStageFilePath = null,
                 pausedVideo = null,
                 pausedOption = null,
+                downloadedBytes = 0L,
+                totalBytes = -1L,
+                speedBytesPerSec = 0L,
                 ytdlpPercent = null,
                 downloadStatusText = "",
                 downloadError = "Descarga cancelada."
@@ -7677,4 +7781,260 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun consumeSnackbar() = _uiState.update { it.copy(snackbarMessage = null, snackbarActionLabel = null) }
+
+    // -------------------------------------------------------------------------
+    // Music Zone, Downloader, Dedicated Player & Lyrics Actions
+    // -------------------------------------------------------------------------
+
+    fun setVideosZoneSection(section: String) {
+        _uiState.update { it.copy(videosZoneSection = if (section == "music") "music" else "videos") }
+    }
+
+    fun openMusicPlayerSheet(openToLyrics: Boolean = false) {
+        _uiState.update { it.copy(showMusicPlayerSheet = true, musicPlayerOpenToLyrics = openToLyrics) }
+    }
+
+    fun dismissMusicPlayerSheet() {
+        _uiState.update { it.copy(showMusicPlayerSheet = false, musicPlayerOpenToLyrics = false) }
+    }
+
+    fun totalMusicLibraryBytes(): Long = musicLibraryManager.totalMusicBytes()
+
+    fun getMusicArtists(): List<com.example.data.music.MusicArtistSummary> =
+        musicLibraryManager.groupArtists()
+
+    fun getMusicAlbums(): List<com.example.data.music.MusicAlbumSummary> =
+        musicLibraryManager.groupAlbums()
+
+    fun onMusicSearchQueryChange(query: String) {
+        _musicSearchUiState.update { it.copy(query = query) }
+    }
+
+    fun submitMusicSearch(query: String, filterType: MusicSearchResultType? = null) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        musicSearchJob?.cancel()
+        _musicSearchUiState.update {
+            it.copy(query = clean, isSearching = true, error = null)
+        }
+        musicSearchJob = viewModelScope.launch {
+            val res = musicDownloaderService.searchMusic(clean, filterType)
+            res.onSuccess { items ->
+                _musicSearchUiState.update {
+                    it.copy(
+                        isSearching = false,
+                        results = items,
+                        error = if (items.isEmpty()) "No se encontraron resultados para \"$clean\"." else null
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _musicSearchUiState.update {
+                    it.copy(
+                        isSearching = false,
+                        error = err.message ?: "Error al buscar música."
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearMusicSearch() {
+        musicSearchJob?.cancel()
+        _musicSearchUiState.value = MusicSearchUiState()
+    }
+
+    fun downloadMusicSearchResult(result: MusicSearchResult, targetPlaylistId: String? = null) {
+        musicDownloaderService.enqueueTracks(listOf(result), targetPlaylistId)
+        showSnackbar("\"${result.title}\" añadida a la cola de descargas")
+    }
+
+    fun expandAndDownloadMusicCollection(collection: MusicSearchResult, createPlaylist: Boolean) {
+        viewModelScope.launch {
+            showSnackbar("Cargando pistas de \"${collection.title}\"…")
+            val expanded = musicDownloaderService.expandCollectionTracks(collection)
+            expanded.onSuccess { items ->
+                if (items.isEmpty()) {
+                    showSnackbar("No se encontraron pistas descargables en \"${collection.title}\".")
+                    return@onSuccess
+                }
+                val plId = if (createPlaylist) {
+                    musicLibraryManager.createPlaylist(
+                        name = collection.title,
+                        description = "Importada desde YouTube Music"
+                    ).id
+                } else null
+                musicDownloaderService.enqueueTracks(items, targetPlaylistId = plId)
+                showSnackbar("${items.size} pista(s) añadidas a la cola de descargas")
+            }.onFailure { err ->
+                showSnackbar(err.message ?: "No se pudieron obtener las pistas.")
+            }
+        }
+    }
+
+    fun cancelMusicDownloadTask(taskId: String) = musicDownloaderService.cancelTask(taskId)
+
+    fun retryMusicDownloadTask(taskId: String) = musicDownloaderService.retryTask(taskId)
+
+    fun clearFinishedMusicDownloads() = musicDownloaderService.clearFinishedTasks()
+
+    fun playMusicTracks(tracks: List<MusicTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
+        musicPlayerController.playTracks(tracks, startIndex, shuffle)
+    }
+
+    fun addMusicNextInQueue(track: MusicTrack) {
+        musicPlayerController.addNextInQueue(track)
+        showSnackbar("\"${track.title}\" se reproducirá a continuación")
+    }
+
+    fun addMusicToQueueEnd(track: MusicTrack) {
+        musicPlayerController.addToQueueEnd(track)
+        showSnackbar("\"${track.title}\" añadida a la cola")
+    }
+
+    fun toggleMusicFavorite(trackId: String) {
+        viewModelScope.launch {
+            musicLibraryManager.toggleFavorite(trackId)
+        }
+    }
+
+    fun updateMusicTrackMetadata(trackId: String, title: String, artist: String, album: String) {
+        viewModelScope.launch {
+            musicLibraryManager.updateTrackMetadata(trackId, title, artist, album)
+            showSnackbar("Información de canción actualizada")
+        }
+    }
+
+    fun deleteMusicTrack(trackId: String) {
+        viewModelScope.launch {
+            musicLibraryManager.deleteTracks(setOf(trackId), musicLyricsStore)
+            showSnackbar("Canción eliminada")
+        }
+    }
+
+    fun createMusicPlaylist(name: String, description: String = "") {
+        viewModelScope.launch {
+            musicLibraryManager.createPlaylist(name, description)
+            showSnackbar("Playlist \"$name\" creada")
+        }
+    }
+
+    fun createMusicPlaylistWithTrack(name: String, trackId: String) {
+        viewModelScope.launch {
+            musicLibraryManager.createPlaylist(name, initialTrackIds = listOf(trackId))
+            showSnackbar("Playlist \"$name\" creada y pista añadida")
+        }
+    }
+
+    fun renameMusicPlaylist(playlistId: String, newName: String) {
+        viewModelScope.launch {
+            musicLibraryManager.renamePlaylist(playlistId, newName)
+        }
+    }
+
+    fun deleteMusicPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            musicLibraryManager.deletePlaylist(playlistId)
+            showSnackbar("Playlist eliminada")
+        }
+    }
+
+    fun addMusicTrackToPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch {
+            musicLibraryManager.addTrackToPlaylist(playlistId, trackId)
+            showSnackbar("Añadida a la playlist")
+        }
+    }
+
+    fun removeMusicTrackFromPlaylist(playlistId: String, trackId: String) {
+        viewModelScope.launch {
+            musicLibraryManager.removeTrackFromPlaylist(playlistId, trackId)
+        }
+    }
+
+    fun openLyricsForTrack(track: MusicTrack) {
+        val currentId = musicPlayerState.value.currentTrack?.id
+        if (currentId != track.id) {
+            val all = musicTracks.value
+            val idx = all.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+            musicPlayerController.playTracks(all.ifEmpty { listOf(track) }, idx, false)
+        }
+        openMusicPlayerSheet(openToLyrics = true)
+    }
+
+    private fun loadLyricsForTrack(trackId: String?) {
+        if (trackId.isNullOrBlank()) {
+            _musicLyricsUiState.value = MusicLyricsUiState()
+            return
+        }
+        _musicLyricsUiState.update { it.copy(trackId = trackId, isLoading = true, searchResults = emptyList(), searchError = null) }
+        viewModelScope.launch {
+            val loaded = musicLyricsStore.loadLyrics(trackId)
+            if (_musicLyricsUiState.value.trackId == trackId) {
+                _musicLyricsUiState.update { it.copy(entry = loaded, isLoading = false) }
+            }
+        }
+    }
+
+    fun saveMusicLyricsManual(trackId: String, rawText: String) {
+        viewModelScope.launch {
+            val saved = musicLyricsStore.saveLyrics(
+                trackId = trackId,
+                rawTextOrLrc = rawText,
+                isManualEdited = true,
+                sourceLabel = "Manual"
+            )
+            if (_musicLyricsUiState.value.trackId == trackId) {
+                _musicLyricsUiState.update { it.copy(entry = saved) }
+            }
+            showSnackbar("Letra guardada offline")
+        }
+    }
+
+    fun applySearchedMusicLyrics(trackId: String, candidate: MusicLyricsSearchCandidate) {
+        viewModelScope.launch {
+            val content = candidate.syncedLyrics.ifBlank { candidate.plainLyrics }
+            val saved = musicLyricsStore.saveLyrics(
+                trackId = trackId,
+                rawTextOrLrc = content,
+                isManualEdited = false,
+                sourceLabel = if (candidate.isSynced) "LRCLIB (Sincronizada)" else "LRCLIB"
+            )
+            if (_musicLyricsUiState.value.trackId == trackId) {
+                _musicLyricsUiState.update { it.copy(entry = saved) }
+            }
+            showSnackbar("Letra guardada offline")
+        }
+    }
+
+    fun deleteMusicLyrics(trackId: String) {
+        viewModelScope.launch {
+            musicLyricsStore.deleteLyrics(trackId)
+            if (_musicLyricsUiState.value.trackId == trackId) {
+                _musicLyricsUiState.update { it.copy(entry = null) }
+            }
+            showSnackbar("Letra eliminada")
+        }
+    }
+
+    fun searchMusicLyricsOnline(title: String, artist: String, customQuery: String) {
+        musicLyricsSearchJob?.cancel()
+        _musicLyricsUiState.update { it.copy(isSearching = true, searchResults = emptyList(), searchError = null) }
+        musicLyricsSearchJob = viewModelScope.launch {
+            val res = musicLyricsStore.searchOnlineLyrics(title, artist, customQuery)
+            res.onSuccess { list ->
+                _musicLyricsUiState.update { it.copy(isSearching = false, searchResults = list, searchError = null) }
+            }.onFailure { err ->
+                if (err is CancellationException) return@onFailure
+                _musicLyricsUiState.update {
+                    it.copy(isSearching = false, searchError = err.message ?: "Error al buscar letra en línea.")
+                }
+            }
+        }
+    }
+
+    fun clearMusicLyricsSearch() {
+        musicLyricsSearchJob?.cancel()
+        _musicLyricsUiState.update { it.copy(isSearching = false, searchResults = emptyList(), searchError = null) }
+    }
 }

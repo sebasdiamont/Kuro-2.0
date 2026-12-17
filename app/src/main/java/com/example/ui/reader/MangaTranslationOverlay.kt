@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -30,10 +31,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
@@ -71,6 +74,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.Hyphens
@@ -168,8 +172,20 @@ fun MangaPageTranslationOverlay(
     fontScale: Float = 1.0f,
     colorMode: String = "auto",
     presentation: String = "inpaint",
+    fontFamilyKey: String = "default",
+    fontWeightKey: String = "default",
+    textAlignKey: String = "center",
+    lineHeightMult: Float = 1.25f,
+    autoFit: Boolean = true,
+    fixedFontSp: Float = 12f,
+    customTextColorHex: String = "",
+    customBgColorHex: String = "",
+    bgOpacity: Float = -1f,
+    innerPaddingDp: Float = 3.0f,
+    verticalPosKey: String = "center",
     onRetryPage: () -> Unit,
     onSkipPage: (() -> Unit)? = null,
+    onEditBlock: ((TranslatedTextBlockOverlay) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -180,19 +196,82 @@ fun MangaPageTranslationOverlay(
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val clampedFontScale = fontScale.coerceIn(0.75f, 1.45f)
+    val clampedLineHeightMult = lineHeightMult.coerceIn(1.00f, 1.60f)
+    val clampedInnerPaddingDp = innerPaddingDp.coerceIn(0f, 10f)
+    val resolvedFontFamily = remember(fontFamilyKey) {
+        when (fontFamilyKey) {
+            "sans" -> FontFamily.SansSerif
+            "serif" -> FontFamily.Serif
+            "mono" -> FontFamily.Monospace
+            else -> FontFamily.Default
+        }
+    }
+    val resolvedTextAlign = remember(textAlignKey) {
+        when (textAlignKey) {
+            "left" -> TextAlign.Left
+            "right" -> TextAlign.Right
+            else -> TextAlign.Center
+        }
+    }
+    val boxContentAlignment = remember(verticalPosKey, textAlignKey) {
+        when (verticalPosKey) {
+            "top" -> when (textAlignKey) {
+                "left" -> Alignment.TopStart
+                "right" -> Alignment.TopEnd
+                else -> Alignment.TopCenter
+            }
+            "bottom" -> when (textAlignKey) {
+                "left" -> Alignment.BottomStart
+                "right" -> Alignment.BottomEnd
+                else -> Alignment.BottomCenter
+            }
+            else -> when (textAlignKey) {
+                "left" -> Alignment.CenterStart
+                "right" -> Alignment.CenterEnd
+                else -> Alignment.Center
+            }
+        }
+    }
+    val parsedCustomBg = remember(customBgColorHex) { parseSafeHexColor(customBgColorHex) }
+    val parsedCustomFg = remember(customTextColorHex) { parseSafeHexColor(customTextColorHex) }
 
-    val renderItems = remember(pageResult, bounds, colorMode, clampedFontScale, density) {
+    val renderItems = remember(
+        pageResult,
+        bounds,
+        colorMode,
+        clampedFontScale,
+        clampedLineHeightMult,
+        clampedInnerPaddingDp,
+        resolvedFontFamily,
+        fontWeightKey,
+        resolvedTextAlign,
+        autoFit,
+        fixedFontSp,
+        parsedCustomBg,
+        parsedCustomFg,
+        density
+    ) {
         val blocks = pageResult?.blocks.orEmpty()
         if (blocks.isEmpty()) {
             emptyList()
         } else {
-            val minBubbleW = with(density) { 40.dp.toPx() }
-            val minBubbleH = with(density) { 18.dp.toPx() }
-            val padPx = with(density) { 3.0.dp.toPx() }
+            val padPx = with(density) { clampedInnerPaddingDp.dp.toPx() }
             val boundsRight = bounds.leftPx + bounds.widthPx
             val boundsBottom = bounds.topPx + bounds.heightPx
 
             blocks.map { block ->
+                val blockFontWeight = when (fontWeightKey) {
+                    "normal" -> FontWeight.Normal
+                    "medium" -> FontWeight.Medium
+                    "semibold" -> FontWeight.SemiBold
+                    "bold" -> FontWeight.Bold
+                    else -> if (block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
+                        FontWeight.ExtraBold
+                    } else {
+                        FontWeight.SemiBold
+                    }
+                }
+
                 val cleanL = (bounds.leftPx + block.cleanLeft * bounds.widthPx).coerceIn(bounds.leftPx, boundsRight - 4f)
                 val cleanT = (bounds.topPx + block.cleanTop * bounds.heightPx).coerceIn(bounds.topPx, boundsBottom - 4f)
                 val cleanR = (bounds.leftPx + block.cleanRight * bounds.widthPx).coerceIn(cleanL + 4f, boundsRight)
@@ -213,13 +292,18 @@ fun MangaPageTranslationOverlay(
                 val words = block.translatedText.split(Regex("[\\s\\n\r]+")).filter { it.isNotBlank() }
 
                 // Measure the widest individual word at minimum legible scale to guarantee it never splits in half
-                val minWordSp = (6.5f * clampedFontScale).coerceAtLeast(3.2f)
+                val minWordSp = if (autoFit) {
+                    (6.5f * clampedFontScale).coerceAtLeast(3.2f)
+                } else {
+                    (fixedFontSp.coerceIn(7f, 24f) * clampedFontScale).coerceIn(6f, 28f)
+                }
                 val maxSingleWordWidth = words.maxOfOrNull { word ->
                     textMeasurer.measure(
                         text = word,
                         style = TextStyle(
                             fontSize = minWordSp.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = resolvedFontFamily,
+                            fontWeight = blockFontWeight,
                             hyphens = Hyphens.None
                         )
                     ).size.width
@@ -238,13 +322,41 @@ fun MangaPageTranslationOverlay(
                 val innerW = (clampedW - padPx * 2f).roundToInt().coerceAtLeast(16)
                 val preInnerH = (origH - padPx * 2f).roundToInt().coerceAtLeast(14)
 
-                val fitResult = computeFittedTextLayout(
-                    textMeasurer = textMeasurer,
-                    text = block.translatedText,
-                    maxWidthPx = innerW,
-                    maxHeightPx = preInnerH,
-                    fontScale = clampedFontScale
-                )
+                val fitResult = if (autoFit) {
+                    computeFittedTextLayout(
+                        textMeasurer = textMeasurer,
+                        text = block.translatedText,
+                        maxWidthPx = innerW,
+                        maxHeightPx = preInnerH,
+                        fontScale = clampedFontScale,
+                        fontFamily = resolvedFontFamily,
+                        fontWeight = if (fontWeightKey == "default") FontWeight.SemiBold else blockFontWeight,
+                        textAlign = resolvedTextAlign,
+                        lineHeightMult = clampedLineHeightMult
+                    )
+                } else {
+                    val manualSp = (fixedFontSp.coerceIn(7f, 24f) * clampedFontScale).coerceIn(6f, 28f)
+                    val measured = runCatching {
+                        textMeasurer.measure(
+                            text = block.translatedText,
+                            style = TextStyle(
+                                fontSize = manualSp.sp,
+                                lineHeight = (manualSp * clampedLineHeightMult).sp,
+                                fontFamily = resolvedFontFamily,
+                                fontWeight = blockFontWeight,
+                                textAlign = resolvedTextAlign,
+                                lineBreak = LineBreak.Paragraph,
+                                hyphens = Hyphens.None
+                            ),
+                            softWrap = true,
+                            constraints = Constraints(maxWidth = innerW)
+                        )
+                    }.getOrNull()
+                    FittedTextResult(
+                        fontSizeSp = manualSp,
+                        measuredHeightPx = measured?.size?.height?.toFloat() ?: preInnerH.toFloat()
+                    )
+                }
 
                 val neededH = fitResult.measuredHeightPx + padPx * 2f
                 val targetH = if (neededH > origH) {
@@ -263,18 +375,15 @@ fun MangaPageTranslationOverlay(
                     "light_box" -> Triple(Color.White, Color(0xFF111116), Color(0x33000000))
                     "dark_box" -> Triple(Color(0xFF13131A), Color(0xFFF8FAFC), Color(0x44FFFFFF))
                     "violet_accent" -> Triple(Color(0xFF1F1633), Color(0xFFF3EEFF), kuro.accent.copy(alpha = 0.7f))
+                    "custom" -> {
+                        val cBg = parsedCustomBg ?: if (block.isDarkBackground) Color(0xFF131318) else Color.White
+                        val bgLum = 0.299 * cBg.red + 0.587 * cBg.green + 0.114 * cBg.blue
+                        val cFg = parsedCustomFg ?: if (bgLum < 0.5) Color(0xFFF8FAFC) else Color(0xFF111116)
+                        val cBd = if (bgLum < 0.5) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.16f)
+                        Triple(cBg, cFg, cBd)
+                    }
                     else -> {
-                        val parsedHex = block.backgroundColorHex?.let { hex ->
-                            runCatching {
-                                val cleanHex = hex.trim().removePrefix("#")
-                                if (cleanHex.length == 6) {
-                                    val r = cleanHex.substring(0, 2).toInt(16)
-                                    val g = cleanHex.substring(2, 4).toInt(16)
-                                    val b = cleanHex.substring(4, 6).toInt(16)
-                                    Color(r, g, b)
-                                } else null
-                            }.getOrNull()
-                        }
+                        val parsedHex = parseSafeHexColor(block.backgroundColorHex)
                         val bg = parsedHex ?: if (block.isDarkBackground) Color(0xFF131318) else Color.White
                         val isActuallyDark = block.isDarkBackground || (parsedHex != null && (0.299 * parsedHex.red + 0.587 * parsedHex.green + 0.114 * parsedHex.blue) < 0.5)
                         val fg = if (isActuallyDark) Color(0xFFF8FAFC) else Color(0xFF111116)
@@ -296,15 +405,27 @@ fun MangaPageTranslationOverlay(
         }
     }
 
+    val effectiveBgAlpha = if (bgOpacity in 0f..1f) {
+        bgOpacity
+    } else {
+        when (presentation) {
+            "translucent" -> 0.86f
+            "outline" -> 0.92f
+            else -> 1.0f
+        }
+    }
+    val horizontalPadDp = clampedInnerPaddingDp.dp
+    val verticalPadDp = if (kotlin.math.abs(clampedInnerPaddingDp - 3.0f) < 0.05f) {
+        2.dp
+    } else {
+        (clampedInnerPaddingDp * 0.67f).coerceIn(0f, 10f).dp
+    }
+
     Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         if (renderItems.isNotEmpty()) {
             // LAYER 1: Erase original text cleanly FIRST so NO background patch can ever cover rendered text!
             renderItems.forEach { item ->
-                val cleanBg = when (presentation) {
-                    "translucent" -> item.baseBg.copy(alpha = 0.86f)
-                    "outline" -> item.baseBg.copy(alpha = 0.92f)
-                    else -> item.baseBg
-                }
+                val cleanBg = item.baseBg.copy(alpha = effectiveBgAlpha)
                 val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 8.dp
 
                 // Original-text ink erasure patch
@@ -338,9 +459,20 @@ fun MangaPageTranslationOverlay(
             renderItems.forEach { item ->
                 val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 8.dp
                 val borderWidth = if (presentation == "outline") 1.1.dp else 0.dp
+                val blockWeight = when (fontWeightKey) {
+                    "normal" -> FontWeight.Normal
+                    "medium" -> FontWeight.Medium
+                    "semibold" -> FontWeight.SemiBold
+                    "bold" -> FontWeight.Bold
+                    else -> if (item.block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
+                        FontWeight.ExtraBold
+                    } else {
+                        FontWeight.SemiBold
+                    }
+                }
 
                 Box(
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = boxContentAlignment,
                     modifier = Modifier
                         .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
                         .size(
@@ -348,6 +480,7 @@ fun MangaPageTranslationOverlay(
                             height = with(density) { item.textRect.height.toDp() }
                         )
                         .graphicsLayer { rotationZ = item.block.rotationDeg }
+                        .clip(RoundedCornerShape(shapeCorner))
                         .then(
                             if (borderWidth > 0.dp) {
                                 Modifier.border(borderWidth, item.borderCol, RoundedCornerShape(shapeCorner))
@@ -355,19 +488,23 @@ fun MangaPageTranslationOverlay(
                                 Modifier
                             }
                         )
-                        .padding(horizontal = 3.dp, vertical = 2.dp)
+                        .then(
+                            if (onEditBlock != null) {
+                                Modifier.clickable { onEditBlock(item.block) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .padding(horizontal = horizontalPadDp, vertical = verticalPadDp)
                 ) {
                     Text(
                         text = item.block.translatedText,
                         color = item.baseFg,
                         fontSize = item.fontSizeSp.sp,
-                        lineHeight = (item.fontSizeSp * 1.25f).sp,
-                        fontWeight = if (item.block.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA) {
-                            FontWeight.ExtraBold
-                        } else {
-                            FontWeight.SemiBold
-                        },
-                        textAlign = TextAlign.Center,
+                        lineHeight = (item.fontSizeSp * clampedLineHeightMult).sp,
+                        fontFamily = resolvedFontFamily,
+                        fontWeight = blockWeight,
+                        textAlign = resolvedTextAlign,
                         overflow = TextOverflow.Visible,
                         softWrap = true,
                         style = TextStyle(
@@ -376,6 +513,15 @@ fun MangaPageTranslationOverlay(
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (item.block.isManuallyEdited) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(kuro.accent)
+                        )
+                    }
                 }
             }
         }
@@ -421,6 +567,29 @@ fun MangaPageTranslationOverlay(
     }
 }
 
+private fun parseSafeHexColor(hex: String?): Color? {
+    if (hex.isNullOrBlank()) return null
+    val cleanHex = hex.trim().removePrefix("#")
+    return runCatching {
+        when (cleanHex.length) {
+            6 -> {
+                val r = cleanHex.substring(0, 2).toInt(16)
+                val g = cleanHex.substring(2, 4).toInt(16)
+                val b = cleanHex.substring(4, 6).toInt(16)
+                Color(r, g, b)
+            }
+            8 -> {
+                val a = cleanHex.substring(0, 2).toInt(16)
+                val r = cleanHex.substring(2, 4).toInt(16)
+                val g = cleanHex.substring(4, 6).toInt(16)
+                val b = cleanHex.substring(6, 8).toInt(16)
+                Color(r, g, b, a)
+            }
+            else -> null
+        }
+    }.getOrNull()
+}
+
 data class FittedTextResult(
     val fontSizeSp: Float,
     val measuredHeightPx: Float
@@ -431,7 +600,11 @@ private fun computeFittedTextLayout(
     text: String,
     maxWidthPx: Int,
     maxHeightPx: Int,
-    fontScale: Float = 1.0f
+    fontScale: Float = 1.0f,
+    fontFamily: FontFamily = FontFamily.Default,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+    textAlign: TextAlign = TextAlign.Center,
+    lineHeightMult: Float = 1.25f
 ): FittedTextResult {
     val words = text.split(Regex("[\\s\\n\r]+")).filter { it.isNotBlank() }
     val baseCandidates = floatArrayOf(
@@ -443,9 +616,10 @@ private fun computeFittedTextLayout(
         val spSize = (rawSp * fontScale).coerceIn(2.8f, 22f)
         val style = TextStyle(
             fontSize = spSize.sp,
-            lineHeight = (spSize * 1.25f).sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
+            lineHeight = (spSize * lineHeightMult).sp,
+            fontFamily = fontFamily,
+            fontWeight = fontWeight,
+            textAlign = textAlign,
             lineBreak = LineBreak.Paragraph,
             hyphens = Hyphens.None
         )
@@ -1244,7 +1418,7 @@ fun MangaTranslatorSettingsContent(
             }
         }
 
-        // 4. Font size, color & presentation of translated text
+        // 4. Typography, Colors, Opacity, Margins & Bubble Presentation
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1252,19 +1426,200 @@ fun MangaTranslatorSettingsContent(
                 .background(kuro.bgElevated)
                 .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Tipografía y presentación del traductor",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = kuro.textPrimary
+                    )
+                    Text(
+                        text = "Toca cualquier burbuja traducida en el manga para editar su texto.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kuro.textMuted
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        onUpdateReaderSettings { cur ->
+                            cur.copy(
+                                mangaTranslationFontScale = 1.0f,
+                                mangaTranslationColorMode = "auto",
+                                mangaTranslationPresentation = "inpaint",
+                                mangaTranslationFontFamily = "default",
+                                mangaTranslationFontWeight = "default",
+                                mangaTranslationTextAlign = "center",
+                                mangaTranslationLineHeightMult = 1.25f,
+                                mangaTranslationAutoFit = true,
+                                mangaTranslationFixedFontSp = 12f,
+                                mangaTranslationTextColorHex = "",
+                                mangaTranslationBgColorHex = "",
+                                mangaTranslationBgOpacity = -1f,
+                                mangaTranslationInnerPaddingDp = 3.0f,
+                                mangaTranslationVerticalPos = "center",
+                                mangaTranslationAutoEnabled = true,
+                                mangaTranslationStrictBubbleSplit = true,
+                                mangaTranslationTranslateSfx = true,
+                                mangaTranslationFallbackOffline = true
+                            )
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.RestartAlt, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Restaurar", color = kuro.accent, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            TranslatorSwitchRow(
+                title = "Ajuste automático al tamaño de la burbuja",
+                subtitle = "Adapta cada texto a su globo automáticamente (desactívalo para tamaño fijo).",
+                checked = settings.mangaTranslationAutoFit,
+                onCheckedChange = { fit -> onUpdateReaderSettings { it.copy(mangaTranslationAutoFit = fit) } }
+            )
+
+            if (settings.mangaTranslationAutoFit) {
+                Text(
+                    text = "Escala de texto traducido (${(settings.mangaTranslationFontScale * 100).roundToInt()}%)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = kuro.textSecondary
+                )
+                Slider(
+                    value = settings.mangaTranslationFontScale.coerceIn(0.75f, 1.45f),
+                    onValueChange = { scale ->
+                        onUpdateReaderSettings { it.copy(mangaTranslationFontScale = scale.coerceIn(0.75f, 1.45f)) }
+                    },
+                    valueRange = 0.75f..1.45f,
+                    colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                )
+            } else {
+                val effSp = (settings.mangaTranslationFixedFontSp.coerceIn(7f, 24f) * settings.mangaTranslationFontScale.coerceIn(0.75f, 1.45f))
+                Text(
+                    text = "Tamaño fijo (${String.format(Locale.US, "%.1f", effSp)} sp)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = kuro.textSecondary
+                )
+                Slider(
+                    value = settings.mangaTranslationFixedFontSp.coerceIn(7f, 24f),
+                    onValueChange = { spVal ->
+                        onUpdateReaderSettings { it.copy(mangaTranslationFixedFontSp = spVal.coerceIn(7f, 24f)) }
+                    },
+                    valueRange = 7f..24f,
+                    colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+                )
+            }
+
+            Text("Tipo de fuente", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(
+                    "default" to "Predeterminada",
+                    "sans" to "Sans Serif",
+                    "serif" to "Serif",
+                    "mono" to "Monoespacio"
+                ).forEach { (key, lbl) ->
+                    LangChoiceChip(
+                        label = lbl,
+                        selected = settings.mangaTranslationFontFamily == key,
+                        onClick = { onUpdateReaderSettings { it.copy(mangaTranslationFontFamily = key) } }
+                    )
+                }
+            }
+
+            Text("Grosor de letra", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(
+                    "default" to "Automático",
+                    "normal" to "Normal",
+                    "medium" to "Medio",
+                    "semibold" to "Seminegrita",
+                    "bold" to "Negrita"
+                ).forEach { (key, lbl) ->
+                    LangChoiceChip(
+                        label = lbl,
+                        selected = settings.mangaTranslationFontWeight == key,
+                        onClick = { onUpdateReaderSettings { it.copy(mangaTranslationFontWeight = key) } }
+                    )
+                }
+            }
+
+            Text("Alineación del texto", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(
+                    "left" to "Izquierda",
+                    "center" to "Centrado",
+                    "right" to "Derecha"
+                ).forEach { (key, lbl) ->
+                    LangChoiceChip(
+                        label = lbl,
+                        selected = settings.mangaTranslationTextAlign == key,
+                        onClick = { onUpdateReaderSettings { it.copy(mangaTranslationTextAlign = key) } }
+                    )
+                }
+            }
+
+            Text("Posición dentro de la burbuja", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                listOf(
+                    "top" to "Arriba",
+                    "center" to "Centro",
+                    "bottom" to "Abajo"
+                ).forEach { (key, lbl) ->
+                    LangChoiceChip(
+                        label = lbl,
+                        selected = settings.mangaTranslationVerticalPos == key,
+                        onClick = { onUpdateReaderSettings { it.copy(mangaTranslationVerticalPos = key) } }
+                    )
+                }
+            }
+
             Text(
-                text = "Tamaño de letra traducida (${(settings.mangaTranslationFontScale * 100).roundToInt()}%)",
+                text = "Interlineado (${String.format(Locale.US, "%.2fx", settings.mangaTranslationLineHeightMult.coerceIn(1.0f, 1.6f))})",
                 style = MaterialTheme.typography.labelMedium,
                 color = kuro.textSecondary
             )
             Slider(
-                value = settings.mangaTranslationFontScale.coerceIn(0.75f, 1.45f),
-                onValueChange = { scale ->
-                    onUpdateReaderSettings { it.copy(mangaTranslationFontScale = scale.coerceIn(0.75f, 1.45f)) }
+                value = settings.mangaTranslationLineHeightMult.coerceIn(1.0f, 1.6f),
+                onValueChange = { lh ->
+                    onUpdateReaderSettings { it.copy(mangaTranslationLineHeightMult = lh.coerceIn(1.0f, 1.6f)) }
                 },
-                valueRange = 0.75f..1.45f,
+                valueRange = 1.0f..1.6f,
+                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+            )
+
+            Text(
+                text = "Márgenes internos (${String.format(Locale.US, "%.1f", settings.mangaTranslationInnerPaddingDp.coerceIn(0f, 10f))} dp)",
+                style = MaterialTheme.typography.labelMedium,
+                color = kuro.textSecondary
+            )
+            Slider(
+                value = settings.mangaTranslationInnerPaddingDp.coerceIn(0f, 10f),
+                onValueChange = { pad ->
+                    onUpdateReaderSettings { it.copy(mangaTranslationInnerPaddingDp = pad.coerceIn(0f, 10f)) }
+                },
+                valueRange = 0f..10f,
                 colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
             )
 
@@ -1278,12 +1633,75 @@ fun MangaTranslatorSettingsContent(
                     "auto" to "Automático",
                     "light_box" to "Fondo blanco",
                     "dark_box" to "Fondo oscuro",
-                    "violet_accent" to "Acento violeta"
+                    "violet_accent" to "Acento violeta",
+                    "custom" to "Personalizado"
                 ).forEach { (key, lbl) ->
                     LangChoiceChip(
                         label = lbl,
                         selected = settings.mangaTranslationColorMode == key,
                         onClick = { onUpdateReaderSettings { it.copy(mangaTranslationColorMode = key) } }
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = settings.mangaTranslationColorMode == "custom") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    var textHexDraft by remember(settings.mangaTranslationTextColorHex) {
+                        mutableStateOf(settings.mangaTranslationTextColorHex.ifBlank { "#111116" })
+                    }
+                    var bgHexDraft by remember(settings.mangaTranslationBgColorHex) {
+                        mutableStateOf(settings.mangaTranslationBgColorHex.ifBlank { "#FFFFFF" })
+                    }
+                    Text("Color rápido de texto", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("#111116" to "Negro", "#FFFFFF" to "Blanco", "#FEF08A" to "Crema", "#C4B5FD" to "Lavanda", "#38BDF8" to "Cian").forEach { (hex, lbl) ->
+                            LangChoiceChip(
+                                label = lbl,
+                                selected = settings.mangaTranslationTextColorHex.equals(hex, ignoreCase = true),
+                                onClick = {
+                                    textHexDraft = hex
+                                    onUpdateReaderSettings { it.copy(mangaTranslationTextColorHex = hex) }
+                                }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = textHexDraft,
+                        onValueChange = { hex ->
+                            textHexDraft = hex
+                            if (hex.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
+                                onUpdateReaderSettings { it.copy(mangaTranslationTextColorHex = hex) }
+                            }
+                        },
+                        label = { Text("Color texto (#HEX)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text("Color rápido de fondo", style = MaterialTheme.typography.labelSmall, color = kuro.textMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("#FFFFFF" to "Blanco", "#13131A" to "Oscuro", "#1F1633" to "Violeta", "#FEF9C3" to "Marfil", "#0F172A" to "Marino").forEach { (hex, lbl) ->
+                            LangChoiceChip(
+                                label = lbl,
+                                selected = settings.mangaTranslationBgColorHex.equals(hex, ignoreCase = true),
+                                onClick = {
+                                    bgHexDraft = hex
+                                    onUpdateReaderSettings { it.copy(mangaTranslationBgColorHex = hex) }
+                                }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = bgHexDraft,
+                        onValueChange = { hex ->
+                            bgHexDraft = hex
+                            if (hex.matches(Regex("^#[0-9A-Fa-f]{6}$"))) {
+                                onUpdateReaderSettings { it.copy(mangaTranslationBgColorHex = hex) }
+                            }
+                        },
+                        label = { Text("Color fondo (#HEX)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -1306,6 +1724,32 @@ fun MangaTranslatorSettingsContent(
                     )
                 }
             }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val opLabel = if (settings.mangaTranslationBgOpacity < 0f) {
+                    "Automática"
+                } else {
+                    "${(settings.mangaTranslationBgOpacity.coerceIn(0f, 1f) * 100).roundToInt()}%"
+                }
+                Text("Opacidad de fondo ($opLabel)", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
+                if (settings.mangaTranslationBgOpacity >= 0f) {
+                    TextButton(onClick = { onUpdateReaderSettings { it.copy(mangaTranslationBgOpacity = -1f) } }) {
+                        Text("Usar automática", color = kuro.accent)
+                    }
+                }
+            }
+            Slider(
+                value = if (settings.mangaTranslationBgOpacity < 0f) 1.0f else settings.mangaTranslationBgOpacity.coerceIn(0f, 1f),
+                onValueChange = { op ->
+                    onUpdateReaderSettings { it.copy(mangaTranslationBgOpacity = op.coerceIn(0f, 1f)) }
+                },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(thumbColor = kuro.accent, activeTrackColor = kuro.accent)
+            )
         }
 
         // 5. Processing options

@@ -965,7 +965,16 @@ fun VideoDownloaderModal(
                                 )
                             }
 
-                            if (state.totalBytes > 0L) {
+                            val hasBytesProgress = state.downloadedBytes > 0L && state.totalBytes > 0L
+                            val hasPctProgress = state.ytdlpPercent != null
+                            if (hasPctProgress && state.isDownloading) {
+                                LinearProgressIndicator(
+                                    progress = { (state.ytdlpPercent!! / 100f).coerceIn(0f, 1f) },
+                                    color = kuro.accent,
+                                    trackColor = kuro.bgElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else if (hasBytesProgress) {
                                 val pct = (state.downloadedBytes.toFloat() / state.totalBytes.toFloat()).coerceIn(0f, 1f)
                                 LinearProgressIndicator(
                                     progress = { pct },
@@ -973,16 +982,16 @@ fun VideoDownloaderModal(
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                            } else if (state.ytdlpPercent != null && state.isDownloading) {
+                            } else if (state.isDownloading) {
                                 LinearProgressIndicator(
-                                    progress = { (state.ytdlpPercent / 100f).coerceIn(0f, 1f) },
                                     color = kuro.accent,
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier.fillMaxWidth()
                                 )
-                            } else if (state.isDownloading) {
+                            } else {
                                 LinearProgressIndicator(
-                                    color = kuro.accent,
+                                    progress = { 0f },
+                                    color = kuro.warning,
                                     trackColor = kuro.bgElevated,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -993,10 +1002,14 @@ fun VideoDownloaderModal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                val dlLabel = if (state.downloadedBytes <= 0L && state.totalBytes <= 0L && state.ytdlpPercent != null) {
-                                    "${state.ytdlpPercent.toInt()}% procesado"
-                                } else {
-                                    buildString {
+                                val dlLabel = when {
+                                    state.downloadedBytes <= 0L && state.totalBytes <= 0L && state.ytdlpPercent != null ->
+                                        "${state.ytdlpPercent.toInt()}% procesado"
+                                    state.downloadedBytes <= 0L && state.totalBytes > 0L ->
+                                        "0 B / ${Formatter.formatShortFileSize(context, state.totalBytes)}"
+                                    state.downloadedBytes <= 0L && state.isDownloading ->
+                                        "Conectando…"
+                                    else -> buildString {
                                         append(Formatter.formatShortFileSize(context, state.downloadedBytes))
                                         if (state.totalBytes > 0L) {
                                             append(" / ")
@@ -1011,14 +1024,12 @@ fun VideoDownloaderModal(
                                     color = kuro.textSecondary
                                 )
                                 Text(
-                                    text = if (state.isPaused) {
-                                        "Listo para reanudar"
-                                    } else if (state.speedBytesPerSec > 0L) {
-                                        HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec)
-                                    } else if (state.ytdlpPercent != null) {
-                                        "${state.ytdlpPercent.toInt()}%"
-                                    } else {
-                                        HighSpeedDownloadEngine.formatSpeedLabel(0L)
+                                    text = when {
+                                        state.isPaused -> "Listo para reanudar"
+                                        state.speedBytesPerSec > 0L -> HighSpeedDownloadEngine.formatSpeedLabel(state.speedBytesPerSec)
+                                        state.ytdlpPercent != null -> "${state.ytdlpPercent.toInt()}%"
+                                        state.downloadedBytes <= 0L -> "Preparando…"
+                                        else -> HighSpeedDownloadEngine.formatSpeedLabel(0L)
                                     },
                                     fontFamily = KuroMonoFont,
                                     style = MaterialTheme.typography.labelSmall,
