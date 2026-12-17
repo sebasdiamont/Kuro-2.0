@@ -408,7 +408,7 @@ data class ReaderSettings(
     val mangaTranslationAdvancedUi: Boolean = false,
     val mangaTranslationFontScale: Float = 1.0f, // 0.75f..1.45f
     val mangaTranslationColorMode: String = "auto", // "auto" | "light_box" | "dark_box" | "violet_accent" | "custom"
-    val mangaTranslationPresentation: String = "soft_blend", // "soft_blend" (Integración suave) | "soft_blur" (Difuminado suave) | "solid_box" (Fondo sólido)
+    val mangaTranslationPresentation: String = "solid_box", // "solid_box" (Recuadro sólido) | "blurred_bg" (Texto difuminado experimental) | "soft_blur" (Difuminado suave)
     val mangaTranslationFontFamily: String = "default", // "default" | "sans" | "serif" | "mono"
     val mangaTranslationFontWeight: String = "default", // "default" | "normal" | "medium" | "semibold" | "bold"
     val mangaTranslationTextAlign: String = "center", // "left" | "center" | "right"

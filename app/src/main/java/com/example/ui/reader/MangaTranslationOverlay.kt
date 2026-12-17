@@ -318,7 +318,7 @@ fun MangaPageTranslationOverlay(
                 val targetW = if (block.isVerticalRegion && origW < origH * 0.75f) {
                     min(max(minRequiredInnerW + padPx * 2f, origH * 0.80f), bounds.widthPx * 0.45f)
                 } else {
-                    max(origW, minRequiredInnerW + padPx * 2f)
+                    max(origW, minRequiredInnerW + padPx * 2f).coerceAtMost(minRequiredInnerW * 1.35f)
                 }
 
                 val clampedW = targetW.coerceAtMost(bounds.widthPx - 8f)
@@ -362,11 +362,7 @@ fun MangaPageTranslationOverlay(
                 }
 
                 val neededH = fitResult.measuredHeightPx + padPx * 2f
-                val targetH = if (neededH > origH) {
-                    min(neededH, max(origH * 1.30f, with(density) { 24.dp.toPx() }))
-                } else {
-                    origH
-                }
+                val targetH = neededH.coerceIn(16f, origH.coerceAtMost(neededH * 1.35f))
                 val clampedH = targetH.coerceAtMost(bounds.heightPx - 8f)
 
                 // Anchor box centered STRICTLY on (centerX, centerY) directly over the original text
@@ -1776,14 +1772,14 @@ fun MangaTranslatorSettingsContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 listOf(
-                    "soft_blend" to "Integración suave",
-                    "soft_blur" to "Difuminado suave",
-                    "solid_box" to "Fondo sólido"
+                    "solid_box" to "Recuadro sólido",
+                    "blurred_bg" to "Texto difuminado (experimental)",
+                    "soft_blur" to "Difuminado suave"
                 ).forEach { (key, lbl) ->
                     val isSelected = settings.mangaTranslationPresentation == key ||
-                        (key == "soft_blend" && settings.mangaTranslationPresentation == "inpaint") ||
-                        (key == "soft_blur" && settings.mangaTranslationPresentation == "translucent") ||
-                        (key == "solid_box" && settings.mangaTranslationPresentation == "outline")
+                        (key == "solid_box" && (settings.mangaTranslationPresentation == "outline" || settings.mangaTranslationPresentation == "soft_blend")) ||
+                        (key == "blurred_bg" && settings.mangaTranslationPresentation == "inpaint") ||
+                        (key == "soft_blur" && settings.mangaTranslationPresentation == "translucent")
                     LangChoiceChip(
                         label = lbl,
                         selected = isSelected,

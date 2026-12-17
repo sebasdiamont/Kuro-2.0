@@ -557,7 +557,7 @@ object MangaOverlayCollisionSolver {
         containerTop: Float,
         containerRight: Float,
         containerBottom: Float,
-        minGapPx: Float = 4f,
+        minGapPx: Float = 6f,
         minBoxW: Float = 24f,
         minBoxH: Float = 16f
     ): List<OverlayLayoutRect> {
@@ -572,7 +572,7 @@ object MangaOverlayCollisionSolver {
 
         val halfGap = (minGapPx * 0.5f).coerceAtLeast(1f)
         run collisionLoop@{
-            repeat(6) {
+            repeat(10) {
                 var anyAdjusted = false
                 for (i in working.indices) {
                     for (j in i + 1 until working.size) {
