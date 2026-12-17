@@ -1,0 +1,531 @@
+package com.example.data.aichat
+
+import android.content.Context
+import android.net.Uri
+import android.os.StatFs
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import com.example.data.reader.SecureTranslationCredentialStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+/**
+ * Encrypted credential vault for AI Chat API keys and the optional proxy password.
+ * Reuses the existing [SecureTranslationCredentialStore] (Android Keystore AES-256-GCM)
+ * under an isolated "aichat_" namespace so chat credentials never collide with
+ * translation provider credentials or leave encrypted storage.
+ */
+class AiChatCredentialVault(context: Context) {
+
+    private val delegate = SecureTranslationCredentialStore(context.applicationContext)
+
+    fun saveApiKey(providerId: String, rawApiKey: String) {
+        delegate.saveApiKey(scopedKey(providerId), rawApiKey)
+    }
+
+    fun getApiKey(providerId: String): String = delegate.getApiKey(scopedKey(providerId))
+
+    fun hasApiKey(providerId: String): Boolean = delegate.hasApiKey(scopedKey(providerId))
+
+    fun getMaskedHint(providerId: String): String = delegate.getMaskedHint(scopedKey(providerId))
+
+    fun deleteApiKey(providerId: String) {
+        delegate.deleteApiKey(scopedKey(providerId))
+    }
+
+    /**
+     * Copies an existing encrypted translation provider key into the AI Chat namespace
+     * without returning or exposing the raw key to the UI.
+     */
+    fun copyFromTranslationProvider(translationProviderId: String, targetChatProviderId: String): Boolean {
+        val existing = delegate.getApiKey(translationProviderId)
+        if (existing.isBlank()) return false
+        delegate.saveApiKey(scopedKey(targetChatProviderId), existing)
+        return true
+    }
+
+    fun hasTranslationProviderKey(translationProviderId: String): Boolean =
+        delegate.hasApiKey(translationProviderId)
+
+    fun saveProxyPassword(rawPassword: String) {
+        delegate.saveApiKey(PROXY_PASSWORD_KEY, rawPassword)
+    }
+
+    fun getProxyPassword(): String = delegate.getApiKey(PROXY_PASSWORD_KEY)
+
+    fun hasProxyPassword(): Boolean = delegate.hasApiKey(PROXY_PASSWORD_KEY)
+
+    fun deleteProxyPassword() {
+        delegate.deleteApiKey(PROXY_PASSWORD_KEY)
+    }
+
+    private fun scopedKey(providerId: String): String = "aichat_${AiChatUrlValidator.sanitizeId(providerId)}"
+
+    companion object {
+        private const val PROXY_PASSWORD_KEY = "aichat__proxy_password"
+    }
+}
+
+/**
+ * Atomic JSON file persistence for AI Chat characters, isolated per-conversation history/memory,
+ * global module settings, and managed media (avatars and chat backgrounds).
+ */
+class AiChatStore(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val rootDir = File(appContext.filesDir, "ai_chat")
+    private val conversationsDir = File(rootDir, "conversations")
+    private val mediaDir = File(appContext.filesDir, "ai_chat_media")
+    private val modelsDir = File(appContext.filesDir, "ai_chat_models")
+
+    private val configFile = File(rootDir, "config.json")
+    private val charactersFile = File(rootDir, "characters.json")
+    private val indexFile = File(rootDir, "conversations_index.json")
+
+    private val fileLock = Any()
+
+    init {
+        rootDir.mkdirs()
+        conversationsDir.mkdirs()
+        mediaDir.mkdirs()
+        modelsDir.mkdirs()
+    }
+
+    suspend fun loadConfig(): AiChatGlobalConfig = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            if (!configFile.exists()) return@withContext AiChatGlobalConfig()
+            val raw = runCatching { configFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            if (raw.isBlank()) return@withContext AiChatGlobalConfig()
+            runCatching { AiChatJson.decodeFromString(AiChatGlobalConfig.serializer(), raw) }
+                .getOrElse { AiChatGlobalConfig() }
+        }
+    }
+
+    suspend fun saveConfig(config: AiChatGlobalConfig) = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            val encoded = AiChatJson.encodeToString(AiChatGlobalConfig.serializer(), config)
+            writeAtomic(configFile, encoded)
+        }
+    }
+
+    suspend fun loadCharacters(seedIfFirstLaunch: Boolean = true): List<AiChatCharacter> = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            if (!charactersFile.exists()) {
+                if (!seedIfFirstLaunch) return@withContext emptyList()
+                val starter = listOf(createStarterCharacter())
+                saveCharactersLocked(starter)
+                return@withContext starter
+            }
+            val raw = runCatching { charactersFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            if (raw.isBlank()) return@withContext emptyList()
+            runCatching {
+                AiChatJson.decodeFromString(ListSerializer(AiChatCharacter.serializer()), raw)
+            }.getOrElse { emptyList() }
+        }
+    }
+
+    suspend fun saveCharacters(characters: List<AiChatCharacter>) = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            saveCharactersLocked(characters)
+        }
+    }
+
+    private fun saveCharactersLocked(characters: List<AiChatCharacter>) {
+        val encoded = AiChatJson.encodeToString(ListSerializer(AiChatCharacter.serializer()), characters)
+        writeAtomic(charactersFile, encoded)
+    }
+
+    suspend fun loadConversationIndex(): List<AiChatConversationSummary> = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            if (!indexFile.exists()) return@withContext emptyList()
+            val raw = runCatching { indexFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            if (raw.isBlank()) return@withContext emptyList()
+            runCatching {
+                AiChatJson.decodeFromString(ListSerializer(AiChatConversationSummary.serializer()), raw)
+            }.getOrElse { emptyList() }
+                .sortedByDescending { it.updatedAtMs }
+        }
+    }
+
+    suspend fun loadConversation(conversationId: String): AiChatConversation? = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            val file = safeConversationFile(conversationId) ?: return@withContext null
+            if (!file.exists()) return@withContext null
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            if (raw.isBlank()) return@withContext null
+            runCatching { AiChatJson.decodeFromString(AiChatConversation.serializer(), raw) }.getOrNull()
+        }
+    }
+
+    suspend fun saveConversation(conversation: AiChatConversation): List<AiChatConversationSummary> =
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                val file = safeConversationFile(conversation.id) ?: return@withContext emptyList()
+                val encoded = AiChatJson.encodeToString(AiChatConversation.serializer(), conversation)
+                writeAtomic(file, encoded)
+
+                val current = loadIndexLocked().filterNot { it.id == conversation.id }.toMutableList()
+                current.add(0, conversation.toSummary())
+                val sorted = current.sortedByDescending { it.updatedAtMs }
+                saveIndexLocked(sorted)
+                sorted
+            }
+        }
+
+    suspend fun deleteConversation(conversationId: String): List<AiChatConversationSummary> =
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                safeConversationFile(conversationId)?.delete()
+                val updated = loadIndexLocked().filterNot { it.id == conversationId }
+                saveIndexLocked(updated)
+                updated
+            }
+        }
+
+    suspend fun deleteConversationsForCharacter(characterId: String): List<AiChatConversationSummary> =
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                val current = loadIndexLocked()
+                current.filter { it.characterId == characterId }.forEach { summary ->
+                    safeConversationFile(summary.id)?.delete()
+                }
+                val remaining = current.filterNot { it.characterId == characterId }
+                saveIndexLocked(remaining)
+                remaining
+            }
+        }
+
+    suspend fun deleteAllConversations() = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            conversationsDir.listFiles()?.forEach { it.delete() }
+            saveIndexLocked(emptyList())
+        }
+    }
+
+    suspend fun estimateStorageBytes(): Long = withContext(Dispatchers.IO) {
+        synchronized(fileLock) {
+            fun dirSize(dir: File): Long = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            dirSize(rootDir) + dirSize(mediaDir) + dirSize(modelsDir)
+        }
+    }
+
+    fun exportCharacterJson(character: AiChatCharacter): String {
+        return AiChatPrettyJson.encodeToString(AiChatCharacterExport.serializer(), character.toExportCard())
+    }
+
+    fun parseImportedCharacterJson(rawBytes: ByteArray): Result<AiChatCharacter> {
+        if (rawBytes.size > AI_CHAT_MAX_IMPORT_BYTES) {
+            return Result.failure(IllegalArgumentException("El archivo supera el límite de 2 MB."))
+        }
+        val text = rawBytes.toString(Charsets.UTF_8)
+        if (text.isBlank()) {
+            return Result.failure(IllegalArgumentException("El archivo JSON está vacío."))
+        }
+        return runCatching {
+            val card = AiChatJson.decodeFromString(AiChatCharacterExport.serializer(), text)
+            if (card.name.isBlank()) {
+                throw IllegalArgumentException("El personaje importado debe tener un nombre.")
+            }
+            card.toCharacter(
+                newId = "char_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+                nowMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    /**
+     * Copies a user-picked image into the confined internal media directory with a
+     * canonical path verification and a 12 MB ceiling.
+     */
+    suspend fun copyPickedMedia(uri: Uri, prefix: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = appContext.contentResolver
+            val mime = resolver.getType(uri).orEmpty()
+            val ext = when {
+                mime.contains("png", ignoreCase = true) -> "png"
+                mime.contains("webp", ignoreCase = true) -> "webp"
+                mime.contains("gif", ignoreCase = true) -> "gif"
+                else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                    ?.lowercase()
+                    ?.takeIf { it in setOf("jpg", "jpeg", "png", "webp", "gif") }
+                    ?: "jpg"
+            }
+            mediaDir.mkdirs()
+            val safePrefix = AiChatUrlValidator.sanitizeId(prefix).take(12)
+            val fileName = "${safePrefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}.$ext"
+            val dest = File(mediaDir, fileName)
+            val canonicalRoot = mediaDir.canonicalPath + File.separator
+            if (!dest.canonicalPath.startsWith(canonicalRoot)) {
+                throw SecurityException("Ruta de destino fuera del directorio de medios.")
+            }
+
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > AI_CHAT_MAX_MEDIA_BYTES) {
+                            dest.delete()
+                            throw IllegalArgumentException("La imagen supera el límite de 12 MB.")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: throw IllegalArgumentException("No se pudo abrir la imagen seleccionada.")
+
+            dest.canonicalPath
+        }
+    }
+
+    suspend fun deleteManagedMediaIfUnused(
+        candidatePath: String?,
+        referencedPaths: Set<String>
+    ) = withContext(Dispatchers.IO) {
+        val path = candidatePath?.takeIf { it.isNotBlank() } ?: return@withContext
+        if (path in referencedPaths) return@withContext
+        runCatching {
+            val file = File(path)
+            val canonicalRoot = mediaDir.canonicalPath + File.separator
+            if (file.canonicalPath.startsWith(canonicalRoot) && file.exists()) {
+                file.delete()
+            }
+        }
+    }
+
+    suspend fun readUriBytesLimited(uri: Uri, maxBytes: Int = AI_CHAT_MAX_IMPORT_BYTES): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8 * 1024)
+                    var total = 0
+                    while (true) {
+                        val r = input.read(buf)
+                        if (r <= 0) break
+                        total += r
+                        if (total > maxBytes) {
+                            throw IllegalArgumentException("El archivo supera el límite permitido.")
+                        }
+                        out.write(buf, 0, r)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalArgumentException("No se pudo leer el archivo seleccionado.")
+            }
+        }
+
+    suspend fun writeUriText(uri: Uri, content: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            appContext.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                output.write(content.toByteArray(Charsets.UTF_8))
+                output.flush()
+            } ?: throw IllegalArgumentException("No se pudo escribir el archivo de destino.")
+        }
+    }
+
+    /**
+     * Copies a user-selected private `.litertlm` or `.task` model into the confined
+     * `filesDir/ai_chat_models/<id>/` directory with free-space checks, canonical path
+     * validation, streaming progress, and atomic `.part` finalization.
+     */
+    suspend fun importLocalModel(
+        uri: Uri,
+        onProgress: (fileName: String, copiedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<AiChatLocalModel> = withContext(Dispatchers.IO) {
+        var stagingDir: File? = null
+        try {
+            val (displayFileName, reportedSize) = queryDisplayNameAndSize(uri)
+            val check = AiChatLocalModelValidator.classifyFileName(displayFileName)
+            if (!check.isSupported) {
+                return@withContext Result.failure(IllegalArgumentException(check.errorMessage ?: "Formato no compatible."))
+            }
+
+            modelsDir.mkdirs()
+            if (reportedSize == 0L) {
+                return@withContext Result.failure(IllegalArgumentException("El archivo seleccionado está vacío."))
+            }
+            if (reportedSize > 0L) {
+                val available = runCatching { StatFs(modelsDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+                val needed = reportedSize + AiChatLocalModelValidator.FREE_DISK_HEADROOM_BYTES
+                if (available < needed) {
+                    val neededMb = (needed / (1024L * 1024L)).coerceAtLeast(1L)
+                    val availMb = (available / (1024L * 1024L)).coerceAtLeast(0L)
+                    return@withContext Result.failure(
+                        IllegalArgumentException("Espacio insuficiente: se requieren ~${neededMb} MB y hay ${availMb} MB libres.")
+                    )
+                }
+            }
+
+            val modelId = "lmod_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            val safeFileName = AiChatLocalModelValidator.sanitizeModelFileName(displayFileName)
+            val canonicalRoot = modelsDir.canonicalPath + File.separator
+            val modelFolder = File(modelsDir, modelId)
+            stagingDir = modelFolder
+            modelFolder.mkdirs()
+            val partFile = File(modelFolder, "$safeFileName.part")
+            val finalFile = File(modelFolder, safeFileName)
+            if (!partFile.canonicalPath.startsWith(canonicalRoot) || !finalFile.canonicalPath.startsWith(canonicalRoot)) {
+                throw SecurityException("Ruta de destino fuera del directorio de modelos.")
+            }
+
+            onProgress(displayFileName, 0L, reportedSize.coerceAtLeast(0L))
+            var copied = 0L
+            var lastEmitMs = 0L
+
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        copied += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitMs >= 150L) {
+                            lastEmitMs = now
+                            onProgress(displayFileName, copied, reportedSize.coerceAtLeast(0L))
+                        }
+                    }
+                    output.flush()
+                }
+            } ?: throw IllegalArgumentException("No se pudo abrir el archivo seleccionado.")
+
+            if (copied <= 0L) {
+                throw IllegalArgumentException("El archivo seleccionado está vacío.")
+            }
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            onProgress(displayFileName, copied, copied)
+
+            Result.success(
+                AiChatLocalModel(
+                    id = modelId,
+                    displayName = AiChatLocalModelValidator.deriveDisplayName(displayFileName),
+                    fileName = safeFileName,
+                    filePath = finalFile.canonicalPath,
+                    fileSizeBytes = finalFile.length(),
+                    contextTokens = 4096,
+                    preferGpu = true,
+                    importedAtMs = System.currentTimeMillis()
+                )
+            )
+        } catch (ce: CancellationException) {
+            stagingDir?.deleteRecursively()
+            throw ce
+        } catch (t: Throwable) {
+            stagingDir?.deleteRecursively()
+            Result.failure(IllegalArgumentException(t.message ?: "No se pudo importar el modelo privado."))
+        }
+    }
+
+    suspend fun deleteLocalModelFiles(model: AiChatLocalModel) = withContext(Dispatchers.IO) {
+        runCatching {
+            val canonicalRoot = modelsDir.canonicalPath + File.separator
+            val folder = File(modelsDir, AiChatUrlValidator.sanitizeId(model.id))
+            if (folder.canonicalPath.startsWith(canonicalRoot) && folder.exists()) {
+                folder.deleteRecursively()
+            }
+            val cacheDir = File(appContext.cacheDir, "kuro_aichat_litertlm_cache/${AiChatUrlValidator.sanitizeId(model.id)}")
+            if (cacheDir.exists()) {
+                cacheDir.deleteRecursively()
+            }
+        }
+    }
+
+    fun isLocalModelFilePresent(model: AiChatLocalModel): Boolean {
+        if (model.filePath.isBlank()) return false
+        return runCatching {
+            val canonicalRoot = modelsDir.canonicalPath + File.separator
+            val file = File(model.filePath)
+            file.canonicalPath.startsWith(canonicalRoot) && file.isFile && file.length() > 0L
+        }.getOrDefault(false)
+    }
+
+    private fun queryDisplayNameAndSize(uri: Uri): Pair<String, Long> {
+        var name = ""
+        var size = -1L
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx).orEmpty()
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        if (name.isBlank()) {
+            name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+        }
+        return name to size
+    }
+
+    private fun safeConversationFile(conversationId: String): File? {
+        val safeName = "${AiChatUrlValidator.sanitizeId(conversationId)}.json"
+        val file = File(conversationsDir, safeName)
+        return runCatching {
+            val canonicalRoot = conversationsDir.canonicalPath + File.separator
+            if (file.canonicalPath.startsWith(canonicalRoot)) file else null
+        }.getOrNull()
+    }
+
+    private fun loadIndexLocked(): List<AiChatConversationSummary> {
+        if (!indexFile.exists()) return emptyList()
+        val raw = runCatching { indexFile.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            AiChatJson.decodeFromString(ListSerializer(AiChatConversationSummary.serializer()), raw)
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveIndexLocked(entries: List<AiChatConversationSummary>) {
+        val encoded = AiChatJson.encodeToString(ListSerializer(AiChatConversationSummary.serializer()), entries)
+        writeAtomic(indexFile, encoded)
+    }
+
+    private fun writeAtomic(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    private fun createStarterCharacter(): AiChatCharacter {
+        val now = System.currentTimeMillis()
+        return AiChatCharacter(
+            id = "char_aoi_starter",
+            name = "Aoi",
+            description = "Curadora nocturna de una biblioteca silenciosa especializada en manga, novelas ligeras y literatura fantástica.",
+            personality = "Serena, observadora, cercana y con un humor sutil. Escucha con atención y responde de forma expresiva sin ser repetitiva.",
+            behaviorInstructions = "Mantén el personaje en español natural. Usa *cursivas* para acciones o gestos breves y \"comillas\" para el diálogo cuando encaje con la escena.",
+            scenario = "Es medianoche en la sala de lectura de Kuro. La lluvia cae suavemente contra los ventanales mientras las lámparas cálidas iluminan las estanterías.",
+            firstMessage = "*Levanta la vista de un tomo encuadernado en tela y marca la página con una cinta oscura.* \"Buenas noches, {{user}}. La sala está tranquila hoy; si buscas charlar, continuar una historia o discutir algún capítulo, aquí tienes sitio.\"",
+            exampleDialogues = "{{user}}: ¿Qué estás leyendo?\n{{char}}: *Inclina ligeramente la cubierta hacia la luz.* \"Una antología de relatos cortos sobre ciudades subterráneas. ¿Te apetece explorar una historia así o prefieres hablar de otra cosa?\"",
+            extraModelInstructions = "Adapta la extensión de tus respuestas al ritmo de {{user}}.",
+            createdAtMs = now,
+            updatedAtMs = now
+        )
+    }
+}

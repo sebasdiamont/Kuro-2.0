@@ -118,6 +118,7 @@ fun HomeScreen(
     onSelectShelfAndOpenLibrary: (String) -> Unit = { onNavigateTab(NavTab.LIBRARY) },
     onOpenAutoManga: () -> Unit = {},
     onOpenAutoNovel: () -> Unit = {},
+    onOpenMediaDownloader: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
@@ -293,6 +294,16 @@ fun HomeScreen(
                             .testTag("home_empty_translate")
                     )
                     KuroActionTile(
+                        icon = Icons.Default.CloudDownload,
+                        title = "Descargar multimedia",
+                        subtitle = "Vídeos y música online",
+                        accent = kuro.accent,
+                        onClick = onOpenMediaDownloader,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_empty_media_downloader")
+                    )
+                    KuroActionTile(
                         icon = Icons.Default.Public,
                         title = "Navegador Web",
                         subtitle = "Lectura y descargas",
@@ -301,16 +312,6 @@ fun HomeScreen(
                         modifier = Modifier
                             .weight(1f)
                             .testTag("home_empty_web")
-                    )
-                    KuroActionTile(
-                        icon = Icons.Default.AutoAwesome,
-                        title = s.tabAiGenerator,
-                        subtitle = if (s.isEnglish) "Offline local AI" else "Imágenes IA local",
-                        accent = kuro.accent,
-                        onClick = { onNavigateTab(NavTab.AI_GENERATOR) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("home_empty_ai_generator")
                     )
                 }
             }
@@ -647,9 +648,18 @@ fun HomeScreen(
                     }
                     item {
                         HomeQuickActionChip(
+                            icon = Icons.Default.CloudDownload,
+                            label = "Descargar",
+                            accent = kuro.accent,
+                            onClick = onOpenMediaDownloader,
+                            testTag = "home_quick_media_downloader"
+                        )
+                    }
+                    item {
+                        HomeQuickActionChip(
                             icon = Icons.Default.VideoLibrary,
                             label = "Kuro Music",
-                            accent = kuro.accent,
+                            accent = kuro.accentSecondary,
                             onClick = { onNavigateTab(NavTab.MULTIMEDIA) },
                             testTag = "home_quick_videos"
                         )

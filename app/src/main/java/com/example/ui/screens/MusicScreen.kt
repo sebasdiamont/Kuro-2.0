@@ -427,7 +427,8 @@ fun MusicScreen(
                             ytmSession = ytmSession,
                             onAccountClick = {
                                 if (ytmSession.isSignedIn) showYtmAccountDialog = true else showYtmLoginDialog = true
-                            }
+                            },
+                            onOpenUrlDownloader = { onOpenUrlDownloader(null) }
                         )
                     }
 
@@ -847,7 +848,8 @@ private fun KuroMusicHomeTab(
     onAddEnd: (KuroMusicShelfItem) -> Unit,
     onPlayLocalTracks: (List<MusicTrack>, Int, Boolean) -> Unit,
     ytmSession: YtmAccountSession = YtmAccountSession(),
-    onAccountClick: () -> Unit = {}
+    onAccountClick: () -> Unit = {},
+    onOpenUrlDownloader: () -> Unit = {}
 ) {
     val offlineShowcase = remember(localTracks) {
         localTracks.sortedByDescending { maxOf(it.lastPlayedAt, it.addedAt) }.take(9)
@@ -868,6 +870,12 @@ private fun KuroMusicHomeTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        IconButton(
+                            onClick = onOpenUrlDownloader,
+                            modifier = Modifier.size(34.dp).testTag("music_home_download_btn")
+                        ) {
+                            Icon(Icons.Rounded.Download, "Descargar multimedia", tint = colors.accent, modifier = Modifier.size(20.dp))
+                        }
                         IconButton(
                             onClick = onAccountClick,
                             modifier = Modifier.size(34.dp).testTag("ytm_account_btn")

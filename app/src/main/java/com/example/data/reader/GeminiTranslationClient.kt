@@ -31,7 +31,9 @@ data class MangaBlockTranslationInput(
     val id: String,
     val text: String,
     val regionType: String,
-    val detectedSourceLang: String? = null
+    val detectedSourceLang: String? = null,
+    val continuesFromId: String? = null,
+    val bubbleGroup: Int? = null
 )
 
 data class BookSegmentTranslationInput(

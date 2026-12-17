@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -124,6 +125,7 @@ import kotlin.math.roundToInt
 @Composable
 fun AiGeneratorScreen(
     genViewModel: GenViewModel,
+    onOpenEnhancer: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by genViewModel.uiState.collectAsStateWithLifecycle()
@@ -214,11 +216,47 @@ fun AiGeneratorScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = { genViewModel.refreshEverything() },
-                        modifier = Modifier.size(44.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar estado", tint = kuro.textSecondary)
+                        if (onOpenEnhancer != null) {
+                            Surface(
+                                color = kuro.bgCard,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onOpenEnhancer() }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoFixHigh,
+                                        contentDescription = "Mejorar y ampliar imágenes",
+                                        tint = kuro.accentSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Mejorar",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { genViewModel.refreshEverything() },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Actualizar estado", tint = kuro.textSecondary)
+                        }
                     }
                 }
 

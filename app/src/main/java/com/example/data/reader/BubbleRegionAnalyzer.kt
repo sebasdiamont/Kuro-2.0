@@ -110,8 +110,13 @@ data class BubbleAnalysisResult(
  */
 object BubbleRegionAnalyzer {
 
-    private const val BFS_MAX_GRID_W = 400
-    private const val BFS_MAX_GRID_H = 560
+    private const val BFS_MAX_GRID_W = 440
+    private const val BFS_MAX_GRID_H = 640
+
+    private data class BandAnalysisResult(
+        val localBubbleIds: IntArray,
+        val components: Map<Int, BubbleComponentInfo>
+    )
 
     fun analyzeBubbles(
         candidates: List<RawTextLineCandidate>,
@@ -125,9 +130,187 @@ object BubbleRegionAnalyzer {
 
         val w = sampler.width
         val h = sampler.height
-        val scale = max(1f, max(w.toFloat() / BFS_MAX_GRID_W, h.toFloat() / BFS_MAX_GRID_H))
+
+        // Tall webtoon/manhwa strips would collapse to >15 px/cell on a single 440x640 grid.
+        // Run flood-fill in overlapping vertical bands so thin outlines stay crisp across the full strip.
+        if (h > (w * 2.4f).toInt() && h > 1800) {
+            return analyzeWebtoonStripInBands(candidates, sampler, w, h)
+        }
+
+        val single = analyzeBand(
+            candidates = candidates,
+            sampler = sampler,
+            w = w,
+            bandTop = 0,
+            bandHeight = h,
+            isTopEdge = true,
+            isBottomEdge = true
+        )
+        return BubbleAnalysisResult(single.localBubbleIds, single.components)
+    }
+
+    private fun analyzeWebtoonStripInBands(
+        candidates: List<RawTextLineCandidate>,
+        sampler: LuminanceSampler,
+        w: Int,
+        h: Int
+    ): BubbleAnalysisResult {
+        val count = candidates.size
+        val bubbleIds = IntArray(count) { -1 }
+        val bandH = max(1800, (w * 2.2f).toInt()).coerceAtMost(h)
+        val overlap = 560.coerceAtMost(bandH / 3)
+        val step = (bandH - overlap).coerceAtLeast(600)
+
+        val compInfoMap = LinkedHashMap<Int, BubbleComponentInfo>()
+        val parent = HashMap<Int, Int>()
+        var nextGlobalId = 1
+
+        fun findRoot(id: Int): Int {
+            var r = id
+            while (parent[r] != null && parent[r] != r) {
+                r = parent[r]!!
+            }
+            var c = id
+            while (c != r) {
+                val p = parent[c] ?: break
+                parent[c] = r
+                c = p
+            }
+            return r
+        }
+
+        fun unionIds(a: Int, b: Int): Int {
+            val ra = findRoot(a)
+            val rb = findRoot(b)
+            if (ra == rb) return ra
+            val infoA = compInfoMap[ra]
+            val infoB = compInfoMap[rb]
+            val keep = if (infoA != null && (infoB == null || infoA.outerBox.area >= infoB.outerBox.area)) ra else rb
+            val drop = if (keep == ra) rb else ra
+            parent[drop] = keep
+            if (infoA != null && infoB != null) {
+                val mergedOuter = MangaBox(
+                    left = min(infoA.outerBox.left, infoB.outerBox.left),
+                    top = min(infoA.outerBox.top, infoB.outerBox.top),
+                    right = max(infoA.outerBox.right, infoB.outerBox.right),
+                    bottom = max(infoA.outerBox.bottom, infoB.outerBox.bottom)
+                )
+                val bestSafe = if (infoA.inscribedSafeBox.area >= infoB.inscribedSafeBox.area) {
+                    infoA.inscribedSafeBox
+                } else {
+                    infoB.inscribedSafeBox
+                }
+                compInfoMap[keep] = BubbleComponentInfo(
+                    componentId = keep,
+                    isDark = compInfoMap[keep]?.isDark ?: infoA.isDark,
+                    outerBox = mergedOuter,
+                    inscribedSafeBox = bestSafe
+                )
+            }
+            return keep
+        }
+
+        var bandTop = 0
+        while (bandTop < h) {
+            val bandBottom = min(h, bandTop + bandH)
+            val actualBandH = bandBottom - bandTop
+            val isTopEdge = bandTop == 0
+            val isBottomEdge = bandBottom >= h
+
+            val origIndices = ArrayList<Int>()
+            val shiftedCandidates = ArrayList<RawTextLineCandidate>()
+            for (i in 0 until count) {
+                val b = candidates[i].box
+                if (b.bottom > bandTop && b.top < bandBottom) {
+                    origIndices.add(i)
+                    val sTop = (b.top - bandTop).coerceIn(0, actualBandH - 1)
+                    val sBot = (b.bottom - bandTop).coerceIn(sTop + 1, actualBandH)
+                    shiftedCandidates.add(
+                        candidates[i].copy(
+                            box = MangaBox(b.left, sTop, b.right, sBot)
+                        )
+                    )
+                }
+            }
+
+            if (shiftedCandidates.isNotEmpty()) {
+                val bandRes = analyzeBand(
+                    candidates = shiftedCandidates,
+                    sampler = sampler,
+                    w = w,
+                    bandTop = bandTop,
+                    bandHeight = actualBandH,
+                    isTopEdge = isTopEdge,
+                    isBottomEdge = isBottomEdge
+                )
+                val localToGlobal = HashMap<Int, Int>()
+                for ((localId, info) in bandRes.components) {
+                    val gid = nextGlobalId++
+                    parent[gid] = gid
+                    compInfoMap[gid] = BubbleComponentInfo(
+                        componentId = gid,
+                        isDark = info.isDark,
+                        outerBox = MangaBox(
+                            left = info.outerBox.left,
+                            top = (info.outerBox.top + bandTop).coerceIn(0, h),
+                            right = info.outerBox.right,
+                            bottom = (info.outerBox.bottom + bandTop).coerceIn(1, h)
+                        ),
+                        inscribedSafeBox = MangaBox(
+                            left = info.inscribedSafeBox.left,
+                            top = (info.inscribedSafeBox.top + bandTop).coerceIn(0, h - 1),
+                            right = info.inscribedSafeBox.right,
+                            bottom = (info.inscribedSafeBox.bottom + bandTop).coerceIn(1, h)
+                        )
+                    )
+                    localToGlobal[localId] = gid
+                }
+                for (k in origIndices.indices) {
+                    val localId = bandRes.localBubbleIds[k]
+                    if (localId <= 0) continue
+                    val gid = localToGlobal[localId] ?: continue
+                    val origIdx = origIndices[k]
+                    val prev = bubbleIds[origIdx]
+                    bubbleIds[origIdx] = if (prev > 0) unionIds(prev, gid) else findRoot(gid)
+                }
+            }
+
+            if (bandBottom >= h) break
+            val nextTop = bandTop + step
+            bandTop = if (nextTop + bandH >= h) max(bandTop + 1, h - bandH) else nextTop
+        }
+
+        // Canonicalize IDs after cross-band unions
+        val finalComponents = LinkedHashMap<Int, BubbleComponentInfo>()
+        for (i in 0 until count) {
+            val raw = bubbleIds[i]
+            if (raw > 0) {
+                val root = findRoot(raw)
+                bubbleIds[i] = root
+                compInfoMap[root]?.let { finalComponents[root] = it }
+            }
+        }
+        return BubbleAnalysisResult(bubbleIds, finalComponents)
+    }
+
+    private fun analyzeBand(
+        candidates: List<RawTextLineCandidate>,
+        sampler: LuminanceSampler,
+        w: Int,
+        bandTop: Int,
+        bandHeight: Int,
+        isTopEdge: Boolean,
+        isBottomEdge: Boolean
+    ): BandAnalysisResult {
+        val count = candidates.size
+        val bubbleIds = IntArray(count) { -1 }
+        if (count == 0 || w <= 16 || bandHeight <= 16) {
+            return BandAnalysisResult(bubbleIds, emptyMap())
+        }
+
+        val scale = max(1f, max(w.toFloat() / BFS_MAX_GRID_W, bandHeight.toFloat() / BFS_MAX_GRID_H))
         val gw = max(16, (w / scale).roundToInt())
-        val gh = max(16, (h / scale).roundToInt())
+        val gh = max(16, (bandHeight / scale).roundToInt())
         val totalCells = gw * gh
 
         // Pool luminance preserving thin outlines (minLum for light bubbles, maxLum for dark bubbles)
@@ -136,8 +319,10 @@ object BubbleRegionAnalyzer {
         val cellStep = max(1, floor(scale).toInt())
 
         for (gy in 0 until gh) {
-            val y0 = (gy * scale).toInt().coerceIn(0, h - 1)
-            val y1 = min(h - 1, y0 + cellStep)
+            val ly0 = (gy * scale).toInt().coerceIn(0, bandHeight - 1)
+            val ly1 = min(bandHeight - 1, ly0 + cellStep)
+            val y0 = (bandTop + ly0).coerceIn(0, sampler.height - 1)
+            val y1 = (bandTop + ly1).coerceIn(0, sampler.height - 1)
             val rowOff = gy * gw
             for (gx in 0 until gw) {
                 val x0 = (gx * scale).toInt().coerceIn(0, w - 1)
@@ -163,13 +348,13 @@ object BubbleRegionAnalyzer {
             }
         }
 
-        // Mark strict interior cores of text boxes so dark glyph strokes don't fracture flood-fill
+        // Mark interior cores of text boxes so heavy glyph strokes don't fracture flood-fill
         // inside a speech bubble, while leaving outer borders untouched.
         val textPassMaskLight = BooleanArray(totalCells)
         val textPassMaskDark = BooleanArray(totalCells)
         for (cand in candidates) {
-            val insetX = max(2, (cand.box.width * 0.08f).toInt())
-            val insetY = max(2, (cand.box.height * 0.12f).toInt())
+            val insetX = max(2, (cand.box.width * 0.06f).toInt())
+            val insetY = max(2, (cand.box.height * 0.08f).toInt())
             val bx0 = ((cand.box.left + insetX) / scale).toInt().coerceIn(0, gw - 1)
             val bx1 = ((cand.box.right - insetX) / scale).toInt().coerceIn(bx0, gw - 1)
             val by0 = ((cand.box.top + insetY) / scale).toInt().coerceIn(0, gh - 1)
@@ -188,7 +373,7 @@ object BubbleRegionAnalyzer {
         val compInfoMap = LinkedHashMap<Int, BubbleComponentInfo>()
         var nextCompId = 1
 
-        val maxAreaCells = (totalCells * 0.16f).toInt().coerceAtLeast(180)
+        val maxAreaCells = (totalCells * 0.18f).toInt().coerceAtLeast(180)
         val bfsQueue = IntArray(maxAreaCells + 16)
         val compCells = IntArray(maxAreaCells + 16)
 
@@ -196,7 +381,6 @@ object BubbleRegionAnalyzer {
             val cand = candidates[i]
             val dark = cand.isDarkBackground
 
-            // Find an interior background seed point inside or right beside the OCR line box
             val existingId = findExistingComponentInsideBox(cand.box, dark, scale, gw, gh, compOwner, compDark)
             if (existingId > 0) {
                 bubbleIds[i] = existingId
@@ -209,11 +393,9 @@ object BubbleRegionAnalyzer {
                 continue
             }
             if (compOwner[seedIdx] == -2) {
-                // Seed belongs to a previously verified leaked/open area
                 continue
             }
 
-            // Run bounded 4-neighbor flood-fill
             val compId = nextCompId++
             var qHead = 0
             var qTail = 0
@@ -263,7 +445,6 @@ object BubbleRegionAnalyzer {
                     break
                 }
 
-                // Expand 4-neighbors
                 if (cx > 0) {
                     val nxt = cur - 1
                     if (compOwner[nxt] <= 0 && isTraversableBubbleCell(nxt, dark, minLum, maxLum, textPassMaskLight, textPassMaskDark)) {
@@ -310,26 +491,27 @@ object BubbleRegionAnalyzer {
                 }
             }
 
-            // Clear unvisited queued items if leaked, and mark leaked area as -2
-            if (leaked || collectedCount < 12) {
+            // Skip components clipped by an interior webtoon band seam so the adjacent overlapping band captures them whole
+            val clippedByBandSeam = (!isTopEdge && touchedTop) || (!isBottomEdge && touchedBottom)
+            if (leaked || clippedByBandSeam || collectedCount < 12) {
+                val resetVal = if (leaked) -2 else -1
                 for (k in 0 until collectedCount) {
-                    compOwner[compCells[k]] = if (leaked) -2 else -1
+                    compOwner[compCells[k]] = resetVal
                 }
                 for (k in qHead until qTail) {
-                    compOwner[bfsQueue[k]] = if (leaked) -2 else -1
+                    compOwner[bfsQueue[k]] = resetVal
                 }
                 continue
             }
 
-            // Mark ownership metadata and compute exact inscribed safe rectangle inside oval/box
             for (k in 0 until collectedCount) {
                 compDark[compCells[k]] = dark
             }
             val outerBox = MangaBox(
                 left = (gMinX * scale).roundToInt().coerceIn(0, w),
-                top = (gMinY * scale).roundToInt().coerceIn(0, h),
+                top = (gMinY * scale).roundToInt().coerceIn(0, bandHeight),
                 right = ((gMaxX + 1) * scale).roundToInt().coerceIn(1, w),
-                bottom = ((gMaxY + 1) * scale).roundToInt().coerceIn(1, h)
+                bottom = ((gMaxY + 1) * scale).roundToInt().coerceIn(1, bandHeight)
             )
             val safeBox = computeInscribedSafeBox(
                 compCells = compCells,
@@ -339,7 +521,7 @@ object BubbleRegionAnalyzer {
                 gMaxY = gMaxY,
                 scale = scale,
                 pageW = w,
-                pageH = h,
+                pageH = bandHeight,
                 outerBox = outerBox
             )
 
@@ -352,7 +534,7 @@ object BubbleRegionAnalyzer {
             bubbleIds[i] = compId
         }
 
-        return BubbleAnalysisResult(bubbleIds, compInfoMap)
+        return BandAnalysisResult(bubbleIds, compInfoMap)
     }
 
     private fun isTraversableBubbleCell(
@@ -364,9 +546,9 @@ object BubbleRegionAnalyzer {
         textPassDark: BooleanArray
     ): Boolean {
         return if (!isDark) {
-            minLum[idx] >= 168 || (textPassLight[idx] && maxLum[idx] >= 90)
+            minLum[idx] >= 150 || (textPassLight[idx] && maxLum[idx] >= 55)
         } else {
-            maxLum[idx] <= 88 || (textPassDark[idx] && minLum[idx] <= 170)
+            maxLum[idx] <= 105 || (textPassDark[idx] && minLum[idx] <= 200)
         }
     }
 
@@ -386,18 +568,38 @@ object BubbleRegionAnalyzer {
         val cx = ((x0 + x1) / 2).coerceIn(0, gw - 1)
         val cy = ((y0 + y1) / 2).coerceIn(0, gh - 1)
 
-        val probes = intArrayOf(
-            cy * gw + cx,
-            cy * gw + x0,
-            cy * gw + x1,
-            y0 * gw + cx,
-            y1 * gw + cx
-        )
-        for (idx in probes) {
+        val votes = HashMap<Int, Int>(4)
+        fun vote(gx: Int, gy: Int) {
+            val idx = gy.coerceIn(0, gh - 1) * gw + gx.coerceIn(0, gw - 1)
             val owner = compOwner[idx]
-            if (owner > 0 && compDark[idx] == dark) return owner
+            if (owner > 0 && compDark[idx] == dark) {
+                votes[owner] = (votes[owner] ?: 0) + 1
+            }
         }
-        return -1
+
+        // 3x3 interior grid
+        val xs = intArrayOf(x0, cx, x1)
+        val ys = intArrayOf(y0, cy, y1)
+        for (py in ys) {
+            for (px in xs) vote(px, py)
+        }
+        // 1–2 cell perimeter around box to catch bubble fill adjacent to heavy glyph strokes
+        for (pad in 1..2) {
+            vote(x0 - pad, cy); vote(x1 + pad, cy)
+            vote(cx, y0 - pad); vote(cx, y1 + pad)
+            vote(x0 - pad, y0 - pad); vote(x1 + pad, y0 - pad)
+            vote(x0 - pad, y1 + pad); vote(x1 + pad, y1 + pad)
+        }
+
+        var bestId = -1
+        var bestCount = 0
+        for ((id, c) in votes) {
+            if (c > bestCount) {
+                bestCount = c
+                bestId = id
+            }
+        }
+        return bestId
     }
 
     private fun findSeedCell(
@@ -416,23 +618,40 @@ object BubbleRegionAnalyzer {
         val cx = ((x0 + x1) / 2).coerceIn(0, gw - 1)
         val cy = ((y0 + y1) / 2).coerceIn(0, gh - 1)
 
-        // Probe around box edges/center to catch clean fill pixels between glyphs
-        val padX0 = (x0 - 2).coerceAtLeast(0)
-        val padX1 = (x1 + 2).coerceAtMost(gw - 1)
-        val candidates = intArrayOf(
-            cy * gw + padX0,
-            cy * gw + padX1,
-            cy * gw + cx,
-            y0 * gw + cx,
-            y1 * gw + cx,
-            y0 * gw + padX0,
-            y1 * gw + padX1
-        )
-        for (idx in candidates) {
-            val ok = if (!dark) minLum[idx] >= 180 else maxLum[idx] <= 80
-            if (ok) return idx
+        var bestIdx = -1
+        var bestScore = if (!dark) -1 else 256
+
+        fun consider(gx: Int, gy: Int) {
+            val idx = gy.coerceIn(0, gh - 1) * gw + gx.coerceIn(0, gw - 1)
+            if (!dark) {
+                val lum = minLum[idx]
+                if (lum >= 160 && lum > bestScore) {
+                    bestScore = lum
+                    bestIdx = idx
+                }
+            } else {
+                val lum = maxLum[idx]
+                if (lum <= 96 && lum < bestScore) {
+                    bestScore = lum
+                    bestIdx = idx
+                }
+            }
         }
-        return null
+
+        // Dense 1–3 cell perimeter ring (cleanest fill lies just outside glyph ink)
+        for (pad in 1..3) {
+            consider(x0 - pad, cy); consider(x1 + pad, cy)
+            consider(cx, y0 - pad); consider(cx, y1 + pad)
+            consider(x0 - pad, y0 - pad); consider(x1 + pad, y0 - pad)
+            consider(x0 - pad, y1 + pad); consider(x1 + pad, y1 + pad)
+        }
+        // 3x3 interior grid fallback (for wide boxes with inter-word whitespace)
+        val xs = intArrayOf(x0, cx, x1)
+        val ys = intArrayOf(y0, cy, y1)
+        for (py in ys) {
+            for (px in xs) consider(px, py)
+        }
+        return if (bestIdx >= 0) bestIdx else null
     }
 
     /**

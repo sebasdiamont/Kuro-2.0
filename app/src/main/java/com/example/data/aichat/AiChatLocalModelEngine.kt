@@ -1,0 +1,405 @@
+package com.example.data.aichat
+
+import android.content.Context
+import com.example.data.reader.LocalProseModelCatalog
+import com.example.data.reader.LocalProseTranslationManager
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.LogSeverity
+import com.google.ai.edge.litertlm.Message
+import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.SamplerConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Dedicated on-device LiteRT-LM (`0.16.1`) runner for user-imported private AI Chat models
+ * (`.litertlm` / `.task`). Keeps its own native [Engine], [Mutex], shader cache, and
+ * storage boundary (`filesDir/ai_chat_models/`), completely separate from the manga/book
+ * translator's model catalog.
+ *
+ * All static initialization avoids JNI calls so pure-JVM unit tests stay safe.
+ */
+object AiChatLocalModelEngine {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val engineMutex = Mutex()
+    private val failedGpuModelIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val nativeLogConfigured = AtomicBoolean(false)
+
+    @Volatile
+    private var loadedEngine: Engine? = null
+
+    @Volatile
+    private var loadedModelKey: String? = null
+
+    @Volatile
+    private var loadedUsingGpu: Boolean = false
+
+    @Volatile
+    private var loadedContextTokens: Int = 0
+
+    @Volatile
+    private var activeConversationRef: Conversation? = null
+
+    @Volatile
+    private var activeConversationId: String? = null
+
+    private val activeCancelRequested = AtomicBoolean(false)
+
+    private val _loadedModelId = MutableStateFlow<String?>(null)
+    val loadedModelId: StateFlow<String?> = _loadedModelId.asStateFlow()
+
+    private val _loadedBackendLabel = MutableStateFlow("")
+    val loadedBackendLabel: StateFlow<String> = _loadedBackendLabel.asStateFlow()
+
+    private val _isLoadingModel = MutableStateFlow(false)
+    val isLoadingModel: StateFlow<Boolean> = _isLoadingModel.asStateFlow()
+
+    fun cancelActiveGeneration(conversationId: String? = null) {
+        val currentId = activeConversationId
+        if (conversationId == null || currentId == conversationId) {
+            activeCancelRequested.set(true)
+            runCatching { activeConversationRef?.cancelProcess() }
+        }
+    }
+
+    suspend fun generateStream(
+        context: Context,
+        conversationId: String,
+        model: AiChatLocalModel,
+        prompt: AiChatBuiltPrompt,
+        charName: String,
+        userName: String,
+        params: AiChatGenerationParams,
+        stream: Boolean,
+        onDelta: (String) -> Unit
+    ): AiChatCompletionResult = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val modelFile = resolveConfinedModelFile(appCtx, model)
+            ?: return@withContext AiChatCompletionResult.Failure(
+                "El archivo del modelo privado «${model.displayName}» no se encuentra o está fuera de la carpeta de modelos. Impórtalo de nuevo."
+            )
+
+        val validated = params.validatedFor(AiChatProviderFormat.LOCAL_PRIVATE_MODEL)
+        val contextTokens = AiChatLocalModelValidator.clampContextTokens(model.contextTokens)
+        val maxOutput = validated.maxOutputTokens.coerceAtMost((contextTokens / 2).coerceAtLeast(128))
+        val userText = AiChatLocalModelValidator.buildTranscriptUserPrompt(prompt.messages, charName, userName)
+        val systemText = prompt.systemPrompt.ifBlank { "Eres $charName. Responde de forma natural en español." }
+
+        val accumulated = StringBuilder()
+        return@withContext try {
+            val resultText = engineMutex.withLock {
+                val engine = ensureEngineLoadedLocked(appCtx, model, modelFile, contextTokens)
+                runConversationLocked(
+                    engine = engine,
+                    conversationId = conversationId,
+                    systemPrompt = systemText,
+                    userPrompt = userText,
+                    params = validated,
+                    maxOutputTokens = maxOutput,
+                    stream = stream,
+                    accumulated = accumulated,
+                    onDelta = onDelta
+                )
+            }
+            if (resultText.isNotEmpty()) {
+                AiChatCompletionResult.Success(resultText)
+            } else {
+                AiChatCompletionResult.Failure("El modelo privado finalizó sin devolver texto.")
+            }
+        } catch (ce: CancellationException) {
+            val partial = synchronized(accumulated) { accumulated.toString() }
+            AiChatCompletionResult.Cancelled(partial)
+        } catch (_: OutOfMemoryError) {
+            runCatching { unloadModel() }
+            AiChatCompletionResult.Failure(
+                "Memoria RAM insuficiente para ejecutar «${model.displayName}». Prueba a reducir su ventana de contexto o usar un archivo más ligero.",
+                partialText = synchronized(accumulated) { accumulated.toString() }
+            )
+        } catch (t: Throwable) {
+            val partial = synchronized(accumulated) { accumulated.toString() }
+            if (activeCancelRequested.get()) {
+                return@withContext AiChatCompletionResult.Cancelled(partial)
+            }
+            val rawMsg = t.message?.takeIf { it.isNotBlank() }.orEmpty()
+            val isMemory = rawMsg.contains("memory", ignoreCase = true) ||
+                rawMsg.contains("oom", ignoreCase = true) ||
+                rawMsg.contains("alloc", ignoreCase = true)
+            if (isMemory) {
+                runCatching { unloadModel() }
+            }
+            val friendly = when {
+                isMemory -> "RAM insuficiente para «${model.displayName}». Reduce el contexto o prueba un modelo más ligero."
+                rawMsg.isNotEmpty() -> "Error al ejecutar «${model.displayName}»: ${rawMsg.take(220)}"
+                else -> "Error al ejecutar el modelo privado «${model.displayName}»."
+            }
+            AiChatCompletionResult.Failure(friendly, partialText = partial)
+        } finally {
+            activeConversationRef = null
+            activeConversationId = null
+            activeCancelRequested.set(false)
+        }
+    }
+
+    suspend fun testModel(context: Context, model: AiChatLocalModel): Result<String> {
+        val prompt = AiChatBuiltPrompt(
+            systemPrompt = "Responde únicamente con OK.",
+            messages = listOf(AiChatPromptMessage("user", "OK")),
+            omittedEarlierCount = 0
+        )
+        val params = AiChatGenerationParams(temperature = 0.0f, topP = 1.0f, topK = 16, maxOutputTokens = 32)
+        return when (
+            val res = generateStream(
+                context = context,
+                conversationId = "test_${model.id}",
+                model = model,
+                prompt = prompt,
+                charName = "Asistente",
+                userName = AI_CHAT_DEFAULT_USER_NAME,
+                params = params,
+                stream = false,
+                onDelta = {}
+            )
+        ) {
+            is AiChatCompletionResult.Success -> {
+                val backend = _loadedBackendLabel.value.ifBlank { "LiteRT-LM" }
+                Result.success("Modelo «${model.displayName}» listo en $backend.")
+            }
+            is AiChatCompletionResult.Cancelled -> Result.failure(IllegalStateException("Prueba cancelada."))
+            is AiChatCompletionResult.Failure -> Result.failure(IllegalStateException(res.message))
+        }
+    }
+
+    suspend fun unloadModel() {
+        engineMutex.withLock {
+            closeEngineLocked()
+        }
+    }
+
+    suspend fun unloadModelIfMatches(modelId: String) {
+        engineMutex.withLock {
+            if (loadedModelKey == modelId) {
+                closeEngineLocked()
+            }
+        }
+    }
+
+    fun unloadModelAsync() {
+        scope.launch {
+            runCatching { unloadModel() }
+        }
+    }
+
+    private suspend fun ensureEngineLoadedLocked(
+        appCtx: Context,
+        model: AiChatLocalModel,
+        modelFile: File,
+        contextTokens: Int
+    ): Engine {
+        val existing = loadedEngine
+        val wantGpu = model.preferGpu && model.id !in failedGpuModelIds
+        if (existing != null &&
+            existing.isInitialized() &&
+            loadedModelKey == model.id &&
+            loadedUsingGpu == wantGpu &&
+            loadedContextTokens == contextTokens
+        ) {
+            return existing
+        }
+
+        _isLoadingModel.value = true
+        try {
+            closeEngineLocked()
+            // Release any cached translator LLM so two multi-GB engines don't compete for RAM.
+            runCatching { LocalProseTranslationManager.unloadModel() }
+
+            if (nativeLogConfigured.compareAndSet(false, true)) {
+                runCatching { Engine.setNativeMinLogSeverity(LogSeverity.ERROR) }
+            }
+
+            val safeId = AiChatUrlValidator.sanitizeId(model.id)
+            val cacheDir = File(appCtx.cacheDir, "kuro_aichat_litertlm_cache/$safeId")
+                .apply { mkdirs() }
+                .absolutePath
+
+            if (wantGpu) {
+                var gpuEngine: Engine? = null
+                try {
+                    gpuEngine = Engine(
+                        EngineConfig(
+                            modelPath = modelFile.absolutePath,
+                            backend = Backend.GPU(),
+                            maxNumTokens = contextTokens,
+                            cacheDir = cacheDir
+                        )
+                    )
+                    gpuEngine.initialize()
+                    loadedEngine = gpuEngine
+                    loadedModelKey = model.id
+                    loadedUsingGpu = true
+                    loadedContextTokens = contextTokens
+                    _loadedModelId.value = model.id
+                    _loadedBackendLabel.value = "GPU OpenCL"
+                    return gpuEngine
+                } catch (_: Throwable) {
+                    failedGpuModelIds.add(model.id)
+                    runCatching { gpuEngine?.close() }
+                    runCatching { closeEngineLocked() }
+                }
+            }
+
+            val threads = LocalProseModelCatalog.optimalCpuThreads(Runtime.getRuntime().availableProcessors())
+            val cpuEngine = Engine(
+                EngineConfig(
+                    modelPath = modelFile.absolutePath,
+                    backend = Backend.CPU(threadCount = threads),
+                    maxNumTokens = contextTokens,
+                    cacheDir = cacheDir
+                )
+            )
+            try {
+                cpuEngine.initialize()
+            } catch (t: Throwable) {
+                runCatching { cpuEngine.close() }
+                throw t
+            }
+            loadedEngine = cpuEngine
+            loadedModelKey = model.id
+            loadedUsingGpu = false
+            loadedContextTokens = contextTokens
+            _loadedModelId.value = model.id
+            _loadedBackendLabel.value = "CPU ($threads hilos)"
+            return cpuEngine
+        } finally {
+            _isLoadingModel.value = false
+        }
+    }
+
+    private suspend fun runConversationLocked(
+        engine: Engine,
+        conversationId: String,
+        systemPrompt: String,
+        userPrompt: String,
+        params: AiChatGenerationParams,
+        maxOutputTokens: Int,
+        stream: Boolean,
+        accumulated: StringBuilder,
+        onDelta: (String) -> Unit
+    ): String {
+        val convConfig = ConversationConfig(
+            systemInstruction = Contents.of(systemPrompt),
+            samplerConfig = SamplerConfig(
+                topK = (params.topK ?: 40).coerceIn(1, 100),
+                topP = params.topP.toDouble().coerceIn(0.05, 1.0),
+                temperature = params.temperature.toDouble().coerceIn(0.0, 2.0)
+            ),
+            automaticToolCalling = false,
+            maxOutputToken = maxOutputTokens
+        )
+
+        return engine.createConversation(convConfig).use { conversation ->
+            activeCancelRequested.set(false)
+            activeConversationRef = conversation
+            activeConversationId = conversationId
+            suspendCancellableCoroutine { cont ->
+                val finished = AtomicBoolean(false)
+                val errorRef = AtomicReference<Throwable?>(null)
+
+                cont.invokeOnCancellation {
+                    finished.set(true)
+                    runCatching { conversation.cancelProcess() }
+                }
+
+                val callback = object : MessageCallback {
+                    override fun onMessage(message: Message) {
+                        if (finished.get()) return
+                        val piece = message.toString()
+                        if (piece.isNotEmpty()) {
+                            synchronized(accumulated) { accumulated.append(piece) }
+                            if (stream) {
+                                onDelta(piece)
+                            }
+                        }
+                    }
+
+                    override fun onDone() {
+                        if (!finished.compareAndSet(false, true)) return
+                        val err = errorRef.get()
+                        if (err != null) {
+                            if (cont.isActive) cont.resumeWithException(err)
+                        } else {
+                            val result = synchronized(accumulated) { accumulated.toString() }
+                            if (cont.isActive) cont.resume(result)
+                        }
+                    }
+
+                    override fun onError(throwable: Throwable) {
+                        errorRef.compareAndSet(null, throwable)
+                        if (!finished.compareAndSet(false, true)) return
+                        if (cont.isActive) cont.resumeWithException(throwable)
+                    }
+                }
+
+                try {
+                    conversation.sendMessageAsync(
+                        text = userPrompt,
+                        callback = callback,
+                        maxOutputToken = maxOutputTokens
+                    )
+                } catch (t: Throwable) {
+                    if (finished.compareAndSet(false, true) && cont.isActive) {
+                        cont.resumeWithException(t)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeEngineLocked() {
+        val current = loadedEngine
+        loadedEngine = null
+        loadedModelKey = null
+        loadedUsingGpu = false
+        loadedContextTokens = 0
+        _loadedModelId.value = null
+        _loadedBackendLabel.value = ""
+        if (current != null) {
+            runCatching { current.close() }
+        }
+    }
+
+    private fun resolveConfinedModelFile(appCtx: Context, model: AiChatLocalModel): File? {
+        if (model.filePath.isBlank()) return null
+        return runCatching {
+            val modelsRoot = File(appCtx.filesDir, "ai_chat_models")
+            val canonicalRoot = modelsRoot.canonicalPath + File.separator
+            val file = File(model.filePath)
+            if (file.canonicalPath.startsWith(canonicalRoot) && file.isFile && file.length() > 0L) {
+                file
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+}

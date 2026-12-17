@@ -235,8 +235,8 @@ object UnifiedTranslationClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private const val FREE_GTX_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
     private const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-    private const val MAX_FREE_BATCH_CHARS = 2400
-    private const val MAX_FREE_BATCH_ITEMS = 16
+    private const val MAX_FREE_BATCH_CHARS = 3200
+    private const val MAX_FREE_BATCH_ITEMS = 24
     private const val MAX_FREE_MEMORY_CACHE_ENTRIES = 2500
     private const val MAX_RETRY_AFTER_MS = AdaptiveConcurrencyController.MAX_COOLDOWN_MS
     private val RETRY_DELAY_JSON_REGEX = Regex(
@@ -432,7 +432,7 @@ object UnifiedTranslationClient {
                     val llmNote = if (readyLlmCount > 0) " También tienes $readyLlmCount modelo(s) de prosa descargado(s)." else ""
                     "Idiomas ML Kit: $names$extra. Traduce al instante sin internet (calidad literaria básica).$llmNote"
                 } else {
-                    "Descarga paquetes de idioma ML Kit (rápidos y ligeros) o un modelo de prosa (mejor calidad literaria) desde el traductor de libros o Ajustes."
+                    "Descarga paquetes de idioma ML Kit (rápidos y ligeros) o un modelo de prosa (mejor calidad literaria) desde el traductor de libros, manga o Ajustes."
                 }
             )
         }
@@ -489,7 +489,8 @@ object UnifiedTranslationClient {
         modelOverride: String = "",
         sourceLang: String,
         targetLang: String,
-        blocks: List<MangaBlockTranslationInput>
+        blocks: List<MangaBlockTranslationInput>,
+        contextWindow: BookTranslationContext? = null
     ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
         if (blocks.isEmpty()) return@withContext Result.success(emptyMap())
         val entries = blocks.map {
@@ -497,7 +498,9 @@ object UnifiedTranslationClient {
                 id = it.id,
                 text = it.text,
                 tag = it.regionType,
-                detectedSourceLang = it.detectedSourceLang
+                detectedSourceLang = it.detectedSourceLang,
+                continuesFromId = it.continuesFromId,
+                bubbleGroup = it.bubbleGroup
             )
         }
         translateSegmentsInternal(
@@ -508,7 +511,8 @@ object UnifiedTranslationClient {
             targetLang = targetLang,
             entries = entries,
             isMangaMode = true,
-            chapterTitle = null
+            chapterTitle = null,
+            contextWindow = contextWindow
         )
     }
 
@@ -545,7 +549,9 @@ object UnifiedTranslationClient {
         val id: String,
         val text: String,
         val tag: String,
-        val detectedSourceLang: String? = null
+        val detectedSourceLang: String? = null,
+        val continuesFromId: String? = null,
+        val bubbleGroup: Int? = null
     )
 
     private suspend fun translateSegmentsInternal(
@@ -561,7 +567,7 @@ object UnifiedTranslationClient {
         manageRetriesExternally: Boolean = false
     ): Result<Map<String, String>> {
         val guardMs = if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
-            if (!isMangaMode && LocalProseTranslationManager.activeSpecOrNull(modelOverride) != null) {
+            if (LocalProseTranslationManager.activeSpecOrNull(modelOverride) != null) {
                 300_000L
             } else {
                 180_000L
@@ -582,23 +588,15 @@ object UnifiedTranslationClient {
                         )
                     }
                     TranslationApiFormat.MLKIT_OFFLINE -> {
-                        if (isMangaMode) {
-                            MlKitLocalTranslationManager.translateSegmentsOffline(
-                                sourceLang = sourceLang,
-                                targetLang = targetLang,
-                                segments = entries.map { it.id to it.text },
-                                preserveInlineMarkers = false
-                            )
-                        } else {
-                            translateOfflineBookSegments(
-                                modelOverride = modelOverride,
-                                sourceLang = sourceLang,
-                                targetLang = targetLang,
-                                entries = entries,
-                                contextWindow = contextWindow,
-                                preserveInlineMarkers = true
-                            )
-                        }
+                        translateOfflineBookSegments(
+                            modelOverride = modelOverride,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            entries = entries,
+                            contextWindow = contextWindow,
+                            preserveInlineMarkers = !isMangaMode,
+                            isMangaMode = isMangaMode
+                        )
                     }
                     TranslationApiFormat.OPENAI_COMPATIBLE -> {
                         translateWithOpenAiCompatible(
@@ -659,31 +657,152 @@ object UnifiedTranslationClient {
         }
     }
 
+    private suspend fun runLocalProseOffline(
+        spec: LocalProseModelSpec,
+        sourceLang: String,
+        targetLang: String,
+        entries: List<SegmentEntry>,
+        contextWindow: BookTranslationContext?,
+        preserveInlineMarkers: Boolean,
+        isMangaMode: Boolean
+    ): Result<Map<String, String>> {
+        if (!isMangaMode) {
+            return LocalProseTranslationManager.translateSegmentsOffline(
+                spec = spec,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                segments = entries.map { it.id to it.text },
+                contextWindow = contextWindow,
+                preserveInlineMarkers = preserveInlineMarkers,
+                isMangaMode = false
+            )
+        }
+
+        val maxBlocks = LocalProseModelCatalog.recommendedMangaBlocksPerChunk(spec)
+        val maxChars = spec.recommendedChunkMaxChars.coerceAtLeast(400)
+        val chunks = chunkEntriesForLocalManga(entries, maxBlocks, maxChars)
+        val accumulated = LinkedHashMap<String, String>(entries.size)
+        val rollingTail = ArrayDeque<String>(6)
+
+        for (chunk in chunks) {
+            val chunkContext = if (rollingTail.isNotEmpty()) {
+                BookTranslationContext(
+                    previousContextExcerpt = rollingTail.joinToString("\n").takeLast(spec.maxContextExcerptChars),
+                    previousContextIsTranslated = true
+                )
+            } else {
+                contextWindow
+            }
+            val indexById = HashMap<String, Int>(chunk.size)
+            chunk.forEachIndexed { idx, e -> indexById[e.id] = idx + 1 }
+            val linkedPairs = ArrayList<Pair<Int, Int>>()
+            chunk.forEachIndexed { idx, e ->
+                val prevId = e.continuesFromId
+                val prevOneBased = if (prevId != null) indexById[prevId] else null
+                if (prevOneBased != null && prevOneBased != idx + 1) {
+                    linkedPairs.add((idx + 1) to prevOneBased)
+                }
+            }
+
+            val res = LocalProseTranslationManager.translateSegmentsOffline(
+                spec = spec,
+                sourceLang = sourceLang,
+                targetLang = targetLang,
+                segments = chunk.map { it.id to it.text },
+                contextWindow = chunkContext,
+                preserveInlineMarkers = false,
+                isMangaMode = true,
+                linkedContinuationPairs = linkedPairs
+            )
+            if (res.isSuccess) {
+                val map = res.getOrNull().orEmpty()
+                accumulated.putAll(map)
+                for (entry in chunk) {
+                    if (entry.tag == MangaTextRegionType.SFX_ONOMATOPOEIA.name) continue
+                    val tx = map[entry.id]?.trim().orEmpty()
+                    if (tx.isNotEmpty()) {
+                        if (rollingTail.size >= 4) rollingTail.removeFirst()
+                        rollingTail.addLast(tx)
+                    }
+                }
+            } else {
+                val err = res.exceptionOrNull()!!
+                if (err is CancellationException) throw err
+                val partial = (err as? PartialTranslationException)?.partialTranslations.orEmpty()
+                accumulated.putAll(partial)
+                if (accumulated.isNotEmpty()) {
+                    val primary = (err as? PartialTranslationException)?.primaryFailure
+                        ?: (err as? TranslationFailureException)
+                        ?: TranslationFailureException(
+                            category = TranslationErrorCategory.LOCAL_ERROR,
+                            userMessageEs = err.message ?: "Error parcial en ${spec.shortName}.",
+                            retryable = true,
+                            cause = err
+                        )
+                    return Result.failure(PartialTranslationException(accumulated, primary))
+                }
+                return Result.failure(err)
+            }
+        }
+        return Result.success(accumulated)
+    }
+
+    private fun chunkEntriesForLocalManga(
+        entries: List<SegmentEntry>,
+        maxBlocks: Int,
+        maxChars: Int
+    ): List<List<SegmentEntry>> {
+        if (entries.size <= maxBlocks && entries.sumOf { it.text.length } <= maxChars) {
+            return listOf(entries)
+        }
+        val out = ArrayList<List<SegmentEntry>>()
+        var cur = ArrayList<SegmentEntry>()
+        var chars = 0
+        for (entry in entries) {
+            val len = entry.text.length + 12
+            val exceeds = cur.isNotEmpty() && (cur.size >= maxBlocks || chars + len > maxChars)
+            val isLinkedToPrev = cur.isNotEmpty() &&
+                entry.continuesFromId != null &&
+                entry.continuesFromId == cur.last().id
+            if (exceeds && !(isLinkedToPrev && cur.size < maxBlocks + 2 && chars + len <= (maxChars * 1.25).toInt())) {
+                out.add(cur)
+                cur = ArrayList()
+                chars = 0
+            }
+            cur.add(entry)
+            chars += len
+        }
+        if (cur.isNotEmpty()) out.add(cur)
+        return out
+    }
+
     private suspend fun translateOfflineBookSegments(
         modelOverride: String,
         sourceLang: String,
         targetLang: String,
         entries: List<SegmentEntry>,
         contextWindow: BookTranslationContext?,
-        preserveInlineMarkers: Boolean
+        preserveInlineMarkers: Boolean,
+        isMangaMode: Boolean = false
     ): Result<Map<String, String>> {
         val pairs = entries.map { it.id to it.text }
         val activeSpec = LocalProseTranslationManager.activeSpecOrNull(modelOverride)
         val allowFallback = LocalProseTranslationManager.autoFallbackEnabled.value
 
         if (activeSpec != null) {
-            val primary = LocalProseTranslationManager.translateSegmentsOffline(
+            val primary = runLocalProseOffline(
                 spec = activeSpec,
                 sourceLang = sourceLang,
                 targetLang = targetLang,
-                segments = pairs,
+                entries = entries,
                 contextWindow = contextWindow,
-                preserveInlineMarkers = preserveInlineMarkers
+                preserveInlineMarkers = preserveInlineMarkers,
+                isMangaMode = isMangaMode
             )
             if (primary.isSuccess || !allowFallback) return primary
             val primaryErr = primary.exceptionOrNull()
             if (primaryErr is CancellationException) throw primaryErr
-            // Preserve partial outputs & transient parse errors so BookChapterTranslator retries/bisects cleanly with the same engine
+            // Preserve partial outputs & transient parse errors so callers retry/bisect cleanly with the same engine
             if (primaryErr is PartialTranslationException) return primary
             val txErr = primaryErr as? TranslationFailureException
             if (txErr?.category == TranslationErrorCategory.PARSE_ERROR ||
@@ -699,13 +818,14 @@ object UnifiedTranslationClient {
                 excludeModelId = activeSpec.id
             )
             if (altSpec != null) {
-                val altRes = LocalProseTranslationManager.translateSegmentsOffline(
+                val altRes = runLocalProseOffline(
                     spec = altSpec,
                     sourceLang = sourceLang,
                     targetLang = targetLang,
-                    segments = pairs,
+                    entries = entries,
                     contextWindow = contextWindow,
-                    preserveInlineMarkers = preserveInlineMarkers
+                    preserveInlineMarkers = preserveInlineMarkers,
+                    isMangaMode = isMangaMode
                 )
                 if (altRes.isSuccess) return altRes
                 val altErr = altRes.exceptionOrNull()
@@ -740,13 +860,14 @@ object UnifiedTranslationClient {
             targetLang = targetLang
         ) ?: return mlKitPrimary
 
-        val llmFallback = LocalProseTranslationManager.translateSegmentsOffline(
+        val llmFallback = runLocalProseOffline(
             spec = fallbackSpec,
             sourceLang = sourceLang,
             targetLang = targetLang,
-            segments = pairs,
+            entries = entries,
             contextWindow = contextWindow,
-            preserveInlineMarkers = preserveInlineMarkers
+            preserveInlineMarkers = preserveInlineMarkers,
+            isMangaMode = isMangaMode
         )
         if (llmFallback.isSuccess) return llmFallback
         val llmErr = llmFallback.exceptionOrNull()
@@ -1812,30 +1933,40 @@ object UnifiedTranslationClient {
                         if (!e.detectedSourceLang.isNullOrBlank()) {
                             put("detectedLang", e.detectedSourceLang)
                         }
+                        if (isMangaMode && !e.continuesFromId.isNullOrBlank()) {
+                            put("continuesFrom", e.continuesFromId)
+                        }
+                        if (isMangaMode && e.bubbleGroup != null) {
+                            put("bubbleGroup", e.bubbleGroup)
+                        }
                         put("text", e.text)
                     }
                 )
             }
         }
 
+        val hasMangaContext = isMangaMode && contextWindow != null && !contextWindow.isEmpty
         val sysPrompt = if (isMangaMode) {
-            """
-                Eres un traductor profesional de manga, webtoons y cómics al idioma destino: $targetLabel (idioma origen: $sourceLabel).
-                Reglas estrictas:
-                1. Traduce ÚNICAMENTE el texto de cada elemento conservando su "id" exacto.
-                2. NUNCA fusiones, combines ni reordenes diálogos de distintos "id".
-                3. NO inventes coordenadas ni añadas explicaciones fuera del texto traducido.
-                4. Adapta diálogos de forma natural y concisa; si "region" es "SFX_ONOMATOPOEIA", traduce o adapta brevemente la onomatopeya.
-                5. Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta:
-                   {"translations":[{"id":"<id exacto>","translatedText":"<traducción>"}]}
-            """.trimIndent()
+            buildString {
+                appendLine("Eres un traductor profesional de manga, webtoons y cómics al idioma destino: $targetLabel (idioma origen: $sourceLabel).")
+                appendLine("Reglas estrictas:")
+                appendLine("1. Lee primero TODOS los elementos de \"items\" en conjunto como una sola escena o diálogo continuo antes de traducir.")
+                appendLine("2. Elementos consecutivos o con el campo \"continuesFrom\" / mismo \"bubbleGroup\" pueden ser dos mitades de una misma burbuja o frase dividida por el OCR: tradúcelos de forma coherente entre sí (misma gramática, pronombres, género, tiempo verbal y tono).")
+                appendLine("3. Conserva EXACTAMENTE el \"id\" y el orden de cada elemento. NUNCA fusiones, omitas ni reordenes diálogos de distintos \"id\".")
+                appendLine("4. NO inventes coordenadas ni añadas explicaciones fuera del texto traducido.")
+                appendLine("5. Adapta diálogos de forma natural, expresiva y concisa; si \"region\" es \"SFX_ONOMATOPOEIA\", traduce o adapta brevemente la onomatopeya.")
+                if (hasMangaContext) {
+                    appendLine("6. El campo \"previousContext\" es SOLO referencia de continuidad de burbujas/páginas previas. NO lo traduzcas ni lo incluyas en \"translations\".")
+                }
+                append("Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<traducción>\"}]}")
+            }
         } else {
             buildBookSystemPrompt(sourceLabel, targetLabel, chapterTitle, contextWindow)
         }
 
         val userPrompt = JSONObject().apply {
             put("targetLanguage", targetLabel)
-            if (!isMangaMode && contextWindow != null && !contextWindow.isEmpty) {
+            if (contextWindow != null && !contextWindow.isEmpty) {
                 if (contextWindow.previousContextExcerpt.isNotBlank()) {
                     put(
                         "previousContext",

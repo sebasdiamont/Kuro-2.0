@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -140,6 +142,8 @@ import com.example.data.model.TranslationProviderProfile
 import com.example.data.parser.FileParserService
 import com.example.data.parser.ReaderDocumentSession
 import com.example.data.parser.ReaderPageDecodeResult
+import com.example.data.reader.LocalProseModelCatalog
+import com.example.data.reader.LocalProseTranslationManager
 import com.example.data.reader.MangaChapterTranslationCoordinator
 import com.example.data.reader.MangaProgressUiVisibility
 import com.example.data.reader.MangaTextRegionType
@@ -199,6 +203,7 @@ fun ReaderScreen(
     var showThumbnailsSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialTab by remember { mutableIntStateOf(0) }
     var isTranslationEnabled by remember(manga.id) { mutableStateOf(false) }
     var bottomHudHeightPx by remember { mutableIntStateOf(0) }
     var isZoomed by remember { mutableStateOf(false) }
@@ -236,6 +241,19 @@ fun ReaderScreen(
     val translationAvailability by translationCoordinator.providerAvailability.collectAsState()
     val progressUiVisibility by translationCoordinator.progressUiVisibility.collectAsState()
     val translationCacheInventory by translationCoordinator.cacheInventory.collectAsState()
+
+    LaunchedEffect(Unit) {
+        LocalProseTranslationManager.init(context.applicationContext)
+    }
+    LaunchedEffect(showSettingsSheet) {
+        if (showSettingsSheet) {
+            LocalProseTranslationManager.refreshInstalledStates(context.applicationContext)
+        }
+    }
+    val localProseStates by LocalProseTranslationManager.downloadStates.collectAsState()
+    val activeLocalProseModelId by LocalProseTranslationManager.activeModelId.collectAsState()
+    val localProseAutoFallback by LocalProseTranslationManager.autoFallbackEnabled.collectAsState()
+    val localProsePreferGpu by LocalProseTranslationManager.preferGpuBackend.collectAsState()
 
     BackHandler {
         if (showSettingsSheet) {
@@ -482,7 +500,12 @@ fun ReaderScreen(
                     readerSettings.mangaTranslationStrictBubbleSplit,
                     readerSettings.mangaTranslationTranslateSfx,
                     readerSettings.mangaTranslationFallbackOffline,
-                    readerSettings.mangaTranslationOfflineCacheEnabled
+                    readerSettings.mangaTranslationOfflineCacheEnabled,
+                    readerSettings.mangaTranslationBlocksPerBatch,
+                    readerSettings.mangaTranslationContextPages,
+                    readerSettings.mangaTranslationBubbleMergeMode,
+                    readerSettings.readingDirection,
+                    activeLocalProseModelId
                 ) {
                     val modelOverride = readerSettings.mangaTranslationModelOverride
                         .ifBlank { readerSettings.mangaTranslationGeminiModel }
@@ -504,7 +527,16 @@ fun ReaderScreen(
                         strictBubbleSplit = readerSettings.mangaTranslationStrictBubbleSplit,
                         translateSfx = readerSettings.mangaTranslationTranslateSfx,
                         fallbackOffline = readerSettings.mangaTranslationFallbackOffline,
-                        offlineCacheEnabled = readerSettings.mangaTranslationOfflineCacheEnabled
+                        offlineCacheEnabled = readerSettings.mangaTranslationOfflineCacheEnabled,
+                        blocksPerBatch = readerSettings.mangaTranslationBlocksPerBatch,
+                        usePageContext = readerSettings.mangaTranslationContextPages,
+                        bubbleMergeMode = readerSettings.mangaTranslationBubbleMergeMode,
+                        isRtlReading = when (readerSettings.readingDirection) {
+                            ReadingDirection.RTL -> true
+                            ReadingDirection.LTR -> false
+                            ReadingDirection.WEBTOON -> null
+                        },
+                        localProseModelId = activeLocalProseModelId
                     )
                 }
 
@@ -1003,7 +1035,10 @@ fun ReaderScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { showSettingsSheet = true },
+                                    onClick = {
+                                        settingsInitialTab = 0
+                                        showSettingsSheet = true
+                                    },
                                     modifier = Modifier.defaultMinSize(48.dp, 48.dp).testTag("reader_settings_button")
                                 ) {
                                     Icon(Icons.Default.Settings, "Ajustes del lector", tint = Color.White)
@@ -1068,6 +1103,16 @@ fun ReaderScreen(
                                         onUpdateReaderSettings { it.copy(mangaRotationDeg = (it.mangaRotationDeg + 90) % 360) }
                                     },
                                     modifier = Modifier.testTag("reader_rotate_button")
+                                )
+                                ReaderHudActionPill(
+                                    icon = Icons.Default.Translate,
+                                    label = "Traductor",
+                                    accentTint = if (isTranslationEnabled) kuro.accent else Color.White,
+                                    onClick = {
+                                        settingsInitialTab = 5
+                                        showSettingsSheet = true
+                                    },
+                                    modifier = Modifier.testTag("reader_translator_settings_button")
                                 )
                             }
                         }
@@ -1545,12 +1590,17 @@ fun ReaderScreen(
                         onSaveCustomProfile = onSaveCustomMangaProfile,
                         onDeleteCustomProfile = onDeleteCustomMangaProfile,
                         onDismiss = { showSettingsSheet = false },
+                        initialTab = settingsInitialTab,
                         translationProviders = translationProviders,
                         credentialStore = resolvedCredStore,
                         providerAvailability = translationAvailability,
                         modelStatuses = translationModelStatuses,
                         cacheInventory = translationCacheInventory,
                         translationProgress = translationProgress,
+                        localProseStates = localProseStates,
+                        activeLocalProseModelId = activeLocalProseModelId,
+                        localProseAutoFallback = localProseAutoFallback,
+                        localProsePreferGpu = localProsePreferGpu,
                         onSelectTranslationProvider = { providerId ->
                             onSelectMangaTranslationProvider(providerId)
                         },
@@ -1565,6 +1615,38 @@ fun ReaderScreen(
                         onRefreshModels = { scope.launch { translationCoordinator.refreshDownloadedModels() } },
                         onDownloadModel = { code -> translationCoordinator.downloadLanguageModel(code) },
                         onDeleteModel = { code -> translationCoordinator.deleteLanguageModel(code) },
+                        onSelectLocalProseModel = { id ->
+                            if (LocalProseTranslationManager.setActiveModelId(id)) {
+                                val label = LocalProseModelCatalog.findById(id)?.shortName ?: "ML Kit nativo"
+                                Toast.makeText(context, "Motor local activo: $label", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        onDownloadLocalProseModel = { id ->
+                            LocalProseTranslationManager.startDownload(
+                                context = context.applicationContext,
+                                modelId = id,
+                                onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_LONG).show() }
+                            )
+                        },
+                        onCancelLocalProseDownload = { id -> LocalProseTranslationManager.cancelDownload(id) },
+                        onDeleteLocalProseModel = { id ->
+                            scope.launch {
+                                LocalProseTranslationManager.deleteModel(context.applicationContext, id).fold(
+                                    onSuccess = { freed ->
+                                        Toast.makeText(
+                                            context,
+                                            "Modelo eliminado (${LocalProseModelCatalog.formatSizeEs(freed)} liberados)",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(context, err.message ?: "Error al eliminar modelo", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
+                        },
+                        onToggleLocalProseAutoFallback = { LocalProseTranslationManager.setAutoFallbackEnabled(it) },
+                        onToggleLocalProsePreferGpu = { LocalProseTranslationManager.setPreferGpuBackend(it) },
                         onDeleteChapterCache = { mId, cKey, tLang ->
                             translationCoordinator.deleteCachedChapter(mId, cKey, tLang)
                         },

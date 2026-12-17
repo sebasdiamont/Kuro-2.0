@@ -440,7 +440,10 @@ data class ReaderSettings(
     val mangaTranslationStrictBubbleSplit: Boolean = true,
     val mangaTranslationTranslateSfx: Boolean = true,
     val mangaTranslationFallbackOffline: Boolean = true,
-    val mangaTranslationOfflineCacheEnabled: Boolean = false
+    val mangaTranslationOfflineCacheEnabled: Boolean = false,
+    val mangaTranslationBlocksPerBatch: Int = 32,
+    val mangaTranslationContextPages: Boolean = true,
+    val mangaTranslationBubbleMergeMode: String = "balanced" // "wide" | "balanced" | "strict"
 )
 
 @Serializable

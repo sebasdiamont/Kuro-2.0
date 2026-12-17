@@ -1,0 +1,1567 @@
+package com.example.ui.aichat
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.aichat.AI_CHAT_PROVIDER_ON_DEVICE_ID
+import com.example.data.aichat.AiChatApiClient
+import com.example.data.aichat.AiChatAppearance
+import com.example.data.aichat.AiChatBuiltPrompt
+import com.example.data.aichat.AiChatCharacter
+import com.example.data.aichat.AiChatCharacterOverrides
+import com.example.data.aichat.AiChatCompletionResult
+import com.example.data.aichat.AiChatConversation
+import com.example.data.aichat.AiChatConversationMemory
+import com.example.data.aichat.AiChatConversationSummary
+import com.example.data.aichat.AiChatCredentialVault
+import com.example.data.aichat.AiChatEffectiveConfig
+import com.example.data.aichat.AiChatExtraInstructions
+import com.example.data.aichat.AiChatGenerationParams
+import com.example.data.aichat.AiChatGlobalConfig
+import com.example.data.aichat.AiChatLocalModel
+import com.example.data.aichat.AiChatLocalModelEngine
+import com.example.data.aichat.AiChatLocalModelValidator
+import com.example.data.aichat.AiChatMemoryConfig
+import com.example.data.aichat.AiChatMessage
+import com.example.data.aichat.AiChatPromptBuilder
+import com.example.data.aichat.AiChatPromptMessage
+import com.example.data.aichat.AiChatProviderFormat
+import com.example.data.aichat.AiChatProviderProfile
+import com.example.data.aichat.AiChatProxyConfig
+import com.example.data.aichat.AiChatStore
+import com.example.data.aichat.AiChatUrlValidator
+import com.example.data.aichat.DEFAULT_AI_CHAT_PROVIDERS
+import com.example.data.model.TranslationApiFormat
+import com.example.data.model.TranslationProviderProfile
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.Call
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class AiChatStreamingState(
+    val conversationId: String,
+    val partialText: String = "",
+    val startedAtMs: Long = System.currentTimeMillis()
+)
+
+data class AiChatModelImportState(
+    val fileName: String,
+    val copiedBytes: Long = 0L,
+    val totalBytes: Long = 0L
+) {
+    val fraction: Float?
+        get() = if (totalBytes > 0L) (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+}
+
+data class AiChatUiState(
+    val isLoaded: Boolean = false,
+    val globalConfig: AiChatGlobalConfig = AiChatGlobalConfig(),
+    val characters: List<AiChatCharacter> = emptyList(),
+    val activeCharacterId: String? = null,
+    val conversationSummaries: List<AiChatConversationSummary> = emptyList(),
+    val activeConversation: AiChatConversation? = null,
+    val streamingByConversation: Map<String, AiChatStreamingState> = emptyMap(),
+    val isSummarizing: Boolean = false,
+    val isTestingConnection: Boolean = false,
+    val modelImportState: AiChatModelImportState? = null,
+    val loadedLocalModelId: String? = null,
+    val loadedLocalBackendLabel: String = "",
+    val isLoadingLocalModel: Boolean = false,
+    val keyHintsByProviderId: Map<String, String> = emptyMap(),
+    val hasProxyPassword: Boolean = false,
+    val storageBytes: Long = 0L,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+) {
+    val activeCharacter: AiChatCharacter?
+        get() = characters.firstOrNull { it.id == activeCharacterId }
+
+    val effectiveConfig: AiChatEffectiveConfig
+        get() = AiChatPromptBuilder.resolveEffectiveConfig(globalConfig, activeCharacter)
+
+    val activeStreaming: AiChatStreamingState?
+        get() = activeConversation?.id?.let { streamingByConversation[it] }
+
+    val isActiveConversationGenerating: Boolean
+        get() = activeStreaming != null
+
+    val isUsingLocalPrivateModel: Boolean
+        get() = effectiveConfig.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL
+
+    val activeLocalModel: AiChatLocalModel?
+        get() = if (isUsingLocalPrivateModel) {
+            globalConfig.localModels.firstOrNull { it.id == effectiveConfig.modelId }
+        } else null
+
+    val activeLocalModelMissing: Boolean
+        get() = isUsingLocalPrivateModel && activeLocalModel == null
+
+    val activeProviderMissingKey: Boolean
+        get() = effectiveConfig.provider.requiresApiKey &&
+            keyHintsByProviderId[effectiveConfig.provider.id].isNullOrBlank()
+
+    val activeProviderMissingUrl: Boolean
+        get() = effectiveConfig.provider.requiresBaseUrl && effectiveConfig.provider.baseUrl.isBlank()
+
+    val activeProviderMissingModel: Boolean
+        get() = effectiveConfig.provider.requiresManualModelId && effectiveConfig.modelId.isBlank()
+
+    fun summariesForCharacter(characterId: String): List<AiChatConversationSummary> =
+        conversationSummaries.filter { it.characterId == characterId }
+}
+
+/**
+ * Activity-scoped state controller for the AI Chat module.
+ * In-flight streaming jobs and OkHttp calls are keyed per conversation ID so
+ * opening the drawer, editing settings, or switching to another conversation/tab
+ * never cancels or loses an ongoing reply.
+ */
+class AiChatViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val store = AiChatStore(application)
+    private val vault = AiChatCredentialVault(application)
+
+    private val _uiState = MutableStateFlow(AiChatUiState())
+    val uiState: StateFlow<AiChatUiState> = _uiState.asStateFlow()
+
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private var modelImportJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            loadInitialState()
+        }
+        viewModelScope.launch {
+            AiChatLocalModelEngine.loadedModelId.collect { id ->
+                _uiState.update { it.copy(loadedLocalModelId = id) }
+            }
+        }
+        viewModelScope.launch {
+            AiChatLocalModelEngine.loadedBackendLabel.collect { label ->
+                _uiState.update { it.copy(loadedLocalBackendLabel = label) }
+            }
+        }
+        viewModelScope.launch {
+            AiChatLocalModelEngine.isLoadingModel.collect { loading ->
+                _uiState.update { it.copy(isLoadingLocalModel = loading) }
+            }
+        }
+    }
+
+    private suspend fun loadInitialState() {
+        val rawConfig = store.loadConfig()
+        val config = if (rawConfig.providers.isEmpty()) {
+            rawConfig.copy(providers = DEFAULT_AI_CHAT_PROVIDERS)
+        } else {
+            rawConfig
+        }
+        val characters = store.loadCharacters(seedIfFirstLaunch = true)
+        var summaries = store.loadConversationIndex()
+
+        val activeChar = characters.firstOrNull { it.id == config.activeCharacterId }
+            ?: characters.firstOrNull()
+
+        var activeConv: AiChatConversation? = null
+        var updatedConfig = config
+        if (activeChar != null) {
+            val savedConvId = config.activeConversationByCharacter[activeChar.id]
+            activeConv = savedConvId?.let { store.loadConversation(it) }
+                ?: summaries.firstOrNull { it.characterId == activeChar.id }?.let { store.loadConversation(it.id) }
+            if (activeConv == null) {
+                val created = buildNewConversation(activeChar, config.userDisplayName)
+                summaries = store.saveConversation(created)
+                activeConv = created
+            }
+            updatedConfig = config.copy(
+                activeCharacterId = activeChar.id,
+                activeConversationByCharacter = config.activeConversationByCharacter + (activeChar.id to activeConv.id)
+            )
+            if (updatedConfig != rawConfig) {
+                store.saveConfig(updatedConfig)
+            }
+        }
+
+        val hints = computeKeyHints(updatedConfig.normalizedProviders())
+        val bytes = store.estimateStorageBytes()
+
+        _uiState.value = AiChatUiState(
+            isLoaded = true,
+            globalConfig = updatedConfig,
+            characters = characters,
+            activeCharacterId = activeChar?.id,
+            conversationSummaries = summaries,
+            activeConversation = activeConv,
+            keyHintsByProviderId = hints,
+            hasProxyPassword = vault.hasProxyPassword(),
+            storageBytes = bytes
+        )
+    }
+
+    private fun computeKeyHints(providers: List<AiChatProviderProfile>): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        providers.forEach { p ->
+            val hint = vault.getMaskedHint(p.id)
+            if (hint.isNotBlank()) out[p.id] = hint
+        }
+        return out
+    }
+
+    fun clearBanners() {
+        _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    private fun showStatus(msg: String) {
+        _uiState.update { it.copy(statusMessage = msg, errorMessage = null) }
+    }
+
+    private fun showError(msg: String) {
+        _uiState.update { it.copy(errorMessage = msg, statusMessage = null) }
+    }
+
+    // -------------------------------------------------------------------------
+    // Characters
+    // -------------------------------------------------------------------------
+
+    fun selectCharacter(characterId: String) {
+        val state = _uiState.value
+        val target = state.characters.firstOrNull { it.id == characterId } ?: return
+        if (state.activeCharacterId == characterId && state.activeConversation?.characterId == characterId) return
+
+        viewModelScope.launch {
+            val savedConvId = state.globalConfig.activeConversationByCharacter[characterId]
+            var summaries = state.conversationSummaries
+            var conv = savedConvId?.let { store.loadConversation(it) }
+                ?: summaries.firstOrNull { it.characterId == characterId }?.let { store.loadConversation(it.id) }
+            if (conv == null) {
+                conv = buildNewConversation(target, state.globalConfig.userDisplayName)
+                summaries = store.saveConversation(conv)
+            }
+            val newConfig = state.globalConfig.copy(
+                activeCharacterId = characterId,
+                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (characterId to conv.id)
+            )
+            store.saveConfig(newConfig)
+            _uiState.update {
+                it.copy(
+                    globalConfig = newConfig,
+                    activeCharacterId = characterId,
+                    conversationSummaries = summaries,
+                    activeConversation = conv,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun saveCharacter(character: AiChatCharacter, pendingAvatarUri: Uri? = null, removeAvatar: Boolean = false) {
+        val trimmedName = character.name.trim().take(80)
+        if (trimmedName.isEmpty()) {
+            showError("El personaje necesita un nombre.")
+            return
+        }
+        viewModelScope.launch {
+            val state = _uiState.value
+            val now = System.currentTimeMillis()
+            val existing = state.characters.firstOrNull { it.id == character.id }
+            val isNew = existing == null
+
+            var avatarPath = if (removeAvatar) null else character.avatarPath
+            if (pendingAvatarUri != null) {
+                val copied = store.copyPickedMedia(pendingAvatarUri, "avatar")
+                copied.onSuccess { avatarPath = it }
+                    .onFailure {
+                        showError(it.message ?: "No se pudo guardar el avatar.")
+                        return@launch
+                    }
+            }
+
+            val finalChar = character.copy(
+                id = if (isNew) newId("char") else character.id,
+                name = trimmedName,
+                avatarPath = avatarPath,
+                description = character.description.take(6000),
+                personality = character.personality.take(6000),
+                behaviorInstructions = character.behaviorInstructions.take(6000),
+                scenario = character.scenario.take(6000),
+                firstMessage = character.firstMessage.take(8000),
+                exampleDialogues = character.exampleDialogues.take(8000),
+                extraModelInstructions = character.extraModelInstructions.take(6000),
+                createdAtMs = existing?.createdAtMs ?: now,
+                updatedAtMs = now
+            )
+
+            val updatedChars = if (isNew) {
+                state.characters + finalChar
+            } else {
+                state.characters.map { if (it.id == finalChar.id) finalChar else it }
+            }
+            store.saveCharacters(updatedChars)
+
+            var summaries = state.conversationSummaries
+            var activeConv = state.activeConversation
+            var activeCharId = state.activeCharacterId
+            var newConfig = state.globalConfig
+
+            if (isNew) {
+                val createdConv = buildNewConversation(finalChar, state.globalConfig.userDisplayName)
+                summaries = store.saveConversation(createdConv)
+                activeConv = createdConv
+                activeCharId = finalChar.id
+                newConfig = newConfig.copy(
+                    activeCharacterId = finalChar.id,
+                    activeConversationByCharacter = newConfig.activeConversationByCharacter + (finalChar.id to createdConv.id)
+                )
+                store.saveConfig(newConfig)
+            }
+
+            if (existing?.avatarPath != null && existing.avatarPath != finalChar.avatarPath) {
+                store.deleteManagedMediaIfUnused(existing.avatarPath, collectReferencedMedia(updatedChars, newConfig))
+            }
+
+            _uiState.update {
+                it.copy(
+                    characters = updatedChars,
+                    conversationSummaries = summaries,
+                    activeConversation = activeConv,
+                    activeCharacterId = activeCharId,
+                    globalConfig = newConfig,
+                    storageBytes = store.estimateStorageBytes(),
+                    statusMessage = if (isNew) "Personaje «${finalChar.name}» creado." else "Personaje actualizado.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun deleteCharacter(characterId: String) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val target = state.characters.firstOrNull { it.id == characterId } ?: return@launch
+
+            // Cancel any in-flight stream belonging to this character's conversations.
+            state.conversationSummaries
+                .filter { it.characterId == characterId }
+                .forEach { stopGeneration(it.id) }
+
+            val remainingChars = state.characters.filterNot { it.id == characterId }
+            store.saveCharacters(remainingChars)
+            var summaries = store.deleteConversationsForCharacter(characterId)
+
+            val nextChar = if (state.activeCharacterId == characterId) {
+                remainingChars.firstOrNull()
+            } else {
+                remainingChars.firstOrNull { it.id == state.activeCharacterId }
+            }
+
+            var nextConv: AiChatConversation? = if (state.activeCharacterId == characterId) null else state.activeConversation
+            if (state.activeCharacterId == characterId && nextChar != null) {
+                val savedId = state.globalConfig.activeConversationByCharacter[nextChar.id]
+                nextConv = savedId?.let { store.loadConversation(it) }
+                    ?: summaries.firstOrNull { it.characterId == nextChar.id }?.let { store.loadConversation(it.id) }
+                if (nextConv == null) {
+                    nextConv = buildNewConversation(nextChar, state.globalConfig.userDisplayName)
+                    summaries = store.saveConversation(nextConv)
+                }
+            }
+
+            val updatedMap = state.globalConfig.activeConversationByCharacter - characterId +
+                (if (nextChar != null && nextConv != null) mapOf(nextChar.id to nextConv.id) else emptyMap())
+            val newConfig = state.globalConfig.copy(
+                activeCharacterId = nextChar?.id,
+                activeConversationByCharacter = updatedMap
+            )
+            store.saveConfig(newConfig)
+
+            val refs = collectReferencedMedia(remainingChars, newConfig)
+            store.deleteManagedMediaIfUnused(target.avatarPath, refs)
+            store.deleteManagedMediaIfUnused(target.overrides.appearance?.backgroundImagePath, refs)
+
+            _uiState.update {
+                it.copy(
+                    characters = remainingChars,
+                    conversationSummaries = summaries,
+                    activeCharacterId = nextChar?.id,
+                    activeConversation = nextConv,
+                    globalConfig = newConfig,
+                    storageBytes = store.estimateStorageBytes(),
+                    statusMessage = "Personaje «${target.name}» eliminado.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun exportCharacterToUri(character: AiChatCharacter, uri: Uri) {
+        viewModelScope.launch {
+            val json = store.exportCharacterJson(character)
+            store.writeUriText(uri, json)
+                .onSuccess { showStatus("Personaje «${character.name}» exportado sin claves API.") }
+                .onFailure { showError(it.message ?: "No se pudo exportar el personaje.") }
+        }
+    }
+
+    fun importCharacterFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val bytes = store.readUriBytesLimited(uri)
+                .getOrElse {
+                    showError(it.message ?: "No se pudo leer el archivo.")
+                    return@launch
+                }
+            val parsed = store.parseImportedCharacterJson(bytes)
+                .getOrElse {
+                    showError(it.message ?: "El archivo JSON no es un personaje válido.")
+                    return@launch
+                }
+            val state = _uiState.value
+            val updatedChars = state.characters + parsed
+            store.saveCharacters(updatedChars)
+            val conv = buildNewConversation(parsed, state.globalConfig.userDisplayName)
+            val summaries = store.saveConversation(conv)
+            val newConfig = state.globalConfig.copy(
+                activeCharacterId = parsed.id,
+                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (parsed.id to conv.id)
+            )
+            store.saveConfig(newConfig)
+            _uiState.update {
+                it.copy(
+                    characters = updatedChars,
+                    conversationSummaries = summaries,
+                    activeCharacterId = parsed.id,
+                    activeConversation = conv,
+                    globalConfig = newConfig,
+                    storageBytes = store.estimateStorageBytes(),
+                    statusMessage = "Personaje «${parsed.name}» importado.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Conversations
+    // -------------------------------------------------------------------------
+
+    fun startNewConversation(characterId: String? = null) {
+        val state = _uiState.value
+        val targetId = characterId ?: state.activeCharacterId ?: return
+        val character = state.characters.firstOrNull { it.id == targetId } ?: return
+        viewModelScope.launch {
+            val created = buildNewConversation(character, state.globalConfig.userDisplayName)
+            val summaries = store.saveConversation(created)
+            val newConfig = state.globalConfig.copy(
+                activeCharacterId = targetId,
+                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (targetId to created.id)
+            )
+            store.saveConfig(newConfig)
+            _uiState.update {
+                it.copy(
+                    globalConfig = newConfig,
+                    activeCharacterId = targetId,
+                    conversationSummaries = summaries,
+                    activeConversation = created,
+                    statusMessage = "Nueva conversación iniciada.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun selectConversation(characterId: String, conversationId: String) {
+        val state = _uiState.value
+        if (state.activeConversation?.id == conversationId && state.activeCharacterId == characterId) return
+        viewModelScope.launch {
+            val loaded = store.loadConversation(conversationId) ?: return@launch
+            val newConfig = state.globalConfig.copy(
+                activeCharacterId = characterId,
+                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (characterId to conversationId)
+            )
+            store.saveConfig(newConfig)
+            _uiState.update {
+                it.copy(
+                    globalConfig = newConfig,
+                    activeCharacterId = characterId,
+                    activeConversation = loaded,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun renameConversation(conversationId: String, newTitle: String) {
+        val clean = newTitle.trim().take(80)
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = if (_uiState.value.activeConversation?.id == conversationId) {
+                _uiState.value.activeConversation
+            } else {
+                store.loadConversation(conversationId)
+            } ?: return@launch
+            val updated = loaded.copy(title = clean, updatedAtMs = System.currentTimeMillis())
+            val summaries = store.saveConversation(updated)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == conversationId) updated else it.activeConversation
+                )
+            }
+        }
+    }
+
+    fun deleteConversation(conversationId: String) {
+        viewModelScope.launch {
+            stopGeneration(conversationId)
+            val state = _uiState.value
+            val summary = state.conversationSummaries.firstOrNull { it.id == conversationId }
+            var summaries = store.deleteConversation(conversationId)
+            var activeConv = state.activeConversation
+            var newConfig = state.globalConfig
+
+            if (activeConv?.id == conversationId) {
+                val charId = summary?.characterId ?: state.activeCharacterId
+                val character = state.characters.firstOrNull { it.id == charId }
+                val fallback = summaries.firstOrNull { it.characterId == charId }?.let { store.loadConversation(it.id) }
+                activeConv = fallback ?: character?.let {
+                    val created = buildNewConversation(it, state.globalConfig.userDisplayName)
+                    summaries = store.saveConversation(created)
+                    created
+                }
+                if (charId != null) {
+                    val updatedMap = if (activeConv != null) {
+                        newConfig.activeConversationByCharacter + (charId to activeConv.id)
+                    } else {
+                        newConfig.activeConversationByCharacter - charId
+                    }
+                    newConfig = newConfig.copy(activeConversationByCharacter = updatedMap)
+                    store.saveConfig(newConfig)
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = activeConv,
+                    globalConfig = newConfig,
+                    storageBytes = store.estimateStorageBytes(),
+                    statusMessage = "Conversación eliminada."
+                )
+            }
+        }
+    }
+
+    fun clearAllConversations() {
+        viewModelScope.launch {
+            activeJobs.keys.toList().forEach { stopGeneration(it) }
+            store.deleteAllConversations()
+            val state = _uiState.value
+            val activeChar = state.activeCharacter
+            var summaries = emptyList<AiChatConversationSummary>()
+            var activeConv: AiChatConversation? = null
+            var newConfig = state.globalConfig.copy(activeConversationByCharacter = emptyMap())
+            if (activeChar != null) {
+                activeConv = buildNewConversation(activeChar, state.globalConfig.userDisplayName)
+                summaries = store.saveConversation(activeConv)
+                newConfig = newConfig.copy(activeConversationByCharacter = mapOf(activeChar.id to activeConv.id))
+            }
+            store.saveConfig(newConfig)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = activeConv,
+                    globalConfig = newConfig,
+                    storageBytes = store.estimateStorageBytes(),
+                    statusMessage = "Se eliminó todo el historial de conversaciones."
+                )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Messaging & streaming
+    // -------------------------------------------------------------------------
+
+    fun sendMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+        val state = _uiState.value
+        val character = state.activeCharacter ?: return
+        val conversation = state.activeConversation ?: return
+        if (state.streamingByConversation.containsKey(conversation.id)) return
+
+        val now = System.currentTimeMillis()
+        val userMsg = AiChatMessage(
+            id = newId("msg"),
+            role = "user",
+            content = text,
+            createdAtMs = now
+        )
+        val shouldAutoTitle = conversation.messages.count { it.role == "user" } == 0
+        val autoTitle = if (shouldAutoTitle) {
+            text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(42).ifEmpty { conversation.title }
+        } else {
+            conversation.title
+        }
+        val updatedConv = conversation.copy(
+            title = autoTitle,
+            updatedAtMs = now,
+            messages = conversation.messages + userMsg
+        )
+
+        viewModelScope.launch {
+            val summaries = store.saveConversation(updatedConv)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updatedConv.id) updatedConv else it.activeConversation,
+                    errorMessage = null
+                )
+            }
+            launchAssistantGeneration(character, updatedConv)
+        }
+    }
+
+    fun regenerateLastAssistantMessage() {
+        val state = _uiState.value
+        val character = state.activeCharacter ?: return
+        val conversation = state.activeConversation ?: return
+        if (state.streamingByConversation.containsKey(conversation.id)) return
+
+        val msgs = conversation.messages
+        val lastIdx = msgs.indexOfLast { it.role == "assistant" }
+        if (lastIdx < 0) {
+            if (msgs.any { it.role == "user" }) {
+                launchAssistantGeneration(character, conversation)
+            }
+            return
+        }
+        val trimmed = msgs.dropLast(msgs.size - lastIdx)
+        val updatedConv = conversation.copy(
+            messages = trimmed,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            val summaries = store.saveConversation(updatedConv)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updatedConv.id) updatedConv else it.activeConversation,
+                    errorMessage = null
+                )
+            }
+            launchAssistantGeneration(character, updatedConv)
+        }
+    }
+
+    fun editMessage(messageId: String, newContent: String) {
+        val clean = newContent.trim()
+        if (clean.isEmpty()) return
+        val conversation = _uiState.value.activeConversation ?: return
+        if (_uiState.value.streamingByConversation.containsKey(conversation.id)) return
+
+        val now = System.currentTimeMillis()
+        val updated = conversation.copy(
+            updatedAtMs = now,
+            messages = conversation.messages.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(content = clean, editedAtMs = now, isError = false)
+                } else {
+                    msg
+                }
+            }
+        )
+        viewModelScope.launch {
+            val summaries = store.saveConversation(updated)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation
+                )
+            }
+        }
+    }
+
+    fun deleteMessage(messageId: String) {
+        val conversation = _uiState.value.activeConversation ?: return
+        if (_uiState.value.streamingByConversation.containsKey(conversation.id)) return
+
+        val updated = conversation.copy(
+            updatedAtMs = System.currentTimeMillis(),
+            messages = conversation.messages.filterNot { it.id == messageId }
+        )
+        viewModelScope.launch {
+            val summaries = store.saveConversation(updated)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation
+                )
+            }
+        }
+    }
+
+    fun stopGeneration(conversationId: String? = null) {
+        val targetId = conversationId ?: _uiState.value.activeConversation?.id ?: return
+        activeCalls.remove(targetId)?.cancel()
+        AiChatLocalModelEngine.cancelActiveGeneration(targetId)
+        activeJobs.remove(targetId)?.cancel()
+    }
+
+    private fun launchAssistantGeneration(character: AiChatCharacter, baseConversation: AiChatConversation) {
+        val convId = baseConversation.id
+        val stateSnapshot = _uiState.value
+        val global = stateSnapshot.globalConfig
+        val effective = AiChatPromptBuilder.resolveEffectiveConfig(global, character)
+        val builtPrompt = AiChatPromptBuilder.buildRequest(
+            character = character,
+            conversation = baseConversation,
+            effective = effective,
+            userName = global.userDisplayName
+        )
+        val apiKey = vault.getApiKey(effective.provider.id)
+        val proxyPassword = vault.getProxyPassword()
+
+        val job = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    streamingByConversation = it.streamingByConversation + (convId to AiChatStreamingState(convId)),
+                    errorMessage = null
+                )
+            }
+
+            val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
+                if (localModel == null) {
+                    AiChatCompletionResult.Failure(
+                        "No hay ningún modelo privado local seleccionado. Importa un archivo .litertlm o .task en Ajustes generales → Modelos locales."
+                    )
+                } else {
+                    AiChatLocalModelEngine.generateStream(
+                        context = getApplication(),
+                        conversationId = convId,
+                        model = localModel,
+                        prompt = builtPrompt,
+                        charName = character.name,
+                        userName = global.userDisplayName,
+                        params = effective.generationParams,
+                        stream = effective.appearance.streamingEnabled,
+                        onDelta = { delta ->
+                            _uiState.update { current ->
+                                val existing = current.streamingByConversation[convId] ?: return@update current
+                                current.copy(
+                                    streamingByConversation = current.streamingByConversation +
+                                        (convId to existing.copy(partialText = existing.partialText + delta))
+                                )
+                            }
+                        }
+                    )
+                }
+            } else {
+                AiChatApiClient.streamOrSendChat(
+                    context = getApplication(),
+                    provider = effective.provider,
+                    modelId = effective.modelId,
+                    apiKey = apiKey,
+                    proxyConfig = global.proxy,
+                    proxyPassword = proxyPassword,
+                    prompt = builtPrompt,
+                    params = effective.generationParams,
+                    stream = effective.appearance.streamingEnabled,
+                    onCallCreated = { call -> activeCalls[convId] = call },
+                    onDelta = { delta ->
+                        _uiState.update { current ->
+                            val existing = current.streamingByConversation[convId] ?: return@update current
+                            current.copy(
+                                streamingByConversation = current.streamingByConversation +
+                                    (convId to existing.copy(partialText = existing.partialText + delta))
+                            )
+                        }
+                    }
+                )
+            }
+
+            activeCalls.remove(convId)
+            activeJobs.remove(convId)
+
+            val now = System.currentTimeMillis()
+            val latestConv = store.loadConversation(convId) ?: baseConversation
+
+            when (result) {
+                is AiChatCompletionResult.Success -> {
+                    val assistantMsg = AiChatMessage(
+                        id = newId("msg"),
+                        role = "assistant",
+                        content = result.text,
+                        createdAtMs = now
+                    )
+                    val savedConv = latestConv.copy(
+                        updatedAtMs = now,
+                        messages = latestConv.messages + assistantMsg
+                    )
+                    val summaries = store.saveConversation(savedConv)
+                    _uiState.update { current ->
+                        current.copy(
+                            conversationSummaries = summaries,
+                            activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
+                            streamingByConversation = current.streamingByConversation - convId
+                        )
+                    }
+                    maybeAutoSummarize(character, savedConv, effective)
+                }
+
+                is AiChatCompletionResult.Cancelled -> {
+                    val partial = result.partialText.trimEnd()
+                    if (partial.isNotEmpty()) {
+                        val assistantMsg = AiChatMessage(
+                            id = newId("msg"),
+                            role = "assistant",
+                            content = partial,
+                            createdAtMs = now
+                        )
+                        val savedConv = latestConv.copy(
+                            updatedAtMs = now,
+                            messages = latestConv.messages + assistantMsg
+                        )
+                        val summaries = store.saveConversation(savedConv)
+                        _uiState.update { current ->
+                            current.copy(
+                                conversationSummaries = summaries,
+                                activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
+                                streamingByConversation = current.streamingByConversation - convId
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(streamingByConversation = it.streamingByConversation - convId) }
+                    }
+                }
+
+                is AiChatCompletionResult.Failure -> {
+                    val partial = result.partialText.trimEnd()
+                    val appended = mutableListOf<AiChatMessage>()
+                    if (partial.isNotEmpty()) {
+                        appended += AiChatMessage(
+                            id = newId("msg"),
+                            role = "assistant",
+                            content = partial,
+                            createdAtMs = now
+                        )
+                    }
+                    appended += AiChatMessage(
+                        id = newId("msg"),
+                        role = "assistant",
+                        content = result.message,
+                        createdAtMs = now + 1,
+                        isError = true
+                    )
+                    val savedConv = latestConv.copy(
+                        updatedAtMs = now,
+                        messages = latestConv.messages + appended
+                    )
+                    val summaries = store.saveConversation(savedConv)
+                    _uiState.update { current ->
+                        current.copy(
+                            conversationSummaries = summaries,
+                            activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
+                            streamingByConversation = current.streamingByConversation - convId,
+                            errorMessage = result.message
+                        )
+                    }
+                }
+            }
+        }
+        activeJobs[convId] = job
+    }
+
+    // -------------------------------------------------------------------------
+    // Memory (strictly isolated per conversation, never alters history)
+    // -------------------------------------------------------------------------
+
+    fun updateActiveConversationMemory(summary: String, persistentNotes: String) {
+        val conversation = _uiState.value.activeConversation ?: return
+        viewModelScope.launch {
+            val updated = conversation.copy(
+                memory = conversation.memory.copy(
+                    summary = summary.take(8000),
+                    persistentNotes = persistentNotes.take(8000),
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+            val summaries = store.saveConversation(updated)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation,
+                    statusMessage = "Memoria guardada sin modificar el historial."
+                )
+            }
+        }
+    }
+
+    fun clearActiveConversationMemory() {
+        val conversation = _uiState.value.activeConversation ?: return
+        viewModelScope.launch {
+            val updated = conversation.copy(memory = AiChatConversationMemory())
+            val summaries = store.saveConversation(updated)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation,
+                    statusMessage = "Memoria de esta conversación limpiada."
+                )
+            }
+        }
+    }
+
+    fun summarizeActiveConversationNow() {
+        val state = _uiState.value
+        val character = state.activeCharacter ?: return
+        val conversation = state.activeConversation ?: return
+        if (state.isSummarizing) return
+
+        val valid = conversation.messages.filter { !it.isError && it.content.isNotBlank() }
+        if (valid.isEmpty()) {
+            showError("No hay mensajes todavía para resumir.")
+            return
+        }
+        viewModelScope.launch {
+            runSummary(
+                character = character,
+                conversation = conversation,
+                effective = state.effectiveConfig,
+                messagesToSummarize = valid,
+                silent = false
+            )
+        }
+    }
+
+    private suspend fun maybeAutoSummarize(
+        character: AiChatCharacter,
+        conversation: AiChatConversation,
+        effective: AiChatEffectiveConfig
+    ) {
+        val cfg = effective.memoryConfig
+        if (!cfg.enabled || !cfg.autoSummarizeEnabled) return
+        if (_uiState.value.isSummarizing) return
+
+        val valid = conversation.messages.filter { !it.isError && it.content.isNotBlank() }
+        val lastSummarizedIdx = conversation.memory.summarizedUpToMessageId?.let { id ->
+            valid.indexOfFirst { it.id == id }
+        } ?: -1
+        val unsummarized = if (lastSummarizedIdx >= 0) valid.drop(lastSummarizedIdx + 1) else valid
+        if (unsummarized.size < cfg.autoSummarizeAfterMessages) return
+
+        runSummary(
+            character = character,
+            conversation = conversation,
+            effective = effective,
+            messagesToSummarize = unsummarized,
+            silent = true
+        )
+    }
+
+    private suspend fun runSummary(
+        character: AiChatCharacter,
+        conversation: AiChatConversation,
+        effective: AiChatEffectiveConfig,
+        messagesToSummarize: List<AiChatMessage>,
+        silent: Boolean
+    ) {
+        val global = _uiState.value.globalConfig
+        val (sys, user) = AiChatPromptBuilder.buildSummaryPrompt(
+            characterName = character.name,
+            userName = global.userDisplayName,
+            existingMemory = conversation.memory,
+            messagesToSummarize = messagesToSummarize,
+            config = effective.memoryConfig
+        )
+        val prompt = AiChatBuiltPrompt(
+            systemPrompt = sys,
+            messages = listOf(AiChatPromptMessage("user", user)),
+            omittedEarlierCount = 0
+        )
+        val summaryParams = AiChatGenerationParams(
+            temperature = 0.2f,
+            topP = 0.9f,
+            topK = null,
+            maxOutputTokens = 700
+        )
+        _uiState.update { it.copy(isSummarizing = true) }
+        val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+            val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
+            if (localModel == null) {
+                AiChatCompletionResult.Failure("Selecciona un modelo privado local para generar el resumen.")
+            } else {
+                AiChatLocalModelEngine.generateStream(
+                    context = getApplication(),
+                    conversationId = "summary_${conversation.id}",
+                    model = localModel,
+                    prompt = prompt,
+                    charName = "Resumen",
+                    userName = global.userDisplayName,
+                    params = summaryParams,
+                    stream = false,
+                    onDelta = {}
+                )
+            }
+        } else {
+            AiChatApiClient.streamOrSendChat(
+                context = getApplication(),
+                provider = effective.provider,
+                modelId = effective.modelId,
+                apiKey = vault.getApiKey(effective.provider.id),
+                proxyConfig = global.proxy,
+                proxyPassword = vault.getProxyPassword(),
+                prompt = prompt,
+                params = summaryParams,
+                stream = false,
+                onCallCreated = {},
+                onDelta = {}
+            )
+        }
+        _uiState.update { it.copy(isSummarizing = false) }
+
+        when (result) {
+            is AiChatCompletionResult.Success -> {
+                val latest = store.loadConversation(conversation.id) ?: conversation
+                val lastMsgId = messagesToSummarize.lastOrNull()?.id
+                val updated = latest.copy(
+                    memory = latest.memory.copy(
+                        summary = result.text.trim().take(8000),
+                        summarizedUpToMessageId = lastMsgId,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                val summaries = store.saveConversation(updated)
+                _uiState.update { current ->
+                    current.copy(
+                        conversationSummaries = summaries,
+                        activeConversation = if (current.activeConversation?.id == updated.id) updated else current.activeConversation,
+                        statusMessage = if (silent) current.statusMessage else "Resumen de memoria actualizado."
+                    )
+                }
+            }
+            is AiChatCompletionResult.Failure -> {
+                if (!silent) showError("No se pudo generar el resumen: ${result.message}")
+            }
+            is AiChatCompletionResult.Cancelled -> Unit
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-character overrides (never mutate other characters or global defaults)
+    // -------------------------------------------------------------------------
+
+    fun updateActiveCharacterOverrides(transform: (AiChatCharacterOverrides) -> AiChatCharacterOverrides) {
+        val state = _uiState.value
+        val active = state.activeCharacter ?: return
+        val updatedOverrides = transform(active.overrides)
+        val updatedChar = active.copy(overrides = updatedOverrides, updatedAtMs = System.currentTimeMillis())
+        val updatedChars = state.characters.map { if (it.id == active.id) updatedChar else it }
+        viewModelScope.launch {
+            store.saveCharacters(updatedChars)
+            val oldBg = active.overrides.appearance?.backgroundImagePath
+            val newBg = updatedChar.overrides.appearance?.backgroundImagePath
+            if (oldBg != null && oldBg != newBg) {
+                store.deleteManagedMediaIfUnused(oldBg, collectReferencedMedia(updatedChars, state.globalConfig))
+            }
+            _uiState.update {
+                it.copy(
+                    characters = updatedChars,
+                    storageBytes = store.estimateStorageBytes()
+                )
+            }
+        }
+    }
+
+    fun pickCharacterBackgroundImage(uri: Uri) {
+        viewModelScope.launch {
+            val copied = store.copyPickedMedia(uri, "bg")
+            copied.onSuccess { path ->
+                val base = _uiState.value.effectiveConfig.appearance
+                updateActiveCharacterOverrides { ov ->
+                    ov.copy(appearance = (ov.appearance ?: base).copy(backgroundImagePath = path))
+                }
+                showStatus("Fondo del chat actualizado.")
+            }.onFailure {
+                showError(it.message ?: "No se pudo copiar la imagen de fondo.")
+            }
+        }
+    }
+
+    fun pickGlobalBackgroundImage(uri: Uri) {
+        viewModelScope.launch {
+            val copied = store.copyPickedMedia(uri, "bg")
+            copied.onSuccess { path ->
+                updateGlobalConfig { cfg ->
+                    cfg.copy(defaultAppearance = cfg.defaultAppearance.copy(backgroundImagePath = path))
+                }
+                showStatus("Fondo predeterminado actualizado.")
+            }.onFailure {
+                showError(it.message ?: "No se pudo copiar la imagen de fondo.")
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Global config, providers, credentials, proxy
+    // -------------------------------------------------------------------------
+
+    fun updateGlobalConfig(transform: (AiChatGlobalConfig) -> AiChatGlobalConfig) {
+        val state = _uiState.value
+        val updated = transform(state.globalConfig)
+        viewModelScope.launch {
+            store.saveConfig(updated)
+            val oldBg = state.globalConfig.defaultAppearance.backgroundImagePath
+            val newBg = updated.defaultAppearance.backgroundImagePath
+            if (oldBg != null && oldBg != newBg) {
+                store.deleteManagedMediaIfUnused(oldBg, collectReferencedMedia(state.characters, updated))
+            }
+            _uiState.update {
+                it.copy(
+                    globalConfig = updated,
+                    keyHintsByProviderId = computeKeyHints(updated.normalizedProviders()),
+                    storageBytes = store.estimateStorageBytes()
+                )
+            }
+        }
+    }
+
+    fun saveProviderProfile(
+        profile: AiChatProviderProfile,
+        newApiKeyOrNull: String?,
+        clearApiKey: Boolean = false
+    ) {
+        val cleanName = profile.name.trim().take(60)
+        if (cleanName.isEmpty()) {
+            showError("El proveedor necesita un nombre.")
+            return
+        }
+        val cleanUrl = profile.baseUrl.trim()
+        if (cleanUrl.isNotEmpty() && !AiChatUrlValidator.isValidHttpUrl(cleanUrl)) {
+            showError("La URL base debe comenzar con http:// o https:// y ser válida.")
+            return
+        }
+        val headersCheck = AiChatUrlValidator.parseExtraHeaders(profile.extraHeadersJson)
+        if (headersCheck.errorMessage != null) {
+            showError(headersCheck.errorMessage)
+            return
+        }
+        val state = _uiState.value
+        val existing = state.globalConfig.providers.firstOrNull { it.id == profile.id }
+        val finalId = if (existing == null && profile.id.isBlank()) newId("prov") else profile.id
+        val cleanProfile = profile.copy(
+            id = finalId,
+            name = cleanName,
+            baseUrl = cleanUrl,
+            endpointPath = profile.endpointPath.trim(),
+            modelId = profile.modelId.trim(),
+            authHeaderName = profile.authHeaderName.trim(),
+            timeoutSeconds = profile.timeoutSeconds.coerceIn(15, 300)
+        )
+
+        if (clearApiKey) {
+            vault.deleteApiKey(cleanProfile.id)
+        } else if (!newApiKeyOrNull.isNullOrBlank()) {
+            vault.saveApiKey(cleanProfile.id, newApiKeyOrNull.trim())
+        }
+
+        val updatedList = if (existing == null) {
+            state.globalConfig.normalizedProviders() + cleanProfile
+        } else {
+            state.globalConfig.normalizedProviders().map { if (it.id == cleanProfile.id) cleanProfile else it }
+        }
+        updateGlobalConfig { cfg -> cfg.copy(providers = updatedList) }
+        showStatus("Proveedor «${cleanProfile.name}» guardado.")
+    }
+
+    fun deleteProviderProfile(providerId: String) {
+        val state = _uiState.value
+        val current = state.globalConfig.normalizedProviders()
+        val target = current.firstOrNull { it.id == providerId }
+        if (target?.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+            showError("El proveedor de modelos privados locales es integrado y no se puede eliminar.")
+            return
+        }
+        if (current.size <= 1) {
+            showError("Debe quedar al menos un proveedor guardado.")
+            return
+        }
+        val remaining = current.filterNot { it.id == providerId }
+        vault.deleteApiKey(providerId)
+        val newDefaultId = if (state.globalConfig.defaultProviderId == providerId) {
+            remaining.first().id
+        } else {
+            state.globalConfig.defaultProviderId
+        }
+        updateGlobalConfig { cfg ->
+            cfg.copy(providers = remaining, defaultProviderId = newDefaultId)
+        }
+        showStatus("Proveedor eliminado.")
+    }
+
+    /**
+     * Copies a compatible provider (and its encrypted API key) from the existing
+     * translation settings into AI Chat without displaying or exposing the raw key.
+     */
+    fun importFromTranslationProvider(source: TranslationProviderProfile) {
+        val mappedFormat = when (source.format) {
+            TranslationApiFormat.GEMINI_API -> AiChatProviderFormat.GEMINI_API
+            TranslationApiFormat.OPENAI_COMPATIBLE -> AiChatProviderFormat.OPENAI_COMPATIBLE
+            TranslationApiFormat.CUSTOM_REST_JSON -> AiChatProviderFormat.CUSTOM_REST_JSON
+            TranslationApiFormat.FREE_BUILTIN, TranslationApiFormat.MLKIT_OFFLINE -> {
+                showError("Este proveedor es exclusivo de traducción y no soporta conversación con IA.")
+                return
+            }
+        }
+        val newProviderId = newId("prov_imp")
+        val copiedKey = vault.copyFromTranslationProvider(source.id, newProviderId)
+        val imported = AiChatProviderProfile(
+            id = newProviderId,
+            name = "${source.name} (importado)",
+            format = mappedFormat,
+            baseUrl = source.baseUrl,
+            endpointPath = source.endpointPath,
+            modelId = source.modelId,
+            authMode = source.authMode,
+            authHeaderName = source.authHeaderName,
+            extraHeadersJson = source.extraHeadersJson,
+            timeoutSeconds = source.timeoutSeconds.coerceIn(15, 300),
+            isBuiltInTemplate = false,
+            modelExamples = listOfNotNull(source.modelId.takeIf { it.isNotBlank() })
+        )
+        updateGlobalConfig { cfg ->
+            cfg.copy(providers = cfg.normalizedProviders() + imported)
+        }
+        val suffix = if (copiedKey) " junto con su clave API cifrada." else "."
+        showStatus("Proveedor «${source.name}» importado$suffix")
+    }
+
+    fun hasTranslationProviderKey(translationProviderId: String): Boolean =
+        vault.hasTranslationProviderKey(translationProviderId)
+
+    fun saveProxySettings(proxy: AiChatProxyConfig, newPasswordOrNull: String?, clearPassword: Boolean) {
+        AiChatUrlValidator.validateProxy(proxy)?.let { err ->
+            showError(err)
+            return
+        }
+        if (clearPassword) {
+            vault.deleteProxyPassword()
+        } else if (!newPasswordOrNull.isNullOrBlank()) {
+            vault.saveProxyPassword(newPasswordOrNull)
+        }
+        viewModelScope.launch {
+            val updated = _uiState.value.globalConfig.copy(
+                proxy = proxy.copy(host = proxy.host.trim(), username = proxy.username.trim())
+            )
+            store.saveConfig(updated)
+            _uiState.update {
+                it.copy(
+                    globalConfig = updated,
+                    hasProxyPassword = vault.hasProxyPassword(),
+                    statusMessage = "Configuración de proxy guardada.",
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
+    fun testProviderConnection(provider: AiChatProviderProfile, modelId: String) {
+        if (_uiState.value.isTestingConnection) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingConnection = true, statusMessage = null, errorMessage = null) }
+            val result = if (provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                val localModel = _uiState.value.globalConfig.localModels.firstOrNull { it.id == modelId }
+                if (localModel == null) {
+                    Result.failure(IllegalArgumentException("Selecciona primero un modelo privado local importado."))
+                } else {
+                    AiChatLocalModelEngine.testModel(getApplication(), localModel)
+                }
+            } else {
+                AiChatApiClient.testConnection(
+                    context = getApplication(),
+                    provider = provider,
+                    modelId = modelId,
+                    apiKey = vault.getApiKey(provider.id),
+                    proxyConfig = _uiState.value.globalConfig.proxy,
+                    proxyPassword = vault.getProxyPassword()
+                )
+            }
+            _uiState.update { it.copy(isTestingConnection = false) }
+            result.onSuccess { showStatus(it) }
+                .onFailure { showError(it.message ?: "Error al probar la conexión.") }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Private on-device local models (LiteRT-LM, isolated from translator)
+    // -------------------------------------------------------------------------
+
+    fun importPrivateLocalModel(uri: Uri) {
+        if (_uiState.value.modelImportState != null) {
+            showError("Ya hay una importación de modelo en curso.")
+            return
+        }
+        modelImportJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    modelImportState = AiChatModelImportState(fileName = "Preparando archivo…"),
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            }
+            try {
+                val result = store.importLocalModel(uri) { name, copied, total ->
+                    _uiState.update {
+                        it.copy(modelImportState = AiChatModelImportState(name, copied, total))
+                    }
+                }
+                result.onSuccess { imported ->
+                    val state = _uiState.value
+                    val isFirst = state.globalConfig.localModels.isEmpty()
+                    val updatedModels = state.globalConfig.localModels + imported
+                    val updatedProviders = state.globalConfig.normalizedProviders().map { p ->
+                        if (p.id == AI_CHAT_PROVIDER_ON_DEVICE_ID && (isFirst || p.modelId.isBlank())) {
+                            p.copy(modelId = imported.id)
+                        } else {
+                            p
+                        }
+                    }
+                    val updatedDefaultModel = if (state.globalConfig.defaultProviderId == AI_CHAT_PROVIDER_ON_DEVICE_ID &&
+                        state.globalConfig.defaultModelId.isBlank()
+                    ) {
+                        imported.id
+                    } else {
+                        state.globalConfig.defaultModelId
+                    }
+                    val updatedConfig = state.globalConfig.copy(
+                        providers = updatedProviders,
+                        localModels = updatedModels,
+                        defaultModelId = updatedDefaultModel
+                    )
+                    store.saveConfig(updatedConfig)
+                    _uiState.update {
+                        it.copy(
+                            globalConfig = updatedConfig,
+                            modelImportState = null,
+                            storageBytes = store.estimateStorageBytes(),
+                            statusMessage = "Modelo privado «${imported.displayName}» importado."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            modelImportState = null,
+                            errorMessage = err.message ?: "No se pudo importar el modelo privado."
+                        )
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        modelImportState = null,
+                        statusMessage = "Importación cancelada."
+                    )
+                }
+            } finally {
+                modelImportJob = null
+            }
+        }
+    }
+
+    fun cancelLocalModelImport() {
+        modelImportJob?.cancel()
+        modelImportJob = null
+    }
+
+    fun selectDefaultLocalModel(modelId: String) {
+        val state = _uiState.value
+        val model = state.globalConfig.localModels.firstOrNull { it.id == modelId } ?: return
+        val updatedProviders = state.globalConfig.normalizedProviders().map { p ->
+            if (p.id == AI_CHAT_PROVIDER_ON_DEVICE_ID) p.copy(modelId = model.id) else p
+        }
+        updateGlobalConfig { cfg ->
+            cfg.copy(
+                providers = updatedProviders,
+                defaultProviderId = AI_CHAT_PROVIDER_ON_DEVICE_ID,
+                defaultModelId = model.id
+            )
+        }
+        showStatus("Modelo privado predeterminado: «${model.displayName}».")
+    }
+
+    fun updateLocalModel(
+        modelId: String,
+        displayName: String,
+        contextTokens: Int,
+        preferGpu: Boolean,
+        notes: String
+    ) {
+        val cleanName = displayName.trim().take(60)
+        if (cleanName.isEmpty()) {
+            showError("El modelo necesita un nombre.")
+            return
+        }
+        val clampedCtx = AiChatLocalModelValidator.clampContextTokens(contextTokens)
+        updateGlobalConfig { cfg ->
+            cfg.copy(
+                localModels = cfg.localModels.map { m ->
+                    if (m.id == modelId) {
+                        m.copy(
+                            displayName = cleanName,
+                            contextTokens = clampedCtx,
+                            preferGpu = preferGpu,
+                            notes = notes.take(300)
+                        )
+                    } else {
+                        m
+                    }
+                }
+            )
+        }
+        showStatus("Ajustes del modelo «$cleanName» guardados.")
+    }
+
+    fun deleteLocalModel(modelId: String) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val target = state.globalConfig.localModels.firstOrNull { it.id == modelId } ?: return@launch
+            if (state.loadedLocalModelId == modelId) {
+                AiChatLocalModelEngine.cancelActiveGeneration()
+                AiChatLocalModelEngine.unloadModelIfMatches(modelId)
+            }
+            store.deleteLocalModelFiles(target)
+
+            val remaining = state.globalConfig.localModels.filterNot { it.id == modelId }
+            val fallbackId = remaining.firstOrNull()?.id.orEmpty()
+            val updatedProviders = state.globalConfig.normalizedProviders().map { p ->
+                if (p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL && p.modelId == modelId) {
+                    p.copy(modelId = fallbackId)
+                } else {
+                    p
+                }
+            }
+            val updatedDefaultModel = if (state.globalConfig.defaultProviderId == AI_CHAT_PROVIDER_ON_DEVICE_ID &&
+                state.globalConfig.defaultModelId == modelId
+            ) {
+                fallbackId
+            } else {
+                state.globalConfig.defaultModelId
+            }
+            val updatedConfig = state.globalConfig.copy(
+                providers = updatedProviders,
+                localModels = remaining,
+                defaultModelId = updatedDefaultModel
+            )
+            store.saveConfig(updatedConfig)
+
+            val updatedChars = state.characters.map { ch ->
+                if (ch.overrides.modelId == modelId) {
+                    ch.copy(overrides = ch.overrides.copy(modelId = null))
+                } else {
+                    ch
+                }
+            }
+            if (updatedChars != state.characters) {
+                store.saveCharacters(updatedChars)
+            }
+
+            _uiState.update {
+                it.copy(
+                    globalConfig = updatedConfig,
+                    characters = updatedChars,
+                    storageBytes = store.estimateStorageBytes(),
+                    statusMessage = "Modelo privado «${target.displayName}» eliminado."
+                )
+            }
+        }
+    }
+
+    fun isLocalModelFilePresent(model: AiChatLocalModel): Boolean = store.isLocalModelFilePresent(model)
+
+    fun unloadActiveLocalModel() {
+        viewModelScope.launch {
+            AiChatLocalModelEngine.cancelActiveGeneration()
+            AiChatLocalModelEngine.unloadModel()
+            showStatus("Modelo local descargado de la RAM.")
+        }
+    }
+
+    fun resetGlobalAppearance() {
+        updateGlobalConfig { it.copy(defaultAppearance = AiChatAppearance.DEFAULT) }
+        showStatus("Apariencia predeterminada restaurada.")
+    }
+
+    fun resetGlobalGenerationParams() {
+        updateGlobalConfig { it.copy(defaultGenerationParams = AiChatGenerationParams.DEFAULT) }
+        showStatus("Parámetros de generación restaurados.")
+    }
+
+    fun resetGlobalMemoryConfig() {
+        updateGlobalConfig { it.copy(defaultMemoryConfig = AiChatMemoryConfig.DEFAULT) }
+        showStatus("Ajustes de memoria predeterminados restaurados.")
+    }
+
+    fun resetGlobalInstructions() {
+        updateGlobalConfig { it.copy(defaultExtraInstructions = AiChatExtraInstructions.EMPTY) }
+        showStatus("Instrucciones generales restauradas.")
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private fun buildNewConversation(character: AiChatCharacter, userName: String): AiChatConversation {
+        val now = System.currentTimeMillis()
+        val initialMessages = if (character.firstMessage.isNotBlank()) {
+            listOf(
+                AiChatMessage(
+                    id = newId("msg"),
+                    role = "assistant",
+                    content = AiChatPromptBuilder.replacePlaceholders(character.firstMessage, character.name, userName),
+                    createdAtMs = now
+                )
+            )
+        } else {
+            emptyList()
+        }
+        return AiChatConversation(
+            id = newId("conv"),
+            characterId = character.id,
+            title = "Nueva charla",
+            createdAtMs = now,
+            updatedAtMs = now,
+            memory = AiChatConversationMemory(),
+            messages = initialMessages
+        )
+    }
+
+    private fun collectReferencedMedia(characters: List<AiChatCharacter>, config: AiChatGlobalConfig): Set<String> {
+        val set = mutableSetOf<String>()
+        config.defaultAppearance.backgroundImagePath?.let { set += it }
+        characters.forEach { c ->
+            c.avatarPath?.let { set += it }
+            c.overrides.appearance?.backgroundImagePath?.let { set += it }
+        }
+        return set
+    }
+
+    private fun newId(prefix: String): String =
+        "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+
+    override fun onCleared() {
+        modelImportJob?.cancel()
+        modelImportJob = null
+        activeCalls.values.forEach { runCatching { it.cancel() } }
+        AiChatLocalModelEngine.cancelActiveGeneration()
+        activeJobs.values.forEach { it.cancel() }
+        activeCalls.clear()
+        activeJobs.clear()
+        AiChatLocalModelEngine.unloadModelAsync()
+        super.onCleared()
+    }
+}

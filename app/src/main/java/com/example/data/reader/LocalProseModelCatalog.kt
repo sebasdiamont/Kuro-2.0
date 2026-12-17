@@ -370,6 +370,14 @@ object LocalProseModelCatalog {
         }
     }
 
+    fun recommendedMangaBlocksPerChunk(spec: LocalProseModelSpec): Int {
+        return if (spec.contextTokens >= 2048) {
+            (spec.recommendedSegmentsPerChunk * 2).coerceIn(12, 18)
+        } else {
+            10
+        }
+    }
+
     fun formatSizeEs(bytes: Long): String {
         val safe = bytes.coerceAtLeast(0L)
         if (safe < 1024L * 1024L) {
@@ -427,25 +435,38 @@ object LocalProsePromptCodec {
         preserveInlineMarkers: Boolean,
         maxContextExcerptChars: Int,
         prependNoThinkInSystem: Boolean = false,
-        maxModelContextTokens: Int = 2048
+        maxModelContextTokens: Int = 2048,
+        isMangaMode: Boolean = false,
+        linkedContinuationPairs: List<Pair<Int, Int>> = emptyList()
     ): BuiltPrompt {
-        val hasInlineMarkers = preserveInlineMarkers && segments.any { (_, txt) -> txt.contains("[[") }
+        val hasInlineMarkers = !isMangaMode && preserveInlineMarkers && segments.any { (_, txt) -> txt.contains("[[") }
         val isAutoSource = sourceLangLabel.isBlank() || sourceLangLabel.equals("Auto", ignoreCase = true) ||
             sourceLangLabel.equals("Detección automática", ignoreCase = true)
+        val medium = if (isMangaMode) "manga and comic dialogue blocks" else "literary book passage"
         val langDirective = if (isAutoSource) {
-            "Translate the literary book passage into natural, idiomatic $targetLangLabel (detect the source language automatically)."
+            "Translate the $medium into natural, idiomatic $targetLangLabel (detect the source language automatically)."
         } else {
-            "Translate the literary book passage from $sourceLangLabel into natural, idiomatic $targetLangLabel."
+            "Translate the $medium from $sourceLangLabel into natural, idiomatic $targetLangLabel."
         }
 
         val system = buildString {
             if (prependNoThinkInSystem) append("/no_think\n")
-            append("You are an expert literary translator. ")
-            append(langDirective)
-            append("\nRules:\n")
-            append("- Preserve narrative tone, emotion, dialogue style, character gender, and proper names.\n")
-            append("- Write smooth, natural prose; avoid stiff word-for-word translation.\n")
-            append("- Do not summarize, omit, censor, or invent sentences. Do not add notes or explanations.\n")
+            if (isMangaMode) {
+                append("You are an expert manga, webtoon, and comic translator. ")
+                append(langDirective)
+                append("\nRules:\n")
+                append("- Read ALL numbered blocks together first as one continuous scene/dialogue.\n")
+                append("- Adjacent or linked blocks may be two halves of one split speech bubble or sentence; keep their grammar, pronouns, gender, tense, and tone coherent.\n")
+                append("- Keep translations natural, expressive, and concise so they fit speech bubbles. Briefly adapt short sound effects.\n")
+                append("- Do not merge or skip block markers. Do not add notes or explanations.\n")
+            } else {
+                append("You are an expert literary translator. ")
+                append(langDirective)
+                append("\nRules:\n")
+                append("- Preserve narrative tone, emotion, dialogue style, character gender, and proper names.\n")
+                append("- Write smooth, natural prose; avoid stiff word-for-word translation.\n")
+                append("- Do not summarize, omit, censor, or invent sentences. Do not add notes or explanations.\n")
+            }
             if (hasInlineMarkers) {
                 append("- Keep inline formatting tags like [[i]], [[/i]], [[b]], [[/b]], [[br]] verbatim around the matching words.\n")
             }
@@ -471,6 +492,16 @@ object LocalProsePromptCodec {
                     append(excerpt).append("\n\n")
                 }
             }
+            if (isMangaMode && linkedContinuationPairs.isNotEmpty()) {
+                val validPairs = linkedContinuationPairs.filter { (curr, prev) ->
+                    curr in 1..segments.size && prev in 1..segments.size && curr != prev
+                }.take(10)
+                if (validPairs.isNotEmpty()) {
+                    append("Linked split-bubble pairs (same sentence/thought): ")
+                    append(validPairs.joinToString(", ") { (curr, prev) -> "<<<$curr>>> continues <<<$prev>>>" })
+                    append(".\n\n")
+                }
+            }
             append("Translate the following:\n")
             segments.forEachIndexed { idx, (_, text) ->
                 if (idx > 0) append('\n')
@@ -479,7 +510,17 @@ object LocalProsePromptCodec {
             }
         }
 
-        val totalSourceChars = segments.sumOf { it.second.length }
+        val totalSourceChars = segments.sumOf { (_, txt) ->
+            var score = 0
+            for (ch in txt) {
+                val c = ch.code
+                val isCjk = c in 0x3040..0x30FF || c in 0x31F0..0x31FF ||
+                    c in 0x4E00..0x9FFF || c in 0x3400..0x4DBF ||
+                    c in 0xAC00..0xD7AF || c in 0x1100..0x11FF || c in 0xFF66..0xFF9F
+                score += if (isCjk) 2 else 1
+            }
+            score
+        }
         val maxOutputTokens = computeMaxOutputTokens(
             sourceChars = totalSourceChars,
             segmentCount = segments.size,

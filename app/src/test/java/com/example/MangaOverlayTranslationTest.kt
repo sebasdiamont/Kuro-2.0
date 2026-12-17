@@ -8,10 +8,14 @@ import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
 import com.example.data.reader.AdaptiveConcurrencyController
 import com.example.data.reader.AdaptiveMangaImageProcessor
+import com.example.data.reader.BlockExtraction
 import com.example.data.reader.BubbleRegionAnalyzer
 import com.example.data.reader.GeminiTranslationClient
+import com.example.data.reader.LocalProsePromptCodec
 import com.example.data.reader.LuminanceSampler
+import com.example.data.reader.MangaBlockTranslationInput
 import com.example.data.reader.MangaBox
+import com.example.data.reader.MangaBubbleMergeMode
 import com.example.data.reader.MangaOcrScript
 import com.example.data.reader.MangaOverlayCollisionSolver
 import com.example.data.reader.MangaTextRegionType
@@ -31,6 +35,7 @@ import com.example.data.reader.UnifiedTranslationClient
 import com.example.ui.reader.computeRenderedImageBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -458,5 +463,198 @@ class MangaOverlayTranslationTest {
                 assertFalse("Resolved boxes $i and $j must not intersect", overlapsX && overlapsY)
             }
         }
+    }
+
+    @Test
+    fun shortLatinWords_notFlaggedAsCjkAndMergeLtrWithRowJitter() {
+        listOf("I", "NO", "OK", "HI").forEach { word ->
+            assertFalse("'$word' must not be flagged as CJK", MangaTranslationTextUtils.hasCjkScript(word))
+        }
+        assertTrue(MangaTranslationTextUtils.hasCjkScript("何"))
+        assertTrue(MangaTranslationTextUtils.hasCjkScript("잠깐"))
+
+        val mergedShort = MangaVisualBubbleSegmenter.segmentLineCandidates(
+            candidates = listOf(
+                RawTextLineCandidate(MangaBox(200, 100, 214, 130), "I", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE),
+                RawTextLineCandidate(MangaBox(222, 100, 340, 130), "CAN'T GO", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE)
+            ),
+            pageWidth = 800,
+            pageHeight = 1200,
+            sampler = null,
+            mergeMode = MangaBubbleMergeMode.BALANCED
+        )
+        assertEquals(1, mergedShort.size)
+        assertEquals("I CAN'T GO", mergedShort.first().cleanedText)
+
+        val jittered = MangaVisualBubbleSegmenter.segmentLineCandidates(
+            candidates = listOf(
+                RawTextLineCandidate(MangaBox(280, 100, 410, 130), "A SECOND", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE),
+                RawTextLineCandidate(MangaBox(200, 102, 270, 132), "WAIT", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE)
+            ),
+            pageWidth = 800,
+            pageHeight = 1200,
+            sampler = null,
+            mergeMode = MangaBubbleMergeMode.BALANCED
+        )
+        assertEquals(1, jittered.size)
+        assertEquals("WAIT A SECOND", jittered.first().cleanedText)
+    }
+
+    @Test
+    fun sampleIsDarkBackground_usesOuterPerimeterSoBoldInkInsideWhiteBubbleStaysLight() {
+        val box = MangaBox(120, 120, 260, 160)
+        val whiteBubbleBoldInk = object : LuminanceSampler {
+            override val width: Int = 500
+            override val height: Int = 500
+            override fun luminanceAt(x: Int, y: Int): Int {
+                return if (x in box.left..box.right && y in box.top..box.bottom) 15 else 250
+            }
+        }
+        assertFalse(MangaVisualBubbleSegmenter.sampleIsDarkBackground(whiteBubbleBoldInk, box))
+
+        val darkBubbleWhiteInk = object : LuminanceSampler {
+            override val width: Int = 500
+            override val height: Int = 500
+            override fun luminanceAt(x: Int, y: Int): Int {
+                return if (x in box.left..box.right && y in box.top..box.bottom) 245 else 18
+            }
+        }
+        assertTrue(MangaVisualBubbleSegmenter.sampleIsDarkBackground(darkBubbleWhiteInk, box))
+    }
+
+    @Test
+    fun hasVisualBarrierBetween_detectsContinuousBorderAndIgnoresScatteredInk() {
+        val left = MangaBox(100, 200, 260, 280)
+        val right = MangaBox(300, 200, 460, 280)
+
+        val borderSampler = object : LuminanceSampler {
+            override val width: Int = 600
+            override val height: Int = 500
+            override fun luminanceAt(x: Int, y: Int): Int =
+                if (x in 279..281 && y in 180..300) 15 else 250
+        }
+        assertTrue(MangaVisualBubbleSegmenter.hasVisualBarrierBetween(borderSampler, left, right, isDarkBackground = false))
+
+        val twoDotsSampler = object : LuminanceSampler {
+            override val width: Int = 600
+            override val height: Int = 500
+            override fun luminanceAt(x: Int, y: Int): Int =
+                if ((x == 266 && y == 210) || (x == 292 && y == 260)) 15 else 250
+        }
+        assertFalse(MangaVisualBubbleSegmenter.hasVisualBarrierBetween(twoDotsSampler, left, right, isDarkBackground = false))
+
+        val alternatingDots = setOf(266 to 200, 294 to 210, 266 to 220, 294 to 230, 266 to 240)
+        val zigzagSampler = object : LuminanceSampler {
+            override val width: Int = 600
+            override val height: Int = 500
+            override fun luminanceAt(x: Int, y: Int): Int =
+                if ((x to y) in alternatingDots) 15 else 250
+        }
+        assertFalse(MangaVisualBubbleSegmenter.hasVisualBarrierBetween(zigzagSampler, left, right, isDarkBackground = false))
+    }
+
+    @Test
+    fun hangulFragments_stayHorizontalLtrWithSpaces() {
+        assertTrue(MangaTranslationTextUtils.isHangulDominant("잠깐 기다려!"))
+        assertFalse(MangaTranslationTextUtils.isHangulDominant("ちょっと待って"))
+
+        val blocks = MangaVisualBubbleSegmenter.segmentLineCandidates(
+            candidates = listOf(
+                RawTextLineCandidate(MangaBox(282, 150, 380, 182), "기다려!", 0f, true, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, "ko"),
+                RawTextLineCandidate(MangaBox(200, 150, 270, 182), "잠깐", 0f, true, false, false, MangaTextRegionType.DIALOGUE_BUBBLE, "ko")
+            ),
+            pageWidth = 800,
+            pageHeight = 1200,
+            sampler = null,
+            mergeMode = MangaBubbleMergeMode.BALANCED,
+            isRtlReading = true
+        )
+        assertEquals(1, blocks.size)
+        assertFalse(blocks.first().isVertical)
+        assertEquals("잠깐 기다려!", blocks.first().cleanedText)
+    }
+
+    @Test
+    fun continuationLinksAndBatchPlanner_keepLinkedHalvesTogether() {
+        val indexed = listOf(
+            "p1_b0" to BlockExtraction(MangaBox(100, 100, 260, 140), "Wait a second,", 0f, false),
+            "p1_b1" to BlockExtraction(MangaBox(120, 180, 280, 220), "don't go yet!", 0f, false),
+            "p1_b2" to BlockExtraction(MangaBox(520, 680, 680, 720), "Too late.", 0f, false)
+        )
+        val links = MangaVisualBubbleSegmenter.detectContinuationLinks(indexed, pageWidth = 800, pageHeight = 1200)
+        assertEquals("p1_b0", links["p1_b1"]?.first)
+        assertNull(links["p1_b2"])
+
+        val linkedInputs = listOf(
+            MangaBlockTranslationInput("b0", "Hey!", "DIALOGUE"),
+            MangaBlockTranslationInput("b1", "Wait a second,", "DIALOGUE"),
+            MangaBlockTranslationInput("b2", "don't go yet!", "DIALOGUE", continuesFromId = "b1", bubbleGroup = 1),
+            MangaBlockTranslationInput("b3", "Too late.", "DIALOGUE")
+        )
+        val linkedBatches = MangaTranslationTextUtils.planMangaBatches(linkedInputs, maxBlocksPerBatch = 2)
+        assertEquals(2, linkedBatches.size)
+        assertEquals(listOf("b0", "b1", "b2"), linkedBatches[0].map { it.id })
+        assertEquals(listOf("b3"), linkedBatches[1].map { it.id })
+
+        val unlinkedInputs = (0 until 5).map { MangaBlockTranslationInput("u$it", "Line $it.", "DIALOGUE") }
+        val unlinkedBatches = MangaTranslationTextUtils.planMangaBatches(unlinkedInputs, maxBlocksPerBatch = 2)
+        assertEquals(listOf(2, 2, 1), unlinkedBatches.map { it.size })
+    }
+
+    @Test
+    fun bubbleRegionAnalyzer_handlesTallWebtoonStripAndBandSeamBubbles() {
+        val sampler = object : LuminanceSampler {
+            override val width: Int = 800
+            override val height: Int = 6000
+            override fun luminanceAt(x: Int, y: Int): Int {
+                val topBubble = x in 150..500 && y in 260..520
+                val seamBubble = x in 200..560 && y in 1680..1940
+                val bottomBubble = x in 180..540 && y in 5180..5440
+                return if (topBubble || seamBubble || bottomBubble) 252 else 20
+            }
+        }
+        val candidates = listOf(
+            RawTextLineCandidate(MangaBox(220, 360, 420, 410), "Top line", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE),
+            RawTextLineCandidate(MangaBox(260, 1780, 490, 1830), "Seam line", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE),
+            RawTextLineCandidate(MangaBox(240, 5260, 460, 5310), "Bottom line 1", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE),
+            RawTextLineCandidate(MangaBox(245, 5330, 455, 5375), "Bottom line 2", 0f, false, false, false, MangaTextRegionType.DIALOGUE_BUBBLE)
+        )
+        val result = BubbleRegionAnalyzer.analyzeBubbles(candidates, sampler)
+        val topId = result.candidateBubbleIds[0]
+        val seamId = result.candidateBubbleIds[1]
+        val bottomId1 = result.candidateBubbleIds[2]
+        val bottomId2 = result.candidateBubbleIds[3]
+
+        assertTrue("Top bubble must get positive ID", topId > 0)
+        assertTrue("Seam-straddling bubble must get positive ID", seamId > 0)
+        assertTrue("Bottom bubble must get positive ID", bottomId1 > 0)
+        assertEquals("Lines inside bottom bubble must share one ID", bottomId1, bottomId2)
+        assertNotEquals(topId, seamId)
+        assertNotEquals(topId, bottomId1)
+        assertNotEquals(seamId, bottomId1)
+        assertNotNull(result.components[topId]?.inscribedSafeBox)
+        assertNotNull(result.components[seamId]?.inscribedSafeBox)
+        assertNotNull(result.components[bottomId1]?.inscribedSafeBox)
+    }
+
+    @Test
+    fun localProsePromptCodec_mangaModeIncludesContinuationLinksAndOmitsBookInlineMarkers() {
+        val built = LocalProsePromptCodec.buildPrompt(
+            sourceLangLabel = "Japanese",
+            targetLangLabel = "Spanish",
+            segments = listOf(
+                "b1" to "待って、",
+                "b2" to "行かないで！"
+            ),
+            contextWindow = null,
+            preserveInlineMarkers = true,
+            maxContextExcerptChars = 240,
+            isMangaMode = true,
+            linkedContinuationPairs = listOf(2 to 1)
+        )
+        assertTrue(built.userPrompt.contains("<<<2>>> continues <<<1>>>"))
+        assertTrue(built.userPrompt.contains("<<<1>>>"))
+        assertTrue(built.userPrompt.contains("<<<2>>>"))
+        assertFalse(built.systemPrompt.contains("[[i]]"))
     }
 }

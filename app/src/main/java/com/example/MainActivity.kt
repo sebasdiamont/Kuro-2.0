@@ -135,8 +135,9 @@ import com.example.ui.modals.WebCaptureFinalizeDialog
 import com.example.ui.modals.WebCaptureRetryDialog
 import com.example.ui.modals.WebNovelCaptureModal
 import com.example.ui.modals.WebTextEditorModal
+import com.example.ui.aichat.AiChatViewModel
+import com.example.ui.aichat.AiStudioHubScreen
 import com.example.ui.editor.VideoEditorScreen
-import com.example.ui.gen.AiGeneratorScreen
 import com.example.ui.gen.GenViewModel
 import com.example.ui.reader.EpubReaderScreen
 import com.example.ui.reader.ReaderScreen
@@ -228,7 +229,8 @@ fun KuroLibraryApp(
     pendingLaunchTab: NavTab? = null,
     onConsumeLaunchTab: () -> Unit = {},
     viewModel: KuroViewModel = viewModel(),
-    genViewModel: GenViewModel = viewModel()
+    genViewModel: GenViewModel = viewModel(),
+    aiChatViewModel: AiChatViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val mangas by viewModel.mangas.collectAsStateWithLifecycle()
@@ -1073,8 +1075,11 @@ fun KuroLibraryApp(
 
                                             NavTab.WEB -> Unit
 
-                                            NavTab.AI_GENERATOR -> AiGeneratorScreen(
-                                                genViewModel = genViewModel
+                                            NavTab.AI_GENERATOR -> AiStudioHubScreen(
+                                                genViewModel = genViewModel,
+                                                aiChatViewModel = aiChatViewModel,
+                                                translationProviders = settings.translationProviders,
+                                                onOpenEnhancer = { viewModel.openLibraryEnhancer(null) }
                                             )
 
                                             NavTab.SERIES -> SeriesScreen(

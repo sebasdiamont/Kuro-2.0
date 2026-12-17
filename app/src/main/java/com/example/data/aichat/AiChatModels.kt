@@ -1,0 +1,1308 @@
+package com.example.data.aichat
+
+import com.example.data.model.TranslationAuthMode
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.net.URI
+import kotlin.math.roundToInt
+
+/**
+ * Shared JSON codec for AI Chat persistence and character import/export.
+ * Unknown fields are ignored so forward/backward schema evolution and third-party
+ * exports stay safe without deserializing unexpected properties.
+ */
+val AiChatJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    isLenient = true
+    explicitNulls = false
+}
+
+val AiChatPrettyJson: Json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    prettyPrint = true
+    explicitNulls = false
+}
+
+const val AI_CHAT_DEFAULT_USER_NAME = "Usuario"
+const val AI_CHAT_MAX_IMPORT_BYTES = 2 * 1024 * 1024 // 2 MB
+const val AI_CHAT_MAX_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB
+const val AI_CHAT_EXPORT_SCHEMA_VERSION = 1
+
+data class AiChatProviderCapabilities(
+    val supportsTemperature: Boolean = true,
+    val supportsTopP: Boolean = true,
+    val supportsTopK: Boolean = false,
+    val supportsFrequencyPenalty: Boolean = false,
+    val supportsPresencePenalty: Boolean = false,
+    val supportsMaxOutputTokens: Boolean = true,
+    val supportsStopSequences: Boolean = false,
+    val supportsStreaming: Boolean = true,
+    val minTemperature: Float = 0.0f,
+    val maxTemperature: Float = 2.0f,
+    val maxTopK: Int = 100,
+    val maxOutputTokensLimit: Int = 32768,
+    val maxStopSequences: Int = 4
+)
+
+@Serializable
+enum class AiChatProviderFormat(
+    val id: String,
+    val labelEs: String,
+    val shortLabelEs: String,
+    val descriptionEs: String
+) {
+    @SerialName("gemini_api")
+    GEMINI_API(
+        id = "gemini_api",
+        labelEs = "Gemini (Google AI)",
+        shortLabelEs = "Gemini",
+        descriptionEs = "API oficial de Google Gemini con streaming SSE, parámetro topK y selección manual del modelo."
+    ),
+
+    @SerialName("openai_compatible")
+    OPENAI_COMPATIBLE(
+        id = "openai_compatible",
+        labelEs = "OpenAI / Compatible",
+        shortLabelEs = "OpenAI API",
+        descriptionEs = "Compatible con OpenAI y endpoints /chat/completions (DeepSeek, OpenRouter, Groq, Ollama, LM Studio y proxies)."
+    ),
+
+    @SerialName("custom_rest_json")
+    CUSTOM_REST_JSON(
+        id = "custom_rest_json",
+        labelEs = "Endpoint REST / JSON personalizado",
+        shortLabelEs = "REST JSON",
+        descriptionEs = "Adaptador POST JSON flexible para servidores o proxies propios con cabeceras y autenticación configurables."
+    ),
+
+    @SerialName("local_private_model")
+    LOCAL_PRIVATE_MODEL(
+        id = "local_private_model",
+        labelEs = "Modelo privado local (en dispositivo)",
+        shortLabelEs = "Local privado",
+        descriptionEs = "Ejecuta tus propios archivos .litertlm o .task directamente en el dispositivo con LiteRT-LM, sin internet ni servidores externos."
+    );
+
+    val capabilities: AiChatProviderCapabilities
+        get() = when (this) {
+            GEMINI_API -> AiChatProviderCapabilities(
+                supportsTemperature = true,
+                supportsTopP = true,
+                supportsTopK = true,
+                supportsFrequencyPenalty = true,
+                supportsPresencePenalty = true,
+                supportsMaxOutputTokens = true,
+                supportsStopSequences = true,
+                supportsStreaming = true,
+                minTemperature = 0.0f,
+                maxTemperature = 2.0f,
+                maxTopK = 100,
+                maxOutputTokensLimit = 65536,
+                maxStopSequences = 5
+            )
+
+            OPENAI_COMPATIBLE -> AiChatProviderCapabilities(
+                supportsTemperature = true,
+                supportsTopP = true,
+                supportsTopK = false, // Standard OpenAI-compatible endpoints reject unknown top_k
+                supportsFrequencyPenalty = true,
+                supportsPresencePenalty = true,
+                supportsMaxOutputTokens = true,
+                supportsStopSequences = true,
+                supportsStreaming = true,
+                minTemperature = 0.0f,
+                maxTemperature = 2.0f,
+                maxTopK = 0,
+                maxOutputTokensLimit = 128000,
+                maxStopSequences = 4
+            )
+
+            CUSTOM_REST_JSON -> AiChatProviderCapabilities(
+                supportsTemperature = true,
+                supportsTopP = true,
+                supportsTopK = false,
+                supportsFrequencyPenalty = false,
+                supportsPresencePenalty = false,
+                supportsMaxOutputTokens = true,
+                supportsStopSequences = false,
+                supportsStreaming = true, // Enabled when server replies with text/event-stream
+                minTemperature = 0.0f,
+                maxTemperature = 2.0f,
+                maxTopK = 0,
+                maxOutputTokensLimit = 32768,
+                maxStopSequences = 0
+            )
+
+            LOCAL_PRIVATE_MODEL -> AiChatProviderCapabilities(
+                supportsTemperature = true,
+                supportsTopP = true,
+                supportsTopK = true,
+                supportsFrequencyPenalty = false,
+                supportsPresencePenalty = false,
+                supportsMaxOutputTokens = true,
+                supportsStopSequences = false,
+                supportsStreaming = true,
+                minTemperature = 0.0f,
+                maxTemperature = 2.0f,
+                maxTopK = 100,
+                maxOutputTokensLimit = 8192,
+                maxStopSequences = 0
+            )
+        }
+}
+
+@Serializable
+data class AiChatProviderProfile(
+    val id: String,
+    val name: String,
+    val format: AiChatProviderFormat,
+    val baseUrl: String = "",
+    val endpointPath: String = "",
+    val modelId: String = "",
+    val authMode: TranslationAuthMode = TranslationAuthMode.BEARER,
+    val authHeaderName: String = "Authorization",
+    val extraHeadersJson: String = "",
+    val timeoutSeconds: Int = 60,
+    val isBuiltInTemplate: Boolean = false,
+    val modelExamples: List<String> = emptyList()
+) {
+    val requiresApiKey: Boolean
+        get() = format != AiChatProviderFormat.LOCAL_PRIVATE_MODEL && authMode != TranslationAuthMode.NONE
+
+    val requiresBaseUrl: Boolean
+        get() = format != AiChatProviderFormat.LOCAL_PRIVATE_MODEL
+
+    val requiresManualModelId: Boolean
+        get() = format == AiChatProviderFormat.OPENAI_COMPATIBLE || format == AiChatProviderFormat.GEMINI_API
+}
+
+const val AI_CHAT_PROVIDER_GEMINI_ID = "aichat_gemini"
+const val AI_CHAT_PROVIDER_OPENAI_ID = "aichat_openai"
+const val AI_CHAT_PROVIDER_DEEPSEEK_ID = "aichat_deepseek"
+const val AI_CHAT_PROVIDER_OPENROUTER_ID = "aichat_openrouter"
+const val AI_CHAT_PROVIDER_LOCAL_ID = "aichat_local_ollama"
+const val AI_CHAT_PROVIDER_ON_DEVICE_ID = "aichat_on_device"
+const val AI_CHAT_PROVIDER_CUSTOM_ID = "aichat_custom_proxy"
+
+val DEFAULT_AI_CHAT_PROVIDERS: List<AiChatProviderProfile> = listOf(
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_GEMINI_ID,
+        name = "Gemini (Google AI)",
+        format = AiChatProviderFormat.GEMINI_API,
+        baseUrl = "https://generativelanguage.googleapis.com/v1beta",
+        modelId = "gemini-2.5-flash",
+        authMode = TranslationAuthMode.HEADER_KEY,
+        authHeaderName = "x-goog-api-key",
+        timeoutSeconds = 60,
+        isBuiltInTemplate = true,
+        modelExamples = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+    ),
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_OPENAI_ID,
+        name = "OpenAI",
+        format = AiChatProviderFormat.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.openai.com/v1",
+        modelId = "gpt-4.1",
+        authMode = TranslationAuthMode.BEARER,
+        authHeaderName = "Authorization",
+        timeoutSeconds = 60,
+        isBuiltInTemplate = true,
+        modelExamples = listOf("gpt-4.1", "gpt-4o", "gpt-4.1-mini", "o4-mini")
+    ),
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_DEEPSEEK_ID,
+        name = "DeepSeek",
+        format = AiChatProviderFormat.OPENAI_COMPATIBLE,
+        baseUrl = "https://api.deepseek.com/v1",
+        modelId = "deepseek-chat",
+        authMode = TranslationAuthMode.BEARER,
+        authHeaderName = "Authorization",
+        timeoutSeconds = 75,
+        isBuiltInTemplate = true,
+        modelExamples = listOf("deepseek-chat", "deepseek-reasoner")
+    ),
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_OPENROUTER_ID,
+        name = "OpenRouter",
+        format = AiChatProviderFormat.OPENAI_COMPATIBLE,
+        baseUrl = "https://openrouter.ai/api/v1",
+        modelId = "",
+        authMode = TranslationAuthMode.BEARER,
+        authHeaderName = "Authorization",
+        timeoutSeconds = 75,
+        isBuiltInTemplate = true,
+        modelExamples = listOf(
+            "google/gemini-2.5-flash",
+            "deepseek/deepseek-chat-v3-0324",
+            "meta-llama/llama-3.3-70b-instruct"
+        )
+    ),
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_LOCAL_ID,
+        name = "Ollama / LM Studio (Local)",
+        format = AiChatProviderFormat.OPENAI_COMPATIBLE,
+        baseUrl = "http://127.0.0.1:11434/v1",
+        modelId = "",
+        authMode = TranslationAuthMode.NONE,
+        authHeaderName = "",
+        timeoutSeconds = 120,
+        isBuiltInTemplate = true,
+        modelExamples = listOf("llama3.2", "gemma3", "qwen2.5", "mistral")
+    ),
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_ON_DEVICE_ID,
+        name = "Modelo privado local (en dispositivo)",
+        format = AiChatProviderFormat.LOCAL_PRIVATE_MODEL,
+        baseUrl = "",
+        modelId = "",
+        authMode = TranslationAuthMode.NONE,
+        authHeaderName = "",
+        timeoutSeconds = 180,
+        isBuiltInTemplate = true,
+        modelExamples = emptyList()
+    ),
+    AiChatProviderProfile(
+        id = AI_CHAT_PROVIDER_CUSTOM_ID,
+        name = "Proxy / Endpoint compatible",
+        format = AiChatProviderFormat.OPENAI_COMPATIBLE,
+        baseUrl = "",
+        modelId = "",
+        authMode = TranslationAuthMode.NONE,
+        authHeaderName = "Authorization",
+        timeoutSeconds = 60,
+        isBuiltInTemplate = true,
+        modelExamples = listOf("gemini-2.5-flash", "gpt-4o", "deepseek-chat")
+    )
+)
+
+/**
+ * Explicit HTTP/SOCKS proxy settings. The proxy password is NEVER stored here;
+ * it lives encrypted in [AiChatCredentialVault].
+ */
+@Serializable
+data class AiChatProxyConfig(
+    val enabled: Boolean = false,
+    val type: String = "HTTP", // "HTTP" or "SOCKS"
+    val host: String = "",
+    val port: Int = 8080,
+    val username: String = ""
+)
+
+@Serializable
+data class AiChatGenerationParams(
+    val temperature: Float = 0.85f,
+    val topP: Float = 0.95f,
+    val topK: Int? = 40,
+    val frequencyPenalty: Float? = null,
+    val presencePenalty: Float? = null,
+    val maxOutputTokens: Int = 1024,
+    val stopSequences: List<String> = emptyList()
+) {
+    /**
+     * Returns a copy strictly clamped and stripped to what [format] supports so
+     * unsupported fields (such as top_k on OpenAI) are never transmitted.
+     */
+    fun validatedFor(format: AiChatProviderFormat): AiChatGenerationParams {
+        val caps = format.capabilities
+        val cleanStops = if (caps.supportsStopSequences) {
+            stopSequences.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(caps.maxStopSequences)
+        } else {
+            emptyList()
+        }
+        return AiChatGenerationParams(
+            temperature = temperature.coerceIn(caps.minTemperature, caps.maxTemperature).round2(),
+            topP = topP.coerceIn(0.05f, 1.0f).round2(),
+            topK = if (caps.supportsTopK && topK != null) topK.coerceIn(1, caps.maxTopK) else null,
+            frequencyPenalty = if (caps.supportsFrequencyPenalty && frequencyPenalty != null) {
+                frequencyPenalty.coerceIn(-2.0f, 2.0f).round2()
+            } else {
+                null
+            },
+            presencePenalty = if (caps.supportsPresencePenalty && presencePenalty != null) {
+                presencePenalty.coerceIn(-2.0f, 2.0f).round2()
+            } else {
+                null
+            },
+            maxOutputTokens = maxOutputTokens.coerceIn(32, caps.maxOutputTokensLimit),
+            stopSequences = cleanStops
+        )
+    }
+
+    fun validationErrorsFor(format: AiChatProviderFormat): List<String> {
+        val caps = format.capabilities
+        val errors = mutableListOf<String>()
+        if (temperature < caps.minTemperature || temperature > caps.maxTemperature) {
+            errors += "Temperatura debe estar entre ${caps.minTemperature} y ${caps.maxTemperature}."
+        }
+        if (topP < 0.05f || topP > 1.0f) {
+            errors += "Top P debe estar entre 0.05 y 1.0."
+        }
+        if (caps.supportsTopK && topK != null && (topK < 1 || topK > caps.maxTopK)) {
+            errors += "Top K debe estar entre 1 y ${caps.maxTopK}."
+        }
+        if (caps.supportsFrequencyPenalty && frequencyPenalty != null && frequencyPenalty !in -2.0f..2.0f) {
+            errors += "Penalización de frecuencia debe estar entre -2.0 y 2.0."
+        }
+        if (caps.supportsPresencePenalty && presencePenalty != null && presencePenalty !in -2.0f..2.0f) {
+            errors += "Penalización de presencia debe estar entre -2.0 y 2.0."
+        }
+        if (maxOutputTokens < 32 || maxOutputTokens > caps.maxOutputTokensLimit) {
+            errors += "Máximo de tokens debe estar entre 32 y ${caps.maxOutputTokensLimit}."
+        }
+        if (caps.supportsStopSequences && stopSequences.size > caps.maxStopSequences) {
+            errors += "Máximo ${caps.maxStopSequences} secuencias de parada."
+        }
+        return errors
+    }
+
+    companion object {
+        val DEFAULT = AiChatGenerationParams()
+    }
+}
+
+private fun Float.round2(): Float = (this * 100f).roundToInt() / 100f
+
+@Serializable
+data class AiChatAppearance(
+    val autoScroll: Boolean = true,
+    val streamingEnabled: Boolean = true,
+    val highlightColorsEnabled: Boolean = true,
+    val themeId: String = "kuro_obsidian",
+    val backgroundImagePath: String? = null,
+    val backgroundOpacity: Float = 0.28f,
+    val backgroundBlurDp: Float = 0f,
+    val fontSizeSp: Float = 15f,
+    val normalTextHex: String = "#F4F5FA",
+    val italicTextHex: String = "#AEB5C9",
+    val boldTextHex: String = "#FFFFFF",
+    val codeTextHex: String = "#38BDF8",
+    val dialogueTextHex: String = "#C4B5FD",
+    val userBubbleHex: String = "#2A1F4D",
+    val assistantBubbleHex: String = "#161822"
+) {
+    fun clamped(): AiChatAppearance = copy(
+        backgroundOpacity = backgroundOpacity.coerceIn(0.0f, 0.90f),
+        backgroundBlurDp = backgroundBlurDp.coerceIn(0.0f, 24.0f),
+        fontSizeSp = fontSizeSp.coerceIn(12.0f, 22.0f),
+        normalTextHex = AiChatUrlValidator.normalizeHexColor(normalTextHex, DEFAULT.normalTextHex),
+        italicTextHex = AiChatUrlValidator.normalizeHexColor(italicTextHex, DEFAULT.italicTextHex),
+        boldTextHex = AiChatUrlValidator.normalizeHexColor(boldTextHex, DEFAULT.boldTextHex),
+        codeTextHex = AiChatUrlValidator.normalizeHexColor(codeTextHex, DEFAULT.codeTextHex),
+        dialogueTextHex = AiChatUrlValidator.normalizeHexColor(dialogueTextHex, DEFAULT.dialogueTextHex),
+        userBubbleHex = AiChatUrlValidator.normalizeHexColor(userBubbleHex, DEFAULT.userBubbleHex),
+        assistantBubbleHex = AiChatUrlValidator.normalizeHexColor(assistantBubbleHex, DEFAULT.assistantBubbleHex)
+    )
+
+    companion object {
+        val DEFAULT = AiChatAppearance()
+    }
+}
+
+data class AiChatThemePreset(
+    val id: String,
+    val labelEs: String,
+    val normalTextHex: String,
+    val italicTextHex: String,
+    val boldTextHex: String,
+    val codeTextHex: String,
+    val dialogueTextHex: String,
+    val userBubbleHex: String,
+    val assistantBubbleHex: String
+)
+
+val AI_CHAT_THEME_PRESETS: List<AiChatThemePreset> = listOf(
+    AiChatThemePreset(
+        id = "kuro_obsidian",
+        labelEs = "Kuro Obsidiana",
+        normalTextHex = "#F4F5FA",
+        italicTextHex = "#AEB5C9",
+        boldTextHex = "#FFFFFF",
+        codeTextHex = "#38BDF8",
+        dialogueTextHex = "#C4B5FD",
+        userBubbleHex = "#2A1F4D",
+        assistantBubbleHex = "#161822"
+    ),
+    AiChatThemePreset(
+        id = "amoled_ink",
+        labelEs = "Tinta AMOLED",
+        normalTextHex = "#F8FAFC",
+        italicTextHex = "#94A3B8",
+        boldTextHex = "#FFFFFF",
+        codeTextHex = "#7DD3FC",
+        dialogueTextHex = "#E2E8F0",
+        userBubbleHex = "#1E1B2E",
+        assistantBubbleHex = "#0D0E14"
+    ),
+    AiChatThemePreset(
+        id = "amber_noir",
+        labelEs = "Ámbar Nocturno",
+        normalTextHex = "#F5F0E6",
+        italicTextHex = "#B8AD9B",
+        boldTextHex = "#FFFBEB",
+        codeTextHex = "#FCD34D",
+        dialogueTextHex = "#FBBF24",
+        userBubbleHex = "#332618",
+        assistantBubbleHex = "#171411"
+    ),
+    AiChatThemePreset(
+        id = "crimson_dusk",
+        labelEs = "Ocaso Carmesí",
+        normalTextHex = "#F7EFF2",
+        italicTextHex = "#B9A5AE",
+        boldTextHex = "#FFFFFF",
+        codeTextHex = "#FDA4AF",
+        dialogueTextHex = "#FB7185",
+        userBubbleHex = "#3A1B27",
+        assistantBubbleHex = "#181217"
+    ),
+    AiChatThemePreset(
+        id = "emerald_slate",
+        labelEs = "Pizarra Esmeralda",
+        normalTextHex = "#ECFDF5",
+        italicTextHex = "#9CB8AE",
+        boldTextHex = "#FFFFFF",
+        codeTextHex = "#67E8F9",
+        dialogueTextHex = "#6EE7B7",
+        userBubbleHex = "#16302B",
+        assistantBubbleHex = "#111918"
+    )
+)
+
+fun AiChatAppearance.applyingPreset(preset: AiChatThemePreset): AiChatAppearance = copy(
+    themeId = preset.id,
+    normalTextHex = preset.normalTextHex,
+    italicTextHex = preset.italicTextHex,
+    boldTextHex = preset.boldTextHex,
+    codeTextHex = preset.codeTextHex,
+    dialogueTextHex = preset.dialogueTextHex,
+    userBubbleHex = preset.userBubbleHex,
+    assistantBubbleHex = preset.assistantBubbleHex
+)
+
+@Serializable
+data class AiChatMemoryConfig(
+    val enabled: Boolean = true,
+    val autoSummarizeEnabled: Boolean = false,
+    val autoSummarizeAfterMessages: Int = 24,
+    val contextWindowMessages: Int = 30,
+    val preserveEvents: Boolean = true,
+    val preserveRelationships: Boolean = true,
+    val preserveTraits: Boolean = true,
+    val preserveFacts: Boolean = true
+) {
+    fun clamped(): AiChatMemoryConfig = copy(
+        autoSummarizeAfterMessages = autoSummarizeAfterMessages.coerceIn(8, 120),
+        contextWindowMessages = contextWindowMessages.coerceIn(4, 120)
+    )
+
+    companion object {
+        val DEFAULT = AiChatMemoryConfig()
+    }
+}
+
+@Serializable
+data class AiChatExtraInstructions(
+    val characterInstructions: String = "",
+    val systemInstructions: String = "",
+    val personalityAndStyle: String = "",
+    val messageFormat: String = "",
+    val additionalContext: String = ""
+) {
+    val isBlank: Boolean
+        get() = characterInstructions.isBlank() &&
+            systemInstructions.isBlank() &&
+            personalityAndStyle.isBlank() &&
+            messageFormat.isBlank() &&
+            additionalContext.isBlank()
+
+    companion object {
+        val EMPTY = AiChatExtraInstructions()
+    }
+}
+
+@Serializable
+data class AiChatCharacterOverrides(
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val generationParams: AiChatGenerationParams? = null,
+    val appearance: AiChatAppearance? = null,
+    val extraInstructions: AiChatExtraInstructions? = null,
+    val memoryConfig: AiChatMemoryConfig? = null
+) {
+    val hasAnyOverride: Boolean
+        get() = providerId != null ||
+            !modelId.isNullOrBlank() ||
+            generationParams != null ||
+            appearance != null ||
+            (extraInstructions != null && !extraInstructions.isBlank) ||
+            memoryConfig != null
+}
+
+@Serializable
+data class AiChatCharacter(
+    val id: String,
+    val name: String,
+    val avatarPath: String? = null,
+    val description: String = "",
+    val personality: String = "",
+    val behaviorInstructions: String = "",
+    val scenario: String = "",
+    val firstMessage: String = "",
+    val exampleDialogues: String = "",
+    val extraModelInstructions: String = "",
+    val overrides: AiChatCharacterOverrides = AiChatCharacterOverrides(),
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+/**
+ * Portable JSON card for exporting/importing characters.
+ * Intentionally omits API keys, provider credentials, and device file paths.
+ */
+@Serializable
+data class AiChatCharacterExport(
+    val schemaVersion: Int = AI_CHAT_EXPORT_SCHEMA_VERSION,
+    val name: String,
+    val description: String = "",
+    val personality: String = "",
+    val behaviorInstructions: String = "",
+    val scenario: String = "",
+    val firstMessage: String = "",
+    val exampleDialogues: String = "",
+    val extraModelInstructions: String = "",
+    val extraInstructions: AiChatExtraInstructions = AiChatExtraInstructions.EMPTY
+) {
+    fun toCharacter(newId: String, nowMs: Long): AiChatCharacter = AiChatCharacter(
+        id = newId,
+        name = name.trim().take(80).ifEmpty { "Personaje importado" },
+        avatarPath = null, // Never import arbitrary local filesystem paths
+        description = description.take(6000),
+        personality = personality.take(6000),
+        behaviorInstructions = behaviorInstructions.take(6000),
+        scenario = scenario.take(6000),
+        firstMessage = firstMessage.take(8000),
+        exampleDialogues = exampleDialogues.take(8000),
+        extraModelInstructions = extraModelInstructions.take(6000),
+        overrides = AiChatCharacterOverrides(
+            extraInstructions = if (extraInstructions.isBlank) null else AiChatExtraInstructions(
+                characterInstructions = extraInstructions.characterInstructions.take(4000),
+                systemInstructions = extraInstructions.systemInstructions.take(4000),
+                personalityAndStyle = extraInstructions.personalityAndStyle.take(4000),
+                messageFormat = extraInstructions.messageFormat.take(3000),
+                additionalContext = extraInstructions.additionalContext.take(4000)
+            )
+        ),
+        createdAtMs = nowMs,
+        updatedAtMs = nowMs
+    )
+}
+
+fun AiChatCharacter.toExportCard(): AiChatCharacterExport = AiChatCharacterExport(
+    schemaVersion = AI_CHAT_EXPORT_SCHEMA_VERSION,
+    name = name,
+    description = description,
+    personality = personality,
+    behaviorInstructions = behaviorInstructions,
+    scenario = scenario,
+    firstMessage = firstMessage,
+    exampleDialogues = exampleDialogues,
+    extraModelInstructions = extraModelInstructions,
+    extraInstructions = overrides.extraInstructions ?: AiChatExtraInstructions.EMPTY
+)
+
+@Serializable
+data class AiChatConversationMemory(
+    val summary: String = "",
+    val persistentNotes: String = "",
+    val summarizedUpToMessageId: String? = null,
+    val updatedAtMs: Long = 0L
+) {
+    val isEmpty: Boolean
+        get() = summary.isBlank() && persistentNotes.isBlank()
+}
+
+@Serializable
+data class AiChatMessage(
+    val id: String,
+    val role: String, // "user" or "assistant"
+    val content: String,
+    val createdAtMs: Long = 0L,
+    val editedAtMs: Long? = null,
+    val isError: Boolean = false
+)
+
+@Serializable
+data class AiChatConversation(
+    val id: String,
+    val characterId: String,
+    val title: String,
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val memory: AiChatConversationMemory = AiChatConversationMemory(),
+    val messages: List<AiChatMessage> = emptyList()
+)
+
+@Serializable
+data class AiChatConversationSummary(
+    val id: String,
+    val characterId: String,
+    val title: String,
+    val updatedAtMs: Long = 0L,
+    val messageCount: Int = 0,
+    val lastPreview: String = ""
+)
+
+fun AiChatConversation.toSummary(): AiChatConversationSummary {
+    val lastText = messages.lastOrNull { !it.isError }?.content
+        ?.replace('\n', ' ')
+        ?.replace(Regex("\\s+"), " ")
+        ?.trim()
+        ?.take(90)
+        .orEmpty()
+    return AiChatConversationSummary(
+        id = id,
+        characterId = characterId,
+        title = title,
+        updatedAtMs = updatedAtMs,
+        messageCount = messages.size,
+        lastPreview = lastText
+    )
+}
+
+/**
+ * Metadata for a user-imported private LLM file stored strictly inside the
+ * AI Chat module's internal directory (`filesDir/ai_chat_models/`).
+ * Completely separate from the manga/book translator models and never exported.
+ */
+@Serializable
+data class AiChatLocalModel(
+    val id: String,
+    val displayName: String,
+    val fileName: String,
+    val filePath: String,
+    val fileSizeBytes: Long = 0L,
+    val contextTokens: Int = 4096,
+    val preferGpu: Boolean = true,
+    val notes: String = "",
+    val importedAtMs: Long = 0L
+)
+
+@Serializable
+data class AiChatGlobalConfig(
+    val providers: List<AiChatProviderProfile> = DEFAULT_AI_CHAT_PROVIDERS,
+    val defaultProviderId: String = AI_CHAT_PROVIDER_GEMINI_ID,
+    val defaultModelId: String = "gemini-2.5-flash",
+    val userDisplayName: String = AI_CHAT_DEFAULT_USER_NAME,
+    val proxy: AiChatProxyConfig = AiChatProxyConfig(),
+    val defaultGenerationParams: AiChatGenerationParams = AiChatGenerationParams.DEFAULT,
+    val defaultAppearance: AiChatAppearance = AiChatAppearance.DEFAULT,
+    val defaultMemoryConfig: AiChatMemoryConfig = AiChatMemoryConfig.DEFAULT,
+    val defaultExtraInstructions: AiChatExtraInstructions = AiChatExtraInstructions.EMPTY,
+    val localModels: List<AiChatLocalModel> = emptyList(),
+    val activeCharacterId: String? = null,
+    val activeConversationByCharacter: Map<String, String> = emptyMap()
+) {
+    fun normalizedProviders(): List<AiChatProviderProfile> {
+        val base = providers.ifEmpty { DEFAULT_AI_CHAT_PROVIDERS }
+        if (base.any { it.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL }) return base
+        val onDevice = DEFAULT_AI_CHAT_PROVIDERS.first { it.id == AI_CHAT_PROVIDER_ON_DEVICE_ID }
+        return base + onDevice
+    }
+}
+
+data class AiChatEffectiveConfig(
+    val provider: AiChatProviderProfile,
+    val modelId: String,
+    val generationParams: AiChatGenerationParams,
+    val appearance: AiChatAppearance,
+    val memoryConfig: AiChatMemoryConfig,
+    val globalInstructions: AiChatExtraInstructions,
+    val characterInstructions: AiChatExtraInstructions,
+    val usesProviderOverride: Boolean,
+    val usesModelOverride: Boolean,
+    val usesParamsOverride: Boolean,
+    val usesAppearanceOverride: Boolean,
+    val usesMemoryOverride: Boolean
+)
+
+data class AiChatPromptMessage(
+    val role: String, // "user" or "assistant"
+    val content: String
+)
+
+data class AiChatBuiltPrompt(
+    val systemPrompt: String,
+    val messages: List<AiChatPromptMessage>,
+    val omittedEarlierCount: Int
+)
+
+object AiChatPromptBuilder {
+
+    fun resolveEffectiveConfig(
+        global: AiChatGlobalConfig,
+        character: AiChatCharacter?
+    ): AiChatEffectiveConfig {
+        val providers = global.normalizedProviders()
+        val overrides = character?.overrides
+        val overrideProvider = overrides?.providerId?.let { id -> providers.firstOrNull { it.id == id } }
+        val defaultProvider = providers.firstOrNull { it.id == global.defaultProviderId } ?: providers.first()
+        val resolvedProvider = overrideProvider ?: defaultProvider
+
+        val overrideModel = overrides?.modelId?.trim().orEmpty()
+        val resolvedModel = when {
+            overrideModel.isNotEmpty() -> overrideModel
+            overrideProvider != null -> resolvedProvider.modelId.trim()
+            global.defaultModelId.trim().isNotEmpty() -> global.defaultModelId.trim()
+            else -> resolvedProvider.modelId.trim()
+        }
+
+        val rawParams = overrides?.generationParams ?: global.defaultGenerationParams
+        val validatedParams = rawParams.validatedFor(resolvedProvider.format)
+
+        return AiChatEffectiveConfig(
+            provider = resolvedProvider,
+            modelId = resolvedModel,
+            generationParams = validatedParams,
+            appearance = (overrides?.appearance ?: global.defaultAppearance).clamped(),
+            memoryConfig = (overrides?.memoryConfig ?: global.defaultMemoryConfig).clamped(),
+            globalInstructions = global.defaultExtraInstructions,
+            characterInstructions = overrides?.extraInstructions ?: AiChatExtraInstructions.EMPTY,
+            usesProviderOverride = overrideProvider != null,
+            usesModelOverride = overrideModel.isNotEmpty(),
+            usesParamsOverride = overrides?.generationParams != null,
+            usesAppearanceOverride = overrides?.appearance != null,
+            usesMemoryOverride = overrides?.memoryConfig != null
+        )
+    }
+
+    fun replacePlaceholders(text: String, charName: String, userName: String): String {
+        if (text.isEmpty()) return text
+        val safeChar = charName.trim().ifEmpty { "Personaje" }
+        val safeUser = userName.trim().ifEmpty { AI_CHAT_DEFAULT_USER_NAME }
+        return text
+            .replace("{{char}}", safeChar, ignoreCase = true)
+            .replace("{{user}}", safeUser, ignoreCase = true)
+    }
+
+    fun buildSystemPrompt(
+        character: AiChatCharacter,
+        effective: AiChatEffectiveConfig,
+        memory: AiChatConversationMemory,
+        userName: String
+    ): String {
+        val sections = mutableListOf<String>()
+        val seen = linkedSetOf<String>()
+
+        fun addSection(header: String, rawBody: String) {
+            val cleaned = replacePlaceholders(rawBody.trim(), character.name, userName)
+            if (cleaned.isEmpty()) return
+            val key = "$header::${cleaned.lowercase()}"
+            if (seen.add(key)) {
+                sections += "[$header]\n$cleaned"
+            }
+        }
+
+        addSection("Identidad del personaje", "Nombre: ${character.name.trim()}")
+        addSection("Descripción", character.description)
+        addSection("Personalidad", character.personality)
+        addSection("Instrucciones de comportamiento", character.behaviorInstructions)
+        addSection("Escenario y contexto", character.scenario)
+        addSection("Diálogos de ejemplo", character.exampleDialogues)
+        addSection("Instrucciones adicionales del personaje", character.extraModelInstructions)
+
+        // Combine global & per-character instructions cleanly without duplicates.
+        val g = effective.globalInstructions
+        val c = effective.characterInstructions
+        addSection("Instrucciones del sistema (general)", g.systemInstructions)
+        addSection("Instrucciones del sistema", c.systemInstructions)
+        addSection("Instrucciones de personaje", c.characterInstructions.ifBlank { g.characterInstructions })
+        addSection("Estilo y personalidad de respuesta", c.personalityAndStyle.ifBlank { g.personalityAndStyle })
+        addSection("Formato de mensajes", c.messageFormat.ifBlank { g.messageFormat })
+        addSection("Contexto adicional", listOf(g.additionalContext, c.additionalContext).filter { it.isNotBlank() }.joinToString("\n\n"))
+
+        if (effective.memoryConfig.enabled && !memory.isEmpty) {
+            val memParts = mutableListOf<String>()
+            if (memory.persistentNotes.isNotBlank()) {
+                memParts += "Notas persistentes:\n${memory.persistentNotes.trim()}"
+            }
+            if (memory.summary.isNotBlank()) {
+                memParts += "Resumen de la conversación previa:\n${memory.summary.trim()}"
+            }
+            addSection(
+                "Memoria de la conversación (hechos confirmados, no inventar recuerdos)",
+                memParts.joinToString("\n\n")
+            )
+        }
+
+        return sections.joinToString("\n\n")
+    }
+
+    /**
+     * Builds the request payload without mutating [conversation.messages] and without
+     * duplicating the system prompt inside the message list.
+     */
+    fun buildRequest(
+        character: AiChatCharacter,
+        conversation: AiChatConversation,
+        effective: AiChatEffectiveConfig,
+        userName: String
+    ): AiChatBuiltPrompt {
+        val systemPrompt = buildSystemPrompt(character, effective, conversation.memory, userName)
+        val validMessages = conversation.messages
+            .filter { !it.isError && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
+
+        val windowSize = effective.memoryConfig.contextWindowMessages.coerceIn(4, 120)
+        val omitted = (validMessages.size - windowSize).coerceAtLeast(0)
+        val windowed = if (omitted > 0) validMessages.takeLast(windowSize) else validMessages
+
+        val mapped = windowed.map { msg ->
+            AiChatPromptMessage(
+                role = msg.role,
+                content = replacePlaceholders(msg.content, character.name, userName)
+            )
+        }
+        return AiChatBuiltPrompt(
+            systemPrompt = systemPrompt,
+            messages = mapped,
+            omittedEarlierCount = omitted
+        )
+    }
+
+    fun buildSummaryPrompt(
+        characterName: String,
+        userName: String,
+        existingMemory: AiChatConversationMemory,
+        messagesToSummarize: List<AiChatMessage>,
+        config: AiChatMemoryConfig
+    ): Pair<String, String> {
+        val priorities = mutableListOf<String>()
+        if (config.preserveEvents) priorities += "eventos relevantes y decisiones tomadas"
+        if (config.preserveRelationships) priorities += "relaciones, vínculos y cambios emocionales"
+        if (config.preserveTraits) priorities += "rasgos, gustos o hábitos revelados"
+        if (config.preserveFacts) priorities += "hechos concretos, lugares, objetos y nombres propios"
+        val focus = priorities.ifEmpty { listOf("hechos y eventos importantes") }.joinToString(", ")
+
+        val system = buildString {
+            appendLine("Eres un asistente encargado de redactar un resumen factual y conciso de una conversación.")
+            appendLine("Reglas estrictas:")
+            appendLine("- Conserva únicamente información que aparezca explícitamente en el resumen previo o en los mensajes.")
+            appendLine("- NO inventes recuerdos, suposiciones ni eventos que no hayan ocurrido.")
+            appendLine("- NO cambies ni contradigas hechos ya confirmados salvo que la conversación los corrija explícitamente.")
+            appendLine("- Prioriza: $focus.")
+            appendLine("- Responde en español, en texto claro y compacto (máximo ~300 palabras), usando viñetas cortas si ayuda.")
+        }
+
+        val safeChar = characterName.trim().ifEmpty { "Personaje" }
+        val safeUser = userName.trim().ifEmpty { AI_CHAT_DEFAULT_USER_NAME }
+        val userPrompt = buildString {
+            if (existingMemory.summary.isNotBlank()) {
+                appendLine("RESUMEN ACTUAL:")
+                appendLine(existingMemory.summary.trim())
+                appendLine()
+            }
+            if (existingMemory.persistentNotes.isNotBlank()) {
+                appendLine("NOTAS PERSISTENTES (solo referencia, no las repitas literalmente si no hace falta):")
+                appendLine(existingMemory.persistentNotes.trim())
+                appendLine()
+            }
+            appendLine("MENSAJES A INTEGRAR:")
+            messagesToSummarize.filter { !it.isError && it.content.isNotBlank() }.forEach { msg ->
+                val speaker = if (msg.role == "user") safeUser else safeChar
+                appendLine("$speaker: ${msg.content.trim()}")
+            }
+            appendLine()
+            append("Devuelve el resumen actualizado e integrado.")
+        }
+        return system to userPrompt
+    }
+}
+
+enum class AiChatTextSpanKind {
+    NORMAL,
+    ITALIC,
+    BOLD,
+    BOLD_ITALIC,
+    INLINE_CODE,
+    DIALOGUE
+}
+
+data class AiChatTextSpan(
+    val text: String,
+    val kind: AiChatTextSpanKind
+)
+
+sealed class AiChatTextBlock {
+    data class Paragraph(val spans: List<AiChatTextSpan>) : AiChatTextBlock()
+    data class CodeBlock(val language: String, val code: String) : AiChatTextBlock()
+}
+
+/**
+ * Pure-JVM markdown & roleplay text parser.
+ * Recognizes fenced code blocks (```), inline code (`), bold-italic (***),
+ * bold (**), italic (*), and quoted dialogues ("...", “...”, «...») while
+ * preserving newlines and leaving unclosed markers safely as plain text.
+ */
+object AiChatTextParser {
+
+    fun parseBlocks(raw: String): List<AiChatTextBlock> {
+        if (raw.isEmpty()) return emptyList()
+        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val blocks = mutableListOf<AiChatTextBlock>()
+        val textBuffer = StringBuilder()
+
+        fun flushParagraph() {
+            if (textBuffer.isNotEmpty()) {
+                blocks += AiChatTextBlock.Paragraph(parseInline(textBuffer.toString()))
+                textBuffer.setLength(0)
+            }
+        }
+
+        val lines = normalized.split('\n')
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("```")) {
+                val closeIdx = ((i + 1) until lines.size).firstOrNull {
+                    lines[it].trimStart().startsWith("```")
+                }
+                if (closeIdx != null) {
+                    flushParagraph()
+                    val lang = trimmed.removePrefix("```").trim().take(24)
+                    val code = lines.subList(i + 1, closeIdx).joinToString("\n")
+                    blocks += AiChatTextBlock.CodeBlock(language = lang, code = code)
+                    i = closeIdx + 1
+                    continue
+                }
+            }
+            if (textBuffer.isNotEmpty()) textBuffer.append('\n')
+            textBuffer.append(line)
+            i++
+        }
+        flushParagraph()
+        return blocks
+    }
+
+    fun parseInline(text: String): List<AiChatTextSpan> {
+        if (text.isEmpty()) return emptyList()
+        val spans = mutableListOf<AiChatTextSpan>()
+        val plain = StringBuilder()
+        var i = 0
+        val n = text.length
+
+        fun flushPlain() {
+            if (plain.isNotEmpty()) {
+                spans += AiChatTextSpan(plain.toString(), AiChatTextSpanKind.NORMAL)
+                plain.setLength(0)
+            }
+        }
+
+        while (i < n) {
+            val ch = text[i]
+
+            // Inline code: `...`
+            if (ch == '`') {
+                val end = text.indexOf('`', i + 1)
+                if (end > i + 1 && !text.substring(i + 1, end).contains('\n')) {
+                    flushPlain()
+                    spans += AiChatTextSpan(text.substring(i + 1, end), AiChatTextSpanKind.INLINE_CODE)
+                    i = end + 1
+                    continue
+                }
+            }
+
+            // Bold + italic: ***...***
+            if (ch == '*' && i + 2 < n && text[i + 1] == '*' && text[i + 2] == '*') {
+                val end = text.indexOf("***", i + 3)
+                if (end > i + 3) {
+                    flushPlain()
+                    spans += AiChatTextSpan(text.substring(i + 3, end), AiChatTextSpanKind.BOLD_ITALIC)
+                    i = end + 3
+                    continue
+                }
+            }
+
+            // Bold: **...**
+            if (ch == '*' && i + 1 < n && text[i + 1] == '*') {
+                val end = text.indexOf("**", i + 2)
+                if (end > i + 2) {
+                    flushPlain()
+                    spans += AiChatTextSpan(text.substring(i + 2, end), AiChatTextSpanKind.BOLD)
+                    i = end + 2
+                    continue
+                }
+            }
+
+            // Italic: *...*
+            if (ch == '*' && (i + 1 >= n || !text[i + 1].isWhitespace())) {
+                val end = findSingleAsteriskClose(text, i + 1)
+                if (end > i + 1) {
+                    flushPlain()
+                    spans += AiChatTextSpan(text.substring(i + 1, end), AiChatTextSpanKind.ITALIC)
+                    i = end + 1
+                    continue
+                }
+            }
+
+            // Quoted dialogue: "...", “...”, «...»
+            val closingQuote = when (ch) {
+                '"' -> '"'
+                '\u201C' -> '\u201D'
+                '\u00AB' -> '\u00BB'
+                else -> null
+            }
+            if (closingQuote != null) {
+                val end = findQuoteClose(text, i + 1, closingQuote)
+                if (end > i + 1) {
+                    flushPlain()
+                    spans += AiChatTextSpan(text.substring(i, end + 1), AiChatTextSpanKind.DIALOGUE)
+                    i = end + 1
+                    continue
+                }
+            }
+
+            plain.append(ch)
+            i++
+        }
+        flushPlain()
+        return spans
+    }
+
+    private fun findSingleAsteriskClose(text: String, start: Int): Int {
+        var j = start
+        while (j < text.length) {
+            if (text[j] == '\n') return -1
+            if (text[j] == '*') {
+                val prevWs = text[j - 1].isWhitespace()
+                val nextStar = j + 1 < text.length && text[j + 1] == '*'
+                if (!prevWs && !nextStar) return j
+            }
+            j++
+        }
+        return -1
+    }
+
+    private fun findQuoteClose(text: String, start: Int, closing: Char): Int {
+        var j = start
+        while (j < text.length) {
+            if (text[j] == '\n') return -1
+            if (text[j] == closing && text[j - 1] != '\\') return j
+            j++
+        }
+        return -1
+    }
+}
+
+data class AiChatLocalModelFileCheck(
+    val isSupported: Boolean,
+    val extension: String,
+    val errorMessage: String? = null
+)
+
+object AiChatLocalModelValidator {
+
+    val SUPPORTED_EXTENSIONS: Set<String> = setOf("litertlm", "task")
+    private val EXTERNAL_RUNTIME_EXTENSIONS: Set<String> = setOf("gguf", "safetensors", "pth", "pt", "onnx", "bin")
+    const val MIN_CONTEXT_TOKENS = 1024
+    const val MAX_CONTEXT_TOKENS = 16384
+    const val FREE_DISK_HEADROOM_BYTES = 150L * 1024L * 1024L
+
+    fun classifyFileName(fileName: String): AiChatLocalModelFileCheck {
+        val clean = fileName.trim()
+        if (clean.isEmpty()) {
+            return AiChatLocalModelFileCheck(false, "", "No se pudo determinar el nombre del archivo seleccionado.")
+        }
+        val dot = clean.lastIndexOf('.')
+        val ext = if (dot >= 0 && dot < clean.lastIndex) clean.substring(dot + 1).lowercase() else ""
+        if (ext in SUPPORTED_EXTENSIONS) {
+            return AiChatLocalModelFileCheck(true, ext)
+        }
+        if (ext == "gguf") {
+            return AiChatLocalModelFileCheck(
+                isSupported = false,
+                extension = ext,
+                errorMessage = "El motor local integrado (LiteRT-LM) ejecuta archivos .litertlm y .task. Para usar un archivo .gguf privado en local, cárgalo en Ollama o LM Studio y selecciona ese proveedor."
+            )
+        }
+        if (ext in EXTERNAL_RUNTIME_EXTENSIONS) {
+            return AiChatLocalModelFileCheck(
+                isSupported = false,
+                extension = ext,
+                errorMessage = "Formato .$ext no compatible directamente con LiteRT-LM en el dispositivo. Importa un modelo .litertlm o .task (o sírvelo vía Ollama / LM Studio)."
+            )
+        }
+        return AiChatLocalModelFileCheck(
+            isSupported = false,
+            extension = ext,
+            errorMessage = "Formato no soportado. Selecciona un archivo de modelo privado .litertlm o .task."
+        )
+    }
+
+    fun deriveDisplayName(fileName: String): String {
+        val clean = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val stem = clean.substringBeforeLast('.', clean)
+        return stem
+            .replace(Regex("[_\\-]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(60)
+            .ifEmpty { "Modelo privado" }
+    }
+
+    fun sanitizeModelFileName(fileName: String): String {
+        val clean = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val ext = clean.substringAfterLast('.', "").lowercase().takeIf { it in SUPPORTED_EXTENSIONS } ?: "litertlm"
+        val stem = clean.substringBeforeLast('.', "model")
+            .replace(Regex("[^A-Za-z0-9._\\-]"), "_")
+            .trim('.')
+            .take(64)
+            .ifEmpty { "model" }
+        return "$stem.$ext"
+    }
+
+    fun clampContextTokens(value: Int): Int = value.coerceIn(MIN_CONTEXT_TOKENS, MAX_CONTEXT_TOKENS)
+
+    /**
+     * Formats multi-turn conversation messages for a single LiteRT-LM `sendMessageAsync`
+     * call while keeping system instructions inside `ConversationConfig.systemInstruction`.
+     */
+    fun buildTranscriptUserPrompt(
+        messages: List<AiChatPromptMessage>,
+        charName: String,
+        userName: String
+    ): String {
+        val safeChar = charName.trim().ifEmpty { "Personaje" }
+        val safeUser = userName.trim().ifEmpty { AI_CHAT_DEFAULT_USER_NAME }
+        val nonEmpty = messages.filter { it.content.isNotBlank() }
+        if (nonEmpty.isEmpty()) return "Hola."
+        if (nonEmpty.size == 1 && nonEmpty.first().role == "user") {
+            return nonEmpty.first().content.trim()
+        }
+        return buildString {
+            appendLine("Historial reciente de la conversación:")
+            appendLine()
+            nonEmpty.forEach { msg ->
+                val speaker = if (msg.role == "user") safeUser else safeChar
+                appendLine("$speaker: ${msg.content.trim()}")
+                appendLine()
+            }
+            append("Continúa la conversación respondiendo ahora como $safeChar (sin repetir el prefijo «$safeChar:»):")
+        }
+    }
+}
+
+data class AiChatHeaderParseResult(
+    val headers: Map<String, String>,
+    val errorMessage: String? = null
+)
+
+object AiChatUrlValidator {
+
+    private val HEADER_NAME_REGEX = Regex("^[A-Za-z0-9!#$%&'*+\\-.^_`|~]+$")
+    private val HEX_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
+    private val SAFE_ID_REGEX = Regex("[^A-Za-z0-9_\\-]")
+
+    /**
+     * Allows only http/https URLs with a non-blank host.
+     * Local/LAN http URLs are permitted because users may connect to Ollama or
+     * LM Studio on their device or home network.
+     */
+    fun isValidHttpUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.any { it == '\r' || it == '\n' }) return false
+        return runCatching {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host ?: return false
+            host.isNotBlank() && (uri.port == -1 || uri.port in 1..65535)
+        }.getOrDefault(false)
+    }
+
+    fun isLocalOrLanHost(rawUrl: String): Boolean {
+        val host = runCatching { URI(rawUrl.trim()).host?.lowercase() }.getOrNull() ?: return false
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host == "10.0.2.2") {
+            return true
+        }
+        if (host.endsWith(".local")) return true
+        val parts = host.split('.')
+        if (parts.size == 4) {
+            val nums = parts.map { it.toIntOrNull() }
+            if (nums.all { it != null && it in 0..255 }) {
+                val a = nums[0]!!
+                val b = nums[1]!!
+                return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || a == 127
+            }
+        }
+        return false
+    }
+
+    fun shouldWarnCleartextKey(rawUrl: String, sendsApiKey: Boolean): Boolean {
+        if (!sendsApiKey) return false
+        val trimmed = rawUrl.trim().lowercase()
+        if (!trimmed.startsWith("http://")) return false
+        return !isLocalOrLanHost(trimmed)
+    }
+
+    fun isValidHeaderName(name: String): Boolean {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.length > 128) return false
+        if (trimmed.any { it == '\r' || it == '\n' }) return false
+        return HEADER_NAME_REGEX.matches(trimmed)
+    }
+
+    fun parseExtraHeaders(rawJson: String): AiChatHeaderParseResult {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return AiChatHeaderParseResult(emptyMap())
+        val parsed = runCatching { AiChatJson.parseToJsonElement(trimmed) }.getOrElse {
+            return AiChatHeaderParseResult(emptyMap(), "Las cabeceras extra deben ser un JSON válido (ej. {\"HTTP-Referer\": \"https://...\"}).")
+        }
+        if (parsed !is JsonObject) {
+            return AiChatHeaderParseResult(emptyMap(), "Las cabeceras extra deben ser un objeto JSON clave/valor.")
+        }
+        val out = linkedMapOf<String, String>()
+        for ((key, value) in parsed.entries) {
+            if (!isValidHeaderName(key)) {
+                return AiChatHeaderParseResult(emptyMap(), "Nombre de cabecera inválido: no se permiten espacios ni saltos de línea.")
+            }
+            if (value !is JsonPrimitive || !value.isString) {
+                return AiChatHeaderParseResult(emptyMap(), "El valor de la cabecera '$key' debe ser texto.")
+            }
+            val v = value.content
+            if (v.any { it == '\r' || it == '\n' }) {
+                return AiChatHeaderParseResult(emptyMap(), "El valor de la cabecera '$key' no puede contener saltos de línea.")
+            }
+            out[key.trim()] = v
+        }
+        return AiChatHeaderParseResult(out)
+    }
+
+    fun validateProxy(proxy: AiChatProxyConfig): String? {
+        if (!proxy.enabled) return null
+        val type = proxy.type.uppercase()
+        if (type != "HTTP" && type != "SOCKS") return "Tipo de proxy no soportado (usa HTTP o SOCKS)."
+        val host = proxy.host.trim()
+        if (host.isEmpty() || host.any { it.isWhitespace() || it == '\r' || it == '\n' || it == '/' }) {
+            return "Indica un host de proxy válido (sin esquema ni espacios)."
+        }
+        if (proxy.port !in 1..65535) {
+            return "El puerto del proxy debe estar entre 1 y 65535."
+        }
+        return null
+    }
+
+    fun normalizeHexColor(raw: String, fallback: String): String {
+        val candidate = raw.trim().let { if (it.startsWith("#")) it else "#$it" }.uppercase()
+        return if (HEX_COLOR_REGEX.matches(candidate)) candidate else fallback
+    }
+
+    fun sanitizeId(raw: String): String {
+        return raw.replace(SAFE_ID_REGEX, "_").take(64).ifEmpty { "item" }
+    }
+}

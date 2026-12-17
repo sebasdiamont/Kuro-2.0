@@ -550,7 +550,9 @@ object LocalProseTranslationManager {
         targetLang: String,
         segments: List<Pair<String, String>>,
         contextWindow: BookTranslationContext? = null,
-        preserveInlineMarkers: Boolean = true
+        preserveInlineMarkers: Boolean = true,
+        isMangaMode: Boolean = false,
+        linkedContinuationPairs: List<Pair<Int, Int>> = emptyList()
     ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
         if (segments.isEmpty()) return@withContext Result.success(emptyMap())
         val appCtx = appContextRef ?: return@withContext Result.failure(
@@ -587,7 +589,9 @@ object LocalProseTranslationManager {
             preserveInlineMarkers = preserveInlineMarkers,
             maxContextExcerptChars = spec.maxContextExcerptChars,
             prependNoThinkInSystem = spec.prependNoThinkInSystem,
-            maxModelContextTokens = spec.contextTokens
+            maxModelContextTokens = spec.contextTokens,
+            isMangaMode = isMangaMode,
+            linkedContinuationPairs = linkedContinuationPairs
         )
 
         // Gentle thermal cooldown if the phone reports severe throttling to avoid sudden slowdown/kills
