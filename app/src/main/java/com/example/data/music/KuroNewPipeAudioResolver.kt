@@ -115,9 +115,9 @@ internal object KuroNewPipeAudioResolver {
 
             val bitrateKbps = (audio.averageBitrate / 1000).coerceAtLeast(0)
             val codec = when {
-                audio.mime.contains("opus", ignoreCase = true) -> "Opus"
-                audio.mime.contains("mp4a", ignoreCase = true) ||
-                    audio.mime.contains("audio/mp4", ignoreCase = true) -> "AAC"
+                audio.format?.mimeType.orEmpty().contains("opus", ignoreCase = true) -> "Opus"
+                audio.format?.mimeType.orEmpty().contains("mp4a", ignoreCase = true) ||
+                    audio.format?.mimeType.orEmpty().contains("audio/mp4", ignoreCase = true) -> "AAC"
                 else -> audio.format?.name ?: "Audio"
             }
             ResolvedMusicStream(
