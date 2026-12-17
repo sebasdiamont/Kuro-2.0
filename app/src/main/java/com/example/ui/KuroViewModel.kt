@@ -347,14 +347,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val error: String? = null
     )
 
-    data class Kuro MusicHomeUiState(
+    data class KuroMusicHomeUiState(
         val feed: KuroMusicHomeFeed = KuroMusicHomeFeed(),
         val selectedChipParams: String? = null,
         val isLoading: Boolean = false,
         val error: String? = null
     )
 
-    data class Kuro MusicExploreUiState(
+    data class KuroMusicExploreUiState(
         val sections: List<KuroMusicMoodSection> = emptyList(),
         val isLoading: Boolean = false,
         val error: String? = null,
@@ -363,7 +363,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val isLoadingMoodDetail: Boolean = false
     )
 
-    data class Kuro MusicDetailUiState(
+    data class KuroMusicDetailUiState(
         val stack: List<KuroMusicDetailPage> = emptyList(),
         val isLoading: Boolean = false,
         val error: String? = null
@@ -383,14 +383,14 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private val _kuroMusicTab = MutableStateFlow(KuroMusicTab.HOME)
     val kuroMusicTab: StateFlow<KuroMusicTab> = _kuroMusicTab.asStateFlow()
 
-    private val _musicHomeUiState = MutableStateFlow(Kuro MusicHomeUiState())
-    val musicHomeUiState: StateFlow<Kuro MusicHomeUiState> = _musicHomeUiState.asStateFlow()
+    private val _musicHomeUiState = MutableStateFlow(KuroMusicHomeUiState())
+    val musicHomeUiState: StateFlow<KuroMusicHomeUiState> = _musicHomeUiState.asStateFlow()
 
-    private val _musicExploreUiState = MutableStateFlow(Kuro MusicExploreUiState())
-    val musicExploreUiState: StateFlow<Kuro MusicExploreUiState> = _musicExploreUiState.asStateFlow()
+    private val _musicExploreUiState = MutableStateFlow(KuroMusicExploreUiState())
+    val musicExploreUiState: StateFlow<KuroMusicExploreUiState> = _musicExploreUiState.asStateFlow()
 
-    private val _musicDetailUiState = MutableStateFlow(Kuro MusicDetailUiState())
-    val musicDetailUiState: StateFlow<Kuro MusicDetailUiState> = _musicDetailUiState.asStateFlow()
+    private val _musicDetailUiState = MutableStateFlow(KuroMusicDetailUiState())
+    val musicDetailUiState: StateFlow<KuroMusicDetailUiState> = _musicDetailUiState.asStateFlow()
 
     private val _musicSearchUiState = MutableStateFlow(MusicSearchUiState())
     val musicSearchUiState: StateFlow<MusicSearchUiState> = _musicSearchUiState.asStateFlow()
@@ -705,6 +705,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 musicLibraryManager.recordPlayback(trackId, resolvedDurMs)
             }
         }
+        musicPlayerController.streamResolver = { track ->
+            kuroMusicInnertube.resolvePlayableStream(track.sourceVideoId)
+        }
         musicPlayerController.streamUrlResolver = { track ->
             kuroMusicInnertube.resolvePlayableStreamUrl(track.sourceVideoId)
         }
@@ -715,6 +718,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 emptyList()
             }
         }
+        musicPlayerController.restorePersistedState()
         viewModelScope.launch {
             musicLibraryManager.tracks.collect { list ->
                 musicPlayerController.refreshTrackMetadata(list)
@@ -8049,7 +8053,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         musicSearchJob = viewModelScope.launch {
-            val res = kuroMusicInnertube.searchKuro Music(clean, activeFilter)
+            val res = kuroMusicInnertube.searchKuroMusic(clean, activeFilter)
             res.onSuccess { resp ->
                 if (resp.results.isNotEmpty() || resp.topResult != null) {
                     _musicSearchUiState.update {
@@ -8154,7 +8158,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 val plId = if (createPlaylist) {
                     musicLibraryManager.createPlaylist(
                         name = collection.title,
-                        description = "Importada desde Kuro Music Music"
+                        description = "Importada desde Kuro Music"
                     ).id
                 } else null
                 musicDownloaderService.enqueueTracks(items, targetPlaylistId = plId)
@@ -8213,6 +8217,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             musicLibraryManager.deleteTracks(setOf(trackId), musicLyricsStore)
             showSnackbar("Canción eliminada")
+        }
+    }
+
+    fun importLocalMusicFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val imported = musicLibraryManager.importLocalAudioUris(uris)
+            if (imported.isNotEmpty()) {
+                showSnackbar("${imported.size} pista(s) importada(s) a Kuro Music")
+            } else {
+                showSnackbar("No se pudieron importar los archivos de audio seleccionados")
+            }
         }
     }
 

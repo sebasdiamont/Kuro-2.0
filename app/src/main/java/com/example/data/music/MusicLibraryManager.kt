@@ -1,6 +1,9 @@
 package com.example.data.music
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -150,6 +153,85 @@ class MusicLibraryManager(context: Context) {
             persistLocked()
             entry
         }
+    }
+
+    suspend fun importLocalAudioUris(uris: List<Uri>): List<MusicTrack> {
+        if (uris.isEmpty()) return emptyList()
+        val imported = ArrayList<MusicTrack>()
+        withContext(Dispatchers.IO) {
+            for (uri in uris) {
+                runCatching {
+                    val doc = DocumentFile.fromSingleUri(appContext, uri)
+                    val rawName = doc?.name?.trim().orEmpty().ifBlank { "audio_${UUID.randomUUID().toString().take(6)}.m4a" }
+                    val ext = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        .takeIf { it in setOf("mp3", "m4a", "aac", "flac", "ogg", "opus", "wav", "webm") }
+                        ?: "m4a"
+                    val trackId = "loc_${UUID.randomUUID().toString().take(10)}"
+                    val destAudio = File(audioDir, "$trackId.$ext")
+                    appContext.contentResolver.openInputStream(uri)?.use { input ->
+                        destAudio.outputStream().use { out -> input.copyTo(out) }
+                    } ?: return@runCatching
+
+                    if (!destAudio.exists() || destAudio.length() <= 0L) {
+                        destAudio.delete()
+                        return@runCatching
+                    }
+
+                    var metaTitle = ""
+                    var metaArtist = ""
+                    var metaAlbum = ""
+                    var metaDurationMs = 0L
+                    var coverFile: File? = null
+
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(destAudio.absolutePath)
+                        metaTitle = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty().trim()
+                        metaArtist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty().trim()
+                            .ifBlank { mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST).orEmpty().trim() }
+                        metaAlbum = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty().trim()
+                        metaDurationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        mmr.embeddedPicture?.takeIf { it.isNotEmpty() }?.let { artBytes ->
+                            val outCover = File(coverDir, "${trackId}.jpg")
+                            outCover.writeBytes(artBytes)
+                            if (outCover.exists() && outCover.length() > 0L) coverFile = outCover
+                        }
+                    } catch (_: Throwable) {
+                        // Fall back cleanly to filename metadata
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+
+                    val baseTitle = metaTitle.ifBlank { rawName.substringBeforeLast('.').ifBlank { rawName } }
+                    val mime = when (ext) {
+                        "mp3" -> "audio/mpeg"
+                        "flac" -> "audio/flac"
+                        "ogg", "opus" -> "audio/ogg"
+                        "wav" -> "audio/wav"
+                        "webm" -> "audio/webm"
+                        else -> "audio/mp4"
+                    }
+
+                    val entry = addDownloadedTrack(
+                        trackId = trackId,
+                        title = baseTitle,
+                        artist = metaArtist.ifBlank { "Archivo local" },
+                        album = metaAlbum.ifBlank { "Música del dispositivo" },
+                        durationMs = metaDurationMs,
+                        audioFile = destAudio,
+                        coverFile = coverFile,
+                        mimeType = mime,
+                        sourceUrl = uri.toString(),
+                        sourceVideoId = "",
+                        targetPlaylistId = null,
+                        thumbnailUrl = "",
+                        isExplicit = false
+                    )
+                    imported.add(entry)
+                }
+            }
+        }
+        return imported
     }
 
     suspend fun addSearchHistory(query: String) {

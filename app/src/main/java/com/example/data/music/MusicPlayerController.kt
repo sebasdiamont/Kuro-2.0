@@ -1,15 +1,23 @@
+/*
+ * Contains playback retry & resolving data-source integration patterns adapted from BitChord
+ * (https://github.com/kushagrasinghx/BitChord), licensed under the GNU General Public License v3.0 (GPL-3.0).
+ */
 package com.example.data.music
 
 import android.content.Context
 import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.SystemClock
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,29 +28,55 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
 
+@Serializable
+private data class PersistedMusicPlaybackState(
+    val queue: List<MusicTrack> = emptyList(),
+    val currentIndex: Int = -1,
+    val positionMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatModeName: String = MusicRepeatMode.OFF.name,
+    val autoPlayEnabled: Boolean = true,
+    val equalizerPresetName: String = KuroMusicEqualizerPreset.FLAT.name
+)
+
 /**
- * Dedicated Kuro Music-upgraded Music player controller powered by Media3 ExoPlayer.
- * Supports both local offline audio files and live YouTube Music audio streaming,
- * plus 5-band Equalizer presets, Sleep Timer, AutoPlay radio, and 120ms lyric sync.
+ * Dedicated Kuro Music player controller powered by Media3 ExoPlayer.
+ * Uses [KuroMusicDataSourceFactory] for chunked HTTP streaming with per-client headers,
+ * supports local offline audio files & live YouTube Music streams, automatic mid-stream
+ * fallback retry on 403/404 refusals, 5-band Equalizer presets, Sleep Timer, AutoPlay radio,
+ * 120ms lyric sync, and playback state persistence.
  */
+@OptIn(UnstableApi::class)
 class MusicPlayerController private constructor(
     context: Context
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val persistJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val stateFile = File(File(appContext.filesDir, "kuro_music").apply { mkdirs() }, "playback_state.json")
+
     private var positionTickerJob: Job? = null
     private var streamLoadJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var autoPlayJob: Job? = null
+    private var persistDebounceJob: Job? = null
     private var equalizer: Equalizer? = null
+
+    private var retriedCurrentTrackOnError = false
+    private var pendingSeekPositionMs: Long = 0L
 
     private val _state = MutableStateFlow(MusicPlayerUiState())
     val state: StateFlow<MusicPlayerUiState> = _state.asStateFlow()
 
     var onTrackPlayedCallback: ((trackId: String, resolvedDurationMs: Long) -> Unit)? = null
+    var streamResolver: (suspend (MusicTrack) -> ResolvedMusicStream?)? = null
     var streamUrlResolver: (suspend (MusicTrack) -> Pair<String, String>?)? = null
     var autoPlayTracksProvider: (suspend (MusicTrack) -> List<MusicTrack>)? = null
 
@@ -51,7 +85,9 @@ class MusicPlayerController private constructor(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        val mediaSourceFactory = DefaultMediaSourceFactory(KuroMusicDataSourceFactory(appContext))
         ExoPlayer.Builder(appContext)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -61,11 +97,18 @@ class MusicPlayerController private constructor(
             }
     }
 
+    internal fun getExoPlayerInstance(): ExoPlayer = exoPlayer
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
             syncServiceNotification()
-            if (isPlaying) startPositionTicker() else stopPositionTicker()
+            if (isPlaying) {
+                startPositionTicker()
+            } else {
+                stopPositionTicker()
+                schedulePersistState(immediate = true)
+            }
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -78,12 +121,14 @@ class MusicPlayerController private constructor(
             when (playbackState) {
                 Player.STATE_BUFFERING -> _state.update { it.copy(isBuffering = true, durationMs = dur) }
                 Player.STATE_READY -> {
+                    retriedCurrentTrackOnError = false
                     _state.update { it.copy(isBuffering = false, durationMs = dur, errorMessage = null) }
                     _state.value.currentTrack?.let { tr ->
                         onTrackPlayedCallback?.invoke(tr.id, dur)
                     }
                     initOrApplyEqualizer(exoPlayer.audioSessionId, _state.value.equalizerPreset)
                     syncServiceNotification()
+                    schedulePersistState(immediate = false)
                 }
                 Player.STATE_ENDED -> {
                     _state.update { it.copy(isBuffering = false) }
@@ -94,6 +139,24 @@ class MusicPlayerController private constructor(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val track = _state.value.currentTrack
+            val isLocalFile = track?.filePath?.isNotBlank() == true && File(track.filePath).exists()
+            if (track != null && !isLocalFile && track.sourceVideoId.isNotBlank() && !retriedCurrentTrackOnError) {
+                retriedCurrentTrackOnError = true
+                val resumeAt = exoPlayer.currentPosition.coerceAtLeast(0L)
+                MusicStreamRegistry.forget(track.sourceVideoId)
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = true,
+                        errorMessage = null,
+                        audioCodecLabel = "RECONECTANDO…"
+                    )
+                }
+                loadAndPlayCurrent(resumePositionMs = resumeAt, forceFreshResolve = true)
+                return
+            }
+
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -102,6 +165,55 @@ class MusicPlayerController private constructor(
                 )
             }
             syncServiceNotification()
+        }
+    }
+
+    fun restorePersistedState() {
+        scope.launch {
+            if (_state.value.currentTrack != null || _state.value.queue.isNotEmpty()) return@launch
+            val saved = withContext(Dispatchers.IO) {
+                if (!stateFile.exists()) return@withContext null
+                runCatching {
+                    persistJson.decodeFromString<PersistedMusicPlaybackState>(stateFile.readText())
+                }.getOrNull()
+            } ?: return@launch
+
+            if (_state.value.currentTrack != null || _state.value.queue.isNotEmpty()) return@launch
+
+            val cleanQueue = saved.queue.mapNotNull { t ->
+                val hasLocal = t.filePath.isNotBlank() && File(t.filePath).let { it.exists() && it.length() > 0L }
+                when {
+                    hasLocal -> t
+                    t.sourceVideoId.isNotBlank() -> t.copy(filePath = "", isStreamOnly = true)
+                    else -> null
+                }
+            }
+            if (cleanQueue.isEmpty()) return@launch
+
+            val idx = saved.currentIndex.coerceIn(0, cleanQueue.lastIndex)
+            val current = cleanQueue[idx]
+            val repeatMode = runCatching { MusicRepeatMode.valueOf(saved.repeatModeName) }
+                .getOrDefault(MusicRepeatMode.OFF)
+            val eqPreset = runCatching { KuroMusicEqualizerPreset.valueOf(saved.equalizerPresetName) }
+                .getOrDefault(KuroMusicEqualizerPreset.FLAT)
+
+            pendingSeekPositionMs = saved.positionMs.coerceAtLeast(0L)
+            _state.update {
+                it.copy(
+                    queue = cleanQueue,
+                    currentIndex = idx,
+                    currentTrack = current,
+                    positionMs = pendingSeekPositionMs,
+                    durationMs = current.durationMs,
+                    shuffleEnabled = saved.shuffleEnabled,
+                    repeatMode = repeatMode,
+                    autoPlayEnabled = saved.autoPlayEnabled,
+                    equalizerPreset = eqPreset,
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = null
+                )
+            }
         }
     }
 
@@ -117,6 +229,8 @@ class MusicPlayerController private constructor(
         }
         val targetIdx = if (shuffle) 0 else startIndex.coerceIn(0, ordered.lastIndex)
         val nextTrack = ordered[targetIdx]
+        pendingSeekPositionMs = 0L
+        retriedCurrentTrackOnError = false
         _state.update { cur ->
             val updatedHistory = if (prev != null && prev.id != nextTrack.id) {
                 (listOf(prev) + cur.history.filterNot { it.id == prev.id }).take(40)
@@ -132,6 +246,7 @@ class MusicPlayerController private constructor(
                 errorMessage = null
             )
         }
+        schedulePersistState(immediate = false)
         loadAndPlayCurrent()
     }
 
@@ -145,6 +260,7 @@ class MusicPlayerController private constructor(
         val insertIdx = (cur.currentIndex + 1).coerceIn(0, mutable.size)
         mutable.add(insertIdx, track)
         _state.update { it.copy(queue = mutable) }
+        schedulePersistState(immediate = false)
     }
 
     fun addToQueueEnd(track: MusicTrack) {
@@ -154,6 +270,7 @@ class MusicPlayerController private constructor(
             return
         }
         _state.update { it.copy(queue = it.queue + track) }
+        schedulePersistState(immediate = false)
     }
 
     fun jumpToQueueIndex(index: Int) {
@@ -161,6 +278,8 @@ class MusicPlayerController private constructor(
         if (index !in cur.queue.indices) return
         val prev = cur.currentTrack
         val nextTrack = cur.queue[index]
+        pendingSeekPositionMs = 0L
+        retriedCurrentTrackOnError = false
         _state.update { st ->
             val updatedHistory = if (prev != null && prev.id != nextTrack.id) {
                 (listOf(prev) + st.history.filterNot { it.id == prev.id }).take(40)
@@ -174,6 +293,7 @@ class MusicPlayerController private constructor(
                 errorMessage = null
             )
         }
+        schedulePersistState(immediate = false)
         loadAndPlayCurrent()
     }
 
@@ -188,6 +308,8 @@ class MusicPlayerController private constructor(
         }
         if (index == cur.currentIndex) {
             val nextIdx = index.coerceAtMost(mutable.lastIndex)
+            pendingSeekPositionMs = 0L
+            retriedCurrentTrackOnError = false
             _state.update {
                 it.copy(
                     queue = mutable,
@@ -196,10 +318,12 @@ class MusicPlayerController private constructor(
                     positionMs = 0L
                 )
             }
+            schedulePersistState(immediate = false)
             loadAndPlayCurrent()
         } else {
             val adjustedIdx = if (index < cur.currentIndex) cur.currentIndex - 1 else cur.currentIndex
             _state.update { it.copy(queue = mutable, currentIndex = adjustedIdx) }
+            schedulePersistState(immediate = false)
         }
     }
 
@@ -212,6 +336,7 @@ class MusicPlayerController private constructor(
         val curTrack = cur.currentTrack
         val newCurIdx = if (curTrack != null) mutable.indexOfFirst { it.id == curTrack.id } else cur.currentIndex
         _state.update { it.copy(queue = mutable, currentIndex = newCurIdx.coerceAtLeast(0)) }
+        schedulePersistState(immediate = false)
     }
 
     fun togglePlayPause() {
@@ -223,7 +348,8 @@ class MusicPlayerController private constructor(
             if (exoPlayer.playbackState == Player.STATE_ENDED) {
                 exoPlayer.seekTo(0L)
             } else if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                loadAndPlayCurrent()
+                val resumeAt = pendingSeekPositionMs.coerceAtLeast(cur.positionMs)
+                loadAndPlayCurrent(resumePositionMs = resumeAt)
                 return
             }
             exoPlayer.play()
@@ -249,7 +375,8 @@ class MusicPlayerController private constructor(
     fun playPrevious() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        if (exoPlayer.currentPosition > 3_500L) {
+        val pos = if (exoPlayer.playbackState != Player.STATE_IDLE) exoPlayer.currentPosition else cur.positionMs
+        if (pos > 3_500L) {
             seekTo(0L)
             return
         }
@@ -266,7 +393,11 @@ class MusicPlayerController private constructor(
 
     fun seekTo(positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
-        exoPlayer.seekTo(safePos)
+        if (exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.seekTo(safePos)
+        } else {
+            pendingSeekPositionMs = safePos
+        }
         _state.update { it.copy(positionMs = safePos) }
     }
 
@@ -286,6 +417,7 @@ class MusicPlayerController private constructor(
         } else {
             _state.update { it.copy(shuffleEnabled = nextShuffle) }
         }
+        schedulePersistState(immediate = false)
     }
 
     fun cycleRepeatMode() {
@@ -297,15 +429,18 @@ class MusicPlayerController private constructor(
             }
             cur.copy(repeatMode = next)
         }
+        schedulePersistState(immediate = false)
     }
 
     fun toggleAutoPlay() {
         _state.update { it.copy(autoPlayEnabled = !it.autoPlayEnabled) }
+        schedulePersistState(immediate = false)
     }
 
     fun setEqualizerPreset(preset: KuroMusicEqualizerPreset) {
         _state.update { it.copy(equalizerPreset = preset) }
         initOrApplyEqualizer(exoPlayer.audioSessionId, preset)
+        schedulePersistState(immediate = false)
     }
 
     fun setSleepTimer(minutes: Int?) {
@@ -365,6 +500,7 @@ class MusicPlayerController private constructor(
         streamLoadJob?.cancel()
         autoPlayJob?.cancel()
         sleepTimerJob?.cancel()
+        persistDebounceJob?.cancel()
         stopPositionTicker()
         runCatching {
             equalizer?.release()
@@ -375,6 +511,7 @@ class MusicPlayerController private constructor(
             exoPlayer.clearMediaItems()
         }
         _state.value = MusicPlayerUiState()
+        runCatching { stateFile.delete() }
         MusicPlaybackService.stopService(appContext)
     }
 
@@ -424,34 +561,77 @@ class MusicPlayerController private constructor(
         }
     }
 
-    private fun loadAndPlayCurrent() {
+    private fun buildMediaItem(track: MusicTrack, uri: Uri): MediaItem {
+        val artworkUri = track.coverPath?.takeIf { it.isNotBlank() && File(it).exists() }
+            ?.let { Uri.fromFile(File(it)) }
+            ?: track.thumbnailUrl.takeIf { it.startsWith("http", ignoreCase = true) }?.let(Uri::parse)
+
+        val meta = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+            .apply {
+                if (artworkUri != null) setArtworkUri(artworkUri)
+            }
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(uri)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun loadAndPlayCurrent(resumePositionMs: Long = 0L, forceFreshResolve: Boolean = false) {
         streamLoadJob?.cancel()
         val track = _state.value.currentTrack ?: return
         val localFile = track.filePath.takeIf { it.isNotBlank() }?.let { File(it) }
         if (localFile != null && localFile.exists() && localFile.length() > 0L) {
             val ext = localFile.extension.ifBlank { "m4a" }.uppercase(Locale.ROOT)
             _state.update { it.copy(audioCodecLabel = "OFFLINE · $ext", isBuffering = false, errorMessage = null) }
-            val mediaItem = MediaItem.fromUri(Uri.fromFile(localFile))
+            val mediaItem = buildMediaItem(track, Uri.fromFile(localFile))
             exoPlayer.setMediaItem(mediaItem)
+            if (resumePositionMs > 0L) exoPlayer.seekTo(resumePositionMs)
             exoPlayer.prepare()
             exoPlayer.play()
             syncServiceNotification()
             return
         }
 
-        // Stream directly via Kuro Music stream resolver
-        val resolver = streamUrlResolver
-        if (resolver == null || track.sourceVideoId.isBlank()) {
+        if (track.sourceVideoId.isBlank()) {
             _state.update { it.copy(errorMessage = "La pista no tiene archivo local ni enlace reproducible.") }
             return
         }
 
         streamLoadJob = scope.launch {
-            _state.update { it.copy(isBuffering = true, isPlaying = false, errorMessage = null, audioCodecLabel = "CONECTANDO…") }
-            val resolved = runCatching { resolver(track) }.getOrNull()
+            _state.update {
+                it.copy(
+                    isBuffering = true,
+                    isPlaying = false,
+                    errorMessage = null,
+                    audioCodecLabel = "CONECTANDO…"
+                )
+            }
+            if (forceFreshResolve) {
+                MusicStreamRegistry.forget(track.sourceVideoId)
+            }
+
+            val resolved: ResolvedMusicStream? = runCatching {
+                streamResolver?.invoke(track) ?: streamUrlResolver?.invoke(track)?.let { (u, codec) ->
+                    val client = MusicPlayerClient.forStreamUrl(u)
+                    ResolvedMusicStream(
+                        url = u,
+                        codecLabel = codec,
+                        clientName = client.clientName,
+                        headers = client.mediaHeaders()
+                    )
+                }
+            }.getOrNull()
+
             // Guard against rapid skips while resolving
             if (_state.value.currentTrack?.id != track.id) return@launch
-            if (resolved == null || resolved.first.isBlank()) {
+
+            if (resolved == null || resolved.url.isBlank()) {
                 _state.update {
                     it.copy(
                         isBuffering = false,
@@ -462,15 +642,17 @@ class MusicPlayerController private constructor(
                 }
                 return@launch
             }
-            val (streamUrl, codecLabel) = resolved
+
+            MusicStreamRegistry.putResolved(track.sourceVideoId, resolved)
             _state.update {
                 it.copy(
-                    audioCodecLabel = "STREAM · ${codecLabel.uppercase(Locale.ROOT)}",
+                    audioCodecLabel = "STREAM · ${resolved.codecLabel.uppercase(Locale.ROOT)}",
                     errorMessage = null
                 )
             }
-            val mediaItem = MediaItem.fromUri(Uri.parse(streamUrl))
+            val mediaItem = buildMediaItem(track, Uri.parse(resolved.url))
             exoPlayer.setMediaItem(mediaItem)
+            if (resumePositionMs > 0L) exoPlayer.seekTo(resumePositionMs)
             exoPlayer.prepare()
             exoPlayer.play()
             syncServiceNotification()
@@ -480,10 +662,7 @@ class MusicPlayerController private constructor(
     private fun initOrApplyEqualizer(audioSessionId: Int, preset: KuroMusicEqualizerPreset) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId <= 0) return
         runCatching {
-            val eq = equalizer?.let { current ->
-                current
-            } ?: Equalizer(0, audioSessionId).also { equalizer = it }
-
+            val eq = equalizer ?: Equalizer(0, audioSessionId).also { equalizer = it }
             val isFlat = preset == KuroMusicEqualizerPreset.FLAT
             eq.enabled = !isFlat
             if (!isFlat) {
@@ -504,11 +683,16 @@ class MusicPlayerController private constructor(
     private fun startPositionTicker() {
         positionTickerJob?.cancel()
         positionTickerJob = scope.launch {
+            var tickCount = 0
             while (true) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                     ?: _state.value.durationMs
                 _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                if (tickCount % 25 == 0) {
+                    schedulePersistState(immediate = false)
+                }
+                tickCount++
                 delay(120L)
             }
         }
@@ -519,13 +703,47 @@ class MusicPlayerController private constructor(
         positionTickerJob = null
     }
 
+    private fun schedulePersistState(immediate: Boolean) {
+        persistDebounceJob?.cancel()
+        val snapshot = _state.value
+        val curTrack = snapshot.currentTrack ?: return
+        val payload = PersistedMusicPlaybackState(
+            queue = snapshot.queue.take(100),
+            currentIndex = snapshot.currentIndex.coerceIn(0, snapshot.queue.lastIndex.coerceAtLeast(0)),
+            positionMs = snapshot.positionMs,
+            shuffleEnabled = snapshot.shuffleEnabled,
+            repeatModeName = snapshot.repeatMode.name,
+            autoPlayEnabled = snapshot.autoPlayEnabled,
+            equalizerPresetName = snapshot.equalizerPreset.name
+        )
+        persistDebounceJob = scope.launch {
+            if (!immediate) delay(600L)
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    if (payload.queue.isNotEmpty() && curTrack.id.isNotBlank()) {
+                        val tmp = File(stateFile.parentFile, "playback_state.json.tmp")
+                        tmp.writeText(persistJson.encodeToString(payload))
+                        if (!tmp.renameTo(stateFile)) {
+                            tmp.copyTo(stateFile, overwrite = true)
+                            tmp.delete()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun syncServiceNotification() {
         val cur = _state.value
         val track = cur.currentTrack ?: return
+        val artworkUrlOrPath = track.coverPath?.takeIf { it.isNotBlank() && File(it).exists() }
+            ?: track.thumbnailUrl
         MusicPlaybackService.updateNotification(
             context = appContext,
             title = track.title,
             artist = track.artist,
+            album = track.album,
+            artworkUri = artworkUrlOrPath,
             isPlaying = cur.isPlaying
         )
     }

@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.music.KuroMusicTab
+import com.example.ui.theme.LocalKuroColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -99,7 +100,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-val Kuro MusicAccentRed = Color(0xFFFA2D48)
+val KuroMusicAccentRed = Color(0xFFFA2D48)
 
 @Immutable
 data class KuroMusicColors(
@@ -110,7 +111,7 @@ data class KuroMusicColors(
     val onBackground: Color,
     val onSurfaceVariant: Color,
     val outline: Color,
-    val accent: Color = Kuro MusicAccentRed,
+    val accent: Color = KuroMusicAccentRed,
     val floatingPillBg: Color,
     val floatingPillBorder: Color,
     val selectedTabPillBg: Color
@@ -137,13 +138,13 @@ fun rememberKuroMusicColors(isDark: Boolean): KuroMusicColors {
 }
 
 @Immutable
-data class Kuro MusicDetailPalette(
+data class KuroMusicDetailPalette(
     val washColor: Color,
     val deepTint: Color,
     val accentColor: Color
 )
 
-private object Kuro MusicArtworkCache {
+private object KuroMusicArtworkCache {
     val thumbBitmapCache = object : LruCache<String, Bitmap>(28) {}
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -156,14 +157,14 @@ private object Kuro MusicArtworkCache {
 suspend fun loadSmallArtworkBitmap(coverPath: String?, thumbnailUrl: String?): Bitmap? =
     withContext(Dispatchers.IO) {
         val key = coverPath?.takeIf { it.isNotBlank() } ?: thumbnailUrl?.takeIf { it.isNotBlank() } ?: return@withContext null
-        Kuro MusicArtworkCache.thumbBitmapCache.get(key)?.let { return@withContext it }
+        KuroMusicArtworkCache.thumbBitmapCache.get(key)?.let { return@withContext it }
 
         val rawBmp = runCatching {
             val bytes = when {
                 !coverPath.isNullOrBlank() && File(coverPath).exists() -> File(coverPath).readBytes()
                 !thumbnailUrl.isNullOrBlank() && thumbnailUrl.startsWith("http") -> {
                     val req = Request.Builder().url(thumbnailUrl).get().build()
-                    Kuro MusicArtworkCache.http.newCall(req).execute().use { resp ->
+                    KuroMusicArtworkCache.http.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) resp.body?.bytes() else null
                     }
                 }
@@ -185,7 +186,7 @@ suspend fun loadSmallArtworkBitmap(coverPath: String?, thumbnailUrl: String?): B
 
         val scaled = Bitmap.createScaledBitmap(rawBmp, 64, 64, true)
         if (scaled !== rawBmp) rawBmp.recycle()
-        Kuro MusicArtworkCache.thumbBitmapCache.put(key, scaled)
+        KuroMusicArtworkCache.thumbBitmapCache.put(key, scaled)
         scaled
     }
 
@@ -254,7 +255,7 @@ private fun buildCoarseArtworkMesh(bitmap: Bitmap): Pair<ImageBitmap, List<Color
 }
 
 @Composable
-fun rememberKuro MusicArtworkMesh(
+fun rememberKuroMusicArtworkMesh(
     coverPath: String?,
     thumbnailUrl: String?
 ): Pair<ImageBitmap?, List<Color>> {
@@ -273,13 +274,13 @@ fun rememberKuro MusicArtworkMesh(
 }
 
 @Composable
-fun rememberKuro MusicDetailPalette(
+fun rememberKuroMusicDetailPalette(
     coverPath: String?,
     thumbnailUrl: String?,
     defaultBg: Color,
-    fallbackAccent: Color = Kuro MusicAccentRed
-): Kuro MusicDetailPalette {
-    val (_, swatches) = rememberKuro MusicArtworkMesh(coverPath, thumbnailUrl)
+    fallbackAccent: Color = KuroMusicAccentRed
+): KuroMusicDetailPalette {
+    val (_, swatches) = rememberKuroMusicArtworkMesh(coverPath, thumbnailUrl)
     val rawWash = remember(swatches, defaultBg) {
         swatches.maxByOrNull { c ->
             val maxC = maxOf(c.red, c.green, c.blue)
@@ -292,7 +293,7 @@ fun rememberKuro MusicDetailPalette(
         animationSpec = tween(550),
         label = "detailWash"
     )
-    return Kuro MusicDetailPalette(
+    return KuroMusicDetailPalette(
         washColor = wash,
         deepTint = lerp(wash, defaultBg, 0.65f),
         accentColor = fallbackAccent
@@ -311,7 +312,7 @@ fun KuroMusicMeshBackdrop(
     isPlaying: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val (meshBitmap, swatches) = rememberKuro MusicArtworkMesh(coverPath, thumbnailUrl)
+    val (meshBitmap, swatches) = rememberKuroMusicArtworkMesh(coverPath, thumbnailUrl)
     val primaryGlow by animateColorAsState(
         targetValue = swatches.getOrNull(0) ?: Color(0xFF1F172A),
         animationSpec = tween(1400, easing = FastOutSlowInEasing),
@@ -400,7 +401,7 @@ fun KuroMusicMeshBackdrop(
  * Kuro Music / Apple Music squircle segmented control with spring-animated sliding pill.
  */
 @Composable
-fun Kuro MusicPillSegmentedControl(
+fun KuroMusicPillSegmentedControl(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
@@ -531,6 +532,7 @@ fun KuroMusicFloatingTabBar(
                     KuroMusicTab.EXPLORE -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
                     KuroMusicTab.SEARCH -> if (isSelected) Icons.Rounded.Search else Icons.Outlined.Search
                     KuroMusicTab.LIBRARY -> if (isSelected) Icons.Rounded.LibraryMusic else Icons.Outlined.LibraryMusic
+                    KuroMusicTab.VIDEOS -> if (isSelected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
                 }
                 Column(
                     modifier = Modifier
@@ -569,7 +571,7 @@ fun KuroMusicFloatingTabBar(
  * Kuro Music / Apple Music scrub bar: thin 3.5dp resting track swelling smoothly to 7dp on touch.
  */
 @Composable
-fun Kuro MusicThinSlider(
+fun KuroMusicThinSlider(
     fraction: Float,
     onSeekCommitted: (Float) -> Unit,
     onScrubFraction: ((Float?) -> Unit)? = null,

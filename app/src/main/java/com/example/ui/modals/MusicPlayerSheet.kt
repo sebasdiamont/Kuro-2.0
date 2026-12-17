@@ -127,10 +127,10 @@ import com.example.data.music.MusicPlayerUiState
 import com.example.data.music.MusicPlaylist
 import com.example.data.music.MusicRepeatMode
 import com.example.data.music.MusicTrack
-import com.example.ui.components.Kuro MusicAccentRed
+import com.example.ui.components.KuroMusicAccentRed
 import com.example.ui.components.KuroMusicMeshBackdrop
-import com.example.ui.components.Kuro MusicPillSegmentedControl
-import com.example.ui.components.Kuro MusicThinSlider
+import com.example.ui.components.KuroMusicPillSegmentedControl
+import com.example.ui.components.KuroMusicThinSlider
 import com.example.ui.components.rememberKuroMusicColors
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -242,7 +242,7 @@ fun MusicMiniPlayerBar(
                         }
                     },
                     fontSize = 12.sp,
-                    color = if (playerState.errorMessage != null) Kuro MusicAccentRed else bc.onSurfaceVariant,
+                    color = if (playerState.errorMessage != null) KuroMusicAccentRed else bc.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -476,7 +476,7 @@ fun MusicPlayerSheet(
                     label = "nowPlayingMode"
                 ) { mode ->
                     when (mode) {
-                        NowPlayingDockMode.PLAYER -> Kuro MusicPlayerBody(
+                        NowPlayingDockMode.PLAYER -> KuroMusicPlayerBody(
                             track = track,
                             playerState = playerState,
                             playlistsCount = playlists.size,
@@ -493,7 +493,7 @@ fun MusicPlayerSheet(
                             onOpenEditMetadata = { showEditMetaDialog = true }
                         )
 
-                        NowPlayingDockMode.LYRICS -> Kuro MusicLyricsPanel(
+                        NowPlayingDockMode.LYRICS -> KuroMusicLyricsPanel(
                             track = track,
                             positionMs = playerState.positionMs,
                             isPlaying = playerState.isPlaying,
@@ -513,7 +513,7 @@ fun MusicPlayerSheet(
                             onCollapseToPlayer = { dockMode = NowPlayingDockMode.PLAYER }
                         )
 
-                        NowPlayingDockMode.QUEUE -> Kuro MusicQueuePanel(
+                        NowPlayingDockMode.QUEUE -> KuroMusicQueuePanel(
                             playerState = playerState,
                             onTogglePlayPause = onTogglePlayPause,
                             onToggleShuffle = onToggleShuffle,
@@ -538,7 +538,7 @@ fun MusicPlayerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Kuro MusicDockIcon(
+                KuroMusicDockIcon(
                     icon = Icons.Rounded.Lyrics,
                     label = "Letras",
                     selected = dockMode == NowPlayingDockMode.LYRICS,
@@ -552,14 +552,14 @@ fun MusicPlayerSheet(
                 )
 
                 if (track.isStreamOnly) {
-                    Kuro MusicDockIcon(
+                    KuroMusicDockIcon(
                         icon = Icons.Rounded.Download,
                         label = "Descargar",
                         selected = false,
                         onClick = { onDownloadCurrentStream(track) }
                     )
                 } else {
-                    Kuro MusicDockIcon(
+                    KuroMusicDockIcon(
                         icon = Icons.Rounded.Equalizer,
                         label = if (sleepTimerRemainingMin > 0) "${sleepTimerRemainingMin}m" else "Audio",
                         selected = showAudioToolsSheet || playerState.equalizerPreset != KuroMusicEqualizerPreset.FLAT || sleepTimerRemainingMin > 0,
@@ -567,7 +567,7 @@ fun MusicPlayerSheet(
                     )
                 }
 
-                Kuro MusicDockIcon(
+                KuroMusicDockIcon(
                     icon = Icons.AutoMirrored.Rounded.QueueMusic,
                     label = "Cola (${playerState.queue.size})",
                     selected = dockMode == NowPlayingDockMode.QUEUE,
@@ -585,7 +585,7 @@ fun MusicPlayerSheet(
 
     // Audio Tools Modal (5-Band Equalizer Presets + Sleep Timer + AutoPlay)
     if (showAudioToolsSheet) {
-        Kuro MusicAudioSettingsDialog(
+        KuroMusicAudioSettingsDialog(
             equalizerPreset = playerState.equalizerPreset,
             sleepTimerRemainingMin = sleepTimerRemainingMin,
             autoPlayEnabled = playerState.autoPlayEnabled,
@@ -667,7 +667,7 @@ fun MusicPlayerSheet(
 }
 
 @Composable
-private fun Kuro MusicPlayerBody(
+private fun KuroMusicPlayerBody(
     track: MusicTrack,
     playerState: MusicPlayerUiState,
     playlistsCount: Int,
@@ -784,7 +784,7 @@ private fun Kuro MusicPlayerBody(
                     Icon(
                         imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = "Favorita",
-                        tint = if (track.isFavorite) Kuro MusicAccentRed else Color.White,
+                        tint = if (track.isFavorite) KuroMusicAccentRed else Color.White,
                         modifier = Modifier.size(19.dp)
                     )
                 }
@@ -853,7 +853,7 @@ private fun Kuro MusicPlayerBody(
             Spacer(Modifier.height(6.dp))
             Text(
                 text = playerState.errorMessage,
-                color = Kuro MusicAccentRed,
+                color = KuroMusicAccentRed,
                 fontSize = 12.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -864,7 +864,7 @@ private fun Kuro MusicPlayerBody(
 
         // Kuro Music ThinSlider + Elapsed / -Remaining timestamps
         Column(modifier = Modifier.fillMaxWidth()) {
-            Kuro MusicThinSlider(
+            KuroMusicThinSlider(
                 fraction = liveFraction,
                 onSeekCommitted = { frac ->
                     if (durMs > 0L) onSeekTo((frac * durMs).toLong())
@@ -960,7 +960,7 @@ private fun Kuro MusicPlayerBody(
 }
 
 @Composable
-private fun Kuro MusicLyricsPanel(
+private fun KuroMusicLyricsPanel(
     track: MusicTrack,
     positionMs: Long,
     isPlaying: Boolean,
@@ -1231,7 +1231,7 @@ private fun LyricsPillButton(
 }
 
 @Composable
-private fun Kuro MusicQueuePanel(
+private fun KuroMusicQueuePanel(
     playerState: MusicPlayerUiState,
     onTogglePlayPause: () -> Unit,
     onToggleShuffle: () -> Unit,
@@ -1335,7 +1335,7 @@ private fun Kuro MusicQueuePanel(
         Spacer(Modifier.height(10.dp))
 
         // Segmented toggle between Next Up Queue vs Recent History
-        Kuro MusicPillSegmentedControl(
+        KuroMusicPillSegmentedControl(
             options = listOf(
                 "Continuar (${playerState.queue.size})",
                 "Historial (${playerState.history.size})"
@@ -1376,7 +1376,7 @@ private fun Kuro MusicQueuePanel(
                                 text = item.title,
                                 fontSize = 14.sp,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isCurrent) Kuro MusicAccentRed else Color.White,
+                                color = if (isCurrent) KuroMusicAccentRed else Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1491,7 +1491,7 @@ private fun QueueModePill(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) Kuro MusicAccentRed else Color.White,
+            tint = if (active) KuroMusicAccentRed else Color.White,
             modifier = Modifier.size(16.dp)
         )
         Spacer(Modifier.width(4.dp))
@@ -1507,7 +1507,7 @@ private fun QueueModePill(
 }
 
 @Composable
-private fun Kuro MusicDockIcon(
+private fun KuroMusicDockIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     selected: Boolean,
@@ -1539,7 +1539,7 @@ private fun Kuro MusicDockIcon(
 }
 
 @Composable
-private fun Kuro MusicAudioSettingsDialog(
+private fun KuroMusicAudioSettingsDialog(
     equalizerPreset: KuroMusicEqualizerPreset,
     sleepTimerRemainingMin: Int,
     autoPlayEnabled: Boolean,
@@ -1554,7 +1554,7 @@ private fun Kuro MusicAudioSettingsDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.Equalizer, null, tint = Kuro MusicAccentRed)
+                Icon(Icons.Rounded.Equalizer, null, tint = KuroMusicAccentRed)
                 Text("Audio y Temporizador", fontWeight = FontWeight.Bold)
             }
         },
@@ -1567,7 +1567,7 @@ private fun Kuro MusicAudioSettingsDialog(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (active) Kuro MusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(if (active) KuroMusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable { onSelectPreset(preset) }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
@@ -1603,7 +1603,7 @@ private fun Kuro MusicAudioSettingsDialog(
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (isSet) Kuro MusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
+                                .background(if (isSet) KuroMusicAccentRed else MaterialTheme.colorScheme.surfaceVariant)
                                 .clickable { onSetSleepTimer(mins) }
                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                         ) {
@@ -1631,7 +1631,7 @@ private fun Kuro MusicAudioSettingsDialog(
                     Switch(
                         checked = autoPlayEnabled,
                         onCheckedChange = { onToggleAutoPlay() },
-                        colors = SwitchDefaults.colors(checkedTrackColor = Kuro MusicAccentRed)
+                        colors = SwitchDefaults.colors(checkedTrackColor = KuroMusicAccentRed)
                     )
                 }
 
@@ -1651,7 +1651,7 @@ private fun Kuro MusicAudioSettingsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Listo", color = Kuro MusicAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Listo", color = KuroMusicAccentRed) }
         }
     )
 }
@@ -1686,7 +1686,7 @@ private fun AddToPlaylistModal(
                     Button(
                         onClick = { if (newName.isNotBlank()) onCreateAndAdd(newName.trim()) },
                         enabled = newName.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Add, null)
                     }
@@ -1715,7 +1715,7 @@ private fun AddToPlaylistModal(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = Kuro MusicAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = KuroMusicAccentRed) }
         }
     )
 }
@@ -1751,7 +1751,7 @@ private fun LyricsOnlineSearchDialog(
                     Button(
                         onClick = { onSearch(query) },
                         enabled = !isSearching,
-                        colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Search, null)
                     }
@@ -1761,10 +1761,10 @@ private fun LyricsOnlineSearchDialog(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        CircularProgressIndicator(color = Kuro MusicAccentRed, modifier = Modifier.size(28.dp))
+                        CircularProgressIndicator(color = KuroMusicAccentRed, modifier = Modifier.size(28.dp))
                     }
                 } else if (!error.isNullOrBlank()) {
-                    Text(error, color = Kuro MusicAccentRed, style = MaterialTheme.typography.bodySmall)
+                    Text(error, color = KuroMusicAccentRed, style = MaterialTheme.typography.bodySmall)
                 } else if (results.isEmpty()) {
                     Text("No se encontraron coincidencias exactas. Ajusta la búsqueda arriba.", style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -1796,7 +1796,7 @@ private fun LyricsOnlineSearchDialog(
                                             text = "${c.sourceTag} · ${if (c.isSynced) "SYNC LRC" else "PLANA"}",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (c.isSynced) Kuro MusicAccentRed else Color.Gray
+                                            color = if (c.isSynced) KuroMusicAccentRed else Color.Gray
                                         )
                                     }
                                     Text(
@@ -1816,7 +1816,7 @@ private fun LyricsOnlineSearchDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cerrar", color = Kuro MusicAccentRed) }
+            TextButton(onClick = onDismiss) { Text("Cerrar", color = KuroMusicAccentRed) }
         }
     )
 }
@@ -1851,7 +1851,7 @@ private fun ManualLyricsEditorDialog(
                 if (hasExistingLyrics) {
                     TextButton(
                         onClick = onDelete,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Kuro MusicAccentRed)
+                        colors = ButtonDefaults.textButtonColors(contentColor = KuroMusicAccentRed)
                     ) {
                         Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1864,7 +1864,7 @@ private fun ManualLyricsEditorDialog(
             Button(
                 onClick = { onSave(text) },
                 enabled = text.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
+                colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
             ) {
                 Text("Guardar")
             }
@@ -1897,7 +1897,7 @@ private fun EditTrackMetaInSheetDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(title, artist, album) },
-                colors = ButtonDefaults.buttonColors(containerColor = Kuro MusicAccentRed)
+                colors = ButtonDefaults.buttonColors(containerColor = KuroMusicAccentRed)
             ) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }

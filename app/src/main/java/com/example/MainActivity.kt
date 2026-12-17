@@ -1031,7 +1031,18 @@ fun KuroLibraryApp(
                                                          onOpenBrowseItem = viewModel::openMusicBrowseItem,
                                                          onCloseDetailPage = viewModel::closeMusicDetailPage,
                                                          onPlayStreamOrLocal = viewModel::playStreamOrLocalMusicTrack,
-                                                         onDownloadMusicTrack = viewModel::downloadMusicTrack
+                                                         onDownloadMusicTrack = viewModel::downloadMusicTrack,
+                                                         onImportLocalAudio = viewModel::importLocalMusicFiles,
+                                                         videos = videos,
+                                                         videoFolders = videoFolders,
+                                                         onPlayVideo = viewModel::playVideo,
+                                                         onImportVideos = viewModel::importVideos,
+                                                         onOpenUrlDownloader = { folderId ->
+                                                             viewModel.openVideoUrlDownloader(folderId = folderId)
+                                                         },
+                                                         onDeleteVideos = viewModel::deleteVideos,
+                                                         onRenameVideo = viewModel::renameVideo,
+                                                         onExportVideoToDevice = viewModel::exportVideoToDevice
                                                      )
                                                  }
                                              )
