@@ -1,165 +1,110 @@
 /*
- * Adapted from BitChord's GPL-3.0 stream-resolution fallback:
- * https://github.com/kushagrasinghx/BitChord
+ * Kuro NewPipe Audio Resolver for Kuro Library 2.0 (GPL-3.0).
  */
 package com.example.data.music
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
-import org.schabi.newpipe.extractor.downloader.Request as NewPipeRequest
-import org.schabi.newpipe.extractor.downloader.Response as NewPipeResponse
-import org.schabi.newpipe.extractor.stream.DeliveryMethod
-import java.util.Locale
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-internal object KuroNewPipeAudioResolver {
+class KuroNewPipeAudioResolver : Downloader() {
 
-    private const val NEXT_ENDPOINT = "/youtubei/v1/next"
-    private const val EMPTY_NEXT_RESPONSE =
-        """{"responseContext":{},"contents":{},"currentVideoEndpoint":{},"trackingParams":""}"""
-    private const val DEFAULT_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
-    private const val PROBE_BYTES = 2_048L
-    private const val EXTRACTION_TIMEOUT_MS = 30_000L
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
 
-    private val initLock = Any()
-    private val extractionDeadlineMs = ThreadLocal<Long?>()
+    @Throws(IOException::class)
+    override fun execute(request: Request): Response {
+        val url = request.url()
+        val httpMethod = request.httpMethod()
+        val dataToSend = request.dataToSend()
+        val headersMap = request.headers()
 
-    @Volatile
-    private var initialized = false
+        val reqBuilder = okhttp3.Request.Builder().url(url)
 
-    private val extractorClient: OkHttpClient by lazy {
-        MusicStreamRegistry.sharedStreamClient.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
-            .build()
-    }
-
-    private val downloader by lazy {
-        object : Downloader() {
-            override fun execute(request: NewPipeRequest): NewPipeResponse {
-                if (NEXT_ENDPOINT in request.url()) {
-                    return NewPipeResponse(
-                        200,
-                        "OK",
-                        emptyMap(),
-                        EMPTY_NEXT_RESPONSE,
-                        request.url()
-                    )
-                }
-
-                val builder = okhttp3.Request.Builder()
-                    .url(request.url())
-                    .method(request.httpMethod(), request.dataToSend()?.toRequestBody())
-                var hasUserAgent = false
-                request.headers().forEach { (name, values) ->
-                    if (name.equals("User-Agent", ignoreCase = true) && values.isNotEmpty()) {
-                        hasUserAgent = true
-                    }
-                    values.forEach { value -> builder.addHeader(name, value) }
-                }
-                if (!hasUserAgent) builder.header("User-Agent", DEFAULT_USER_AGENT)
-
-                val call = extractorClient.newCall(builder.build())
-                extractionDeadlineMs.get()?.let { deadline ->
-                    val remainingMs = deadline - System.currentTimeMillis()
-                    if (remainingMs <= 0L) {
-                        throw java.net.SocketTimeoutException("NewPipe audio extraction timed out")
-                    }
-                    call.timeout().timeout(remainingMs, TimeUnit.MILLISECONDS)
-                }
-
-                return call.execute().use { response ->
-                    NewPipeResponse(
-                        response.code,
-                        response.message,
-                        response.headers.toMultimap(),
-                        response.body?.string().orEmpty(),
-                        response.request.url.toString()
-                    )
-                }
+        val okHeaders = Headers.Builder()
+        for ((key, values) in headersMap) {
+            for (value in values) {
+                okHeaders.add(key, value)
             }
         }
-    }
+        reqBuilder.headers(okHeaders.build())
 
-    suspend fun resolve(videoId: String): ResolvedMusicStream? = withContext(Dispatchers.IO) {
-        if (videoId.isBlank()) return@withContext null
-        ensureInitialized()
-        extractionDeadlineMs.set(System.currentTimeMillis() + EXTRACTION_TIMEOUT_MS)
-        try {
-            val extractor = ServiceList.YouTube.getStreamExtractor(
-                "https://www.youtube.com/watch?v=$videoId"
-            )
-            extractor.fetchPage()
-
-            val audio = extractor.audioStreams
-                .asSequence()
-                .filter {
-                    it.content.isNotBlank() &&
-                        it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP
-                }
-                .maxByOrNull { it.averageBitrate }
-                ?: return@withContext null
-
-            val url = audio.content
-            val client = MusicPlayerClient.forStreamUrl(url)
-            val headers = client.mediaHeaders()
-            if (!probe(url, headers)) return@withContext null
-
-            val bitrateKbps = (audio.averageBitrate / 1000).coerceAtLeast(0)
-            val codec = when {
-                audio.format?.mimeType.orEmpty().contains("opus", ignoreCase = true) -> "Opus"
-                audio.format?.mimeType.orEmpty().contains("mp4a", ignoreCase = true) ||
-                    audio.format?.mimeType.orEmpty().contains("audio/mp4", ignoreCase = true) -> "AAC"
-                else -> audio.format?.name ?: "Audio"
-            }
-            ResolvedMusicStream(
-                url = url,
-                codecLabel = if (bitrateKbps > 0) "$codec $bitrateKbps" else codec,
-                bitrateKbps = bitrateKbps,
-                clientName = client.clientName,
-                headers = headers
-            )
-        } finally {
-            extractionDeadlineMs.remove()
+        val body = if (dataToSend != null && dataToSend.isNotEmpty()) {
+            val contentType = headersMap["Content-Type"]?.firstOrNull() ?: "application/json"
+            dataToSend.toRequestBody(contentType.toMediaTypeOrNull())
+        } else if (httpMethod.equals("POST", ignoreCase = true)) {
+            ByteArray(0).toRequestBody(null)
+        } else {
+            null
         }
+
+        reqBuilder.method(httpMethod, body)
+
+        val okResponse = client.newCall(reqBuilder.build()).execute()
+        val code = okResponse.code
+        val message = okResponse.message
+        val responseBody = okResponse.body?.string().orEmpty()
+        val latestUrl = okResponse.request.url.toString()
+
+        val respHeaders = mutableMapOf<String, MutableList<String>>()
+        for (name in okResponse.headers.names()) {
+            respHeaders[name] = okResponse.headers.values(name).toMutableList()
+        }
+
+        return Response(code, message, respHeaders, responseBody, latestUrl)
     }
 
-    private fun ensureInitialized() {
-        if (initialized) return
-        synchronized(initLock) {
+    companion object {
+        @Volatile
+        private var initialized = false
+
+        fun init() {
             if (!initialized) {
-                NewPipe.init(downloader)
-                initialized = true
-            }
-        }
-    }
-
-    private fun probe(url: String, headers: Map<String, String>): Boolean {
-        val request = okhttp3.Request.Builder()
-            .url(url)
-            .header("Range", "bytes=0-${PROBE_BYTES - 1}")
-            .apply {
-                headers.forEach { (name, value) ->
-                    if (value.isNotBlank()) header(name, value)
+                try {
+                    NewPipe.init(KuroNewPipeAudioResolver())
+                    initialized = true
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
             }
-            .build()
+        }
 
-        return MusicStreamRegistry.probeClient.newCall(request).execute().use { response ->
-            if (response.code !in 200..299) return@use false
-            val contentType = response.header("Content-Type").orEmpty()
-                .substringBefore(';')
-                .lowercase(Locale.ROOT)
-            if (!contentType.startsWith("audio/")) return@use false
-            response.body?.source()?.request(PROBE_BYTES) == true
+        fun resolveAudioUrl(videoIdOrUrl: String): ResolvedMusicStream? {
+            return runCatching {
+                init()
+                val url = if (videoIdOrUrl.startsWith("http")) {
+                    videoIdOrUrl
+                } else {
+                    "https://www.youtube.com/watch?v=$videoIdOrUrl"
+                }
+                val info = StreamInfo.getInfo(ServiceList.YouTube, url)
+                val audioStreams = info.audioStreams.orEmpty()
+                val best = audioStreams.maxByOrNull { it.averageBitrate } ?: audioStreams.firstOrNull()
+                if (best != null && best.content.isNotBlank()) {
+                    ResolvedMusicStream(
+                        url = best.content,
+                        codecLabel = best.format?.name ?: "AAC/Opus",
+                        bitrateKbps = best.averageBitrate,
+                        clientName = "NewPipeExtractor"
+                    )
+                } else {
+                    null
+                }
+            }.getOrNull()
         }
     }
 }
