@@ -375,8 +375,43 @@ fun MangaPageTranslationOverlay(
                         .coerceAtMost((bounds.heightPx - 4f).coerceAtLeast(12f))
                 } else {
                     // Horizontal text -> anchor strictly over the exact original text rect (no drifting!)
-                    targetW = origW.coerceAtMost((bounds.widthPx - 4f).coerceAtLeast(14f))
-                    targetH = origH.coerceAtMost((bounds.heightPx - 4f).coerceAtLeast(12f))
+                    val baseTargetW = origW.coerceAtMost((bounds.widthPx - 4f).coerceAtLeast(14f))
+                    val baseTargetH = origH.coerceAtMost((bounds.heightPx - 4f).coerceAtLeast(12f))
+                    val estPadX = min(basePadXPx, baseTargetW * 0.14f)
+                    val estPadY = min(basePadYPx, baseTargetH * 0.14f)
+                    val estInnerW = (baseTargetW - estPadX * 2f - 2f).toInt().coerceAtLeast(8)
+                    val estInnerH = (baseTargetH - estPadY * 2f - 2f).toInt().coerceAtLeast(8)
+                    val needsSafeRoom = if (autoFit && (safeW > baseTargetW * 1.05f || safeH > baseTargetH * 1.05f)) {
+                        val checkStyle = TextStyle(
+                            fontSize = 5.5f.sp,
+                            lineHeight = (5.5f * min(clampedLineHeightMult, 1.08f)).sp,
+                            fontFamily = resolvedFontFamily,
+                            fontWeight = blockFontWeight,
+                            textAlign = resolvedTextAlign,
+                            lineBreak = LineBreak.Paragraph,
+                            hyphens = Hyphens.None
+                        )
+                        val probe = runCatching {
+                            textMeasurer.measure(
+                                text = block.translatedText,
+                                style = checkStyle,
+                                softWrap = true,
+                                constraints = Constraints(maxWidth = estInnerW)
+                            )
+                        }.getOrNull()
+                        probe != null && (probe.size.height > estInnerH || probe.size.width > estInnerW)
+                    } else {
+                        false
+                    }
+                    if (needsSafeRoom) {
+                        targetW = max(baseTargetW, min(safeW, baseTargetW * 1.35f))
+                            .coerceAtMost((bounds.widthPx - 4f).coerceAtLeast(14f))
+                        targetH = max(baseTargetH, min(safeH, baseTargetH * 1.40f))
+                            .coerceAtMost((bounds.heightPx - 4f).coerceAtLeast(12f))
+                    } else {
+                        targetW = baseTargetW
+                        targetH = baseTargetH
+                    }
                 }
 
                 val desL = (centerX - targetW * 0.5f).coerceIn(bounds.leftPx, (boundsRight - targetW).coerceAtLeast(bounds.leftPx))
@@ -432,8 +467,8 @@ fun MangaPageTranslationOverlay(
                 val textRect = resolvedRects.getOrElse(idx) { draft.desiredRect }
                 val itemPadX = min(basePadXPx, textRect.width * 0.14f)
                 val itemPadY = min(basePadYPx, textRect.height * 0.14f)
-                val innerW = (textRect.width - itemPadX * 2f).roundToInt().coerceAtLeast(10)
-                val innerH = (textRect.height - itemPadY * 2f).roundToInt().coerceAtLeast(10)
+                val innerW = (textRect.width - itemPadX * 2f - 2f).toInt().coerceAtLeast(8)
+                val innerH = (textRect.height - itemPadY * 2f - 2f).toInt().coerceAtLeast(8)
 
                 val fitResult = if (autoFit) {
                     computeFittedTextLayout(
@@ -443,7 +478,7 @@ fun MangaPageTranslationOverlay(
                         maxHeightPx = innerH,
                         fontScale = clampedFontScale,
                         fontFamily = resolvedFontFamily,
-                        fontWeight = if (fontWeightKey == "default") FontWeight.SemiBold else draft.blockFontWeight,
+                        fontWeight = draft.blockFontWeight,
                         textAlign = resolvedTextAlign,
                         lineHeightMult = clampedLineHeightMult
                     )
@@ -666,10 +701,11 @@ fun MangaPageTranslationOverlay(
                             height = with(density) { item.textRect.height.toDp() }
                         )
                         .graphicsLayer { rotationZ = item.block.rotationDeg }
-                        .clip(RoundedCornerShape(shapeCorner))
                         .then(
                             if (borderWidth > 0.dp) {
-                                Modifier.border(borderWidth, item.borderCol, RoundedCornerShape(shapeCorner))
+                                Modifier
+                                    .clip(RoundedCornerShape(shapeCorner))
+                                    .border(borderWidth, item.borderCol, RoundedCornerShape(shapeCorner))
                             } else {
                                 Modifier
                             }
@@ -694,7 +730,7 @@ fun MangaPageTranslationOverlay(
                         fontFamily = resolvedFontFamily,
                         fontWeight = blockWeight,
                         textAlign = resolvedTextAlign,
-                        overflow = TextOverflow.Ellipsis,
+                        overflow = TextOverflow.Visible,
                         softWrap = true,
                         style = TextStyle(
                             lineBreak = LineBreak.Paragraph,
@@ -1038,14 +1074,26 @@ private fun computeFittedTextLayout(
     lineHeightMult: Float = 1.25f
 ): FittedTextResult {
     val words = text.split(Regex("[\\s\\n\\r]+")).filter { it.isNotBlank() }
-    val baseCandidates = floatArrayOf(
-        15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 10.6f, 9.8f, 9.0f, 8.2f, 7.5f, 6.8f, 6.2f, 5.6f, 5.0f, 4.5f, 4.0f, 3.6f, 3.2f, 2.8f, 2.4f, 2.0f
-    )
+    val scaledCandidates = buildList {
+        val raw = floatArrayOf(
+            15.5f, 14.5f, 13.5f, 12.5f, 11.5f, 10.6f, 9.8f, 9.0f, 8.2f, 7.5f,
+            6.8f, 6.2f, 5.6f, 5.0f, 4.5f, 4.0f, 3.6f, 3.2f, 2.8f, 2.4f, 2.0f
+        )
+        for (c in raw) {
+            add((c * fontScale).coerceIn(2.0f, 22f))
+        }
+        // Ensure micro sizes stay reachable even when fontScale > 1.0 so text never overflows
+        if (fontScale > 1.02f) {
+            add(2.4f)
+            add(2.0f)
+        }
+        add(1.75f)
+        add(1.5f)
+    }.distinct()
     var fallback: FittedTextResult? = null
 
     fun tryFitPass(lhMult: Float, enforceWordWidth: Boolean): FittedTextResult? {
-        for (rawSp in baseCandidates) {
-            val spSize = (rawSp * fontScale).coerceIn(2.0f, 22f)
+        for (spSize in scaledCandidates) {
             val style = TextStyle(
                 fontSize = spSize.sp,
                 lineHeight = (spSize * lhMult).sp,
@@ -1108,7 +1156,7 @@ private fun computeFittedTextLayout(
     tryFitPass(lhMult = tightenedLh, enforceWordWidth = false)?.let { return it }
 
     return fallback ?: FittedTextResult(
-        fontSizeSp = (2.2f * fontScale).coerceIn(2.0f, 8f),
+        fontSizeSp = 1.8f,
         measuredHeightPx = maxHeightPx.toFloat(),
         effectiveLineHeightMult = tightenedLh
     )

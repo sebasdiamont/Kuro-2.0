@@ -62,17 +62,17 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 32
+    private const val MAX_PER_HOST_CONNECTIONS = 48
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 128
-        maxRequestsPerHost = 32
+        maxRequests = 192
+        maxRequestsPerHost = 48
     }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(80, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -110,7 +110,7 @@ object WebMangaCreator {
         val sem = hostSemaphores.computeIfAbsent(host) {
             java.util.concurrent.Semaphore(MAX_PER_HOST_CONNECTIONS)
         }
-        while (!sem.tryAcquire(25, TimeUnit.MILLISECONDS)) {
+        while (!sem.tryAcquire(100, TimeUnit.MILLISECONDS)) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
         }
         return try {
@@ -172,7 +172,7 @@ object WebMangaCreator {
         }.getOrDefault(urlStr)
         val now = (System.nanoTime() / 1_000_000L)
         val cached = cookieCacheByHost[hostKey]
-        if (cached != null && now - cached.first < 15_000L) {
+        if (cached != null && now - cached.first < 45_000L) {
             return cached.second
         }
         val fresh = runCatching {
@@ -180,7 +180,7 @@ object WebMangaCreator {
         }.getOrNull().orEmpty()
         cookieCacheByHost[hostKey] = now to fresh
         if (cookieCacheByHost.size > 64) {
-            cookieCacheByHost.entries.removeIf { now - it.value.first > 10_000L }
+            cookieCacheByHost.entries.removeIf { now - it.value.first > 45_000L }
         }
         return fresh
     }
@@ -420,9 +420,16 @@ object WebMangaCreator {
         var totalSaved = 0
         val processedCounter = AtomicInteger(0)
         val totalBytesCounter = AtomicLong(0L)
+        val lastProgressEmitMono = AtomicLong(0L)
+        val lastBytesEmitMono = AtomicLong(0L)
         val heapBytesBudget = AtomicLong(0L)
+        val resourceProfile = AdaptiveResourceManager.recommendProfile(context)
         val freeHeapBytes = (Runtime.getRuntime().maxMemory() - (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory())).coerceAtLeast(16L * 1024L * 1024L)
-        val maxInMemoryHeapBytes = minOf(24L * 1024L * 1024L, (freeHeapBytes / 4L).coerceAtLeast(6L * 1024L * 1024L))
+        val maxInMemoryHeapBytes = if (resourceProfile.isLowRamDevice) {
+            minOf(8L * 1024L * 1024L, (freeHeapBytes / 4L).coerceAtLeast(4L * 1024L * 1024L))
+        } else {
+            minOf(24L * 1024L * 1024L, (freeHeapBytes / 4L).coerceAtLeast(6L * 1024L * 1024L))
+        }
         var originalResCount = 0
         var smallOnlyCount = 0
         var firstImageBytes: ByteArray? = null
@@ -459,7 +466,8 @@ object WebMangaCreator {
 
             val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<FetchAttemptResult>>()
             val completedSnapshots = ConcurrentHashMap<String, CompletedUrlSnapshot>()
-            val workerCount = concurrency.coerceIn(8, 20).coerceAtMost(allTasks.size.coerceAtLeast(1))
+            val maxWorkers = if (resourceProfile.isLowRamDevice) 24 else 48
+            val workerCount = concurrency.coerceIn(16, maxWorkers).coerceAtMost(allTasks.size.coerceAtLeast(1))
 
             coroutineScope {
                 val parentJob = coroutineContext[Job]
@@ -674,7 +682,12 @@ object WebMangaCreator {
                                                 val res = downloadOne()
                                                 val p = res.payload
                                                 val fp = if (p != null && p.bytes.isNotEmpty()) {
-                                                    p.visualFingerprint ?: ImageVisualHash.computeFromBytes(p.bytes, p.crc32)
+                                                    p.visualFingerprint ?: ImageVisualHash.computeFromBytes(
+                                                        bytes = p.bytes,
+                                                        crc32Hint = p.crc32,
+                                                        knownWidth = p.width,
+                                                        knownHeight = p.height
+                                                    )
                                                 } else null
                                                 val finalRes = if (p != null && fp != null && p.visualFingerprint == null) {
                                                     res.copy(payload = p.copy(visualFingerprint = fp))
@@ -684,7 +697,7 @@ object WebMangaCreator {
                                                     runCatching {
                                                         if (!stageDir.exists()) stageDir.mkdirs()
                                                         val snapFile = File(stageDir, "dup_${dedupeKey.hashCode()}.${fpPayload.ext}")
-                                                        FileOutputStream(snapFile).buffered(64 * 1024).use { it.write(fpPayload.bytes) }
+                                                        FileOutputStream(snapFile).use { it.write(fpPayload.bytes) }
                                                         completedSnapshots[dedupeKey] = CompletedUrlSnapshot(
                                                             file = snapFile,
                                                             ext = fpPayload.ext,
@@ -715,21 +728,35 @@ object WebMangaCreator {
                                 coroutineContext.ensureActive()
                                 val rawPayload = out.payload
                                 val payload = if (rawPayload != null && rawPayload.bytes.isNotEmpty() && rawPayload.visualFingerprint == null) {
-                                    rawPayload.copy(visualFingerprint = ImageVisualHash.computeFromBytes(rawPayload.bytes, rawPayload.crc32))
+                                    rawPayload.copy(
+                                        visualFingerprint = ImageVisualHash.computeFromBytes(
+                                            bytes = rawPayload.bytes,
+                                            crc32Hint = rawPayload.crc32,
+                                            knownWidth = rawPayload.width,
+                                            knownHeight = rawPayload.height
+                                        )
+                                    )
                                 } else rawPayload
                                 val done = processedCounter.incrementAndGet()
-                                onProgress(done, totalToDownload)
+                                val nowMono = System.nanoTime() / 1_000_000L
+                                val prevProgressMono = lastProgressEmitMono.get()
+                                if (done == totalToDownload || (nowMono - prevProgressMono >= 120L && lastProgressEmitMono.compareAndSet(prevProgressMono, nowMono))) {
+                                    onProgress(done, totalToDownload)
+                                }
                                 val pageResult = if (payload != null && payload.bytes.isNotEmpty()) {
                                     val sz = payload.bytes.size
                                     val totalNow = totalBytesCounter.addAndGet(sz.toLong())
-                                    onBytesProgress(totalNow)
+                                    val prevBytesMono = lastBytesEmitMono.get()
+                                    if (done == totalToDownload || (nowMono - prevBytesMono >= 120L && lastBytesEmitMono.compareAndSet(prevBytesMono, nowMono))) {
+                                        onBytesProgress(totalNow)
+                                    }
                                     val currentHeap = heapBytesBudget.addAndGet(sz.toLong())
                                     if (currentHeap > maxInMemoryHeapBytes) {
                                         heapBytesBudget.addAndGet(-sz.toLong())
                                         val spillFile = runCatching {
                                             if (!stageDir.exists()) stageDir.mkdirs()
                                             File(stageDir, "p_${task.chIdx}_${task.imgIdx}.${payload.ext}").apply {
-                                                FileOutputStream(this).buffered(64 * 1024).use { it.write(payload.bytes) }
+                                                FileOutputStream(this).use { it.write(payload.bytes) }
                                             }
                                         }.getOrNull()
                                         if (spillFile != null) {
@@ -914,7 +941,9 @@ object WebMangaCreator {
                                         zos = zos,
                                         entryName = entryName,
                                         file = spillFile,
-                                        ioBuffer = ioBuffer
+                                        ioBuffer = ioBuffer,
+                                        precomputedCrc = res.crc32,
+                                        fileSize = res.byteSize.toLong()
                                     )
                                     runCatching { spillFile.delete() }
                                 }
@@ -1031,7 +1060,7 @@ object WebMangaCreator {
         }
 
         val workerCount = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
-            .coerceIn(8, 18)
+            .coerceIn(12, 32)
             .coerceAtMost(imagesToRetry.size.coerceAtLeast(1))
         val doneCounter = AtomicInteger(0)
         val results = coroutineScope {
@@ -1493,9 +1522,8 @@ object WebMangaCreator {
             targetFile = destFile,
             validateStaging = { f -> f.exists() && f.length() > 0L }
         ) { tmp ->
-            BufferedOutputStream(FileOutputStream(tmp), 1024 * 1024).use { bos ->
-                bos.write(payload.bytes)
-                bos.flush()
+            FileOutputStream(tmp).use { fos ->
+                fos.write(payload.bytes)
             }
         }
         return DiskStagedImageResult(
@@ -1535,9 +1563,8 @@ object WebMangaCreator {
             targetFile = destFile,
             validateStaging = { f -> f.exists() && f.length() > 0L }
         ) { tmp ->
-            BufferedOutputStream(FileOutputStream(tmp), 512 * 1024).use { bos ->
-                bos.write(finalBytes)
-                bos.flush()
+            FileOutputStream(tmp).use { fos ->
+                fos.write(finalBytes)
             }
         }
         val isThumb = isLowResThumbnailDims(w, h, urlUsed)
@@ -2008,11 +2035,13 @@ object WebMangaCreator {
 
         val finalBest = bestPayload
         return if (finalBest != null) {
-            KuroDiagnostics.record(
-                operation = "image_capture_dims",
-                stage = if (finalBest.isThumbnailWarning) "LOW_RES_WARNING" else "ORIGINAL_VERIFIED",
-                message = "DOM=${image.width}x${image.height} -> Descargado=${finalBest.width}x${finalBest.height} (${finalBest.bytes.size / 1024} KB, cand=$testedCount, src=${KuroDiagnostics.sanitizeUrl(finalBest.urlUsed)})"
-            )
+            if (finalBest.isThumbnailWarning) {
+                KuroDiagnostics.record(
+                    operation = "image_capture_dims",
+                    stage = "LOW_RES_WARNING",
+                    message = "DOM=${image.width}x${image.height} -> Descargado=${finalBest.width}x${finalBest.height} (${finalBest.bytes.size / 1024} KB, cand=$testedCount, src=${KuroDiagnostics.sanitizeUrl(finalBest.urlUsed)})"
+                )
+            }
             FetchAttemptResult(payload = finalBest.copy(candidatesTested = testedCount))
         } else {
             FetchAttemptResult(error = lastErr ?: "No se pudo descargar ni decodificar la imagen")

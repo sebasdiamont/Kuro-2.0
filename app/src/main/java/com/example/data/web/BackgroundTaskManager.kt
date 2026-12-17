@@ -417,6 +417,8 @@ class BackgroundTaskManager(
     private val pendingAbsBytesByTask = ConcurrentHashMap<String, AtomicLong>()
     private val lastStatusDetailEmitMonoMs = ConcurrentHashMap<String, Long>()
     private val lastPersistMonoMs = AtomicLong(0L)
+    private val lastFgServiceUpdateMonoMs = AtomicLong(0L)
+    private val isBackgroundPersistActive = AtomicBoolean(false)
     private val loadedInitialTasks = Mutex()
 
     @Volatile
@@ -2126,8 +2128,14 @@ class BackgroundTaskManager(
 
 
         val totalChapters = preSuppliedChapters?.size ?: task.links.size.coerceAtLeast(1)
-        val scanConc = if (totalChapters > 1) 2 else 1
-        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(12, 32)
+        val resourceProfile = AdaptiveResourceManager.recommendProfile(context, activeCount)
+        val scanConc = when {
+            preSuppliedChapters != null && totalChapters > 1 -> 4
+            totalChapters > 1 -> 2
+            else -> 1
+        }
+        val maxDlConc = if (resourceProfile.isLowRamDevice) 24 else 48
+        val dlConc = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context, activeCount).coerceIn(16, maxDlConc)
         val liveStepDetail = AtomicReference<String?>(null)
         val chapterStatesMap = ConcurrentHashMap<Int, ChapterTaskState>()
         val chapterSpeedTrackers = ConcurrentHashMap<Int, Pair<Long, Long>>()
@@ -2138,6 +2146,7 @@ class BackgroundTaskManager(
         val remainingPagesByChapter = ConcurrentHashMap<Int, Pair<Long, AtomicInteger>>()
         val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<WebMangaCreator.DiskStagedImageResult>>()
         val fileCrc32Map = ConcurrentHashMap<String, Long>()
+        val preIndexedChapterFiles = ConcurrentHashMap<Int, Map<Int, File>>()
 
         val overrides = chapterControlOverrides.computeIfAbsent(taskId) { ConcurrentHashMap() }
         val resumeChannel = Channel<Int>(Channel.UNLIMITED)
@@ -2151,6 +2160,21 @@ class BackgroundTaskManager(
             }
             val dirName = String.format(Locale.US, "Capítulo %03d", chIdx + 1)
             return File(mangaRootDir, dirName).apply { mkdirs() }
+        }
+
+        fun indexExistingChapterImages(chapterDir: File): Map<Int, File> {
+            val entries = chapterDir.listFiles() ?: return emptyMap()
+            val map = HashMap<Int, File>(entries.size)
+            for (f in entries) {
+                if (!f.isFile || f.length() <= 0L) continue
+                val name = f.name
+                if (name.endsWith(".part") || !name.startsWith("Imagen ")) continue
+                val dot = name.indexOf('.', 7)
+                if (dot <= 7) continue
+                val num = name.substring(7, dot).toIntOrNull() ?: continue
+                if (num > 0) map[num - 1] = f
+            }
+            return map
         }
 
         fun findExistingChapterImageFile(chapterDir: File, imageIdx: Int): File? {
@@ -2428,6 +2452,11 @@ class BackgroundTaskManager(
             return Triple(updatedImgs, newDone, newFailed)
         }
 
+        val chaptersDoneSinceCheckpoint = AtomicInteger(0)
+        val lastCheckpointFlushMono = AtomicLong(SystemClock.elapsedRealtime())
+        val lastLibrarySyncMono = AtomicLong(0L)
+        val hasSyncedLibraryOnce = AtomicBoolean(false)
+
         suspend fun finalizeSingleChapter(chIdx: Int) {
             val prev = chapterStatesMap[chIdx] ?: return
             val chDir = chapterFolderFor(chIdx, prev.folderPath)
@@ -2463,15 +2492,31 @@ class BackgroundTaskManager(
                 errorMessage = errMsg,
                 folderPath = chDir.absolutePath
             )
-            flushCheckpointNow()
-            if (doneCount > 0) {
-                syncProgressiveMangaToLibrary()
+            val nowMono = SystemClock.elapsedRealtime()
+            val chSinceFlush = chaptersDoneSinceCheckpoint.incrementAndGet()
+            val shouldFlushCheckpoint = chSinceFlush >= 8 ||
+                (nowMono - lastCheckpointFlushMono.get() >= 12_000L) ||
+                finalStatus == ChapterDownloadStatus.PAUSED ||
+                finalStatus == ChapterDownloadStatus.CANCELLED
+            if (shouldFlushCheckpoint) {
+                chaptersDoneSinceCheckpoint.set(0)
+                lastCheckpointFlushMono.set(nowMono)
+                flushCheckpointNow()
             }
-            flushTaskChapterProgress(forcePersist = true)
+            if (doneCount > 0) {
+                val prevSync = lastLibrarySyncMono.get()
+                val shouldSyncLibrary = hasSyncedLibraryOnce.compareAndSet(false, true) ||
+                    (nowMono - prevSync >= 25_000L && lastLibrarySyncMono.compareAndSet(prevSync, nowMono))
+                if (shouldSyncLibrary) {
+                    lastLibrarySyncMono.set(nowMono)
+                    syncProgressiveMangaToLibrary()
+                }
+            }
+            flushTaskChapterProgress(forcePersist = shouldFlushCheckpoint)
         }
 
         val scanChannel = Channel<Int>(Channel.UNLIMITED)
-        val pageChannel = Channel<QueuedPageTask>(capacity = 256)
+        val pageChannel = Channel<QueuedPageTask>(capacity = 512)
         val dlStartMono = SystemClock.elapsedRealtime()
 
         fun maybeCloseChannels(watcher: Job? = null) {
@@ -2709,8 +2754,10 @@ class BackgroundTaskManager(
                                 }
 
                                 // Reconcile images against already-saved files on disk (Imagen 001.<ext> etc.)
+                                val existingByIdx = indexExistingChapterImages(chDir)
+                                preIndexedChapterFiles[idx] = existingByIdx
                                 val imageDetails = selectedImages.mapIndexed { imgIdx, img ->
-                                    val diskFile = findExistingChapterImageFile(chDir, imgIdx)
+                                    val diskFile = existingByIdx[imgIdx]
                                     if (diskFile != null) {
                                         val measuredBounds = runCatching {
                                             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -2814,7 +2861,8 @@ class BackgroundTaskManager(
                                     val chDir = chapterFolderFor(item.chapterIdx, chState?.folderPath)
                                     val existingFile = downloadedPagesMap[pageKey]?.filePath?.let { File(it) }
                                         ?.takeIf { it.exists() && it.length() > 0L }
-                                        ?: findExistingChapterImageFile(chDir, item.imageIdx)
+                                        ?: preIndexedChapterFiles[item.chapterIdx]?.get(item.imageIdx)?.takeIf { it.exists() && it.length() > 0L }
+                                        ?: if (preIndexedChapterFiles[item.chapterIdx] == null) findExistingChapterImageFile(chDir, item.imageIdx) else null
 
                                     if (existingFile != null) {
                                         chapterStatesMap.compute(item.chapterIdx) { _, old ->
@@ -3148,7 +3196,7 @@ class BackgroundTaskManager(
 
                                     val nowMono = SystemClock.elapsedRealtime()
                                     val lastUi = lastProgressUiMs.get()
-                                    if (nowMono - lastUi >= 350L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
+                                    if (nowMono - lastUi >= 500L && lastProgressUiMs.compareAndSet(lastUi, nowMono)) {
                                         flushTaskChapterProgress(forcePersist = false)
                                     }
                                 } catch (ce: CancellationException) {
@@ -3964,15 +4012,19 @@ class BackgroundTaskManager(
             if (snap.targetType == CrawlTargetType.MANGA) {
                 when (snap.status) {
                     BackgroundTaskStatus.RUNNING -> {
-                        VideoDownloadForegroundService.startOrUpdate(
-                            context = context,
-                            title = snap.title,
-                            status = snap.statusDetail,
-                            downloadedBytes = snap.bytesDownloaded,
-                            totalBytes = (snap.totalUnits.toLong() * 500L * 1024L).coerceAtLeast(1L),
-                            speedBps = snap.currentSpeedBytesPerSec,
-                            connections = 16
-                        )
+                        val nowFg = SystemClock.elapsedRealtime()
+                        val prevFg = lastFgServiceUpdateMonoMs.get()
+                        if (nowFg - prevFg >= 900L && lastFgServiceUpdateMonoMs.compareAndSet(prevFg, nowFg)) {
+                            VideoDownloadForegroundService.startOrUpdate(
+                                context = context,
+                                title = snap.title,
+                                status = snap.statusDetail,
+                                downloadedBytes = snap.bytesDownloaded,
+                                totalBytes = (snap.totalUnits.toLong() * 500L * 1024L).coerceAtLeast(1L),
+                                speedBps = snap.currentSpeedBytesPerSec,
+                                connections = 16
+                            )
+                        }
                     }
                     BackgroundTaskStatus.COMPLETED,
                     BackgroundTaskStatus.FAILED,
@@ -3984,12 +4036,35 @@ class BackgroundTaskManager(
                 }
             }
         }
-        persistTasks(force = forcePersist)
+        if (forcePersist) {
+            persistTasks(force = true)
+        } else {
+            val nowMono = SystemClock.elapsedRealtime()
+            val minIntervalMs = if (_tasks.value.any { (it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED) && it.totalUnits >= 1000 }) {
+                5_000L
+            } else {
+                1_500L
+            }
+            if (nowMono - lastPersistMonoMs.get() >= minIntervalMs && isBackgroundPersistActive.compareAndSet(false, true)) {
+                scope.launch {
+                    try {
+                        persistTasks(force = true)
+                    } finally {
+                        isBackgroundPersistActive.set(false)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun persistTasks(force: Boolean = false) {
         val nowMono = SystemClock.elapsedRealtime()
-        if (!force && (nowMono - lastPersistMonoMs.get() < 1000L)) return
+        val minIntervalMs = if (_tasks.value.any { (it.status == BackgroundTaskStatus.RUNNING || it.status == BackgroundTaskStatus.QUEUED) && it.totalUnits >= 1000 }) {
+            5_000L
+        } else {
+            1_500L
+        }
+        if (!force && (nowMono - lastPersistMonoMs.get() < minIntervalMs)) return
         val snapshot = _tasks.value
         ioMutex.withLock {
             runCatching {
