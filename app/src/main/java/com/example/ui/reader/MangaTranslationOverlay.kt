@@ -68,7 +68,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -171,7 +174,7 @@ fun MangaPageTranslationOverlay(
     contentScale: ContentScale,
     fontScale: Float = 1.0f,
     colorMode: String = "auto",
-    presentation: String = "inpaint",
+    presentation: String = "soft_blend",
     fontFamilyKey: String = "default",
     fontWeightKey: String = "default",
     textAlignKey: String = "center",
@@ -409,9 +412,10 @@ fun MangaPageTranslationOverlay(
         bgOpacity
     } else {
         when (presentation) {
-            "translucent" -> 0.86f
-            "outline" -> 0.92f
-            else -> 1.0f
+            "soft_blur", "translucent" -> 0.85f
+            "soft_blend", "inpaint" -> 0.95f
+            "solid_box", "outline" -> 1.0f
+            else -> 0.95f
         }
     }
     val horizontalPadDp = clampedInnerPaddingDp.dp
@@ -425,39 +429,81 @@ fun MangaPageTranslationOverlay(
         if (renderItems.isNotEmpty()) {
             // LAYER 1: Erase original text cleanly FIRST so NO background patch can ever cover rendered text!
             renderItems.forEach { item ->
-                val cleanBg = item.baseBg.copy(alpha = effectiveBgAlpha)
-                val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 8.dp
+                val isSolidBox = presentation == "solid_box" || presentation == "outline"
+                val isSoftBlur = presentation == "soft_blur" || presentation == "translucent"
+                val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 12.dp
 
-                // Original-text ink erasure patch
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
-                        .size(
-                            width = with(density) { item.cleanRect.width.toDp() },
-                            height = with(density) { item.cleanRect.height.toDp() }
-                        )
-                        .graphicsLayer { rotationZ = item.block.rotationDeg }
-                        .clip(RoundedCornerShape(shapeCorner))
-                        .background(cleanBg)
-                )
+                if (isSolidBox) {
+                    val cleanBg = item.baseBg.copy(alpha = effectiveBgAlpha)
+                    // Original-text ink erasure patch
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
+                            .size(
+                                width = with(density) { item.cleanRect.width.toDp() },
+                                height = with(density) { item.cleanRect.height.toDp() }
+                            )
+                            .graphicsLayer { rotationZ = item.block.rotationDeg }
+                            .clip(RoundedCornerShape(shapeCorner))
+                            .background(cleanBg)
+                    )
 
-                // Safe backdrop under the non-overlapping typesetting zone
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
-                        .size(
-                            width = with(density) { item.textRect.width.toDp() },
-                            height = with(density) { item.textRect.height.toDp() }
-                        )
-                        .graphicsLayer { rotationZ = item.block.rotationDeg }
-                        .clip(RoundedCornerShape(shapeCorner))
-                        .background(cleanBg)
-                )
+                    // Safe backdrop under the non-overlapping typesetting zone
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(item.textRect.left.roundToInt(), item.textRect.top.roundToInt()) }
+                            .size(
+                                width = with(density) { item.textRect.width.toDp() },
+                                height = with(density) { item.textRect.height.toDp() }
+                            )
+                            .graphicsLayer { rotationZ = item.block.rotationDeg }
+                            .clip(RoundedCornerShape(shapeCorner))
+                            .background(cleanBg)
+                    )
+                } else if (isSoftBlur) {
+                    // Soft blur / diffused feather mask localized tightly on cleanRect
+                    val diffuseAlpha = (effectiveBgAlpha * 0.90f).coerceIn(0.1f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
+                            .size(
+                                width = with(density) { item.cleanRect.width.toDp() },
+                                height = with(density) { item.cleanRect.height.toDp() }
+                            )
+                            .graphicsLayer { rotationZ = item.block.rotationDeg }
+                            .clip(RoundedCornerShape(shapeCorner))
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        item.baseBg.copy(alpha = diffuseAlpha),
+                                        item.baseBg.copy(alpha = diffuseAlpha * 0.70f),
+                                        item.baseBg.copy(alpha = 0f)
+                                    )
+                                )
+                            )
+                    )
+                } else {
+                    // "soft_blend" (Google Lens style default):
+                    // Organic localized mask covering ONLY the original characters with softened pill/rounded edges.
+                    val blendAlpha = effectiveBgAlpha.coerceIn(0.1f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(item.cleanRect.left.roundToInt(), item.cleanRect.top.roundToInt()) }
+                            .size(
+                                width = with(density) { item.cleanRect.width.toDp() },
+                                height = with(density) { item.cleanRect.height.toDp() }
+                            )
+                            .graphicsLayer { rotationZ = item.block.rotationDeg }
+                            .clip(RoundedCornerShape(shapeCorner))
+                            .background(item.baseBg.copy(alpha = blendAlpha))
+                    )
+                }
             }
 
             // LAYER 2: Render crisp, non-overlapping, auto-fitted translated text strictly ON TOP
             renderItems.forEach { item ->
                 val shapeCorner = if (item.block.regionType == MangaTextRegionType.NARRATION_BOX) 4.dp else 8.dp
+                val isSolidBox = presentation == "solid_box" || presentation == "outline"
                 val borderWidth = if (presentation == "outline") 1.1.dp else 0.dp
                 val blockWeight = when (fontWeightKey) {
                     "normal" -> FontWeight.Normal
@@ -470,6 +516,13 @@ fun MangaPageTranslationOverlay(
                         FontWeight.SemiBold
                     }
                 }
+                val textShadow = if (!isSolidBox) {
+                    Shadow(
+                        color = item.baseBg.copy(alpha = 0.95f),
+                        offset = Offset.Zero,
+                        blurRadius = 6f
+                    )
+                } else null
 
                 Box(
                     contentAlignment = boxContentAlignment,
@@ -509,7 +562,8 @@ fun MangaPageTranslationOverlay(
                         softWrap = true,
                         style = TextStyle(
                             lineBreak = LineBreak.Paragraph,
-                            hyphens = Hyphens.None
+                            hyphens = Hyphens.None,
+                            shadow = textShadow
                         ),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1452,7 +1506,7 @@ fun MangaTranslatorSettingsContent(
                             cur.copy(
                                 mangaTranslationFontScale = 1.0f,
                                 mangaTranslationColorMode = "auto",
-                                mangaTranslationPresentation = "inpaint",
+                                mangaTranslationPresentation = "soft_blend",
                                 mangaTranslationFontFamily = "default",
                                 mangaTranslationFontWeight = "default",
                                 mangaTranslationTextAlign = "center",
@@ -1713,13 +1767,17 @@ fun MangaTranslatorSettingsContent(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 listOf(
-                    "inpaint" to "Relleno opaco",
-                    "translucent" to "Semitransparente",
-                    "outline" to "Con contorno"
+                    "soft_blend" to "Integración suave",
+                    "soft_blur" to "Difuminado suave",
+                    "solid_box" to "Fondo sólido"
                 ).forEach { (key, lbl) ->
+                    val isSelected = settings.mangaTranslationPresentation == key ||
+                        (key == "soft_blend" && settings.mangaTranslationPresentation == "inpaint") ||
+                        (key == "soft_blur" && settings.mangaTranslationPresentation == "translucent") ||
+                        (key == "solid_box" && settings.mangaTranslationPresentation == "outline")
                     LangChoiceChip(
                         label = lbl,
-                        selected = settings.mangaTranslationPresentation == key,
+                        selected = isSelected,
                         onClick = { onUpdateReaderSettings { it.copy(mangaTranslationPresentation = key) } }
                     )
                 }

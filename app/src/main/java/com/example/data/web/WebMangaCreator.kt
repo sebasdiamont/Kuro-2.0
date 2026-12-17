@@ -62,22 +62,22 @@ import okhttp3.Request
 
 object WebMangaCreator {
 
-    private const val MAX_PER_HOST_CONNECTIONS = 8
+    private const val MAX_PER_HOST_CONNECTIONS = 24
 
     private val httpDispatcher = Dispatcher().apply {
-        maxRequests = 64
-        maxRequestsPerHost = 10
+        maxRequests = 96
+        maxRequestsPerHost = 24
     }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(httpDispatcher)
-            .connectionPool(ConnectionPool(32, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(64, 5, TimeUnit.MINUTES))
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(40, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -110,7 +110,7 @@ object WebMangaCreator {
         val sem = hostSemaphores.computeIfAbsent(host) {
             java.util.concurrent.Semaphore(MAX_PER_HOST_CONNECTIONS)
         }
-        while (!sem.tryAcquire(150, TimeUnit.MILLISECONDS)) {
+        while (!sem.tryAcquire(25, TimeUnit.MILLISECONDS)) {
             if (isCancelledOrPaused()) throw InterruptedException("Pausado")
         }
         return try {
@@ -418,7 +418,7 @@ object WebMangaCreator {
 
             val inFlightByUrl = ConcurrentHashMap<String, CompletableDeferred<FetchAttemptResult>>()
             val completedSnapshots = ConcurrentHashMap<String, CompletedUrlSnapshot>()
-            val workerCount = concurrency.coerceIn(6, 16).coerceAtMost(allTasks.size.coerceAtLeast(1))
+            val workerCount = concurrency.coerceIn(8, 20).coerceAtMost(allTasks.size.coerceAtLeast(1))
 
             coroutineScope {
                 val parentJob = coroutineContext[Job]
@@ -1773,13 +1773,19 @@ object WebMangaCreator {
             }
         }
 
-        // 2. Deterministic CDN unwrap candidates directly from the base image URL
+        // 2. Direct base image URL when it is not a thumbnail and not an explicit proxy
         val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
+        val isBaseThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseImageUrl)
+        if (baseHighResUrl.isNullOrBlank() && !isExplicitProxy && !isBaseThumb) {
+            addSpec(baseImageUrl, referer, isUpgrade = true, isSpeculative = false)
+        }
+
+        // 3. Deterministic CDN unwrap candidates directly from the base image URL
         derivedBaseCandidates.forEach { derived ->
             addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
         }
 
-        // 3. Explicit DOM/srcset/picture/container candidates (non-thumbnails before thumbnails)
+        // 4. Explicit DOM/srcset/picture/container candidates (non-thumbnails before thumbnails)
         image.candidateUrls.forEach { rawCand ->
             val normCand = normalizeFetchUrl(rawCand, referer)
             if (normCand.isNotBlank() && !normCand.equals(baseImageUrl, ignoreCase = true)) {
@@ -1802,7 +1808,7 @@ object WebMangaCreator {
             }
         }
 
-        // 4. Base URL last (or first if it's not a thumbnail and nothing higher-res was derived)
+        // 5. Base URL fallback (if not already added)
         addSpec(baseImageUrl, referer, isUpgrade = false)
 
         val combinedSpecs = (nonSpeculativeSpecs + speculativeSpecs).distinctBy { it.url }
@@ -1862,8 +1868,9 @@ object WebMangaCreator {
             }
             return !isThumb && (
                 spec.url == baseHighResUrl ||
+                    spec.url == baseImageUrl ||
                     !spec.isSpeculativeDerived ||
-                    maxDim >= 800
+                    maxDim >= 600
                 )
         }
 
@@ -1914,12 +1921,12 @@ object WebMangaCreator {
             val currentIsVerifiedOriginal = currentBest != null &&
                 !currentBest.isThumbnailWarning &&
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
-                maxOf(currentBest.width, currentBest.height) >= 720
+                maxOf(currentBest.width, currentBest.height) >= 600
             val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
             }
-            if (isFullQualityHit && currentIsVerifiedOriginal && (!remainingNonSpeculativeUpgrades || spec.url == baseHighResUrl || i >= baseIndex)) {
+            if (isFullQualityHit && currentIsVerifiedOriginal && (!remainingNonSpeculativeUpgrades || spec.url == baseHighResUrl || spec.url == baseImageUrl || i >= baseIndex)) {
                 break
             }
         }
