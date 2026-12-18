@@ -1238,7 +1238,13 @@ fun KuroLibraryApp(
                                                     onClearWebCookies = { viewModel.clearWebCookiesAndSession(webHolder.webView) },
                                                     translationCredentialStore = viewModel.translationCredentialStore,
                                                     onSaveTranslationProvider = viewModel::saveTranslationProvider,
-                                                    onDeleteTranslationProvider = viewModel::deleteTranslationProvider
+                                                    onDeleteTranslationProvider = viewModel::deleteTranslationProvider,
+                                                    isOptimizingStorage = uiState.isOptimizingStorage,
+                                                    storageOptimizeProgress = uiState.storageOptimizeProgress,
+                                                    storageOptimizeDetail = uiState.storageOptimizeDetail,
+                                                    isCleaningResidualStorage = uiState.isCleaningResidualStorage,
+                                                    onOptimizeMangasStorage = viewModel::optimizeMultipleMangasStorage,
+                                                    onCleanResidualStorage = viewModel::cleanResidualStorage
                                                 )
                                             }
                                         }
@@ -1656,6 +1662,12 @@ fun KuroLibraryApp(
                 onGoToPrivateVault = {
                     viewModel.openDetails(null)
                     viewModel.navigateToTab(NavTab.PRIVATE)
+                },
+                isOptimizingStorage = uiState.isOptimizingStorage,
+                storageOptimizeProgress = uiState.storageOptimizeProgress,
+                storageOptimizeDetail = uiState.storageOptimizeDetail,
+                onOptimizeStorage = { preset ->
+                    viewModel.optimizeMangaStorage(detailsManga.id, preset)
                 }
             )
         }

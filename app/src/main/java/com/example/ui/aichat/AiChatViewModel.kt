@@ -414,30 +414,50 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     showError(it.message ?: "No se pudo leer el archivo.")
                     return@launch
                 }
-            val parsed = store.parseImportedCharacterJson(bytes)
+            val displayName = store.queryDisplayName(uri)
+            val parsedList = store.parseImportedCharactersJson(bytes, fallbackName = displayName)
                 .getOrElse {
-                    showError(it.message ?: "El archivo JSON no es un personaje válido.")
+                    showError(it.message ?: "El archivo JSON no es válido.")
                     return@launch
                 }
             val state = _uiState.value
-            val updatedChars = state.characters + parsed
+            val updatedChars = state.characters + parsedList
             store.saveCharacters(updatedChars)
-            val conv = buildNewConversation(parsed, state.globalConfig.userDisplayName)
-            val summaries = store.saveConversation(conv)
+
+            var summaries = state.conversationSummaries
+            var selectedChar = parsedList.first()
+            var selectedConv = state.activeConversation
+            var convMap = state.globalConfig.activeConversationByCharacter
+
+            parsedList.forEachIndexed { index, importedChar ->
+                val conv = buildNewConversation(importedChar, state.globalConfig.userDisplayName)
+                summaries = store.saveConversation(conv)
+                convMap = convMap + (importedChar.id to conv.id)
+                if (index == 0) {
+                    selectedChar = importedChar
+                    selectedConv = conv
+                }
+            }
+
             val newConfig = state.globalConfig.copy(
-                activeCharacterId = parsed.id,
-                activeConversationByCharacter = state.globalConfig.activeConversationByCharacter + (parsed.id to conv.id)
+                activeCharacterId = selectedChar.id,
+                activeConversationByCharacter = convMap
             )
             store.saveConfig(newConfig)
+            val statusText = if (parsedList.size == 1) {
+                "Personaje «${selectedChar.name}» importado."
+            } else {
+                "${parsedList.size} personajes importados («${selectedChar.name}» activo)."
+            }
             _uiState.update {
                 it.copy(
                     characters = updatedChars,
                     conversationSummaries = summaries,
-                    activeCharacterId = parsed.id,
-                    activeConversation = conv,
+                    activeCharacterId = selectedChar.id,
+                    activeConversation = selectedConv,
                     globalConfig = newConfig,
                     storageBytes = store.estimateStorageBytes(),
-                    statusMessage = "Personaje «${parsed.name}» importado.",
+                    statusMessage = statusText,
                     errorMessage = null
                 )
             }

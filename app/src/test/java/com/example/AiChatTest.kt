@@ -8,6 +8,7 @@ import com.example.data.aichat.AI_CHAT_PROVIDER_ON_DEVICE_ID
 import com.example.data.aichat.AiChatAppearance
 import com.example.data.aichat.AiChatCharacter
 import com.example.data.aichat.AiChatCharacterExport
+import com.example.data.aichat.AiChatCharacterImportParser
 import com.example.data.aichat.AiChatCharacterOverrides
 import com.example.data.aichat.AiChatConversation
 import com.example.data.aichat.AiChatConversationMemory
@@ -339,5 +340,67 @@ class AiChatTest {
         val exported = AiChatJson.encodeToString(AiChatCharacterExport.serializer(), characterWithLocal.toExportCard())
         assertFalse(exported.contains("ai_chat_models"))
         assertFalse(exported.contains("privado.litertlm"))
+    }
+
+    @Test
+    fun characterImportParserAcceptsMissingNameV2CardsTavernV1AndArrays() {
+        // 1. JSON missing `name` at root (reproduces the reported error case) -> falls back to filename
+        val noNameJson = """{"description":"Guerrera silenciosa","personality":"Directa","first_mes":"¿Vienes?"}"""
+        val noNameRes = AiChatCharacterImportParser.parseSingleCharacter(noNameJson, fallbackName = "mi_personaje_v2.json")
+        assertTrue(noNameRes.isSuccess)
+        val noNameChar = noNameRes.getOrThrow()
+        assertEquals("mi personaje v2", noNameChar.name)
+        assertEquals("Guerrera silenciosa", noNameChar.description)
+        assertEquals("Directa", noNameChar.personality)
+        assertEquals("¿Vienes?", noNameChar.firstMessage)
+
+        // 2. SillyTavern / Character Card V2 nested inside `data` + BOM + lorebook
+        val v2Json = "\uFEFF" + """
+            {
+              "spec": "chara_card_v2",
+              "spec_version": "2.0",
+              "data": {
+                "name": "Rin",
+                "description": "Astrónoma",
+                "personality": "Curiosa",
+                "scenario": "Observatorio antiguo",
+                "first_mes": "Mira ese cometa.",
+                "mes_example": "<START>\n{{user}}: Hola\n{{char}}: Buenas noches.",
+                "system_prompt": "Responde en español.",
+                "post_history_instructions": "Mantén tono cálido.",
+                "character_book": {
+                  "entries": [
+                    { "comment": "Telescopio", "content": "Regalo de su abuelo.", "enabled": true }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val v2Char = AiChatCharacterImportParser.parseSingleCharacter(v2Json).getOrThrow()
+        assertEquals("Rin", v2Char.name)
+        assertEquals("Astrónoma", v2Char.description)
+        assertEquals("Observatorio antiguo", v2Char.scenario)
+        assertEquals("Mira ese cometa.", v2Char.firstMessage)
+        assertEquals("Responde en español.", v2Char.behaviorInstructions)
+        assertTrue(v2Char.extraModelInstructions.contains("Mantén tono cálido."))
+        assertTrue(v2Char.extraModelInstructions.contains("[Telescopio] Regalo de su abuelo."))
+
+        // 3. TavernAI V1 format
+        val v1Json = """{"char_name":"Sora","char_persona":"Alegre","world_scenario":"Cafetería","char_greeting":"¡Bienvenido!","example_dialogue":"Hola"}"""
+        val v1Char = AiChatCharacterImportParser.parseSingleCharacter(v1Json).getOrThrow()
+        assertEquals("Sora", v1Char.name)
+        assertEquals("Alegre", v1Char.personality)
+        assertEquals("Cafetería", v1Char.scenario)
+        assertEquals("¡Bienvenido!", v1Char.firstMessage)
+        assertEquals("Hola", v1Char.exampleDialogues)
+
+        // 4. JSON array of minimal/unnamed objects -> imports all without failing
+        val arrJson = """[{"prompt":"Eres un oráculo antiguo."},{"nombre":"Kael","bio":"Mago errante"}]"""
+        val arrChars = AiChatCharacterImportParser.parseCharacters(arrJson).getOrThrow()
+        assertEquals(2, arrChars.size)
+        assertEquals("Personaje importado 1", arrChars[0].name)
+        assertEquals("Eres un oráculo antiguo.", arrChars[0].behaviorInstructions)
+        assertEquals("Kael", arrChars[1].name)
+        assertEquals("Mago errante", arrChars[1].description)
     }
 }

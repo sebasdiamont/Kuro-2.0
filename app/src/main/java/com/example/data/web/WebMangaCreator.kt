@@ -308,7 +308,8 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String,
         images: List<ExtractedWebImage>,
-        onProgress: (completed: Int, total: Int) -> Unit
+        onProgress: (completed: Int, total: Int) -> Unit,
+        optimizePreset: MangaCompressionPreset? = null
     ): MangaItem {
         val singleChapter = com.example.data.model.StagedWebChapter(
             id = "ch1",
@@ -326,7 +327,8 @@ object WebMangaCreator {
             readingDirection = readingDirection,
             seriesId = seriesId,
             chapters = listOf(singleChapter),
-            onProgress = onProgress
+            onProgress = onProgress,
+            optimizePreset = optimizePreset
         )
     }
 
@@ -337,7 +339,8 @@ object WebMangaCreator {
         readingDirection: ReadingDirection,
         seriesId: String?,
         chapters: List<com.example.data.model.StagedWebChapter>,
-        onProgress: (completed: Int, total: Int) -> Unit
+        onProgress: (completed: Int, total: Int) -> Unit,
+        optimizePreset: MangaCompressionPreset? = null
     ): MangaItem {
         val result = createMultiChapterMangaWithReport(
             context = context,
@@ -346,7 +349,8 @@ object WebMangaCreator {
             readingDirection = readingDirection,
             seriesId = seriesId,
             chapters = chapters,
-            onProgress = onProgress
+            onProgress = onProgress,
+            optimizePreset = optimizePreset
         )
         return result.manga
             ?: throw IllegalStateException("No se pudo descargar ninguna de las imágenes seleccionadas.")
@@ -450,7 +454,8 @@ object WebMangaCreator {
         chapters: List<com.example.data.model.StagedWebChapter>,
         onProgress: (completed: Int, total: Int) -> Unit,
         onBytesProgress: (Long) -> Unit = {},
-        resumeKey: String? = null
+        resumeKey: String? = null,
+        optimizePreset: MangaCompressionPreset? = null
     ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
         val normalizedChapters = chapters.mapNotNull { ch ->
             val sel = ch.images.filter { it.selected }
@@ -790,22 +795,32 @@ object WebMangaCreator {
                                         )
                                         val dHash = fp?.dHash ?: 0L
                                         val spread = fp?.luminanceSpread ?: 0
+                                        val optResult = optimizePreset?.let { preset ->
+                                            MangaStorageOptimizer.optimizeImageBytes(payload.bytes, payload.ext, preset)
+                                        }
+                                        val bytesToWrite = optResult?.bytes ?: payload.bytes
+                                        val extToWrite = optResult?.ext ?: payload.ext
+                                        val crcToWrite = if (optResult != null && optResult.wasOptimized) {
+                                            computeCrc32(bytesToWrite)
+                                        } else {
+                                            payload.crc32
+                                        }
                                         val fileName = buildStagedPageFileName(
                                             imgIdx = targetImgIdx,
                                             width = payload.width,
                                             height = payload.height,
                                             isThumbnailWarning = payload.isThumbnailWarning,
-                                            crc32 = payload.crc32,
+                                            crc32 = crcToWrite,
                                             candidatesTested = payload.candidatesTested,
                                             dHash = dHash,
                                             luminanceSpread = spread,
-                                            ext = payload.ext
+                                            ext = extToWrite
                                         )
                                         val destFile = File(chDir, fileName)
                                         val tmpFile = File(chDir, "${fileName}.${System.nanoTime()}.tmp")
                                         try {
                                             FileOutputStream(tmpFile).use { fos ->
-                                                fos.write(payload.bytes)
+                                                fos.write(bytesToWrite)
                                             }
                                             if (destFile.exists()) destFile.delete()
                                             if (!tmpFile.renameTo(destFile)) {
@@ -822,11 +837,11 @@ object WebMangaCreator {
                                             width = payload.width,
                                             height = payload.height,
                                             isThumbnailWarning = payload.isThumbnailWarning,
-                                            crc32 = payload.crc32,
+                                            crc32 = crcToWrite,
                                             candidatesTested = payload.candidatesTested,
                                             dHash = dHash,
                                             luminanceSpread = spread,
-                                            ext = payload.ext
+                                            ext = extToWrite
                                         )
                                     }
 
@@ -1410,7 +1425,8 @@ object WebMangaCreator {
         readingDirection: ReadingDirection,
         seriesId: String?,
         chapters: List<com.example.data.model.LocalMangaChapterDraft>,
-        onProgress: (completed: Int, total: Int) -> Unit
+        onProgress: (completed: Int, total: Int) -> Unit,
+        optimizePreset: MangaCompressionPreset? = null
     ): MangaItem = withContext(Dispatchers.IO) {
         val validChapters = chapters.filter { it.imageUris.isNotEmpty() }
         if (validChapters.isEmpty()) {
@@ -1475,8 +1491,11 @@ object WebMangaCreator {
                             }
                             onProgress(processed.incrementAndGet(), totalImages)
                             if (validated != null) {
-                                val bytes = validated.first
-                                val ext = validated.second
+                                val optRes = optimizePreset?.let { preset ->
+                                    MangaStorageOptimizer.optimizeImageBytes(validated.first, validated.second, preset)
+                                }
+                                val bytes = optRes?.bytes ?: validated.first
+                                val ext = optRes?.ext ?: validated.second
                                 val crc = computeCrc32(bytes)
                                 val sz = bytes.size.toLong()
                                 val curHeap = heapBytesBudget.addAndGet(sz)
@@ -1620,7 +1639,8 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false },
-        context: Context? = null
+        context: Context? = null,
+        optimizePreset: MangaCompressionPreset? = null
     ): DiskStagedImageResult {
         if (isCancelledOrPaused()) {
             return DiskStagedImageResult(error = "Pausado")
@@ -1639,26 +1659,33 @@ object WebMangaCreator {
         val payload = outcome.payload
             ?: return DiskStagedImageResult(error = outcome.error ?: "No se pudo descargar la imagen")
 
+        val optRes = optimizePreset?.let { preset ->
+            MangaStorageOptimizer.optimizeImageBytes(payload.bytes, payload.ext, preset)
+        }
+        val bytesToWrite = optRes?.bytes ?: payload.bytes
+        val extToWrite = optRes?.ext ?: payload.ext
+        val crcToWrite = if (optRes != null && optRes.wasOptimized) computeCrc32(bytesToWrite) else payload.crc32
+
         baseFileWithoutExt.parentFile?.mkdirs()
-        val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.${payload.ext}")
+        val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.$extToWrite")
         AdaptiveResourceManager.writeFileAtomically(
             targetFile = destFile,
             validateStaging = { f -> f.exists() && f.length() > 0L }
         ) { tmp ->
             FileOutputStream(tmp).use { fos ->
-                fos.write(payload.bytes)
+                fos.write(bytesToWrite)
             }
         }
         return DiskStagedImageResult(
             file = destFile,
-            ext = payload.ext,
+            ext = extToWrite,
             urlUsed = payload.urlUsed,
             width = payload.width,
             height = payload.height,
-            byteSize = payload.bytes.size.toLong(),
+            byteSize = bytesToWrite.size.toLong(),
             isThumbnailWarning = payload.isThumbnailWarning,
             candidatesTested = payload.candidatesTested,
-            crc32 = payload.crc32
+            crc32 = crcToWrite
         )
     }
 
@@ -1667,18 +1694,24 @@ object WebMangaCreator {
         contentType: String,
         urlUsed: String,
         baseFileWithoutExt: File,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        optimizePreset: MangaCompressionPreset? = null
     ): DiskStagedImageResult {
         if (isCancelledOrPaused()) {
             return DiskStagedImageResult(error = "Pausado")
         }
         val normalized = validateAndNormalizeImage(bytes, contentType, urlUsed)
             ?: return DiskStagedImageResult(error = detectRejectionReason(bytes, contentType))
-        val (finalBytes, finalExt, dims) = normalized
+        val (origBytes, origExt, dims) = normalized
         val (w, h) = dims
         if (w <= 4 || h <= 4) {
             return DiskStagedImageResult(error = "Imagen demasiado pequeña (${w}x${h})")
         }
+        val optRes = optimizePreset?.let { preset ->
+            MangaStorageOptimizer.optimizeImageBytes(origBytes, origExt, preset)
+        }
+        val finalBytes = optRes?.bytes ?: origBytes
+        val finalExt = optRes?.ext ?: origExt
         val crc = computeCrc32(finalBytes)
         baseFileWithoutExt.parentFile?.mkdirs()
         val destFile = File(baseFileWithoutExt.parentFile, "${baseFileWithoutExt.name}.$finalExt")

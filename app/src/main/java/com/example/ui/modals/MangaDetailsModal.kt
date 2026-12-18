@@ -78,12 +78,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.material.icons.filled.Compress
 import com.example.data.model.MangaItem
 import com.example.data.model.PrivateVaultFolder
 import com.example.data.model.Series
 import com.example.data.model.StorageType
 import com.example.data.model.SupportedFormat
 import com.example.data.repository.OfflineCompletenessRecord
+import com.example.data.web.MangaCompressionPreset
+import com.example.data.web.MangaStorageOptimizer
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
@@ -115,16 +118,22 @@ fun MangaDetailsModal(
     vaultFolders: List<PrivateVaultFolder> = emptyList(),
     onMoveToVault: ((String?) -> Unit)? = null,
     onUnlockVault: (suspend (CharArray) -> Boolean)? = null,
-    onGoToPrivateVault: (() -> Unit)? = null
+    onGoToPrivateVault: (() -> Unit)? = null,
+    isOptimizingStorage: Boolean = false,
+    storageOptimizeProgress: Pair<Int, Int>? = null,
+    storageOptimizeDetail: String = "",
+    onOptimizeStorage: ((MangaCompressionPreset) -> Unit)? = null
 ) {
     val kuro = LocalKuroColors.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val fileSizeMb = if (manga.fileSize > 0) String.format("%.1f MB", manga.fileSize / (1024f * 1024f)) else "Demo"
+    val fileSizeText = if (manga.fileSize > 0) MangaStorageOptimizer.formatBytesReadable(manga.fileSize) else "Demo"
     var showVaultDialog by remember { mutableStateOf(false) }
     var inlineVaultPass by remember { mutableStateOf("") }
     var inlineShowPass by remember { mutableStateOf(false) }
     var inlineVaultError by remember { mutableStateOf(false) }
+    var showOptimizeDialog by remember { mutableStateOf(false) }
+    var selectedOptimizePreset by remember { mutableStateOf(MangaCompressionPreset.HIGH_FIDELITY) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -145,7 +154,7 @@ fun MangaDetailsModal(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "${manga.format.ext.uppercase()} · $fileSizeMb",
+                    text = "${manga.format.ext.uppercase()} · $fileSizeText",
                     fontFamily = KuroMonoFont,
                     style = MaterialTheme.typography.labelSmall,
                     color = kuro.accent
@@ -346,6 +355,60 @@ fun MangaDetailsModal(
                 }
             }
 
+            if (isOptimizingStorage) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    color = kuro.accentSubtle.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Optimizando almacenamiento sin pérdida visual...",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent
+                        )
+                        if (storageOptimizeDetail.isNotBlank()) {
+                            Text(
+                                text = storageOptimizeDetail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                        }
+                        val prog = storageOptimizeProgress
+                        if (prog != null && prog.second > 0) {
+                            LinearProgressIndicator(
+                                progress = { (prog.first.toFloat() / prog.second.toFloat()).coerceIn(0f, 1f) },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                            )
+                            Text(
+                                text = "${prog.first} / ${prog.second}",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
 
             // Primary Read Button
@@ -426,6 +489,15 @@ fun MangaDetailsModal(
                         active = (offlineRecord?.smallOnlyCount ?: 0) > 0,
                         onClick = onEnhanceQuality,
                         modifier = Modifier.testTag("details_enhance_button")
+                    )
+                }
+                if (manga.format.isMangaFormat && manga.format != SupportedFormat.PDF && onOptimizeStorage != null) {
+                    QuickActionChip(
+                        icon = Icons.Default.Compress,
+                        label = "Optimizar peso",
+                        active = manga.fileSize >= 100L * 1024L * 1024L,
+                        onClick = { showOptimizeDialog = true },
+                        modifier = Modifier.testTag("details_optimize_storage_button")
                     )
                 }
                 if (manga.format.isTextOrPdfBook && onTranslate != null) {
@@ -650,6 +722,104 @@ fun MangaDetailsModal(
             dismissButton = {
                 TextButton(onClick = { showVaultDialog = false }) {
                     Text("Cerrar", color = kuro.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showOptimizeDialog && onOptimizeStorage != null) {
+        AlertDialog(
+            onDismissRequest = { showOptimizeDialog = false },
+            containerColor = kuro.bgCard,
+            title = {
+                Text(
+                    "Optimizar peso de \"${manga.title}\"",
+                    color = kuro.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "Peso actual: $fileSizeText · Resolución 100% original (sin reescalar páginas ni perder nitidez).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textSecondary
+                    )
+                    if (manga.storageType != StorageType.INTERNAL) {
+                        Text(
+                            text = "Este título es una referencia externa: se creará una copia interna optimizada sin tocar tu archivo original.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.accent
+                        )
+                    }
+                    MangaCompressionPreset.entries.forEach { preset ->
+                        val selected = selectedOptimizePreset == preset
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) kuro.accent else kuro.border,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { selectedOptimizePreset = preset }
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = preset.labelEs,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) kuro.accent else kuro.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (preset == MangaCompressionPreset.HIGH_FIDELITY) {
+                                    Text(
+                                        text = "Recomendado",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.accent
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = preset.descriptionEs,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isOptimizingStorage,
+                    onClick = {
+                        showOptimizeDialog = false
+                        onOptimizeStorage(selectedOptimizePreset)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Compress, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Optimizar ahora")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOptimizeDialog = false }) {
+                    Text("Cancelar", color = kuro.textSecondary)
                 }
             }
         )

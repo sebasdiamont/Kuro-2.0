@@ -4,9 +4,13 @@ import com.example.data.model.TranslationAuthMode
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
+import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
@@ -29,7 +33,7 @@ val AiChatPrettyJson: Json = Json {
 }
 
 const val AI_CHAT_DEFAULT_USER_NAME = "Usuario"
-const val AI_CHAT_MAX_IMPORT_BYTES = 2 * 1024 * 1024 // 2 MB
+const val AI_CHAT_MAX_IMPORT_BYTES = 8 * 1024 * 1024 // 8 MB
 const val AI_CHAT_MAX_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB
 const val AI_CHAT_EXPORT_SCHEMA_VERSION = 1
 
@@ -567,7 +571,7 @@ data class AiChatCharacter(
 @Serializable
 data class AiChatCharacterExport(
     val schemaVersion: Int = AI_CHAT_EXPORT_SCHEMA_VERSION,
-    val name: String,
+    val name: String = "",
     val description: String = "",
     val personality: String = "",
     val behaviorInstructions: String = "",
@@ -577,29 +581,32 @@ data class AiChatCharacterExport(
     val extraModelInstructions: String = "",
     val extraInstructions: AiChatExtraInstructions = AiChatExtraInstructions.EMPTY
 ) {
-    fun toCharacter(newId: String, nowMs: Long): AiChatCharacter = AiChatCharacter(
-        id = newId,
-        name = name.trim().take(80).ifEmpty { "Personaje importado" },
-        avatarPath = null, // Never import arbitrary local filesystem paths
-        description = description.take(6000),
-        personality = personality.take(6000),
-        behaviorInstructions = behaviorInstructions.take(6000),
-        scenario = scenario.take(6000),
-        firstMessage = firstMessage.take(8000),
-        exampleDialogues = exampleDialogues.take(8000),
-        extraModelInstructions = extraModelInstructions.take(6000),
-        overrides = AiChatCharacterOverrides(
-            extraInstructions = if (extraInstructions.isBlank) null else AiChatExtraInstructions(
-                characterInstructions = extraInstructions.characterInstructions.take(4000),
-                systemInstructions = extraInstructions.systemInstructions.take(4000),
-                personalityAndStyle = extraInstructions.personalityAndStyle.take(4000),
-                messageFormat = extraInstructions.messageFormat.take(3000),
-                additionalContext = extraInstructions.additionalContext.take(4000)
-            )
-        ),
-        createdAtMs = nowMs,
-        updatedAtMs = nowMs
-    )
+    fun toCharacter(newId: String, nowMs: Long, fallbackName: String = ""): AiChatCharacter {
+        val resolvedName = name.trim().ifEmpty { fallbackName.trim() }.take(80).ifEmpty { "Personaje importado" }
+        return AiChatCharacter(
+            id = newId,
+            name = resolvedName,
+            avatarPath = null, // Never import arbitrary local filesystem paths
+            description = description.take(6000),
+            personality = personality.take(6000),
+            behaviorInstructions = behaviorInstructions.take(6000),
+            scenario = scenario.take(6000),
+            firstMessage = firstMessage.take(8000),
+            exampleDialogues = exampleDialogues.take(8000),
+            extraModelInstructions = extraModelInstructions.take(6000),
+            overrides = AiChatCharacterOverrides(
+                extraInstructions = if (extraInstructions.isBlank) null else AiChatExtraInstructions(
+                    characterInstructions = extraInstructions.characterInstructions.take(4000),
+                    systemInstructions = extraInstructions.systemInstructions.take(4000),
+                    personalityAndStyle = extraInstructions.personalityAndStyle.take(4000),
+                    messageFormat = extraInstructions.messageFormat.take(3000),
+                    additionalContext = extraInstructions.additionalContext.take(4000)
+                )
+            ),
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs
+        )
+    }
 }
 
 fun AiChatCharacter.toExportCard(): AiChatCharacterExport = AiChatCharacterExport(
@@ -614,6 +621,242 @@ fun AiChatCharacter.toExportCard(): AiChatCharacterExport = AiChatCharacterExpor
     extraModelInstructions = extraModelInstructions,
     extraInstructions = overrides.extraInstructions ?: AiChatExtraInstructions.EMPTY
 )
+
+/**
+ * Tolerant importer for character JSONs:
+ * - Native [AiChatCharacterExport] (even when `name` is missing or blank)
+ * - SillyTavern / Character Card V2 & V3 (`{ "spec": "chara_card_v2", "data": { ... } }`)
+ * - TavernAI V1 / Pygmalion (`char_name`, `char_persona`, `world_scenario`, `char_greeting`, `example_dialogue`)
+ * - Wrapped objects (`character`, `card`, `char`, `profile`), Spanish keys, arrays, or arbitrary JSON objects
+ *   without requiring the user to add or edit fields manually.
+ */
+object AiChatCharacterImportParser {
+
+    fun cleanFallbackName(rawFilename: String?): String {
+        if (rawFilename.isNullOrBlank()) return ""
+        val base = rawFilename.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .substringBeforeLast('.')
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return base.take(80)
+    }
+
+    fun parseCharacters(
+        rawText: String,
+        fallbackName: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<List<AiChatCharacter>> = runCatching {
+        val cleanText = rawText.removePrefix("\uFEFF").trim()
+        if (cleanText.isEmpty()) {
+            throw IllegalArgumentException("El archivo JSON está vacío.")
+        }
+        val root = AiChatJson.parseToJsonElement(cleanText)
+        val rawObjects = extractCandidateObjects(root)
+        if (rawObjects.isEmpty()) {
+            throw IllegalArgumentException("El JSON no contiene ningún objeto de personaje.")
+        }
+        val cleanedFilename = cleanFallbackName(fallbackName)
+        rawObjects.mapIndexed { idx, obj ->
+            val indexedFallback = when {
+                cleanedFilename.isNotBlank() && rawObjects.size > 1 -> "$cleanedFilename (${idx + 1})"
+                cleanedFilename.isNotBlank() -> cleanedFilename
+                rawObjects.size > 1 -> "Personaje importado ${idx + 1}"
+                else -> "Personaje importado"
+            }
+            parseSingleObject(obj, indexedFallback, nowMs)
+        }
+    }
+
+    fun parseSingleCharacter(
+        rawText: String,
+        fallbackName: String? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<AiChatCharacter> = parseCharacters(rawText, fallbackName, nowMs).map { it.first() }
+
+    private fun extractCandidateObjects(root: JsonElement): List<JsonObject> {
+        return when (root) {
+            is JsonObject -> {
+                val multiKey = listOf("characters", "cards", "items", "list")
+                    .firstNotNullOfOrNull { key -> findKeyCaseInsensitive(root, key) as? JsonArray }
+                if (multiKey != null) {
+                    val items = multiKey.mapNotNull { it as? JsonObject }
+                    if (items.isNotEmpty()) return items
+                }
+                listOf(root)
+            }
+            is JsonArray -> root.mapNotNull { it as? JsonObject }
+            else -> emptyList()
+        }
+    }
+
+    private fun parseSingleObject(
+        outer: JsonObject,
+        fallbackName: String,
+        nowMs: Long
+    ): AiChatCharacter {
+        val inner = listOf("data", "character", "card", "char", "profile")
+            .firstNotNullOfOrNull { key -> findKeyCaseInsensitive(outer, key) as? JsonObject }
+        val primary = inner ?: outer
+
+        fun firstText(vararg keys: String): String {
+            for (k in keys) {
+                val fromPrimary = extractStringValue(findKeyCaseInsensitive(primary, k))
+                if (fromPrimary.isNotBlank()) return fromPrimary
+                if (inner != null) {
+                    val fromOuter = extractStringValue(findKeyCaseInsensitive(outer, k))
+                    if (fromOuter.isNotBlank()) return fromOuter
+                }
+            }
+            return ""
+        }
+
+        val resolvedName = firstText(
+            "name", "char_name", "character_name", "displayName", "display_name",
+            "title", "nombre", "alias", "nick", "nickname", "persona_name", "characterName"
+        ).ifBlank { fallbackName }
+
+        var description = firstText(
+            "description", "desc", "bio", "biography", "summary",
+            "lore", "background", "descripcion", "descripción", "about"
+        )
+        val personality = firstText(
+            "personality", "char_persona", "persona", "traits", "personalidad"
+        )
+        val behaviorInstructions = firstText(
+            "behaviorInstructions", "behavior_instructions", "system_prompt", "systemPrompt",
+            "system", "instructions", "instruction", "prompt", "instrucciones", "comportamiento"
+        )
+        val scenario = firstText(
+            "scenario", "world_scenario", "context", "setting", "escenario", "contexto"
+        )
+        val firstMessage = firstText(
+            "firstMessage", "first_message", "first_mes", "char_greeting",
+            "greeting", "welcome", "intro", "primer_mensaje", "saludo"
+        ).ifBlank {
+            extractFirstArrayString(findKeyCaseInsensitive(primary, "alternate_greetings"))
+                .ifBlank { extractFirstArrayString(findKeyCaseInsensitive(outer, "alternate_greetings")) }
+        }
+        val exampleDialogues = firstText(
+            "exampleDialogues", "example_dialogues", "mes_example",
+            "example_dialogue", "examples", "dialogues", "ejemplos"
+        )
+        var extraModelInstructions = firstText(
+            "extraModelInstructions", "extra_model_instructions",
+            "post_history_instructions", "postHistoryInstructions",
+            "creator_notes", "creatorNotes", "notes", "notas"
+        )
+
+        val loreSummary = extractCharacterBookSummary(
+            findKeyCaseInsensitive(primary, "character_book")
+                ?: findKeyCaseInsensitive(outer, "character_book")
+                ?: findKeyCaseInsensitive(primary, "lorebook")
+        )
+        if (loreSummary.isNotBlank()) {
+            extraModelInstructions = listOf(extraModelInstructions, loreSummary)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+        }
+
+        val overridesObj = (findKeyCaseInsensitive(primary, "overrides") ?: findKeyCaseInsensitive(outer, "overrides")) as? JsonObject
+        val extraInstEl = findKeyCaseInsensitive(primary, "extraInstructions")
+            ?: findKeyCaseInsensitive(primary, "extra_instructions")
+            ?: overridesObj?.let { findKeyCaseInsensitive(it, "extraInstructions") }
+            ?: findKeyCaseInsensitive(outer, "extraInstructions")
+        val extraInstructions = if (extraInstEl is JsonObject) {
+            runCatching { AiChatJson.decodeFromJsonElement(AiChatExtraInstructions.serializer(), extraInstEl) }
+                .getOrDefault(AiChatExtraInstructions.EMPTY)
+        } else {
+            AiChatExtraInstructions.EMPTY
+        }
+
+        if (description.isBlank() &&
+            personality.isBlank() &&
+            behaviorInstructions.isBlank() &&
+            scenario.isBlank() &&
+            firstMessage.isBlank() &&
+            exampleDialogues.isBlank() &&
+            extraModelInstructions.isBlank() &&
+            extraInstructions.isBlank
+        ) {
+            val ignoredKeys = setOf(
+                "schemaversion", "spec", "spec_version", "id", "avatar", "avatarpath",
+                "avatar_path", "apikey", "api_key", "createdatms", "updatedatms",
+                "creator", "creatorcomment", "tags"
+            )
+            val fallbackLines = primary.entries
+                .filterNot { (k, _) -> k.lowercase() in ignoredKeys }
+                .mapNotNull { (k, v) ->
+                    val txt = extractStringValue(v)
+                    if (txt.isNotBlank()) "$k: $txt" else null
+                }
+            if (fallbackLines.isNotEmpty()) {
+                description = fallbackLines.joinToString("\n")
+            }
+        }
+
+        val card = AiChatCharacterExport(
+            name = resolvedName,
+            description = description,
+            personality = personality,
+            behaviorInstructions = behaviorInstructions,
+            scenario = scenario,
+            firstMessage = firstMessage,
+            exampleDialogues = exampleDialogues,
+            extraModelInstructions = extraModelInstructions,
+            extraInstructions = extraInstructions
+        )
+        return card.toCharacter(
+            newId = "char_${UUID.randomUUID().toString().replace("-", "").take(16)}",
+            nowMs = nowMs,
+            fallbackName = fallbackName
+        )
+    }
+
+    private fun findKeyCaseInsensitive(obj: JsonObject, target: String): JsonElement? {
+        obj[target]?.let { return it }
+        return obj.entries.firstOrNull { it.key.equals(target, ignoreCase = true) }?.value
+    }
+
+    private fun extractStringValue(el: JsonElement?): String {
+        if (el == null || el is JsonNull) return ""
+        return when (el) {
+            is JsonPrimitive -> el.content.takeIf { it != "null" }?.trim().orEmpty()
+            is JsonArray -> el.mapNotNull { item ->
+                when (item) {
+                    is JsonPrimitive -> item.content.takeIf { it.isNotBlank() && it != "null" }?.trim()
+                    else -> null
+                }
+            }.joinToString("\n")
+            else -> ""
+        }
+    }
+
+    private fun extractFirstArrayString(el: JsonElement?): String {
+        val arr = el as? JsonArray ?: return ""
+        return arr.firstNotNullOfOrNull { item ->
+            (item as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }?.trim()
+        }.orEmpty()
+    }
+
+    private fun extractCharacterBookSummary(bookEl: JsonElement?): String {
+        val book = bookEl as? JsonObject ?: return ""
+        val entries = findKeyCaseInsensitive(book, "entries") as? JsonArray ?: return ""
+        val lines = entries.mapNotNull { entryEl ->
+            val entry = entryEl as? JsonObject ?: return@mapNotNull null
+            val enabledEl = findKeyCaseInsensitive(entry, "enabled") as? JsonPrimitive
+            if (enabledEl != null && enabledEl.content.equals("false", ignoreCase = true)) return@mapNotNull null
+            val content = extractStringValue(findKeyCaseInsensitive(entry, "content"))
+            if (content.isBlank()) return@mapNotNull null
+            val label = extractStringValue(findKeyCaseInsensitive(entry, "comment"))
+                .ifBlank { extractStringValue(findKeyCaseInsensitive(entry, "keys")) }
+            if (label.isNotBlank()) "[$label] $content" else content
+        }
+        return if (lines.isEmpty()) "" else lines.joinToString("\n")
+    }
+}
 
 @Serializable
 data class AiChatConversationMemory(

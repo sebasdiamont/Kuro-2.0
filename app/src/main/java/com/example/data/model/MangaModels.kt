@@ -1202,7 +1202,9 @@ data class AppSettings(
     val translationProviders: List<TranslationProviderProfile> = DEFAULT_TRANSLATION_PROVIDERS,
     val bookTranslationProviderId: String = FREE_BUILTIN_PROVIDER_ID,
     val bookTranslationModelOverride: String = "",
-    val translatorUiAdvancedMode: Boolean = false
+    val translatorUiAdvancedMode: Boolean = false,
+    val autoOptimizeMangaStorage: Boolean = true,
+    val mangaOptimizationPreset: String = "high_fidelity"
 )
 
 enum class ImportItemStatus { PENDING, PROCESSING, SUCCESS, ERROR }

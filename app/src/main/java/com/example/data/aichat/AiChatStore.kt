@@ -220,25 +220,29 @@ class AiChatStore(context: Context) {
         return AiChatPrettyJson.encodeToString(AiChatCharacterExport.serializer(), character.toExportCard())
     }
 
-    fun parseImportedCharacterJson(rawBytes: ByteArray): Result<AiChatCharacter> {
+    fun parseImportedCharacterJson(
+        rawBytes: ByteArray,
+        fallbackName: String? = null
+    ): Result<AiChatCharacter> {
+        return parseImportedCharactersJson(rawBytes, fallbackName).map { it.first() }
+    }
+
+    fun parseImportedCharactersJson(
+        rawBytes: ByteArray,
+        fallbackName: String? = null
+    ): Result<List<AiChatCharacter>> {
         if (rawBytes.size > AI_CHAT_MAX_IMPORT_BYTES) {
-            return Result.failure(IllegalArgumentException("El archivo supera el límite de 2 MB."))
+            return Result.failure(IllegalArgumentException("El archivo supera el límite de ${AI_CHAT_MAX_IMPORT_BYTES / (1024 * 1024)} MB."))
         }
         val text = rawBytes.toString(Charsets.UTF_8)
-        if (text.isBlank()) {
-            return Result.failure(IllegalArgumentException("El archivo JSON está vacío."))
-        }
-        return runCatching {
-            val card = AiChatJson.decodeFromString(AiChatCharacterExport.serializer(), text)
-            if (card.name.isBlank()) {
-                throw IllegalArgumentException("El personaje importado debe tener un nombre.")
-            }
-            card.toCharacter(
-                newId = "char_${UUID.randomUUID().toString().replace("-", "").take(16)}",
-                nowMs = System.currentTimeMillis()
-            )
-        }
+        return AiChatCharacterImportParser.parseCharacters(
+            rawText = text,
+            fallbackName = fallbackName,
+            nowMs = System.currentTimeMillis()
+        )
     }
+
+    fun queryDisplayName(uri: Uri): String = queryDisplayNameAndSize(uri).first
 
     /**
      * Copies a user-picked image into the confined internal media directory with a

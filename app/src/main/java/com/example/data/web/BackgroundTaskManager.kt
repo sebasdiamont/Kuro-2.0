@@ -1289,8 +1289,10 @@ class BackgroundTaskManager(
         activeJobs.remove(taskId)?.cancel()
         runCatching { WorkManager.getInstance(context).cancelUniqueWork("kuro_dl_$taskId") }
         scope.launch {
+            val removed = _tasks.value.firstOrNull { it.id == taskId }
             _tasks.update { it.filterNot { t -> t.id == taskId } }
             runCatching { File(tasksDir, taskId).deleteRecursively() }
+            cleanupUnreferencedTaskStaging(listOfNotNull(removed))
             persistTasks(force = true)
         }
     }
@@ -1306,7 +1308,25 @@ class BackgroundTaskManager(
                 }
             }
             toDelete.forEach { t -> runCatching { File(tasksDir, t.id).deleteRecursively() } }
+            cleanupUnreferencedTaskStaging(toDelete)
             persistTasks(force = true)
+        }
+    }
+
+    private suspend fun cleanupUnreferencedTaskStaging(removedTasks: List<BackgroundBookTask>) {
+        if (removedTasks.isEmpty()) return
+        runCatching {
+            val referencedPaths = KuroDatabase.getInstance(context).mangaDao().getAll()
+                .mapNotNull { it.internalFilePath?.takeIf { p -> p.isNotBlank() }?.let { p -> runCatching { File(p).canonicalPath }.getOrNull() } }
+                .toSet()
+            removedTasks.forEach { t ->
+                val raw = t.mangaOutputRootPath?.takeIf { it.isNotBlank() } ?: return@forEach
+                val dir = File(raw)
+                val cp = runCatching { dir.canonicalPath }.getOrNull() ?: return@forEach
+                if (dir.exists() && cp !in referencedPaths) {
+                    dir.deleteRecursively()
+                }
+            }
         }
     }
 
@@ -2116,6 +2136,12 @@ class BackgroundTaskManager(
         val failedImagesByChapter = ConcurrentHashMap<Int, ConcurrentHashMap<Int, ExtractedWebImage>>()
 
         val mangaRootDir = resolveMangaOutputRootDir(task.title, task.mangaOutputRootPath)
+        val appSettings = runCatching { SettingsDataStore(context).getSettings() }.getOrNull()
+        val autoOptimizePreset = if (appSettings?.autoOptimizeMangaStorage != false) {
+            MangaCompressionPreset.fromId(appSettings?.mangaOptimizationPreset)
+        } else {
+            null
+        }
         val targetMangaId = existingManga?.id
             ?: task.createdMangaId
             ?: checkpoint.builtMangaId
@@ -2906,7 +2932,8 @@ class BackgroundTaskManager(
                                                 userAgent = item.userAgent,
                                                 cookies = item.cookies,
                                                 isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
-                                                context = context
+                                                context = context,
+                                                optimizePreset = autoOptimizePreset
                                             )
                                         }.getOrElse { err ->
                                             if (err is CancellationException) throw err
@@ -2953,7 +2980,8 @@ class BackgroundTaskManager(
                                                         userAgent = item.userAgent,
                                                         cookies = resolvedViewer.cookies.ifBlank { item.cookies },
                                                         isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
-                                                        context = context
+                                                        context = context,
+                                                        optimizePreset = autoOptimizePreset
                                                     )
                                                 }.getOrElse { err ->
                                                     if (err is CancellationException) throw err
@@ -2981,7 +3009,8 @@ class BackgroundTaskManager(
                                                                 contentType = fetched.mimeType,
                                                                 urlUsed = viewerCands.first(),
                                                                 baseFileWithoutExt = upgradeBaseFile,
-                                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                                isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
+                                                                optimizePreset = autoOptimizePreset
                                                             )
                                                         }.getOrNull()
                                                         if (saved?.file != null && saved.file.exists() && saved.file.length() > 0L) {
@@ -3067,7 +3096,8 @@ class BackgroundTaskManager(
                                                         contentType = fetched.mimeType,
                                                         urlUsed = fallbackCandidates.first(),
                                                         baseFileWithoutExt = pageBaseFile,
-                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) }
+                                                        isCancelledOrPaused = { !isTokenActive(taskId) || isChapterPausedOrCancelled(item.chapterIdx) },
+                                                        optimizePreset = autoOptimizePreset
                                                     )
                                                 }.getOrNull()
                                                 if (saved?.file != null && saved.file.exists() && saved.file.length() > 0L) {
@@ -3345,6 +3375,17 @@ class BackgroundTaskManager(
                                 task.seriesId?.let { sid -> repository.addTomeToSeries(sid, unifiedItem.id) }
                                 if (failedCount == 0) {
                                     runCatching { mangaRootDir.deleteRecursively() }
+                                } else {
+                                    // Completed chapters are already safely packed inside unifiedItem (.cbz);
+                                    // remove their staging folders immediately so disk usage doesn't double.
+                                    finalStates.filter { it.status == ChapterDownloadStatus.COMPLETED }.forEach { doneCh ->
+                                        runCatching {
+                                            val doneDir = chapterFolderFor(doneCh.chapterIndex, doneCh.folderPath)
+                                            if (doneDir.exists() && doneDir.parentFile?.absolutePath == mangaRootDir.absolutePath) {
+                                                doneDir.deleteRecursively()
+                                            }
+                                        }
+                                    }
                                 }
                                 onRefreshStats()
                                 stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart

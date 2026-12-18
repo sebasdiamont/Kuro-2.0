@@ -133,6 +133,8 @@ import com.example.data.web.NovelEpubAcquisitionResult
 import com.example.data.web.OnlineVideoDownloaderService
 import com.example.data.web.TranslationProgress
 import com.example.data.web.VideoQualityOption
+import com.example.data.web.MangaCompressionPreset
+import com.example.data.web.MangaStorageOptimizer
 import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebSeriesCrawler
 import com.example.data.web.WebTextStorage
@@ -303,6 +305,10 @@ data class KuroUiState(
     val pendingRestoreInspection: BackupInspection? = null,
     val restoreSummary: RestoreSummary? = null,
     val relinkTargetMangaId: String? = null,
+    val isOptimizingStorage: Boolean = false,
+    val storageOptimizeProgress: Pair<Int, Int>? = null,
+    val storageOptimizeDetail: String = "",
+    val isCleaningResidualStorage: Boolean = false,
     val snackbarMessage: String? = null,
     val snackbarActionLabel: String? = null
 )
@@ -1454,8 +1460,167 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val (count, freedBytes) = repository.freeInternalCopies(mangaIds)
             refreshStorageStats()
-            val mb = String.format("%.1f MB", freedBytes / (1024f * 1024f))
+            val mb = MangaStorageOptimizer.formatBytesReadable(freedBytes)
             showSnackbar("$count copia(s) liberada(s) ($mb recuperados)")
+        }
+    }
+
+    fun optimizeMangaStorage(mangaId: String, preset: MangaCompressionPreset) {
+        if (_uiState.value.isOptimizingStorage) return
+        val targetTitle = mangas.value.firstOrNull { it.id == mangaId }?.title ?: "Manga"
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isOptimizingStorage = true,
+                    storageOptimizeProgress = 0 to 1,
+                    storageOptimizeDetail = "Analizando $targetTitle..."
+                )
+            }
+            runCatching {
+                repository.optimizeMangaStorage(mangaId, preset) { processed, total, detail ->
+                    _uiState.update {
+                        it.copy(
+                            storageOptimizeProgress = processed to total.coerceAtLeast(1),
+                            storageOptimizeDetail = detail.ifBlank { targetTitle }
+                        )
+                    }
+                }
+            }.onSuccess { result ->
+                refreshStorageStats()
+                val msg = if (result.skippedAlreadyOptimal) {
+                    "\"${result.updatedManga.title}\" ya está optimizado al máximo sin pérdida visual (${MangaStorageOptimizer.formatBytesReadable(result.optimizedBytes)})."
+                } else {
+                    val beforeStr = MangaStorageOptimizer.formatBytesReadable(result.originalBytes)
+                    val afterStr = MangaStorageOptimizer.formatBytesReadable(result.optimizedBytes)
+                    val savedStr = MangaStorageOptimizer.formatBytesReadable(result.bytesSaved)
+                    "\"${result.updatedManga.title}\" optimizado: $beforeStr → $afterStr (-$savedStr)"
+                }
+                _uiState.update {
+                    it.copy(
+                        isOptimizingStorage = false,
+                        storageOptimizeProgress = null,
+                        storageOptimizeDetail = "",
+                        snackbarMessage = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isOptimizingStorage = false,
+                        storageOptimizeProgress = null,
+                        storageOptimizeDetail = "",
+                        snackbarMessage = err.message ?: "No se pudo optimizar el almacenamiento del manga"
+                    )
+                }
+            }
+        }
+    }
+
+    fun optimizeMultipleMangasStorage(mangaIds: Set<String>, preset: MangaCompressionPreset) {
+        if (_uiState.value.isOptimizingStorage || mangaIds.isEmpty()) return
+        val targets = mangas.value
+            .filter { it.id in mangaIds && it.format.isMangaFormat && it.format != SupportedFormat.PDF }
+            .sortedByDescending { it.fileSize }
+        if (targets.isEmpty()) {
+            showSnackbar("Selecciona al menos un manga de imágenes optimizable.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isOptimizingStorage = true,
+                    storageOptimizeProgress = 0 to targets.size,
+                    storageOptimizeDetail = "Preparando ${targets.size} título(s)..."
+                )
+            }
+            var totalBefore = 0L
+            var totalAfter = 0L
+            var optimizedCount = 0
+            var skippedCount = 0
+            var errorCount = 0
+
+            targets.forEachIndexed { index, manga ->
+                _uiState.update {
+                    it.copy(
+                        storageOptimizeProgress = index to targets.size,
+                        storageOptimizeDetail = "${manga.title} (${index + 1}/${targets.size})"
+                    )
+                }
+                runCatching {
+                    repository.optimizeMangaStorage(manga.id, preset) { processed, total, detail ->
+                        val pageNote = if (total > 0) " · pág. $processed/$total" else ""
+                        _uiState.update {
+                            it.copy(
+                                storageOptimizeProgress = index to targets.size,
+                                storageOptimizeDetail = "${manga.title} (${index + 1}/${targets.size})$pageNote"
+                            )
+                        }
+                    }
+                }.onSuccess { res ->
+                    totalBefore += res.originalBytes
+                    totalAfter += res.optimizedBytes
+                    if (res.skippedAlreadyOptimal) skippedCount++ else optimizedCount++
+                }.onFailure {
+                    errorCount++
+                }
+            }
+
+            refreshStorageStats()
+            val savedBytes = (totalBefore - totalAfter).coerceAtLeast(0L)
+            val savedStr = MangaStorageOptimizer.formatBytesReadable(savedBytes)
+            val msg = buildString {
+                if (optimizedCount > 0) {
+                    append("$optimizedCount manga(s) optimizado(s) (-$savedStr liberados)")
+                } else {
+                    append("Los títulos seleccionados ya estaban optimizados")
+                }
+                if (skippedCount > 0 && optimizedCount > 0) {
+                    append(" · $skippedCount ya óptimo(s)")
+                }
+                if (errorCount > 0) {
+                    append(" · $errorCount con error")
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isOptimizingStorage = false,
+                    storageOptimizeProgress = null,
+                    storageOptimizeDetail = "",
+                    snackbarMessage = msg
+                )
+            }
+        }
+    }
+
+    fun cleanResidualStorage() {
+        if (_uiState.value.isCleaningResidualStorage) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCleaningResidualStorage = true) }
+            runCatching {
+                repository.cleanResidualStorage(backgroundTaskManager.tasks.value)
+            }.onSuccess { report ->
+                refreshStorageStats()
+                val freedStr = MangaStorageOptimizer.formatBytesReadable(report.bytesFreed)
+                val itemsDeleted = report.orphanMangaDirsDeleted + report.orphanFolderDirsDeleted + report.tempFilesDeleted
+                val msg = if (report.bytesFreed > 0L || itemsDeleted > 0) {
+                    "Limpieza completada: $freedStr liberados ($itemsDeleted archivo(s)/carpeta(s) temporal(es))."
+                } else {
+                    "No había archivos residuales o cachés sin usar."
+                }
+                _uiState.update {
+                    it.copy(
+                        isCleaningResidualStorage = false,
+                        snackbarMessage = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCleaningResidualStorage = false,
+                        snackbarMessage = err.message ?: "No se pudieron limpiar los temporales"
+                    )
+                }
+            }
         }
     }
 

@@ -35,6 +35,12 @@ import com.example.data.model.StagedWebChapter
 import com.example.data.model.WebCaptureBuildResult
 import com.example.data.parser.FileParserService
 import com.example.data.web.EpubBuilder
+import com.example.data.web.MangaCompressionPreset
+import com.example.data.web.MangaOptimizationResult
+import com.example.data.web.MangaStorageOptimizer
+import com.example.data.web.StorageCleanupReport
+import com.example.data.web.BackgroundBookTask
+import com.example.data.web.BackgroundTaskManagerRegistry
 import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebNovelExtractor
 import androidx.room.withTransaction
@@ -67,6 +73,7 @@ data class StorageUsageStats(
     val vaultCount: Int = 0,
     val videosInternalBytes: Long = 0L,
     val videosInternalCount: Int = 0,
+    val orphanResidualBytes: Long = 0L,
     val largestFiles: List<LargestFileInfo> = emptyList()
 )
 
@@ -277,10 +284,24 @@ class KuroRepository(
         }
 
         db.mangaDao().upsert(finalManga.toEntity())
-        if (targetSeriesId != null && finalManga.seriesId != targetSeriesId) {
-            addTomeToSeries(targetSeriesId, finalManga.id)
+        val optimizedFinal = if (strategy == StorageType.INTERNAL &&
+            settings.autoOptimizeMangaStorage &&
+            finalManga.format.isMangaFormat &&
+            finalManga.format != SupportedFormat.PDF
+        ) {
+            val preset = MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
+            runCatching {
+                MangaStorageOptimizer.optimizeManga(context, finalManga, preset).updatedManga.also {
+                    db.mangaDao().upsert(it.toEntity())
+                }
+            }.getOrDefault(finalManga)
+        } else {
+            finalManga
         }
-        finalManga
+        if (targetSeriesId != null && optimizedFinal.seriesId != targetSeriesId) {
+            addTomeToSeries(targetSeriesId, optimizedFinal.id)
+        }
+        optimizedFinal
     }
 
     suspend fun importFromFile(
@@ -326,10 +347,24 @@ class KuroRepository(
         }
 
         db.mangaDao().upsert(finalManga.toEntity())
-        if (targetSeriesId != null && finalManga.seriesId != targetSeriesId) {
-            addTomeToSeries(targetSeriesId, finalManga.id)
+        val optimizedFinal = if (strategy == StorageType.INTERNAL &&
+            settings.autoOptimizeMangaStorage &&
+            finalManga.format.isMangaFormat &&
+            finalManga.format != SupportedFormat.PDF
+        ) {
+            val preset = MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
+            runCatching {
+                MangaStorageOptimizer.optimizeManga(context, finalManga, preset).updatedManga.also {
+                    db.mangaDao().upsert(it.toEntity())
+                }
+            }.getOrDefault(finalManga)
+        } else {
+            finalManga
         }
-        finalManga
+        if (targetSeriesId != null && optimizedFinal.seriesId != targetSeriesId) {
+            addTomeToSeries(targetSeriesId, optimizedFinal.id)
+        }
+        optimizedFinal
     }
 
     suspend fun importFolderFromUri(
@@ -337,12 +372,23 @@ class KuroRepository(
         strategy: StorageType,
         targetSeriesId: String? = null
     ): MangaItem = withContext(Dispatchers.IO) {
-        val item = FileParserService.importImageFolderFromTreeUri(context, treeUri, strategy)
-        db.mangaDao().upsert(item.toEntity())
-        if (targetSeriesId != null) {
-            addTomeToSeries(targetSeriesId, item.id)
+        val settings = settingsStore.getSettings()
+        val rawItem = FileParserService.importImageFolderFromTreeUri(context, treeUri, strategy)
+        db.mangaDao().upsert(rawItem.toEntity())
+        val finalItem = if (strategy == StorageType.INTERNAL && settings.autoOptimizeMangaStorage) {
+            val preset = MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
+            runCatching {
+                MangaStorageOptimizer.optimizeManga(context, rawItem, preset).updatedManga.also {
+                    db.mangaDao().upsert(it.toEntity())
+                }
+            }.getOrDefault(rawItem)
+        } else {
+            rawItem
         }
-        item
+        if (targetSeriesId != null) {
+            addTomeToSeries(targetSeriesId, finalItem.id)
+        }
+        finalItem
     }
 
     suspend fun createMangaFromWebCapture(
@@ -356,6 +402,10 @@ class KuroRepository(
         images: List<ExtractedWebImage>,
         onProgress: (Int, Int) -> Unit
     ): MangaItem = withContext(Dispatchers.IO) {
+        val settings = settingsStore.getSettings()
+        val optimizePreset = if (settings.autoOptimizeMangaStorage) {
+            MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
+        } else null
         val created = WebMangaCreator.createMangaFromWebImages(
             context = context,
             title = title,
@@ -366,7 +416,8 @@ class KuroRepository(
             userAgent = userAgent,
             cookies = cookies,
             images = images,
-            onProgress = onProgress
+            onProgress = onProgress,
+            optimizePreset = optimizePreset
         )
         db.mangaDao().upsert(created.toEntity())
         if (seriesId != null) {
@@ -385,6 +436,10 @@ class KuroRepository(
         onBytesProgress: (Long) -> Unit = {},
         resumeKey: String? = null
     ): WebCaptureBuildResult = withContext(Dispatchers.IO) {
+        val settings = settingsStore.getSettings()
+        val optimizePreset = if (settings.autoOptimizeMangaStorage) {
+            MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
+        } else null
         val result = WebMangaCreator.createMultiChapterMangaWithReport(
             context = context,
             title = title,
@@ -394,7 +449,8 @@ class KuroRepository(
             chapters = chapters,
             onProgress = onProgress,
             onBytesProgress = onBytesProgress,
-            resumeKey = resumeKey
+            resumeKey = resumeKey,
+            optimizePreset = optimizePreset
         )
         result.manga?.let { created ->
             db.mangaDao().upsert(created.toEntity())
@@ -611,6 +667,12 @@ class KuroRepository(
         chapters: List<com.example.data.model.LocalMangaChapterDraft>,
         onProgress: (Int, Int) -> Unit
     ): MangaItem = withContext(Dispatchers.IO) {
+        val settings = settingsStore.getSettings()
+        val optimizePreset = if (settings.autoOptimizeMangaStorage) {
+            MangaCompressionPreset.fromId(settings.mangaOptimizationPreset)
+        } else {
+            null
+        }
         val created = WebMangaCreator.createLocalMangaFromChapters(
             context = context,
             title = title,
@@ -618,7 +680,8 @@ class KuroRepository(
             readingDirection = readingDirection,
             seriesId = seriesId,
             chapters = chapters,
-            onProgress = onProgress
+            onProgress = onProgress,
+            optimizePreset = optimizePreset
         )
         db.mangaDao().upsert(created.toEntity())
         if (seriesId != null) {
@@ -835,6 +898,11 @@ class KuroRepository(
         val videosFilesDir = File(videosDir, "files")
         val videosCount = videosFilesDir.listFiles { f -> f.isFile }?.size ?: 0
 
+        val activeTasks: List<BackgroundBookTask> = runCatching {
+            BackgroundTaskManagerRegistry.getOrCreate(context).tasks.value
+        }.getOrDefault(emptyList())
+        val residualBytes = MangaStorageOptimizer.estimateResidualStorageBytes(context, mangas, activeTasks)
+
         StorageUsageStats(
             usedBytes = total - avail,
             availableBytes = avail,
@@ -847,7 +915,34 @@ class KuroRepository(
             vaultCount = vaultCount,
             videosInternalBytes = videosBytes,
             videosInternalCount = videosCount,
+            orphanResidualBytes = residualBytes,
             largestFiles = largest.take(10)
+        )
+    }
+
+    suspend fun optimizeMangaStorage(
+        mangaId: String,
+        preset: MangaCompressionPreset,
+        onProgress: (processedPages: Int, totalPages: Int, detail: String) -> Unit = { _, _, _ -> }
+    ): MangaOptimizationResult = withContext(Dispatchers.IO) {
+        val manga = db.mangaDao().getById(mangaId)?.toDomain()
+            ?: throw IllegalArgumentException("No se encontró el título en la biblioteca.")
+        val result = MangaStorageOptimizer.optimizeManga(
+            context = context,
+            manga = manga,
+            preset = preset,
+            onProgress = onProgress
+        )
+        db.mangaDao().upsert(result.updatedManga.toEntity())
+        result
+    }
+
+    suspend fun cleanResidualStorage(activeTasks: List<BackgroundBookTask>): StorageCleanupReport = withContext(Dispatchers.IO) {
+        val mangas = db.mangaDao().getAll().map { it.toDomain() }
+        MangaStorageOptimizer.cleanOrphanTempAndStagingStorage(
+            context = context,
+            activeMangas = mangas,
+            activeTasks = activeTasks
         )
     }
 
