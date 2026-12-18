@@ -198,7 +198,27 @@ object OnlineVideoDownloaderService {
                     platformDiagnostic = diag.message
                 }
 
-                // 3. Offscreen WebView capture directly on the source video URL (catches JS players & XHR streams)
+                // 3. Universal yt-dlp engine (handles Instagram Reels/Posts/Stories, Facebook, Reddit, Twitch, etc.)
+                val siteCookies = HiddenWebViewHost.getCookiesForUrl(cleanUrl).ifBlank {
+                    val ckDom = UniversalVideoExtractorEngine.cookieDomainForUrl(cleanUrl).removePrefix(".")
+                    HiddenWebViewHost.getCookiesForUrl("https://www.$ckDom/").ifBlank {
+                        HiddenWebViewHost.getCookiesForUrl("https://$ckDom/")
+                    }
+                }
+                if (platform == "Instagram") {
+                    UniversalVideoExtractorEngine.resolveUniversalWithYtdlp(
+                        context = context,
+                        cleanUrl = cleanUrl,
+                        platform = platform,
+                        cookies = siteCookies,
+                        preferYtdlpDownload = true,
+                        onStatus = onStatus
+                    )?.let { resolved ->
+                        return@withContext Result.success(resolved)
+                    }
+                }
+
+                // 4. Offscreen WebView capture directly on the source video URL (catches JS players & XHR streams)
                 onStatus("Capturando stream en el enlace ($platform)…")
                 resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
                     val expanded = runCatching {
@@ -211,9 +231,23 @@ object OnlineVideoDownloaderService {
                         )
                     }
                 }
+
+                // 5. Universal yt-dlp rescue for ANY remaining site (Facebook, Reddit, Vimeo, Twitch, Rumble, etc.)
+                if (platform != "Instagram") {
+                    UniversalVideoExtractorEngine.resolveUniversalWithYtdlp(
+                        context = context,
+                        cleanUrl = cleanUrl,
+                        platform = platform,
+                        cookies = siteCookies,
+                        preferYtdlpDownload = true,
+                        onStatus = onStatus
+                    )?.let { resolved ->
+                        return@withContext Result.success(resolved)
+                    }
+                }
             }
 
-            // 4. Fallback: dynamic live web search for online downloader services
+            // 6. Fallback: dynamic live web search for online downloader services
             DynamicWebSearchVideoDownloader.resolveViaLiveWebSearch(
                 context = context,
                 videoUrl = cleanUrl,
@@ -665,6 +699,8 @@ object OnlineVideoDownloaderService {
             put("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
             put("X-IG-App-ID", IG_APP_ID)
             put("X-Requested-With", "XMLHttpRequest")
+            put("Sec-Fetch-Mode", "cors")
+            put("Sec-Fetch-Site", "same-origin")
             if (csrfToken.isNotBlank()) put("X-CSRFToken", csrfToken)
         }
 
@@ -696,6 +732,7 @@ object OnlineVideoDownloaderService {
             val varsEncoded = URLEncoder.encode("""{"shortcode":"$shortcode"}""", "UTF-8")
             val gqlUrls = listOf(
                 "https://www.instagram.com/graphql/query/?doc_id=8845758582119845&variables=$varsEncoded",
+                "https://www.instagram.com/graphql/query/?doc_id=10015901848480474&variables=$varsEncoded",
                 "https://www.instagram.com/api/v1/media/web_info/?shortcode=$shortcode"
             )
             for (gqlUrl in gqlUrls) {
@@ -740,7 +777,12 @@ object OnlineVideoDownloaderService {
                 sawLoginWall = true
             }
 
-            // Try structured JSON blobs embedded inside modern Instagram pages first
+            // Try modern Instagram embed contextJSON payload first (double-encoded gql_data)
+            UniversalVideoExtractorEngine.parseInstagramEmbedContextJson(html, url, mergedCookies, DESKTOP_UA)?.let { resolved ->
+                if (hasReachableMediaOption(resolved)) return resolved to null
+            }
+
+            // Try structured JSON blobs embedded inside modern Instagram pages
             parseInstagramHtmlEmbeddedJson(html, url, mergedCookies, DESKTOP_UA)?.let { resolved ->
                 if (hasReachableMediaOption(resolved)) return resolved to null
             }
@@ -1043,15 +1085,10 @@ object OnlineVideoDownloaderService {
             if (!body.contains("video_versions") && !body.contains("xdt_shortcode_media") && !body.contains("video_url")) {
                 continue
             }
-            extractBalancedJsonObject(body, "\"xdt_shortcode_media\"")?.let { _ ->
-                // Walk outer containing object if possible
-                val idx = body.indexOf("\"xdt_shortcode_media\"")
-                val open = body.lastIndexOf('{', idx)
-                if (open >= 0) {
-                    val slice = extractBalancedJsonObject(body.substring(open), "{")
-                    if (!slice.isNullOrBlank()) {
-                        parseInstagramGraphQlOrMediaJson(slice, sourceUrl, cookies, userAgent)?.let { return it }
-                    }
+            for (markerKey in listOf("\"xdt_shortcode_media\"", "\"shortcode_media\"")) {
+                val outerSlice = UniversalVideoExtractorEngine.extractOuterJsonObjectContaining(body, markerKey)
+                if (!outerSlice.isNullOrBlank()) {
+                    parseInstagramGraphQlOrMediaJson(outerSlice, sourceUrl, cookies, userAgent)?.let { return it }
                 }
             }
             if (body.contains("\"video_versions\"")) {
@@ -2244,12 +2281,8 @@ object OnlineVideoDownloaderService {
         null
     }.getOrNull()
 
-    private fun unescapeExtractedUrl(raw: String): String = raw
-        .replace("\\u002F", "/")
-        .replace("\\u0026", "&")
-        .replace("\\/", "/")
-        .replace("&amp;", "&")
-        .trim()
+    private fun unescapeExtractedUrl(raw: String): String =
+        UniversalVideoExtractorEngine.unescapeJsonUrl(raw)
 
     private fun attachYtdlpFallbackSource(
         source: ResolvedVideoSource,

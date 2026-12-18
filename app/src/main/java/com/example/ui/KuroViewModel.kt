@@ -7148,15 +7148,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                             ) {
                                 throw tier1Err
                             }
-                            val fallbackCandidates = video.options
-                                .filter { cand ->
-                                    cand.id != option.id &&
-                                        cand.downloadUrl != option.downloadUrl &&
-                                        cand.isAudioOnly == option.isAudioOnly &&
-                                        !cand.preferYtdlpDownload &&
-                                        cand.downloadUrl.isNotBlank()
-                                }
-                                .take(2)
+                            val fallbackCandidates = com.example.data.web.UniversalVideoExtractorEngine
+                                .planDownloadRecoverySequence(option, video.options)
 
                             var recoveredResult: FastDownloadResult? = null
                             var latestErr: Throwable = tier1Err
