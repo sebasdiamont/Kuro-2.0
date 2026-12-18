@@ -1180,30 +1180,54 @@ private fun AiChatProviderEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("Autenticación", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TranslationAuthMode.entries.forEach { mode ->
-                        val sel = authMode == mode
-                        val short = when (mode) {
-                            TranslationAuthMode.NONE -> "Sin clave"
-                            TranslationAuthMode.BEARER -> "Bearer"
-                            TranslationAuthMode.HEADER_KEY -> "Cabecera"
-                            TranslationAuthMode.QUERY_PARAM -> "Query ?key"
-                        }
-                        Surface(
-                            color = if (sel) kuro.accentSubtle else kuro.bgCard,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { authMode = mode }
-                        ) {
-                            Text(
-                                text = short,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (sel) kuro.accentSecondary else kuro.textSecondary,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                            )
+                if (format == AiChatProviderFormat.GEMINI_API) {
+                    Surface(
+                        color = Color(0xFF10B981).copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "Autenticación automática: Google Gemini utiliza tu clave directamente con la cabecera «x-goog-api-key» y el parámetro «?key=». No necesitas configurar tokens Bearer.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textPrimary
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Método de Autenticación", style = MaterialTheme.typography.labelMedium, color = kuro.textPrimary, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Indica cómo viaja tu clave: Bearer (OpenAI/Groq), Cabecera personalizada (x-api-key), Parámetro (?key=) o Sin clave (servidores locales).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textSecondary
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TranslationAuthMode.entries.forEach { mode ->
+                            val sel = authMode == mode
+                            val short = when (mode) {
+                                TranslationAuthMode.NONE -> "Sin clave"
+                                TranslationAuthMode.BEARER -> "Bearer"
+                                TranslationAuthMode.HEADER_KEY -> "Cabecera"
+                                TranslationAuthMode.QUERY_PARAM -> "Query ?key"
+                            }
+                            Surface(
+                                color = if (sel) kuro.accentSubtle else kuro.bgCard,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { authMode = mode }
+                            ) {
+                                Text(
+                                    text = short,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sel) kuro.accentSecondary else kuro.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }

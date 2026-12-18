@@ -1524,6 +1524,63 @@ object UnifiedTranslationClient {
     // 3. GEMINI API ADAPTER (explicit manual model ID; never substituted automatically)
     // -------------------------------------------------------------------------
 
+    fun resolveGeminiEndpoint(
+        rawBaseUrl: String,
+        modelId: String,
+        apiKey: String,
+        action: String = "generateContent"
+    ): Pair<okhttp3.HttpUrl, String> {
+        val cleanModel = modelId.trim().removePrefix("models/").trim().ifBlank { "gemini-2.5-flash" }
+        val raw = rawBaseUrl.trim()
+        val defaultUrl = DEFAULT_GEMINI_BASE_URL.toHttpUrlOrNull()!!
+
+        val parsed = runCatching {
+            if (raw.isBlank()) defaultUrl
+            else if (!raw.startsWith("http://", true) && !raw.startsWith("https://", true)) {
+                "https://$raw".toHttpUrlOrNull() ?: defaultUrl
+            } else {
+                raw.toHttpUrlOrNull() ?: defaultUrl
+            }
+        }.getOrDefault(defaultUrl)
+
+        val queryKey = parsed.queryParameter("key").orEmpty().trim()
+        val finalKey = apiKey.trim().ifBlank { queryKey }
+
+        val builder = okhttp3.HttpUrl.Builder()
+            .scheme(parsed.scheme)
+            .host(parsed.host)
+            .port(parsed.port)
+
+        val segments = parsed.pathSegments.filter { it.isNotBlank() }
+        val keptSegments = ArrayList<String>()
+        for (seg in segments) {
+            val s = seg.lowercase(Locale.ROOT)
+            if (s.startsWith("models") || s.contains("generatecontent") || s.contains(":")) {
+                continue
+            }
+            keptSegments.add(seg)
+        }
+
+        if (parsed.host.contains("googleapis.com", ignoreCase = true)) {
+            if (keptSegments.none { it.equals("v1beta", true) || it.equals("v1", true) }) {
+                keptSegments.add("v1beta")
+            }
+        }
+
+        for (seg in keptSegments) {
+            builder.addPathSegment(seg)
+        }
+
+        builder.addPathSegment("models")
+        builder.addPathSegment("$cleanModel:$action")
+
+        if (finalKey.isNotEmpty()) {
+            builder.addQueryParameter("key", finalKey)
+        }
+
+        return builder.build() to finalKey
+    }
+
     internal fun shouldDisableGeminiThinking(modelId: String): Boolean {
         val norm = modelId.trim().removePrefix("models/").lowercase(Locale.ROOT)
         return norm.startsWith("gemini-2.5-flash") || norm.startsWith("gemini-3")
@@ -1605,22 +1662,12 @@ object UnifiedTranslationClient {
             )
         }
 
-        val rawBase = profile.baseUrl.trim().ifBlank { DEFAULT_GEMINI_BASE_URL }.trimEnd('/')
-        val baseParsed = rawBase.toHttpUrlOrNull()
-            ?: return Result.failure(
-                TranslationFailureException(
-                    category = TranslationErrorCategory.BAD_ENDPOINT,
-                    userMessageEs = "URL base de Gemini no válida.",
-                    retryable = false
-                )
-            )
-        val urlBuilder = baseParsed.newBuilder()
-            .addPathSegment("models")
-            .addPathSegment("$model:generateContent")
-
-        if (profile.authMode == TranslationAuthMode.QUERY_PARAM) {
-            urlBuilder.addQueryParameter("key", cleanKey)
-        }
+        val (finalGeminiUrl, effectiveKey) = resolveGeminiEndpoint(
+            rawBaseUrl = profile.baseUrl,
+            modelId = model,
+            apiKey = cleanKey,
+            action = "generateContent"
+        )
 
         val (sysPrompt, userPrompt) = buildStructuredPrompts(
             sourceLang = sourceLang,
@@ -1697,16 +1744,18 @@ object UnifiedTranslationClient {
         while (attempt < 4) {
             attempt++
             val reqBuilder = Request.Builder()
-                .url(urlBuilder.build())
+                .url(finalGeminiUrl)
                 .post(buildBody().toRequestBody(JSON_MEDIA))
                 .header("Accept", "application/json")
-            if (profile.authMode != TranslationAuthMode.QUERY_PARAM) {
-                val headerName = profile.authHeaderName.trim().ifBlank { "x-goog-api-key" }
-                if (profile.authMode == TranslationAuthMode.BEARER) {
-                    reqBuilder.header(headerName, "Bearer $cleanKey")
-                } else {
-                    reqBuilder.header(headerName, cleanKey)
-                }
+            if (effectiveKey.isNotEmpty()) {
+                reqBuilder.header("x-goog-api-key", effectiveKey)
+            }
+            if (profile.authMode == TranslationAuthMode.HEADER_KEY &&
+                profile.authHeaderName.isNotBlank() &&
+                !profile.authHeaderName.equals("x-goog-api-key", ignoreCase = true) &&
+                !profile.authHeaderName.equals("Authorization", ignoreCase = true)
+            ) {
+                reqBuilder.header(profile.authHeaderName.trim(), effectiveKey)
             }
             applyExtraHeadersOnly(reqBuilder, profile)
 

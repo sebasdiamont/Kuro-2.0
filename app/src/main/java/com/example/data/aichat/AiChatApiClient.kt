@@ -173,7 +173,13 @@ object AiChatApiClient {
         val finalHttpUrl = endpointUrl.toHttpUrlOrNull()
             ?: return@withContext AiChatCompletionResult.Failure("La URL del endpoint no es válida.")
 
-        val urlWithAuth = if (provider.authMode == TranslationAuthMode.QUERY_PARAM && cleanKey.isNotEmpty()) {
+        val urlWithAuth = if (provider.format == AiChatProviderFormat.GEMINI_API) {
+            if (cleanKey.isNotEmpty() && finalHttpUrl.queryParameter("key").isNullOrEmpty()) {
+                finalHttpUrl.newBuilder().addQueryParameter("key", cleanKey).build()
+            } else {
+                finalHttpUrl
+            }
+        } else if (provider.authMode == TranslationAuthMode.QUERY_PARAM && cleanKey.isNotEmpty()) {
             val paramName = provider.authHeaderName.trim().ifEmpty { "key" }
                 .takeIf { it.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' } }
                 ?: "key"
@@ -188,22 +194,28 @@ object AiChatApiClient {
             .header("Accept", if (useStreaming) "text/event-stream, application/json" else "application/json")
             .post(requestBodyJson.toString().toRequestBody(JSON_MEDIA_TYPE))
 
-        when (provider.authMode) {
-            TranslationAuthMode.NONE, TranslationAuthMode.QUERY_PARAM -> Unit
-            TranslationAuthMode.BEARER -> {
-                if (cleanKey.isNotEmpty() && cleanKey.none { it == '\r' || it == '\n' }) {
-                    val headerName = provider.authHeaderName.trim()
-                        .takeIf { AiChatUrlValidator.isValidHeaderName(it) }
-                        ?: "Authorization"
-                    reqBuilder.header(headerName, "Bearer $cleanKey")
-                }
+        if (provider.format == AiChatProviderFormat.GEMINI_API) {
+            if (cleanKey.isNotEmpty() && cleanKey.none { it == '\r' || it == '\n' }) {
+                reqBuilder.header("x-goog-api-key", cleanKey)
             }
-            TranslationAuthMode.HEADER_KEY -> {
-                if (cleanKey.isNotEmpty() && cleanKey.none { it == '\r' || it == '\n' }) {
-                    val headerName = provider.authHeaderName.trim()
-                        .takeIf { AiChatUrlValidator.isValidHeaderName(it) }
-                        ?: "x-api-key"
-                    reqBuilder.header(headerName, cleanKey)
+        } else {
+            when (provider.authMode) {
+                TranslationAuthMode.NONE, TranslationAuthMode.QUERY_PARAM -> Unit
+                TranslationAuthMode.BEARER -> {
+                    if (cleanKey.isNotEmpty() && cleanKey.none { it == '\r' || it == '\n' }) {
+                        val headerName = provider.authHeaderName.trim()
+                            .takeIf { AiChatUrlValidator.isValidHeaderName(it) }
+                            ?: "Authorization"
+                        reqBuilder.header(headerName, "Bearer $cleanKey")
+                    }
+                }
+                TranslationAuthMode.HEADER_KEY -> {
+                    if (cleanKey.isNotEmpty() && cleanKey.none { it == '\r' || it == '\n' }) {
+                        val headerName = provider.authHeaderName.trim()
+                            .takeIf { AiChatUrlValidator.isValidHeaderName(it) }
+                            ?: "x-api-key"
+                        reqBuilder.header(headerName, cleanKey)
+                    }
                 }
             }
         }
@@ -344,24 +356,19 @@ object AiChatApiClient {
                 UnifiedTranslationClient.resolveOpenAiChatEndpoint(provider.baseUrl, provider.endpointPath)
             }
             AiChatProviderFormat.GEMINI_API -> {
-                val base = provider.baseUrl.trim().trimEnd('/')
-                val cleanModel = modelId.trim().removePrefix("models/")
-                if (cleanModel.isEmpty()) return null
-                val encodedModel = URLEncoder.encode(cleanModel, "UTF-8").replace("+", "%20")
-                val action = if (stream) "streamGenerateContent?alt=sse" else "generateContent"
-                val customPath = provider.endpointPath.trim()
-                val raw = if (customPath.isNotEmpty()) {
-                    val substituted = customPath.replace("{model}", encodedModel)
-                    if (substituted.startsWith("http://", true) || substituted.startsWith("https://", true)) {
-                        substituted
-                    } else {
-                        val normalized = if (substituted.startsWith("/")) substituted else "/$substituted"
-                        "$base$normalized"
-                    }
+                val cleanModel = modelId.trim().removePrefix("models/").ifBlank { "gemini-2.5-flash" }
+                val action = if (stream) "streamGenerateContent" else "generateContent"
+                val (resolved, _) = com.example.data.reader.UnifiedTranslationClient.resolveGeminiEndpoint(
+                    rawBaseUrl = provider.baseUrl,
+                    modelId = cleanModel,
+                    apiKey = "",
+                    action = action
+                )
+                if (stream) {
+                    resolved.newBuilder().addQueryParameter("alt", "sse").build().toString()
                 } else {
-                    "$base/models/$encodedModel:$action"
+                    resolved.toString()
                 }
-                raw.toHttpUrlOrNull()?.toString()
             }
             AiChatProviderFormat.CUSTOM_REST_JSON -> {
                 val base = provider.baseUrl.trim().trimEnd('/')

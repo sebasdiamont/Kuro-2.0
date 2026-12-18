@@ -2264,17 +2264,21 @@ object WebMangaCreator {
             val q = u.query.orEmpty()
             val origin = "${u.protocol}://${u.authority}"
 
-            // 0a. 3hentai: cdn.3hentai.net/d/{id}/{page}t.{ext} -> cdn.3hentai.net/d/{id}/{page}.{ext}
-            if (host.contains("3hentai.net") && path.contains("/d/")) {
+            // 0a. 3hentai: cdn.3hentai.net/d/{id}/{page}t.{ext} -> cdn.3hentai.net/data/{id}/{page}.{ext}
+            if (host.contains("3hentai.net") && (path.contains("/d/") || path.contains("/data/"))) {
                 val match = Regex("""/(\d+)t\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
                 if (match != null) {
                     val pageNum = match.groupValues[1]
                     val origExt = match.groupValues[2].lowercase()
                     val basePath = path.substringBeforeLast('/')
+                    val dataPath = basePath.replace("/d/", "/data/")
+                    out.add("$origin$dataPath/$pageNum.$origExt")
                     out.add("$origin$basePath/$pageNum.$origExt")
-                    if (origExt != "png") out.add("$origin$basePath/$pageNum.png")
-                    if (origExt != "webp") out.add("$origin$basePath/$pageNum.webp")
-                    if (origExt != "jpg" && origExt != "jpeg") out.add("$origin$basePath/$pageNum.jpg")
+                    out.add("$origin$dataPath/$pageNum.jpg")
+                    out.add("$origin$dataPath/$pageNum.webp")
+                    if (origExt != "png") out.add("$origin$dataPath/$pageNum.png")
+                    if (origExt != "webp") out.add("$origin$dataPath/$pageNum.webp")
+                    if (origExt != "jpg" && origExt != "jpeg") out.add("$origin$dataPath/$pageNum.jpg")
                 }
             }
 

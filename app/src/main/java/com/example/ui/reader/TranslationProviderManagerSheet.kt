@@ -554,6 +554,7 @@ internal fun TranslationProviderEditorDialog(
     var newApiKeyInput by remember(initialProfile.id) { mutableStateOf("") }
     var keyRemoved by remember(initialProfile.id) { mutableStateOf(false) }
     var showKeyText by remember { mutableStateOf(false) }
+    var showAdvancedGeminiAuth by remember { mutableStateOf(false) }
 
     var isTesting by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<ProviderConnectionTestResult?>(null) }
@@ -669,6 +670,15 @@ internal fun TranslationProviderEditorDialog(
                             }
                         )
                     },
+                    supportingText = if (format == TranslationApiFormat.GEMINI_API) {
+                        {
+                            Text(
+                                text = "Por defecto: https://generativelanguage.googleapis.com/v1beta (se adapta automáticamente si pegas el enlace completo de Google o AI Studio).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        }
+                    } else null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("provider_url_input")
                 )
@@ -684,22 +694,50 @@ internal fun TranslationProviderEditorDialog(
                     )
                 }
 
-                // Manual Model Name/ID ONLY (never preset lists or catalogs)
-                OutlinedTextField(
-                    value = modelId,
-                    onValueChange = { modelId = it },
-                    label = { Text("Nombre o identificador del modelo") },
-                    placeholder = { Text("Ej.: gpt-4.1, gemini-2.5-flash, deepseek-chat") },
-                    supportingText = {
-                        Text(
-                            text = "Escríbelo manualmente exactamente como lo espera tu proveedor.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = kuro.textMuted
-                        )
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("provider_model_id_input")
-                )
+                // Manual Model Name/ID with quick suggestions for Gemini
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedTextField(
+                        value = modelId,
+                        onValueChange = { modelId = it },
+                        label = { Text("Nombre o identificador del modelo") },
+                        placeholder = { Text("Ej.: gpt-4.1, gemini-2.5-flash, deepseek-chat") },
+                        supportingText = {
+                            Text(
+                                text = "Escríbelo o selecciona una opción rápida abajo.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textMuted
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("provider_model_id_input")
+                    )
+                    if (format == TranslationApiFormat.GEMINI_API) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash").forEach { gModel ->
+                                val isCurrent = modelId.trim().equals(gModel, ignoreCase = true)
+                                Surface(
+                                    color = if (isCurrent) kuro.accentSubtle else kuro.bgElevated,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .border(1.dp, if (isCurrent) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                        .clickable { modelId = gModel }
+                                ) {
+                                    Text(
+                                        text = gModel,
+                                        fontFamily = KuroMonoFont,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isCurrent) kuro.accent else kuro.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Encrypted Credential Input (never reveals existing key)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -739,7 +777,7 @@ internal fun TranslationProviderEditorDialog(
                                 else "Clave API (se cifrará localmente)"
                             )
                         },
-                        placeholder = { Text("Introduce tu clave solo si el endpoint la requiere") },
+                        placeholder = { Text("Introduce tu clave de API (empieza por AIza... en Google)") },
                         leadingIcon = { Icon(Icons.Default.Key, null, tint = kuro.accent) },
                         trailingIcon = {
                             IconButton(onClick = { showKeyText = !showKeyText }) {
@@ -756,40 +794,135 @@ internal fun TranslationProviderEditorDialog(
                     )
                 }
 
-                Text("Autenticación", style = MaterialTheme.typography.labelMedium, color = kuro.textSecondary)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    TranslationAuthMode.entries.forEach { mode ->
-                        val sel = authMode == mode
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
-                                .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
-                                .clickable { authMode = mode }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                // Authentication explanation and configuration
+                if (format == TranslationApiFormat.GEMINI_API) {
+                    Surface(
+                        color = Color(0xFF10B981).copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(12.dp)
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF10B981), modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = "Autenticación automática de Google Gemini",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF10B981)
+                                )
+                            }
                             Text(
-                                text = mode.labelEs,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (sel) kuro.accent else kuro.textPrimary
+                                text = "¿Qué es esto? La autenticación es cómo la app demuestra tu identidad ante el servidor. Para Gemini es 100% automática: Kuro envía tu clave API mediante la cabecera estándar de Google («x-goog-api-key») y el parámetro «?key=». No necesitas configurar tokens Bearer ni cabeceras manuales.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textPrimary
                             )
                         }
                     }
-                }
 
-                if (authMode == TranslationAuthMode.HEADER_KEY || authMode == TranslationAuthMode.BEARER) {
-                    OutlinedTextField(
-                        value = authHeaderName,
-                        onValueChange = { authHeaderName = it },
-                        label = { Text("Nombre de cabecera auth") },
-                        placeholder = { Text("Authorization o x-api-key") },
-                        singleLine = true,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
-                    )
+                    ) {
+                        Text(
+                            text = "Opciones avanzadas de red (solo para proxies)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted
+                        )
+                        TextButton(
+                            onClick = { showAdvancedGeminiAuth = !showAdvancedGeminiAuth },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (showAdvancedGeminiAuth) "Ocultar" else "Mostrar",
+                                color = kuro.accent,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+
+                    if (showAdvancedGeminiAuth) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TranslationAuthMode.entries.forEach { mode ->
+                                val sel = authMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                        .clickable { authMode = mode }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = mode.labelEs,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (sel) kuro.accent else kuro.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Método de Autenticación", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
+                            Text(
+                                text = "¿Qué es esto? Es la forma en que tu servidor espera recibir la clave:\n" +
+                                    "• Bearer: Estándar para OpenAI, Groq, DeepSeek o Mistral (Authorization: Bearer <clave>).\n" +
+                                    "• Cabecera API: Para APIs que piden un nombre personalizado como x-api-key.\n" +
+                                    "• Parámetro URL: Para APIs que reciben la clave en el enlace (?key=clave).\n" +
+                                    "• Sin autenticación: Para servidores locales (como Ollama o LM Studio) sin clave.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TranslationAuthMode.entries.forEach { mode ->
+                                val sel = authMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (sel) kuro.accentSubtle else kuro.bgElevated)
+                                        .border(1.dp, if (sel) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+                                        .clickable { authMode = mode }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = mode.labelEs,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (sel) kuro.accent else kuro.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (authMode == TranslationAuthMode.HEADER_KEY || authMode == TranslationAuthMode.BEARER) {
+                        OutlinedTextField(
+                            value = authHeaderName,
+                            onValueChange = { authHeaderName = it },
+                            label = { Text("Nombre de cabecera auth") },
+                            placeholder = { Text("Authorization o x-api-key") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
                 OutlinedTextField(
