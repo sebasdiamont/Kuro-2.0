@@ -129,8 +129,8 @@ object WebInteractiveImageSelector {
         userAgent: String
     ): InteractiveSelectedImageItem? {
         val key = obj.optString("key").trim()
-        val url = obj.optString("url").trim()
-        if (key.isBlank() || url.isBlank()) return null
+        val rawUrl = obj.optString("url").trim()
+        if (key.isBlank() || rawUrl.isBlank()) return null
         val highRes = obj.optString("highResUrl").trim().takeIf { it.isNotBlank() }
         val viewer = obj.optString("viewerPageUrl").trim().takeIf { it.isNotBlank() }
         val alt = obj.optString("alt").trim()
@@ -146,19 +146,24 @@ object WebInteractiveImageSelector {
                 }
             }
             if (!highRes.isNullOrBlank() && highRes !in this) add(0, highRes)
-            if (url !in this) add(url)
+            if (rawUrl !in this) add(rawUrl)
         }
-        val derivedCandidates = if (!isCanvas && !url.startsWith("data:", true) && !url.startsWith("file:", true)) {
-            val probeUrl = highRes ?: url
-            WebMangaCreator.deriveFullResolutionCandidates(probeUrl, includeSpeculative = false)
+        val canDerive = !isCanvas && !rawUrl.startsWith("data:", true) && !rawUrl.startsWith("file:", true)
+        val derivedFromRaw = if (canDerive) {
+            WebMangaCreator.deriveFullResolutionCandidates(rawUrl, includeSpeculative = false)
         } else emptyList()
-        val allCands = (listOfNotNull(highRes) + cands + derivedCandidates).distinct()
+        val derivedFromHigh = if (canDerive && !highRes.isNullOrBlank() && !highRes.equals(rawUrl, ignoreCase = true)) {
+            WebMangaCreator.deriveFullResolutionCandidates(highRes, includeSpeculative = false)
+        } else emptyList()
+        val allCands = (listOfNotNull(highRes) + derivedFromHigh + derivedFromRaw + cands + listOf(rawUrl))
+            .distinct()
+            .take(14)
         val nonThumbHighRes = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
-        val bestUrl = nonThumbHighRes ?: highRes ?: cands.firstOrNull() ?: url
+        val resolvedHighRes = nonThumbHighRes ?: highRes ?: allCands.firstOrNull() ?: rawUrl
         return InteractiveSelectedImageItem(
             key = key,
-            url = bestUrl,
-            highResUrl = nonThumbHighRes ?: highRes ?: bestUrl,
+            url = rawUrl,
+            highResUrl = resolvedHighRes,
             viewerPageUrl = viewer,
             alt = alt,
             width = width,
@@ -288,24 +293,85 @@ object WebInteractiveImageSelector {
             try { return new URL(v, window.location.href).href; } catch (e) { return v; }
           }
 
-          function pickBestSrcset(ss) {
-            if (!ss) return '';
-            var parts = ('' + ss).split(',');
+          function extractUrlWidthHint(u) {
+            if (!u) return 0;
+            var low = ('' + u).toLowerCase();
+            var mQuery = low.match(/[?&](?:w|width|maxw|maxwidth|size|sz)=(\d{2,4})(?:&|$)/);
+            if (mQuery && mQuery[1]) return parseInt(mQuery[1], 10) || 0;
+            var mCf = low.match(/\/cdn-cgi\/image\/(?:[^/]*?,)?(?:w|width)=(\d{2,4})/);
+            if (mCf && mCf[1]) return parseInt(mCf[1], 10) || 0;
+            var mDim = low.match(/[\/_-](\d{2,4})x(\d{2,4})(?:\.|\/|\?|$)/);
+            if (mDim && mDim[1]) return parseInt(mDim[1], 10) || 0;
+            var mGoogle = low.match(/(?:\/|=)(?:s|w)(\d{2,4})(?:-[^/?&#]+)?(?:$|[?&#/])/);
+            if (mGoogle && mGoogle[1]) {
+              var gv = parseInt(mGoogle[1], 10) || 0;
+              return gv === 0 ? 4000 : gv;
+            }
+            return 0;
+          }
+
+          function isLikelyThumbToken(u) {
+            if (!u) return false;
+            var low = ('' + u).toLowerCase();
+            if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|tiny|low|sample)(\/|-|_|\.)/i.test(low)) return true;
+            if (/\/\d+t\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
+            if (/[\/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
+            if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-5]\d\d)(?:&|%2c|x|,|$)/i.test(low)) return true;
+            if (/\/(?:[sw]|w_|width_)([1-5]\d\d)(?:-[^\/]+)?\//i.test(low)) return true;
+            if (/=(?:s|w|h)(?:1\d\d|2\d\d|3\d\d|4\d\d|5\d\d)(?:-[^?&#]+)?(?:$|[?&#])/i.test(low)) return true;
+            if (low.indexOf('/_next/image') !== -1 || low.indexOf('/cdn-cgi/image/') !== -1) {
+              var proxyW = extractUrlWidthHint(low);
+              if (proxyW > 0 && proxyW < 600) return true;
+              if (proxyW >= 600) return false;
+              return true;
+            }
+            if (/([?&]name=(?:small|medium|240x240|360x360|thumb)|:(?:small|medium|thumb)$)/i.test(low)) return true;
+            if (/\/images\/thumb\/|\/scale-to-width-down\/|preview\.redd\.it\/|encrypted-tbn\d*\.gstatic\.com/i.test(low)) return true;
+            return false;
+          }
+
+          function pickBestSrcsetObj(ss, refWidth) {
+            if (!ss) return { url: '', score: -1 };
+            var rawParts = ('' + ss).split(',');
+            var entries = [];
+            var buf = '';
+            for (var p = 0; p < rawParts.length; p++) {
+              var part = rawParts[p];
+              if (!buf) {
+                buf = part;
+              } else {
+                var trimmedPart = part.trim();
+                var bufTrimmed = buf.trim();
+                var bufHasDesc = /\s+[0-9]+(?:\.[0-9]+)?[wx]$/i.test(bufTrimmed);
+                var nextIsUrl = /^(https?:\/\/|\/\/|\/|data:image\/)/i.test(trimmedPart);
+                if (bufHasDesc || nextIsUrl) {
+                  entries.push(bufTrimmed);
+                  buf = part;
+                } else {
+                  buf = buf + ',' + part;
+                }
+              }
+            }
+            if (buf && buf.trim()) entries.push(buf.trim());
+
+            var baseDensityWidth = Math.max(refWidth || 0, 600);
             var best = '';
             var bestScore = -1;
-            for (var i = 0; i < parts.length; i++) {
-              var seg = parts[i].trim().split(/\s+/);
+            for (var i = 0; i < entries.length; i++) {
+              var seg = entries[i].trim().split(/\s+/);
               var u = absUrl(seg[0]);
-              if (!u) continue;
-              var sc = 0;
+              if (!u || isTrivialPlaceholder(u)) continue;
+              var sc = extractUrlWidthHint(u);
               if (seg[1]) {
                 var d = seg[1].toLowerCase();
                 var n = parseFloat(d) || 0;
-                sc = d.indexOf('x') !== -1 ? n * 800 : n;
+                if (d.indexOf('x') !== -1) sc = Math.max(sc, n * baseDensityWidth);
+                else if (n > 0) sc = n;
               }
+              if (isLikelyThumbToken(u) && sc <= 0) sc = 200;
               if (sc >= bestScore) { bestScore = sc; best = u; }
             }
-            return best;
+            return { url: best, score: bestScore };
           }
 
           function isTrivialPlaceholder(u) {
@@ -313,7 +379,8 @@ object WebInteractiveImageSelector {
             var low = ('' + u).toLowerCase();
             if (low.indexOf('data:image/svg') === 0) return true;
             if (low.indexOf('data:image/gif') === 0 && low.length < 320) return true;
-            if (/\/(favicon|apple-touch-icon|blank\.gif|spacer\.gif|1x1\.gif|pixel\.gif)/i.test(low)) return true;
+            if (/\/(favicon|apple-touch-icon|blank\.gif|spacer\.gif|1x1\.gif|pixel\.gif|spinner|loading|loader)\b/i.test(low)) return true;
+            if (low.indexOf('placeholder') !== -1 || low.indexOf('transparent.') !== -1 || low.indexOf('blank.') !== -1) return true;
             return false;
           }
 
@@ -354,28 +421,178 @@ object WebInteractiveImageSelector {
             return okSize;
           }
 
-          function deriveMangaHighRes(u) {
-            if (!u) return '';
-            var s = ('' + u).trim();
-            if (/cdn\.3hentai\.net\/d\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
-              return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
+          function deriveMangaHighResList(u) {
+            var out = [];
+            var seenD = {};
+            function pushD(val) {
+              if (!val) return;
+              var v = ('' + val).trim();
+              if (v && v !== u && !seenD[v]) {
+                seenD[v] = true;
+                out.push(v);
+              }
             }
-            if (/t\d*\.nhentai\.net\/galleries\/[^\/]+\/\d+t\.(jpe?g|png|webp|avif)/i.test(s)) {
-              return s.replace(/t(\d*)\.nhentai\.net/i, 'i$1.nhentai.net').replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
-            }
-            if (/\/\d+t\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s)) {
-              return s.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)/i, '/$1.$2');
-            }
-            if (/-\d+x\d+\.(jpe?g|png|webp|avif)(?:[?#]|$)/i.test(s)) {
-              return s.replace(/-\d+x\d+\.(jpe?g|png|webp|avif)/i, '.$1');
-            }
-            if (/[?&](?:w|width|resize|fit|quality|q)=\d+/i.test(s)) {
-              return s.replace(/[?&](?:w|width|resize|fit|quality|q)=\d+[^&#]*/gi, '');
-            }
-            return '';
+            if (!u || u.indexOf('data:') === 0 || u.indexOf('blob:') === 0) return out;
+            try {
+              var parsed = new URL(u, window.location.href);
+              var host = (parsed.hostname || '').toLowerCase();
+              var path = parsed.pathname || '';
+              var origin = parsed.origin || '';
+              var q = parsed.search || '';
+
+              // 3hentai: cdn.3hentai.net/d/{id}/{page}t.ext OR t.3hentai.net/d{id}/{page}t.ext -> cdn.3hentai.net/data/... & /d...
+              if (host.indexOf('3hentai.net') !== -1) {
+                var m3 = path.match(/^(\/(?:d|data)(?:\/\d+|\d+))\/(\d+)(t?)\.(jpe?g|png|webp|avif)$/i);
+                if (m3) {
+                  var rawDir = m3[1];
+                  var pNum = m3[2];
+                  var hasT = !!m3[3];
+                  var ext = m3[4].toLowerCase();
+                  if (hasT || rawDir.indexOf('/d') === 0 || /^t\d*\./i.test(host)) {
+                    var cdnOrigin = /^t\d*\./i.test(host) ? (parsed.protocol + '//cdn.3hentai.net') : origin;
+                    var dataDir = rawDir.replace(/^\/d(\/|\d)/i, '/data$1');
+                    var dDir = rawDir.replace(/^\/data(\/|\d)/i, '/d$1');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.' + ext);
+                    pushD(cdnOrigin + dDir + '/' + pNum + '.' + ext);
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.jpg');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.png');
+                    pushD(cdnOrigin + dataDir + '/' + pNum + '.webp');
+                    pushD(cdnOrigin + dDir + '/' + pNum + '.jpg');
+                    pushD(cdnOrigin + dDir + '/' + pNum + '.png');
+                    pushD(cdnOrigin + dDir + '/' + pNum + '.webp');
+                  }
+                }
+              }
+
+              // nhentai: t*.nhentai.net/galleries/{id}/{page}t.{ext} -> i*.nhentai.net/galleries/{id}/{page}.{ext}
+              if (host.indexOf('nhentai.net') !== -1 && path.indexOf('/galleries/') !== -1) {
+                var mn = path.match(/^(.*)\/(\d+)t\.(jpe?g|png|webp|avif)$/i);
+                if (mn) {
+                  var nBase = mn[1];
+                  var nPage = mn[2];
+                  var nExt = mn[3].toLowerCase();
+                  var iHost = host.charAt(0) === 't' ? ('i' + host.slice(1)) : 'i.nhentai.net';
+                  pushD('https://' + iHost + nBase + '/' + nPage + '.' + nExt);
+                  if (nExt !== 'png') pushD('https://' + iHost + nBase + '/' + nPage + '.png');
+                  if (nExt !== 'webp') pushD('https://' + iHost + nBase + '/' + nPage + '.webp');
+                  if (nExt !== 'jpg' && nExt !== 'jpeg') pushD('https://' + iHost + nBase + '/' + nPage + '.jpg');
+                }
+              }
+
+              // Generic /{page}t.{ext} -> /{page}.{ext}
+              if (/\/\d+t\.(jpe?g|png|webp|avif)$/i.test(path)) {
+                var upPath = path.replace(/\/(\d+)t\.(jpe?g|png|webp|avif)$/i, '/$1.$2');
+                pushD(origin + upPath + q);
+              }
+
+              // Next.js /_next/image?url=...
+              if (/\/_next\/image$/i.test(path) && parsed.searchParams.get('url')) {
+                var nextInner = absUrl(parsed.searchParams.get('url'));
+                if (nextInner) pushD(nextInner);
+              }
+
+              // Cloudflare /cdn-cgi/image/<opts>/<target>
+              var cfIdx = path.indexOf('/cdn-cgi/image/');
+              if (cfIdx >= 0) {
+                var afterCf = path.slice(cfIdx + 15);
+                var sl = afterCf.indexOf('/');
+                if (sl > 0 && sl + 1 < afterCf.length) {
+                  var tgt = afterCf.slice(sl + 1);
+                  if (/^https?%3A/i.test(tgt)) {
+                    try { tgt = decodeURIComponent(tgt); } catch (eDec) {}
+                  }
+                  var cfBuilt = /^https?:\/\//i.test(tgt) ? tgt : (origin + (tgt.charAt(0) === '/' ? tgt : '/' + tgt));
+                  pushD(cfBuilt + (cfBuilt.indexOf('?') === -1 ? q : ''));
+                }
+              }
+
+              // wsrv.nl / weserv.nl
+              if (host === 'wsrv.nl' || host.slice(-8) === '.wsrv.nl' || host.indexOf('weserv.nl') !== -1) {
+                var wParam = parsed.searchParams.get('url') || parsed.searchParams.get('src');
+                if (wParam) pushD(/^https?:\/\//i.test(wParam) ? wParam : ('https://' + wParam.replace(/^\/+/, '')));
+              }
+
+              // Reddit preview -> i.redd.it
+              if (host === 'preview.redd.it' && path.length > 1) {
+                pushD('https://i.redd.it' + path);
+              }
+
+              // WordPress Jetpack i0..i3.wp.com
+              if (/^i[0-3]\.wp\.com$/i.test(host) && path.split('/').length >= 3) {
+                pushD('https:/' + path);
+              }
+
+              // Twitter / X media
+              if (host.indexOf('twimg.com') !== -1 && path.indexOf('/media/') !== -1) {
+                var tw = new URL(parsed.href);
+                tw.searchParams.set('name', 'orig');
+                pushD(tw.href);
+              }
+
+              // Google / Blogger /s400/ or =s400 -> s0
+              var signedAuth = false;
+              parsed.searchParams.forEach(function(val, k) {
+                var lk = k.toLowerCase();
+                if (lk === 'sig' || lk === 'signature' || lk === 'token' || lk === 'auth' ||
+                    lk === 'expires' || lk === 'exp' || lk === 'hmac' || lk === 'policy' ||
+                    lk === 'key-pair-id' || lk === 'hdnea' || lk === 'st' || lk === 'hash' ||
+                    lk.indexOf('x-amz-') === 0 || lk.indexOf('x-goog-') === 0) {
+                  signedAuth = true;
+                }
+              });
+
+              if (!signedAuth) {
+                if (/\/(?:s|w|h)\d{2,4}(?:-[a-z0-9_-]+)?\//i.test(parsed.href) && parsed.href.indexOf('/s0/') === -1) {
+                  pushD(parsed.href.replace(/\/(?:s|w|h)\d{2,4}(?:-[a-z0-9_-]+)?\//i, '/s0/'));
+                }
+                if (/=(?:s|w|h)\d{2,4}(?:-[^/?&#]+)?(?=$|[?&#])/i.test(parsed.href) && parsed.href.indexOf('=s0') === -1) {
+                  pushD(parsed.href.replace(/=(?:s|w|h)\d{2,4}(?:-[^/?&#]+)?(?=$|[?&#])/i, '=s0'));
+                }
+                // Strip sizing/quality params cleanly via URLSearchParams (never creating '&token=...')
+                var hasResizeParam = false;
+                var stripKeys = { w: 1, width: 1, h: 1, height: 1, resize: 1, fit: 1, quality: 1, q: 1, thumb: 1, crop: 1, dpr: 1, maxwidth: 1, maxheight: 1, size: 1, sz: 1, maxw: 1 };
+                parsed.searchParams.forEach(function(val, k) {
+                  var lk = k.toLowerCase();
+                  if (stripKeys[lk]) {
+                    var numV = parseInt(val, 10);
+                    if (isNaN(numV) || numV < 1200) hasResizeParam = true;
+                  }
+                });
+                if (hasResizeParam) {
+                  var cleanU = new URL(parsed.href);
+                  Object.keys(stripKeys).forEach(function(sk) { cleanU.searchParams.delete(sk); });
+                  pushD(cleanU.href);
+                }
+              }
+
+              // WordPress -WxH.ext, -scaled.ext, Shopify _medium/_400x
+              if (/(-\d{2,4}x\d{2,4}|-scaled)\.(jpe?g|png|webp|avif)$/i.test(path)) {
+                pushD(origin + path.replace(/(-\d{2,4}x\d{2,4}|-scaled)\.(jpe?g|png|webp|avif)$/i, '.$2') + q);
+              }
+              if (/(_(?:pico|icon|thumb|small|compact|medium|large|grande)|_\d{2,4}x(?:\d{2,4})?)\.(jpe?g|png|webp|avif)$/i.test(path)) {
+                pushD(origin + path.replace(/(_(?:pico|icon|thumb|small|compact|medium|large|grande)|_\d{2,4}x(?:\d{2,4})?)\.(jpe?g|png|webp|avif)$/i, '.$2') + q);
+              }
+            } catch (e) {}
+            return out;
           }
 
-          function extractImgBestAttrs(img) {
+          function isJunkViewerHref(ah) {
+            if (!ah) return true;
+            var low = ('' + ah).toLowerCase();
+            if (low.indexOf('javascript:') === 0 || low.indexOf('mailto:') === 0 || low.indexOf('tel:') === 0) return true;
+            try {
+              var u = new URL(ah, window.location.href);
+              var cur = new URL(window.location.href);
+              if (u.origin === cur.origin && u.pathname === cur.pathname && u.search === cur.search) return true;
+              var p = (u.pathname || '').toLowerCase();
+              if (/\/(tags?|author|artist|parody|character|group|category|genre|search|login|register|signup|user|account|privacy|terms|dmca|ads?)(\/|$)/i.test(p)) {
+                return true;
+              }
+            } catch (e) {}
+            return false;
+          }
+
+          function extractImgBestAttrs(img, rect) {
             var cands = [];
             var seen = {};
             function addC(raw) {
@@ -385,26 +602,76 @@ object WebInteractiveImageSelector {
                 cands.push(u);
               }
             }
+            var nw = img.naturalWidth || 0;
+            var nh = img.naturalHeight || 0;
+            var rw = rect ? Math.round(rect.width || 0) : 0;
+            var attrW = parseInt(img.getAttribute('width') || '0', 10) || 0;
+            var refW = Math.max(rw, attrW, nw);
+
             var hiAttrs = [
-              'data-full-url', 'data-full', 'data-orig-file', 'data-original-src',
-              'data-original', 'data-hires', 'data-hi-res', 'data-raw-src',
-              'data-zoom-image', 'data-large-file', 'data-large', 'data-hd-src'
+              'data-full-url', 'data-full', 'data-fullsize', 'data-hires', 'data-hi-res',
+              'data-highres', 'data-high-res', 'data-orig-file', 'data-original-src',
+              'data-original', 'data-orig', 'data-src-original', 'data-raw', 'data-raw-src',
+              'data-big', 'data-zoom-image', 'data-zoom', 'data-large-file', 'data-large',
+              'data-hd', 'data-hd-src', 'data-src-hd', 'data-img-hd', 'data-max',
+              'data-max-src', 'data-download', 'data-real-src', 'data-unscaled', 'data-2x'
             ];
+            var explicitHiRes = '';
             for (var i = 0; i < hiAttrs.length; i++) {
-              addC(img.getAttribute(hiAttrs[i]));
+              var hv = absUrl(img.getAttribute(hiAttrs[i]));
+              if (hv && !isTrivialPlaceholder(hv)) {
+                addC(hv);
+                if (!explicitHiRes) explicitHiRes = hv;
+              }
             }
+            var parentContainer = img.closest ? img.closest('figure, a, .page-break, .wp-manga-chapter-img') : img.parentElement;
+            if (parentContainer && parentContainer !== img) {
+              var pAttrs = ['data-full', 'data-full-url', 'data-original', 'data-original-src', 'data-hires', 'data-zoom-image', 'data-zoom', 'data-src-hd', 'data-src'];
+              for (var pi = 0; pi < pAttrs.length; pi++) {
+                var pv = absUrl(parentContainer.getAttribute(pAttrs[pi]));
+                if (pv && !isTrivialPlaceholder(pv)) {
+                  addC(pv);
+                  if (!explicitHiRes) explicitHiRes = pv;
+                }
+              }
+            }
+
+            var bestSrcset = { url: '', score: -1 };
             if (img.parentElement && img.parentElement.tagName === 'PICTURE') {
               var sources = img.parentElement.querySelectorAll('source[data-srcset], source[srcset]');
               for (var si = 0; si < sources.length; si++) {
-                addC(pickBestSrcset(sources[si].getAttribute('data-srcset') || sources[si].getAttribute('srcset')));
+                var ps = pickBestSrcsetObj(sources[si].getAttribute('data-srcset') || sources[si].getAttribute('srcset'), refW);
+                if (ps.url && ps.score >= bestSrcset.score) bestSrcset = ps;
               }
             }
-            addC(pickBestSrcset(img.getAttribute('data-srcset') || img.getAttribute('srcset')));
-            var lazyAttrs = ['data-url', 'data-lazy-src', 'data-src', 'data-echo', 'data-cfsrc'];
-            for (var li = 0; li < lazyAttrs.length; li++) {
-              addC(img.getAttribute(lazyAttrs[li]));
+            var s1 = pickBestSrcsetObj(img.getAttribute('data-srcset'), refW);
+            var s2 = pickBestSrcsetObj(img.getAttribute('data-lazy-srcset'), refW);
+            var s3 = pickBestSrcsetObj(img.getAttribute('srcset'), refW);
+            var sPool = [s1, s2, s3];
+            for (var spIdx = 0; spIdx < sPool.length; spIdx++) {
+              if (sPool[spIdx].url && sPool[spIdx].score >= bestSrcset.score) {
+                bestSrcset = sPool[spIdx];
+              }
             }
-            addC(img.currentSrc || img.getAttribute('src') || img.src);
+            if (bestSrcset.url) addC(bestSrcset.url);
+
+            var lazyAttrs = [
+              'data-src', 'data-lazy-src', 'data-lazy-url', 'data-lazy-load', 'data-lazy',
+              'data-actualsrc', 'data-image-src', 'data-img-src', 'data-src-webp', 'data-source',
+              'data-url', 'data-img', 'data-image', 'data-echo', 'data-cfsrc',
+              'data-wpfc-original-src', 'data-fallback-src'
+            ];
+            var firstLazy = '';
+            for (var li = 0; li < lazyAttrs.length; li++) {
+              var lv = absUrl(img.getAttribute(lazyAttrs[li]));
+              if (lv && !isTrivialPlaceholder(lv)) {
+                addC(lv);
+                if (!firstLazy) firstLazy = lv;
+              }
+            }
+            var renderedSrc = absUrl(img.currentSrc || img.getAttribute('src') || img.src);
+            if (renderedSrc && !isTrivialPlaceholder(renderedSrc)) addC(renderedSrc);
+
             var anchor = img.closest ? img.closest('a[href]') : null;
             var viewerUrl = '';
             if (anchor) {
@@ -412,26 +679,62 @@ object WebInteractiveImageSelector {
               if (ah && !isTrivialPlaceholder(ah)) {
                 if (/\.(jpe?g|png|webp|avif|gif|bmp)(?:[?#]|$)/i.test(ah)) {
                   if (!seen[ah]) { seen[ah] = true; cands.unshift(ah); }
-                } else {
+                  if (!explicitHiRes) explicitHiRes = ah;
+                } else if (!isJunkViewerHref(ah)) {
                   viewerUrl = ah;
                 }
               }
             }
-            var bestHighRes = cands[0] || '';
+
+            // Pick raw DOM URL (preserving original src as fallback) and derived high-res list
+            var domDirect = '';
+            if (renderedSrc && !isTrivialPlaceholder(renderedSrc) && !isLikelyThumbToken(renderedSrc) && (nw >= 450 || !firstLazy || isLikelyThumbToken(firstLazy))) {
+              domDirect = renderedSrc;
+            } else if (firstLazy && (!renderedSrc || isTrivialPlaceholder(renderedSrc) || isLikelyThumbToken(renderedSrc) || !isLikelyThumbToken(firstLazy))) {
+              domDirect = firstLazy;
+            } else {
+              domDirect = renderedSrc || firstLazy || cands[0] || '';
+            }
+
+            var orderedCands = [];
+            var seenO = {};
+            function pushO(v) {
+              if (v && !seenO[v]) { seenO[v] = true; orderedCands.push(v); }
+            }
+            if (explicitHiRes) pushO(explicitHiRes);
+            if (bestSrcset.url && (!domDirect || isLikelyThumbToken(domDirect) || !isLikelyThumbToken(bestSrcset.url))) {
+              pushO(bestSrcset.url);
+            }
             for (var ci = 0; ci < cands.length; ci++) {
-              var derived = deriveMangaHighRes(cands[ci]);
-              if (derived && !seen[derived]) {
-                seen[derived] = true;
-                cands.unshift(derived);
-                bestHighRes = derived;
+              var dList = deriveMangaHighResList(cands[ci]);
+              for (var di = 0; di < dList.length; di++) {
+                pushO(dList[di]);
+              }
+            }
+            for (var cj = 0; cj < cands.length; cj++) {
+              pushO(cands[cj]);
+            }
+            if (domDirect) pushO(domDirect);
+
+            var bestHighRes = '';
+            for (var ok = 0; ok < orderedCands.length; ok++) {
+              if (!isLikelyThumbToken(orderedCands[ok])) {
+                bestHighRes = orderedCands[ok];
                 break;
               }
             }
+            if (!bestHighRes) bestHighRes = explicitHiRes || bestSrcset.url || orderedCands[0] || domDirect;
+
+            // Do not attach viewerPageUrl when image is already large non-thumbnail in the live DOM (prevents fetching "next page" wrapper links)
+            if (viewerUrl && (nw >= 520 || nh >= 520) && bestHighRes && !isLikelyThumbToken(bestHighRes)) {
+              viewerUrl = '';
+            }
+
             return {
-              url: bestHighRes || cands[0] || '',
-              highResUrl: bestHighRes || cands[0] || '',
+              url: domDirect || orderedCands[0] || '',
+              highResUrl: bestHighRes || domDirect || orderedCands[0] || '',
               viewerPageUrl: viewerUrl,
-              candidates: cands
+              candidates: orderedCands.slice(0, 14)
             };
           }
 
@@ -458,7 +761,6 @@ object WebInteractiveImageSelector {
             if (!active) return;
             var nextList = [];
             var nextBySid = {};
-            var seenEls = [];
 
             // 1. <img> elements
             var imgs = document.querySelectorAll('img');
@@ -467,15 +769,17 @@ object WebInteractiveImageSelector {
               if (img.closest && img.closest('#' + ROOT_ID)) continue;
               var rect = img.getBoundingClientRect();
               if (!isVisibleRect(img, rect)) continue;
+              var info = extractImgBestAttrs(img, rect);
+              if (!info.url && !info.highResUrl) continue;
               var nw = img.naturalWidth || 0;
               var nh = img.naturalHeight || 0;
-              if (nw > 0 && nh > 0 && nw <= 24 && nh <= 24) continue;
-              var info = extractImgBestAttrs(img);
-              if (!info.url && !info.highResUrl) continue;
-              var primaryUrl = info.highResUrl || info.url;
-              if (info.viewerPageUrl && !/\/\d+t\./i.test(primaryUrl) === false) {
-                // Keep thumbnail as url fallback while preserving viewerPageUrl for full-res resolution
+              var attrW = parseInt(img.getAttribute('width') || '0', 10) || 0;
+              var attrH = parseInt(img.getAttribute('height') || '0', 10) || 0;
+              // Skip tiny real icons only if there are no lazy/high-res upgrades available
+              if (nw > 0 && nh > 0 && nw <= 24 && nh <= 24 && info.highResUrl === info.url && rect.width < 64 && rect.height < 64) {
+                continue;
               }
+              var primaryUrl = info.highResUrl || info.url;
               var sid = img.getAttribute('data-kuro-sel-id');
               if (!sid) {
                 sid = 'ks_' + (nextSid++);
@@ -490,8 +794,8 @@ object WebInteractiveImageSelector {
                 highResUrl: primaryUrl,
                 viewerPageUrl: info.viewerPageUrl || '',
                 alt: (img.getAttribute('alt') || '').trim(),
-                width: Math.max(nw, Math.round(rect.width)),
-                height: Math.max(nh, Math.round(rect.height)),
+                width: Math.max(nw, attrW, Math.round(rect.width)),
+                height: Math.max(nh, attrH, Math.round(rect.height)),
                 isCanvas: false,
                 candidates: info.candidates,
                 docTop: rect.top + (window.scrollY || window.pageYOffset || 0),
@@ -499,7 +803,6 @@ object WebInteractiveImageSelector {
               };
               nextList.push(cand);
               nextBySid[sid] = cand;
-              seenEls.push(img);
             }
 
             // 2. <canvas> elements (manga readers that render pages onto canvas)
@@ -539,8 +842,8 @@ object WebInteractiveImageSelector {
               nextBySid[csid] = ccand;
             }
 
-            // 3. Large CSS background-image readers
-            var bgNodes = document.querySelectorAll('div, section, figure, span, a');
+            // 3. Large CSS background-image / data-bg readers
+            var bgNodes = document.querySelectorAll('div, section, figure, span, a, [data-bg], [data-background-image], [data-background]');
             var bgCap = Math.min(bgNodes.length, 450);
             for (var bi = 0; bi < bgCap; bi++) {
               var bn = bgNodes[bi];
@@ -550,30 +853,35 @@ object WebInteractiveImageSelector {
               if (brect.width < 150 || brect.height < 150) continue;
               var bcs = null;
               try { bcs = window.getComputedStyle(bn); } catch (e) {}
-              if (!bcs || !bcs.backgroundImage || bcs.backgroundImage === 'none') continue;
-              if (bcs.display === 'none' || bcs.visibility === 'hidden' || parseFloat(bcs.opacity || '1') <= 0.02) continue;
-              var bm = bcs.backgroundImage.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
-              if (!bm || !bm[1]) continue;
-              var bgUrl = absUrl(bm[1]);
+              if (bcs && (bcs.display === 'none' || bcs.visibility === 'hidden' || parseFloat(bcs.opacity || '1') <= 0.02)) continue;
+              var rawBg = bn.getAttribute('data-bg') || bn.getAttribute('data-background-image') || bn.getAttribute('data-background') || '';
+              var bgUrl = absUrl(rawBg);
+              if ((!bgUrl || isTrivialPlaceholder(bgUrl)) && bcs && bcs.backgroundImage && bcs.backgroundImage !== 'none') {
+                var bm = bcs.backgroundImage.match(/url\(\s*["']?([^"')]+)["']?\s*\)/i);
+                if (bm && bm[1]) bgUrl = absUrl(bm[1]);
+              }
               if (!bgUrl || isTrivialPlaceholder(bgUrl)) continue;
+              var bgDerived = deriveMangaHighResList(bgUrl);
+              var bgCands = bgDerived.concat([bgUrl]);
+              var bgBest = bgDerived[0] || bgUrl;
               var bsid = bn.getAttribute('data-kuro-sel-id');
               if (!bsid) {
                 bsid = 'ksb_' + (nextSid++);
                 bn.setAttribute('data-kuro-sel-id', bsid);
               }
-              var bKey = canonicalKey(bgUrl, bsid);
+              var bKey = canonicalKey(bgBest, bsid);
               var bcand = {
                 sid: bsid,
                 key: bKey,
                 el: bn,
                 url: bgUrl,
-                highResUrl: bgUrl,
+                highResUrl: bgBest,
                 viewerPageUrl: '',
                 alt: '',
                 width: Math.round(brect.width),
                 height: Math.round(brect.height),
                 isCanvas: false,
-                candidates: [bgUrl],
+                candidates: bgCands,
                 docTop: brect.top + (window.scrollY || window.pageYOffset || 0),
                 docLeft: brect.left + (window.scrollX || window.pageXOffset || 0)
               };
@@ -840,7 +1148,7 @@ object WebInteractiveImageSelector {
                 childList: true,
                 subtree: true,
                 attributes: true,
-                attributeFilter: ['src', 'data-src', 'data-original', 'style', 'class']
+                attributeFilter: ['src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-full', 'data-lazy-src', 'style', 'class']
               });
             }
           }
@@ -985,6 +1293,29 @@ object WebInteractiveImageSelector {
                   try { BRIDGE.onAssetsPrepared(JSON.stringify(resolved)); } catch (e2) {}
                 }
               })();
+            },
+            refreshSelected: function(keysJson) {
+              try {
+                scanCandidates();
+                var keys = typeof keysJson === 'string' ? JSON.parse(keysJson) : (keysJson || []);
+                var candByKey = {};
+                for (var i = 0; i < candidates.length; i++) {
+                  candByKey[candidates[i].key] = candidates[i];
+                }
+                var out = {};
+                for (var k = 0; k < keys.length; k++) {
+                  var key = keys[k];
+                  var c = candByKey[key];
+                  if (c) out[key] = serializeCandidate(c);
+                }
+                return JSON.stringify(out);
+              } catch (e) {
+                return '{}';
+              }
+            },
+            setOverlayVisible: function(visible) {
+              var root = document.getElementById(ROOT_ID);
+              if (root) root.style.display = visible ? 'block' : 'none';
             },
             destroy: function() {
               active = false;

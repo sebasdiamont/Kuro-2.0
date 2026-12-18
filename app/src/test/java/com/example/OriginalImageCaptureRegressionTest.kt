@@ -3,9 +3,11 @@ package com.example
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.WebCaptureDraft
+import com.example.data.web.WebInteractiveImageSelector
 import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebPageImageScanner
 import com.example.data.web.WebSeriesCrawler
+import kotlinx.coroutines.runBlocking
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -542,6 +544,142 @@ class OriginalImageCaptureRegressionTest {
         assertEquals(2, filtered.images.size)
         assertEquals("https://cdn.3hentai.net/d555/1.jpg", filtered.images[0].url)
         assertEquals("https://cdn.3hentai.net/d555/2.jpg", filtered.images[1].url)
+    }
+
+    @Test
+    fun deriveFullResolutionCandidates_resolves3HentaiCdnVariantsAndPreservesValidQueryTokens() {
+        val fromThumbSubdomain = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://t.3hentai.net/d12345/7t.jpg",
+            includeSpeculative = false
+        )
+        assertTrue(fromThumbSubdomain.contains("https://cdn.3hentai.net/data12345/7.jpg"))
+        assertTrue(fromThumbSubdomain.contains("https://cdn.3hentai.net/d12345/7.jpg"))
+
+        val fromSlashDir = WebMangaCreator.deriveFullResolutionCandidates(
+            "https://cdn.3hentai.net/d/98765/3t.webp",
+            includeSpeculative = false
+        )
+        assertTrue(fromSlashDir.contains("https://cdn.3hentai.net/data/98765/3.webp"))
+        assertTrue(fromSlashDir.contains("https://cdn.3hentai.net/d/98765/3.webp"))
+
+        val tokenQuery = "https://cdn.example.com/page1.jpg?w=300&token=abc123"
+        val unwrappedTokenCands = WebMangaCreator.deriveFullResolutionCandidates(
+            tokenQuery,
+            includeSpeculative = false
+        )
+        assertTrue(unwrappedTokenCands.contains("https://cdn.example.com/page1.jpg?token=abc123"))
+    }
+
+    @Test
+    fun parseInteractiveItem_preservesRawDomUrlAsFallbackAndUnwrapsSignedTokenQuery() {
+        val rawItemJson = """
+            {
+              "key": "k1",
+              "url": "https://cdn.example.com/img1.jpg?w=300&token=xyz789",
+              "highResUrl": "https://cdn.example.com/img1.jpg?token=xyz789",
+              "viewerPageUrl": "",
+              "w": 300,
+              "h": 420,
+              "alt": "Page 1",
+              "isCanvas": false,
+              "candidates": [
+                "https://cdn.example.com/img1.jpg?token=xyz789",
+                "https://cdn.example.com/img1.jpg?w=300&token=xyz789"
+              ]
+            }
+        """.trimIndent()
+        val parsed = WebInteractiveImageSelector.parseSingleItem(
+            rawJson = rawItemJson,
+            pageUrl = "https://reader.example.com/ch1",
+            cookies = "",
+            userAgent = "KuroUA"
+        )
+        assertNotNull(parsed)
+        assertEquals("https://cdn.example.com/img1.jpg?w=300&token=xyz789", parsed!!.url)
+        assertEquals("https://cdn.example.com/img1.jpg?token=xyz789", parsed.highResUrl)
+        assertTrue(parsed.candidateUrls.contains("https://cdn.example.com/img1.jpg?w=300&token=xyz789"))
+        assertTrue(parsed.candidateUrls.contains("https://cdn.example.com/img1.jpg?token=xyz789"))
+    }
+
+    @Test
+    fun downloadImageToDiskStaged_doesNotStopAt480PreviewWhenOriginal1600IsAvailable() {
+        val preview480 = buildValidPng(width = 480, height = 640, payloadByte = 0x21)
+        val orig1600 = buildValidPng(width = 1600, height = 2400, payloadByte = 0x6F)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/preview_480.png") { ex ->
+            ex.responseHeaders.add("Content-Type", "image/png")
+            ex.sendResponseHeaders(200, preview480.size.toLong())
+            ex.responseBody.use { it.write(preview480) }
+        }
+        server.createContext("/full_1600.png") { ex ->
+            ex.responseHeaders.add("Content-Type", "image/png")
+            ex.sendResponseHeaders(200, orig1600.size.toLong())
+            ex.responseBody.use { it.write(orig1600) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val outDir = tempFolder.newFolder("preview_upgrade")
+            val result = WebMangaCreator.downloadImageToDiskStaged(
+                image = ExtractedWebImage(
+                    id = "preview_test",
+                    url = "$base/preview_480.png",
+                    width = 480,
+                    height = 640,
+                    candidateUrls = listOf("$base/preview_480.png", "$base/full_1600.png")
+                ),
+                baseFileWithoutExt = File(outDir, "page_1"),
+                referer = "$base/reader",
+                userAgent = "KuroTest",
+                cookies = ""
+            )
+            assertNullSafeError(result.error)
+            assertEquals(1600, result.width)
+            assertEquals(2400, result.height)
+            assertEquals("$base/full_1600.png", result.urlUsed)
+            assertArrayEquals(orig1600, result.file!!.readBytes())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun probeDirectHighResCandidatesFast_verifiesValidCdnImageViaRangeFallback() = runBlocking {
+        val fullBytes = ByteArray(16_384) { 0x42 }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/data/555/1.png") { ex ->
+            if (ex.requestMethod.equals("HEAD", ignoreCase = true)) {
+                ex.sendResponseHeaders(405, -1)
+            } else {
+                ex.responseHeaders.add("Content-Type", "image/png")
+                ex.responseHeaders.add("Content-Range", "bytes 0-63/${fullBytes.size}")
+                ex.sendResponseHeaders(206, 64L)
+                ex.responseBody.use { it.write(fullBytes.copyOfRange(0, 64)) }
+            }
+        }
+        server.createContext("/data/555/1.jpg") { ex ->
+            ex.sendResponseHeaders(404, -1)
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val verified = WebMangaCreator.probeDirectHighResCandidatesFast(
+                context = null,
+                items = listOf(
+                    "img1" to listOf(
+                        "$base/data/555/1.jpg",
+                        "$base/data/555/1.png"
+                    )
+                ),
+                pageReferer = "$base/d/555/",
+                userAgent = "KuroTest",
+                cookies = ""
+            )
+            assertEquals("$base/data/555/1.png", verified["img1"])
+        } finally {
+            server.stop(0)
+        }
     }
 
     private fun assertNullSafeError(err: String?) {

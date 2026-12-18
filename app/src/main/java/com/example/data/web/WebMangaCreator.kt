@@ -119,6 +119,34 @@ object WebMangaCreator {
     private val viewerFailCache = ConcurrentHashMap<String, Long>()
     private val hostSemaphores = ConcurrentHashMap<String, java.util.concurrent.Semaphore>()
 
+    private fun executeCallInterruptibly(
+        client: OkHttpClient,
+        request: Request,
+        isCancelledOrPaused: () -> Boolean,
+        activeCalls: MutableSet<okhttp3.Call>? = null
+    ): okhttp3.Response {
+        if (isCancelledOrPaused()) {
+            activeCalls?.toList()?.forEach { runCatching { it.cancel() } }
+            throw InterruptedException("Cancelado")
+        }
+        val call = client.newCall(request)
+        activeCalls?.add(call)
+        try {
+            if (isCancelledOrPaused()) {
+                runCatching { call.cancel() }
+                throw InterruptedException("Cancelado")
+            }
+            return call.execute()
+        } catch (ioe: IOException) {
+            if (isCancelledOrPaused() || call.isCanceled()) {
+                throw InterruptedException("Cancelado")
+            }
+            throw ioe
+        } finally {
+            activeCalls?.remove(call)
+        }
+    }
+
     private inline fun <T> withHostConcurrencyPermit(
         urlStr: String,
         isCancelledOrPaused: () -> Boolean,
@@ -788,10 +816,16 @@ object WebMangaCreator {
                 val inFlightByChapterUrl = ConcurrentHashMap<String, CompletableDeferred<StagedPageFileMeta?>>()
                 val completedChapterUrlFiles = ConcurrentHashMap<String, StagedPageFileMeta>()
                 val taskChannel = Channel<PipelinedPageTask>(capacity = 512)
+                val activeHttpCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
 
                 coroutineScope {
                     val parentJob = coroutineContext[Job]
                     val isCancelledCheck = { parentJob?.isActive == false }
+                    val cancelHandle = parentJob?.invokeOnCompletion { cause ->
+                        if (cause != null) {
+                            activeHttpCalls.toList().forEach { call -> runCatching { call.cancel() } }
+                        }
+                    }
 
                     val producerJob = launch(Dispatchers.IO) {
                         try {
@@ -822,7 +856,8 @@ object WebMangaCreator {
                                             userAgent = cleanUa,
                                             cookies = task.stagedCh.cookies,
                                             context = context,
-                                            isCancelledOrPaused = isCancelledCheck
+                                            isCancelledOrPaused = isCancelledCheck,
+                                            activeCalls = activeHttpCalls
                                         )
                                         coroutineContext.ensureActive()
                                         val resolvedHighAlreadyLoaded = !task.img.highResUrl.isNullOrBlank() &&
@@ -831,7 +866,7 @@ object WebMangaCreator {
                                         if (!task.img.isCanvasDataUri && !isCancelledCheck() &&
                                             !task.img.viewerPageUrl.isNullOrBlank() &&
                                             !resolvedHighAlreadyLoaded &&
-                                            (out.payload == null || out.payload.isThumbnailWarning)
+                                            (out.payload == null || out.payload.isThumbnailWarning || maxOf(out.payload.width, out.payload.height) < 600)
                                         ) {
                                             val viewerUrl = task.img.viewerPageUrl.trim()
                                             val nowMs = (System.nanoTime() / 1_000_000L)
@@ -839,7 +874,7 @@ object WebMangaCreator {
                                                 if (nowMs - ts < 60_000L && u.isNotBlank()) u else null
                                             }
                                             val resolvedViewer = if (cachedViewerImg != null) {
-                                                if (out.payload == null) {
+                                                if (out.payload == null || maxOf(out.payload.width, out.payload.height) < 600) {
                                                     WebSeriesCrawler.ResolvedViewerImage(
                                                         viewerUrl = viewerUrl,
                                                         imageUrl = cachedViewerImg,
@@ -858,7 +893,7 @@ object WebMangaCreator {
                                                 }.getOrNull()
                                             }
                                             if (resolvedViewer != null && resolvedViewer.imageUrl.isNotBlank()) {
-                                                var resolvedOut = if (cachedViewerImg == null) {
+                                                var resolvedOut = if (cachedViewerImg == null || resolvedViewer.imageUrl != out.payload?.urlUsed) {
                                                     val upgradedImg = task.img.copy(
                                                         url = resolvedViewer.imageUrl,
                                                         highResUrl = resolvedViewer.imageUrl,
@@ -872,7 +907,8 @@ object WebMangaCreator {
                                                         userAgent = cleanUa,
                                                         cookies = viewerCookies,
                                                         context = context,
-                                                        isCancelledOrPaused = isCancelledCheck
+                                                        isCancelledOrPaused = isCancelledCheck,
+                                                        activeCalls = activeHttpCalls
                                                     )
                                                 } else {
                                                     FetchAttemptResult()
@@ -1178,6 +1214,7 @@ object WebMangaCreator {
 
                     producerJob.join()
                     workers.forEach { it.join() }
+                    cancelHandle?.dispose()
                 }
             }
             coroutineContext.ensureActive()
@@ -2467,14 +2504,18 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String,
         context: Context? = null,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        activeCalls: MutableSet<okhttp3.Call>? = null
     ): FetchAttemptResult {
         val baseImageUrl = normalizeFetchUrl(image.url, referer)
         val baseHighResUrl = image.highResUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
         val baseViewerUrl = image.viewerPageUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
-        val skipSpeculativeForHost = hostKey.isNotBlank() && (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 3
+        val isPredictableGalleryHost = hostKey.contains("3hentai.net") || hostKey.contains("nhentai.net")
+        val skipSpeculativeForHost = !isPredictableGalleryHost &&
+            hostKey.isNotBlank() &&
+            (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 8
         val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
         val isBaseThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseImageUrl)
         val derivedBaseCandidates = if (!skipSpeculativeForHost || isExplicitProxy || isBaseThumb) {
@@ -2504,7 +2545,7 @@ object WebMangaCreator {
         // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
         if (!baseHighResUrl.isNullOrBlank()) {
             addSpec(baseHighResUrl, referer, isUpgrade = true)
-            if (!skipSpeculativeForHost || WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl)) {
+            if (!skipSpeculativeForHost || WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) || isPredictableGalleryHost) {
                 deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = false).forEach {
                     addSpec(it, referer, isUpgrade = true, isSpeculative = true)
                 }
@@ -2518,7 +2559,7 @@ object WebMangaCreator {
 
         // 3. Deterministic CDN unwrap candidates directly from the base image URL
         derivedBaseCandidates.forEach { derived ->
-            addSpec(derived, referer, isUpgrade = true, isSpeculative = !isExplicitProxy)
+            addSpec(derived, referer, isUpgrade = true, isSpeculative = !(isExplicitProxy || isPredictableGalleryHost))
         }
 
         // 4. Explicit DOM/srcset/picture/container candidates (non-thumbnails before thumbnails)
@@ -2550,12 +2591,11 @@ object WebMangaCreator {
         addSpec(baseImageUrl, referer, isUpgrade = false)
 
         val combinedSpecs = (nonSpeculativeSpecs + speculativeSpecs).distinctBy { it.url }
-        val candidatesToTest = if (combinedSpecs.size > 7) {
-            (combinedSpecs.take(6) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
+        val candidatesToTest = if (combinedSpecs.size > 14) {
+            (combinedSpecs.take(13) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
         } else {
             combinedSpecs
         }
-        val baseIndex = candidatesToTest.indexOfFirst { it.url == baseImageUrl }.let { if (it >= 0) it else candidatesToTest.lastIndex }
 
         var bestPayload: VerifiedImagePayload? = null
         var bestArea = -1L
@@ -2604,12 +2644,7 @@ object WebMangaCreator {
                 bestArea = area
                 bestPayload = candidatePayload
             }
-            return !isThumb && (
-                spec.url == baseHighResUrl ||
-                    spec.url == baseImageUrl ||
-                    !spec.isSpeculativeDerived ||
-                    maxDim >= 600
-                )
+            return !isThumb && maxDim >= 850
         }
 
         fun testCandidateSpec(spec: CandidateSpec, maxRetries: Int): Boolean {
@@ -2626,13 +2661,15 @@ object WebMangaCreator {
                     userAgent = userAgent,
                     cookies = cookies,
                     isCancelledOrPaused = isCancelledOrPaused,
-                    maxRetries = maxRetries
+                    maxRetries = maxRetries,
+                    activeCalls = activeCalls
                 )
             }
             val rawOutcome = attempt.getOrNull()
             if (rawOutcome == null) {
                 if (spec.isSpeculativeDerived) speculativeFailed = true
                 val ex = attempt.exceptionOrNull()
+                if (ex is InterruptedException) throw ex
                 if (ex is HttpStatusException && (ex.code == 403 || ex.code == 401) && specHost.isNotBlank()) {
                     blocked403Hosts.add(specHost)
                 }
@@ -2642,7 +2679,7 @@ object WebMangaCreator {
             return acceptCandidateOutcome(rawOutcome.first, rawOutcome.second, rawOutcome.third, spec)
         }
 
-        // Phase 1: Single unified network pass — never re-tests identical URLs and never stops early on small/thumb candidates
+        // Phase 1: Single unified network pass — keep testing while upgrades remain unless genuine high-res (>=850/1100px) is secured
         for (i in candidatesToTest.indices) {
             if (isCancelledOrPaused()) {
                 return FetchAttemptResult(error = "Pausado")
@@ -2654,34 +2691,46 @@ object WebMangaCreator {
                 spec.isSpeculativeDerived -> 0
                 else -> 1
             }
-            val isFullQualityHit = testCandidateSpec(spec, maxRetries = retriesForSpec)
+            val isFullQualityHit = try {
+                testCandidateSpec(spec, maxRetries = retriesForSpec)
+            } catch (_: InterruptedException) {
+                return FetchAttemptResult(error = "Pausado")
+            }
             val currentBest = bestPayload
+            val currentMaxDim = currentBest?.let { maxOf(it.width, it.height) } ?: 0
+            val minPreferredLongestSide = if (baseViewerUrl != null || isBaseThumb || isExplicitProxy) 900 else 750
             val currentIsVerifiedOriginal = currentBest != null &&
                 !currentBest.isThumbnailWarning &&
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
-                maxOf(currentBest.width, currentBest.height) >= if (spec.url == baseHighResUrl || spec.url == baseImageUrl) 480 else 600
+                currentMaxDim >= minPreferredLongestSide
             val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
             }
-            if (isFullQualityHit && currentIsVerifiedOriginal && (!remainingNonSpeculativeUpgrades || spec.url == baseHighResUrl || spec.url == baseImageUrl || i >= baseIndex)) {
+            val remainingHighPotentialUpgrades = (isBaseThumb || isExplicitProxy || currentMaxDim < 600) &&
+                (i + 1 until candidatesToTest.size).any { idx ->
+                    val rem = candidatesToTest[idx]
+                    rem.isUpgrade && rem.url !in cacheEvaluatedUrls
+                }
+            if (isFullQualityHit && currentIsVerifiedOriginal && !remainingNonSpeculativeUpgrades && !remainingHighPotentialUpgrades) {
                 break
             }
         }
 
-        // Phase 2: Resolve viewer HTML page ONCE when direct candidates failed or only returned a thumbnail
-        // Skip redundant HTML scraping if a resolved non-thumbnail highResUrl already downloaded cleanly.
+        // Phase 2: Resolve viewer HTML page when direct candidates failed, only returned a thumbnail, or only yielded small (<600px) previews
+        val bestMaxDim = bestPayload?.let { maxOf(it.width, it.height) } ?: 0
         val highResAlreadyVerified = !baseHighResUrl.isNullOrBlank() &&
             !WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) &&
-            bestPayload?.urlUsed == baseHighResUrl
-        if (!baseViewerUrl.isNullOrBlank() && !highResAlreadyVerified && (bestPayload == null || bestPayload!!.isThumbnailWarning) && !isCancelledOrPaused()) {
+            bestPayload?.urlUsed == baseHighResUrl &&
+            bestMaxDim >= 600
+        if (!baseViewerUrl.isNullOrBlank() && !highResAlreadyVerified && (bestPayload == null || bestPayload!!.isThumbnailWarning || bestMaxDim < 600) && !isCancelledOrPaused()) {
             val nowMs = (System.nanoTime() / 1_000_000L)
             val recentlyFailed = viewerFailCache[baseViewerUrl]?.let { nowMs - it < 20_000L } == true
             val resolvedFromViewer = if (!recentlyFailed) {
                 runCatching {
-                    resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies)
+                    resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies, isCancelledOrPaused, activeCalls)
                 }.getOrNull().also { res ->
-                    if (res.isNullOrBlank()) viewerFailCache[baseViewerUrl] = nowMs
+                    if (res.isNullOrBlank() && !isCancelledOrPaused()) viewerFailCache[baseViewerUrl] = nowMs
                 }
             } else null
 
@@ -2692,10 +2741,14 @@ object WebMangaCreator {
                     .filter { seenUrls.add(it) }
                 for ((vIdx, vUrl) in viewerSpecs.withIndex()) {
                     if (isCancelledOrPaused()) return FetchAttemptResult(error = "Pausado")
-                    val hit = testCandidateSpec(
-                        CandidateSpec(vUrl, baseViewerUrl, isUpgrade = true, isSpeculativeDerived = vIdx > 0),
-                        maxRetries = if (vIdx == 0) 1 else 0
-                    )
+                    val hit = try {
+                        testCandidateSpec(
+                            CandidateSpec(vUrl, baseViewerUrl, isUpgrade = true, isSpeculativeDerived = vIdx > 0),
+                            maxRetries = if (vIdx == 0) 1 else 0
+                        )
+                    } catch (_: InterruptedException) {
+                        return FetchAttemptResult(error = "Pausado")
+                    }
                     if (hit) break
                 }
             }
@@ -2775,21 +2828,32 @@ object WebMangaCreator {
             val q = u.query.orEmpty()
             val origin = "${u.protocol}://${u.authority}"
 
-            // 0a. 3hentai: cdn.3hentai.net/d/{id}/{page}t.{ext} -> cdn.3hentai.net/data/{id}/{page}.{ext}
-            if (host.contains("3hentai.net") && (path.contains("/d/") || path.contains("/data/"))) {
-                val match = Regex("""/(\d+)t\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
+            // 0a. 3hentai: cdn.3hentai.net/d/{id}/{page}t.{ext}, t.3hentai.net/d{id}/{page}t.{ext} -> cdn.3hentai.net/data/{id}/{page}.{ext}
+            if (host.contains("3hentai.net")) {
+                val match = Regex("""^(/(?:d|data)(?:/\d+|\d+))/(\d+)(t?)\.(jpe?g|png|webp|avif)$""", RegexOption.IGNORE_CASE).find(path)
                 if (match != null) {
-                    val pageNum = match.groupValues[1]
-                    val origExt = match.groupValues[2].lowercase()
-                    val basePath = path.substringBeforeLast('/')
-                    val dataPath = basePath.replace("/d/", "/data/")
-                    out.add("$origin$dataPath/$pageNum.$origExt")
-                    out.add("$origin$basePath/$pageNum.$origExt")
-                    out.add("$origin$dataPath/$pageNum.jpg")
-                    out.add("$origin$dataPath/$pageNum.webp")
-                    if (origExt != "png") out.add("$origin$dataPath/$pageNum.png")
-                    if (origExt != "webp") out.add("$origin$dataPath/$pageNum.webp")
-                    if (origExt != "jpg" && origExt != "jpeg") out.add("$origin$dataPath/$pageNum.jpg")
+                    val rawDir = match.groupValues[1]
+                    val pageNum = match.groupValues[2]
+                    val hasT = match.groupValues[3].isNotEmpty()
+                    val origExt = match.groupValues[4].lowercase()
+                    val isThumbHost = Regex("""^t\d*\.""").containsMatchIn(host)
+                    if (hasT || isThumbHost || rawDir.startsWith("/d", ignoreCase = true) || includeSpeculative) {
+                        val cdnOrigin = if (isThumbHost) "${u.protocol}://cdn.3hentai.net" else origin
+                        val dataDir = rawDir.replace(Regex("""^/d(/|\d)""", RegexOption.IGNORE_CASE), "/data$1")
+                        val dDir = rawDir.replace(Regex("""^/data(/|\d)""", RegexOption.IGNORE_CASE), "/d$1")
+                        out.add("$cdnOrigin$dataDir/$pageNum.$origExt")
+                        out.add("$cdnOrigin$dDir/$pageNum.$origExt")
+                        out.add("$cdnOrigin$dataDir/$pageNum.jpg")
+                        out.add("$cdnOrigin$dataDir/$pageNum.png")
+                        out.add("$cdnOrigin$dataDir/$pageNum.webp")
+                        out.add("$cdnOrigin$dDir/$pageNum.jpg")
+                        out.add("$cdnOrigin$dDir/$pageNum.png")
+                        out.add("$cdnOrigin$dDir/$pageNum.webp")
+                        if (origin != cdnOrigin) {
+                            out.add("$origin$dataDir/$pageNum.$origExt")
+                            out.add("$origin$dDir/$pageNum.$origExt")
+                        }
+                    }
                 }
             }
 
@@ -2805,6 +2869,9 @@ object WebMangaCreator {
                     if (origExt != "png") out.add("https://$targetHost$basePath/$pageNum.png")
                     if (origExt != "webp") out.add("https://$targetHost$basePath/$pageNum.webp")
                     if (origExt != "jpg" && origExt != "jpeg") out.add("https://$targetHost$basePath/$pageNum.jpg")
+                    if (targetHost != "i.nhentai.net") {
+                        out.add("https://i.nhentai.net$basePath/$pageNum.$origExt")
+                    }
                 }
             }
 
@@ -2989,7 +3056,7 @@ object WebMangaCreator {
             }
         }
         out.remove(rawUrl)
-        return out.toList().take(8)
+        return out.toList().take(12)
     }
 
     data class FastViewerResolution(
@@ -3008,6 +3075,143 @@ object WebMangaCreator {
             if (n > 0) sb.append(buf, 0, n)
         }
         return sb.toString()
+    }
+
+    /**
+     * Ultra-fast parallel HEAD (with lightweight Range GET fallback) check for predictable
+     * CDN candidates (e.g. 3hentai / nhentai / unwrapped resize proxies). Confirms which
+     * candidate URL returns a real >=4 KB image without fetching or rendering HTML viewer pages.
+     */
+    suspend fun probeDirectHighResCandidatesFast(
+        context: Context?,
+        items: List<Pair<String, List<String>>>,
+        pageReferer: String,
+        userAgent: String,
+        cookies: String,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): Map<String, String> = withContext(Dispatchers.IO) {
+        val cleanItems = items.mapNotNull { (id, urls) ->
+            val filtered = urls.asSequence()
+                .map { normalizeFetchUrl(it, pageReferer) }
+                .filter { (it.startsWith("http://", true) || it.startsWith("https://", true)) && !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+                .distinct()
+                .toList()
+            if (id.isNotBlank() && filtered.isNotEmpty()) id to filtered else null
+        }
+        if (cleanItems.isEmpty()) return@withContext emptyMap()
+
+        val total = cleanItems.size
+        val results = ConcurrentHashMap<String, String>()
+        val doneCounter = AtomicInteger(0)
+        val cleanUa = HiddenWebViewHost.stripWebViewToken(userAgent)
+        val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+        val parentJob = coroutineContext[Job]
+        val isCancelled = { parentJob?.isActive == false }
+        val cancelHandle = parentJob?.invokeOnCompletion { cause ->
+            if (cause != null) activeCalls.toList().forEach { runCatching { it.cancel() } }
+        }
+
+        val workerCount = (if (context != null) AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context) else 12)
+            .coerceIn(8, 24)
+            .coerceAtMost(total)
+        val channel = Channel<Pair<String, List<String>>>(Channel.UNLIMITED)
+        cleanItems.forEach { channel.trySend(it) }
+        channel.close()
+
+        fun buildProbeRequest(urlStr: String, useHead: Boolean): Request {
+            val reqBuilder = Request.Builder()
+                .url(urlStr)
+                .header("Accept", "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.9,*/*;q=0.5")
+                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                .header("Sec-Fetch-Dest", "image")
+                .header("Sec-Fetch-Mode", "no-cors")
+            if (useHead) {
+                reqBuilder.head()
+            } else {
+                reqBuilder.get().header("Range", "bytes=0-63")
+            }
+            val hostCookies = getCachedHostCookies(urlStr)
+            val mergedCookies = when {
+                cookies.isBlank() -> hostCookies
+                hostCookies.isBlank() -> cookies
+                else -> "$cookies; $hostCookies"
+            }
+            if (cleanUa.isNotBlank()) reqBuilder.header("User-Agent", cleanUa)
+            if (pageReferer.isNotBlank()) reqBuilder.header("Referer", pageReferer)
+            if (mergedCookies.isNotBlank()) reqBuilder.header("Cookie", mergedCookies)
+            return reqBuilder.build()
+        }
+
+        fun checkResponseValid(resp: okhttp3.Response): Pair<Boolean, String?> {
+            val code = resp.code
+            if (code == 429 || code == 503) return false to "RATE_LIMIT"
+            if (code !in 200..299) return false to "HTTP_$code"
+            val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+            val isImageCt = ct.startsWith("image/") && !ct.contains("svg")
+            if (!isImageCt) return false to null
+            val totalLen = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                ?: resp.header("Content-Length")?.toLongOrNull()
+                ?: -1L
+            if (totalLen in 0L until 4096L) return false to null
+            return true to resp.request.url.toString()
+        }
+
+        try {
+            coroutineScope {
+                (0 until workerCount).map {
+                    launch(Dispatchers.IO) {
+                        for ((itemId, candList) in channel) {
+                            coroutineContext.ensureActive()
+                            for (candUrl in candList.take(8)) {
+                                if (isCancelled()) break
+                                val hit = runCatching {
+                                    var tries = 0
+                                    var resolved: String? = null
+                                    while (tries < 2 && resolved == null && !isCancelled()) {
+                                        tries++
+                                        val (okHead, headInfo) = executeCallInterruptibly(
+                                            viewerHttpClient,
+                                            buildProbeRequest(candUrl, useHead = true),
+                                            isCancelled,
+                                            activeCalls
+                                        ).use { checkResponseValid(it) }
+                                        if (okHead && headInfo != null) {
+                                            resolved = headInfo
+                                            break
+                                        }
+                                        if (headInfo == "RATE_LIMIT" && tries < 2) {
+                                            sleepInterruptibly(380L, isCancelled)
+                                            continue
+                                        }
+                                        if (headInfo == "HTTP_405" || headInfo == "HTTP_403" || headInfo == "HTTP_501") {
+                                            val (okRange, rangeInfo) = executeCallInterruptibly(
+                                                viewerHttpClient,
+                                                buildProbeRequest(candUrl, useHead = false),
+                                                isCancelled,
+                                                activeCalls
+                                            ).use { checkResponseValid(it) }
+                                            if (okRange && rangeInfo != null) {
+                                                resolved = rangeInfo
+                                            }
+                                        }
+                                        break
+                                    }
+                                    resolved
+                                }.getOrNull()
+                                if (!hit.isNullOrBlank()) {
+                                    results[itemId] = hit
+                                    break
+                                }
+                            }
+                            onProgress(doneCounter.incrementAndGet(), total)
+                        }
+                    }
+                }.forEach { it.join() }
+            }
+        } finally {
+            cancelHandle?.dispose()
+        }
+        results.toMap()
     }
 
     suspend fun resolveViewerPagesBatchFast(
@@ -3030,96 +3234,132 @@ object WebMangaCreator {
         val doneCounter = AtomicInteger(0)
         val cleanUa = HiddenWebViewHost.stripWebViewToken(userAgent)
         val coverUrlRe = Regex("""/cover\.(?:jpe?g|png|webp|avif)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
+        val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+        val parentJob = coroutineContext[Job]
+        val isCancelled = { parentJob?.isActive == false }
+        val cancelHandle = parentJob?.invokeOnCompletion { cause ->
+            if (cause != null) activeCalls.toList().forEach { runCatching { it.cancel() } }
+        }
 
+        // Cap HTML viewer concurrency to 12 so origins like 3hentai don't trigger mass 429 rate-limits
         val workerCount = AdaptiveResourceManager.recommendAdaptiveNetConcurrency(context)
+            .coerceIn(4, 12)
             .coerceAtMost(cleanUrls.size.coerceAtLeast(1))
         val channel = Channel<String>(Channel.UNLIMITED)
         cleanUrls.forEach { channel.trySend(it) }
         channel.close()
 
-        coroutineScope {
-            (0 until workerCount).map {
-                launch(Dispatchers.IO) {
-                    for (vUrl in channel) {
-                        coroutineContext.ensureActive()
-                        val resolved = runCatching {
-                            val now = (System.nanoTime() / 1_000_000L)
-                            val cached = viewerUrlCache[vUrl]?.let { (ts, cachedUrl) ->
-                                if (now - ts < 60_000L && cachedUrl.isNotBlank()) cachedUrl else null
-                            }
-                            if (cached != null) {
-                                val cands = (deriveFullResolutionCandidates(cached, includeSpeculative = false) + cached).distinct()
-                                return@runCatching FastViewerResolution(vUrl, cached, cands)
-                            }
-                            val reqBuilder = Request.Builder()
-                                .url(vUrl)
-                                .get()
-                                .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
-                                .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
-                            val hostCookies = getCachedHostCookies(vUrl)
-                            val mergedCookies = when {
-                                cookies.isBlank() -> hostCookies
-                                hostCookies.isBlank() -> cookies
-                                else -> "$cookies; $hostCookies"
-                            }
-                            if (cleanUa.isNotBlank()) reqBuilder.header("User-Agent", cleanUa)
-                            if (pageReferer.isNotBlank()) reqBuilder.header("Referer", pageReferer)
-                            if (mergedCookies.isNotBlank()) reqBuilder.header("Cookie", mergedCookies)
-
-                            var finalUrlStr = vUrl
-                            var directImageUrl: String? = null
-                            val html = viewerHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                                if (!resp.isSuccessful) return@runCatching null
-                                val ct = resp.header("Content-Type")?.lowercase().orEmpty()
-                                finalUrlStr = resp.request.url.toString()
-                                if (ct.startsWith("image/")) {
-                                    directImageUrl = finalUrlStr
-                                    ""
-                                } else {
-                                    resp.body?.charStream()?.buffered()?.use { r ->
-                                        readHtmlUpTo(r, 300_000)
-                                    }.orEmpty()
+        try {
+            coroutineScope {
+                (0 until workerCount).map {
+                    launch(Dispatchers.IO) {
+                        for (vUrl in channel) {
+                            coroutineContext.ensureActive()
+                            val resolved = runCatching {
+                                val now = (System.nanoTime() / 1_000_000L)
+                                val cached = viewerUrlCache[vUrl]?.let { (ts, cachedUrl) ->
+                                    if (now - ts < 60_000L && cachedUrl.isNotBlank()) cachedUrl else null
                                 }
-                            }
-                            if (!directImageUrl.isNullOrBlank()) {
-                                val img = directImageUrl!!
-                                if (!WebPageImageScanner.isLikelyThumbnailUrl(img) && !coverUrlRe.containsMatchIn(img)) {
-                                    viewerUrlCache[vUrl] = now to img
-                                    val cands = (deriveFullResolutionCandidates(img, includeSpeculative = false) + img).distinct()
-                                    return@runCatching FastViewerResolution(vUrl, img, cands)
+                                if (cached != null) {
+                                    val cands = (deriveFullResolutionCandidates(cached, includeSpeculative = false) + cached).distinct()
+                                    return@runCatching FastViewerResolution(vUrl, cached, cands)
                                 }
-                                return@runCatching null
+                                val reqBuilder = Request.Builder()
+                                    .url(vUrl)
+                                    .get()
+                                    .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                                    .header("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
+                                val hostCookies = getCachedHostCookies(vUrl)
+                                val mergedCookies = when {
+                                    cookies.isBlank() -> hostCookies
+                                    hostCookies.isBlank() -> cookies
+                                    else -> "$cookies; $hostCookies"
+                                }
+                                if (cleanUa.isNotBlank()) reqBuilder.header("User-Agent", cleanUa)
+                                if (pageReferer.isNotBlank()) reqBuilder.header("Referer", pageReferer)
+                                if (mergedCookies.isNotBlank()) reqBuilder.header("Cookie", mergedCookies)
+
+                                var finalUrlStr = vUrl
+                                var directImageUrl: String? = null
+                                var html = ""
+                                var attempts = 0
+                                while (attempts < 2 && !isCancelled()) {
+                                    attempts++
+                                    var shouldRetry429 = false
+                                    var retryWaitMs = 550L
+                                    var okResp = false
+                                    executeCallInterruptibly(
+                                        viewerHttpClient,
+                                        reqBuilder.build(),
+                                        isCancelled,
+                                        activeCalls
+                                    ).use { resp ->
+                                        if (resp.code == 429 || resp.code == 503) {
+                                            val retryHdr = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                                            retryWaitMs = ((retryHdr ?: 1L) * 450L).coerceIn(350L, 1_400L)
+                                            shouldRetry429 = true
+                                        } else if (resp.isSuccessful) {
+                                            okResp = true
+                                            val ct = resp.header("Content-Type")?.lowercase().orEmpty()
+                                            finalUrlStr = resp.request.url.toString()
+                                            if (ct.startsWith("image/")) {
+                                                directImageUrl = finalUrlStr
+                                            } else {
+                                                html = resp.body?.charStream()?.buffered()?.use { r ->
+                                                    readHtmlUpTo(r, 300_000)
+                                                }.orEmpty()
+                                            }
+                                        }
+                                    }
+                                    if (okResp) break
+                                    if (shouldRetry429 && attempts < 2) {
+                                        sleepInterruptibly(retryWaitMs, isCancelled)
+                                        continue
+                                    }
+                                    return@runCatching null
+                                }
+                                if (!directImageUrl.isNullOrBlank()) {
+                                    val img = directImageUrl!!
+                                    if (!WebPageImageScanner.isLikelyThumbnailUrl(img) && !coverUrlRe.containsMatchIn(img)) {
+                                        viewerUrlCache[vUrl] = now to img
+                                        val cands = (deriveFullResolutionCandidates(img, includeSpeculative = false) + img).distinct()
+                                        return@runCatching FastViewerResolution(vUrl, img, cands)
+                                    }
+                                    return@runCatching null
+                                }
+                                if (html.length < 80) return@runCatching null
+                                val headLow = html.substring(0, minOf(html.length, 4000)).lowercase()
+                                val isCf = headLow.contains("cf-browser-verification") ||
+                                    headLow.contains("challenge-platform") ||
+                                    headLow.contains("just a moment") ||
+                                    headLow.contains("checking your browser") ||
+                                    headLow.contains("cf-turnstile")
+                                if (isCf) return@runCatching null
+
+                                val bestUrl = extractBestViewerImageUrlFromHtml(
+                                    html = html,
+                                    viewerUrl = finalUrlStr,
+                                    allowMetaPreviewFallback = false
+                                )?.takeIf {
+                                    !WebPageImageScanner.isLikelyThumbnailUrl(it) && !coverUrlRe.containsMatchIn(it)
+                                } ?: return@runCatching null
+
+                                val normBest = normalizeFetchUrl(bestUrl, finalUrlStr)
+                                viewerUrlCache[vUrl] = now to normBest
+                                val cands = (deriveFullResolutionCandidates(normBest, includeSpeculative = false) + normBest).distinct()
+                                FastViewerResolution(vUrl, normBest, cands)
+                            }.getOrNull()
+
+                            if (resolved != null && resolved.imageUrl.isNotBlank()) {
+                                results[vUrl] = resolved
                             }
-                            if (html.length < 80) return@runCatching null
-                            val headLow = html.substring(0, minOf(html.length, 4000)).lowercase()
-                            val isCf = headLow.contains("cf-browser-verification") ||
-                                headLow.contains("challenge-platform") ||
-                                headLow.contains("just a moment") ||
-                                headLow.contains("checking your browser") ||
-                                headLow.contains("cf-turnstile")
-                            if (isCf) return@runCatching null
-
-                            val bestUrl = extractBestViewerImageUrlFromHtml(
-                                html = html,
-                                viewerUrl = finalUrlStr,
-                                allowMetaPreviewFallback = false
-                            )?.takeIf {
-                                !WebPageImageScanner.isLikelyThumbnailUrl(it) && !coverUrlRe.containsMatchIn(it)
-                            } ?: return@runCatching null
-
-                            val normBest = normalizeFetchUrl(bestUrl, finalUrlStr)
-                            viewerUrlCache[vUrl] = now to normBest
-                            val cands = (deriveFullResolutionCandidates(normBest, includeSpeculative = false) + normBest).distinct()
-                            FastViewerResolution(vUrl, normBest, cands)
-                        }.getOrNull()
-
-                        if (resolved != null && resolved.imageUrl.isNotBlank()) {
-                            results[vUrl] = resolved
+                            onProgress(doneCounter.incrementAndGet(), total)
                         }
-                        onProgress(doneCounter.incrementAndGet(), total)
                     }
-                }
-            }.forEach { it.join() }
+                }.forEach { it.join() }
+            }
+        } finally {
+            cancelHandle?.dispose()
         }
         results.toMap()
     }
@@ -3128,8 +3368,11 @@ object WebMangaCreator {
         viewerUrl: String,
         referer: String,
         userAgent: String,
-        cookies: String
+        cookies: String,
+        isCancelledOrPaused: () -> Boolean = { false },
+        activeCalls: MutableSet<okhttp3.Call>? = null
     ): String? {
+        if (isCancelledOrPaused()) return null
         val now = (System.nanoTime() / 1_000_000L)
         viewerUrlCache[viewerUrl]?.let { (ts, cachedUrl) ->
             if (now - ts < 60_000L && cachedUrl.isNotBlank()) return cachedUrl
@@ -3142,7 +3385,7 @@ object WebMangaCreator {
         if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
         if (cookies.isNotBlank()) reqBuilder.header("Cookie", cookies)
 
-        val html = viewerHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        val html = executeCallInterruptibly(viewerHttpClient, reqBuilder.build(), isCancelledOrPaused, activeCalls).use { resp ->
             if (!resp.isSuccessful) return null
             val ct = resp.header("Content-Type")?.lowercase().orEmpty()
             val finalUrlStr = resp.request.url.toString()
@@ -3373,7 +3616,8 @@ object WebMangaCreator {
         userAgent: String,
         cookies: String,
         isCancelledOrPaused: () -> Boolean = { false },
-        maxRetries: Int = 1
+        maxRetries: Int = 1,
+        activeCalls: MutableSet<okhttp3.Call>? = null
     ): Triple<ByteArray, String, String>? {
         val imgHostKey = runCatching { URL(rawUrl).host?.lowercase().orEmpty() }.getOrDefault("")
         val originRef = extractOriginReferer(referer)
@@ -3402,7 +3646,7 @@ object WebMangaCreator {
             val (modeId, activeReferer) = refererCandidates[refererIdx.coerceAtMost(refererCandidates.lastIndex)]
             val t0 = System.nanoTime() / 1_000_000L
             val res = runCatching {
-                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused)
+                fetchImageBytes(rawUrl, activeReferer, userAgent, cookies, isCancelledOrPaused, activeCalls)
             }
             val elapsed = ((System.nanoTime() / 1_000_000L) - t0).coerceAtLeast(1L)
             val value = res.getOrNull()
@@ -3458,7 +3702,8 @@ object WebMangaCreator {
         referer: String,
         userAgent: String,
         cookies: String,
-        isCancelledOrPaused: () -> Boolean = { false }
+        isCancelledOrPaused: () -> Boolean = { false },
+        activeCalls: MutableSet<okhttp3.Call>? = null
     ): Triple<ByteArray, String, String>? {
         val normalizedRaw = normalizeFetchUrl(rawUrl, referer)
         if (normalizedRaw.startsWith("data:image/", ignoreCase = true)) {
@@ -3520,7 +3765,7 @@ object WebMangaCreator {
 
             var redirectedNextUrl: String? = null
             withHostConcurrencyPermit(currentUrl, isCancelledOrPaused) {
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                executeCallInterruptibly(httpClient, reqBuilder.build(), isCancelledOrPaused, activeCalls).use { resp ->
                     val code = resp.code
                     val setCookies = resp.headers("Set-Cookie")
                     if (setCookies.isNotEmpty()) {

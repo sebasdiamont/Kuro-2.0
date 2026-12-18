@@ -62,7 +62,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Close
@@ -72,7 +74,9 @@ import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -479,6 +483,7 @@ fun KuroLibraryApp(
         uiState.autoCrawlDraft != null ||
         uiState.webTextEditorPayload != null ||
         uiState.webNovelDraft != null ||
+        uiState.showCbzProgressModal ||
         uiState.showStagedMangaReviewDialog ||
         uiState.webCaptureDraft != null ||
         uiState.selectedDetailsMangaId != null ||
@@ -793,7 +798,9 @@ fun KuroLibraryApp(
                                                     onFinished = onDone
                                                 )
                                             },
-                                            onCancelInteractiveDownload = viewModel::cancelWebMangaCreation
+                                            onCancelInteractiveDownload = viewModel::cancelWebMangaCreation,
+                                            onInteractiveHudVisibilityChanged = viewModel::updateInteractiveHudForegroundVisibility,
+                                            onInteractivePrepareStateChanged = viewModel::updateInteractivePrepareState
                                         )
                                     }
                                 }
@@ -1448,6 +1455,100 @@ fun KuroLibraryApp(
             )
         }
 
+        if (uiState.showCbzProgressModal && uiState.isCreatingWebManga) {
+            val done = uiState.webCreateProgress?.first ?: 0
+            val total = uiState.webCreateProgress?.second ?: 0
+            val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
+            AlertDialog(
+                onDismissRequest = viewModel::dismissCbzProgressModal,
+                containerColor = kuro.bgCard,
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = uiState.webCreateTitle.ifBlank { "Creando .cbz" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (total > 0) "Empaquetando .cbz ($done/$total págs.) · $pct%" else "Empaquetando .cbz…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = kuro.accent
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                viewModel.cancelWebMangaCreation()
+                                viewModel.dismissCbzProgressModal()
+                            },
+                            modifier = Modifier.testTag("cbz_progress_close_cancel")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Cancelar y cerrar", tint = kuro.danger)
+                        }
+                    }
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                color = kuro.accent,
+                                trackColor = kuro.bgElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                        Text(
+                            text = "Puedes dejar la creación en segundo plano o cancelarla.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = kuro.textSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    OutlinedButton(
+                        onClick = viewModel::dismissCbzProgressModal,
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("cbz_progress_background_btn")
+                    ) {
+                        Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            viewModel.cancelWebMangaCreation()
+                            viewModel.dismissCbzProgressModal()
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .testTag("cbz_progress_cancel_btn")
+                    ) {
+                        Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
         val novelDraft = uiState.webNovelDraft
         if (novelDraft != null) {
             WebNovelCaptureModal(
@@ -1981,10 +2082,24 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
         onOpenTasks = viewModel::openBackgroundTasksModal
     )
 
-    if (uiState.isCreatingWebManga && !uiState.showStagedMangaReviewDialog) {
+    val hudBlockingBanner = uiState.currentTab == NavTab.WEB && uiState.isInteractiveHudForegroundVisible
+    val showMinimizedCbzBanner = (uiState.isCreatingWebManga || uiState.isInteractivePreparingCbz) &&
+        !uiState.showStagedMangaReviewDialog &&
+        !uiState.showCbzProgressModal &&
+        !hudBlockingBanner
+    if (showMinimizedCbzBanner) {
+        val isPrep = uiState.isInteractivePreparingCbz && !uiState.isCreatingWebManga
         val done = uiState.webCreateProgress?.first ?: 0
         val total = uiState.webCreateProgress?.second ?: 0
         val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
+        val bannerText = if (isPrep) {
+            val prepTitle = uiState.interactivePrepareTitle.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+            val prepStatus = uiState.interactivePrepareStatusText.orEmpty().ifBlank { "Preparando imágenes…" }
+            "$prepTitle$prepStatus"
+        } else {
+            val buildTitle = uiState.webCreateTitle.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+            if (total > 0) "${buildTitle}Empaquetando .cbz ($done/$total págs.) · $pct%" else "${buildTitle}Empaquetando .cbz…"
+        }
         Surface(
             color = kuro.bgCard,
             shape = RoundedCornerShape(14.dp),
@@ -1993,7 +2108,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
-                .clickable { viewModel.openStagedMangaReview() }
+                .clickable { viewModel.openActiveCbzBuildDetails() }
                 .testTag("minimized_cbz_packaging_banner")
         ) {
             Row(
@@ -2008,22 +2123,33 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (total > 0) "Empaquetando .cbz ($done/$total págs.) · $pct%" else "Empaquetando .cbz…",
+                        text = bannerText,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = kuro.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    LinearProgressIndicator(
-                        progress = { if (total > 0) (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) else 0f },
-                        color = kuro.accent,
-                        trackColor = kuro.bgElevated,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                    )
+                    if (!isPrep && total > 0) {
+                        LinearProgressIndicator(
+                            progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                            color = kuro.accent,
+                            trackColor = kuro.bgElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = kuro.accent,
+                            trackColor = kuro.bgElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                        )
+                    }
                 }
                 IconButton(
                     onClick = viewModel::cancelWebMangaCreation,

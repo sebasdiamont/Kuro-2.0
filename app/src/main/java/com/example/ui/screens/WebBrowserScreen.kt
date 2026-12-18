@@ -219,7 +219,9 @@ import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.LocalKuroStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -728,7 +730,15 @@ fun WebBrowserScreen(
         chapters: List<StagedWebChapter>,
         onFinished: (Boolean) -> Unit
     ) -> Unit = { _, _, cb -> cb(false) },
-    onCancelInteractiveDownload: () -> Unit = {}
+    onCancelInteractiveDownload: () -> Unit = {},
+    onInteractiveHudVisibilityChanged: (Boolean) -> Unit = {},
+    onInteractivePrepareStateChanged: (
+        active: Boolean,
+        title: String,
+        statusText: String?,
+        onRestore: () -> Unit,
+        onCancel: () -> Unit
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
@@ -763,8 +773,12 @@ fun WebBrowserScreen(
     var activeCaptureJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showCaptureMenu by remember { mutableStateOf(false) }
     var interactiveSelection by remember { mutableStateOf(InteractiveImageSelectionState()) }
+    var interactiveSelectionMinimized by remember { mutableStateOf(false) }
+    var interactivePrepareJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val interactiveSelectionLatest by rememberUpdatedState(interactiveSelection)
-    val isInteractiveSelectionActive by rememberUpdatedState(interactiveSelection.isActive)
+    val interactiveSelectionMinimizedLatest by rememberUpdatedState(interactiveSelectionMinimized)
+    val isCreatingWebMangaLatest by rememberUpdatedState(isCreatingWebManga)
+    val isInteractiveSelectionActive by rememberUpdatedState(interactiveSelection.isActive && !interactiveSelectionMinimized)
     var pilotChapterPlusOneText by remember { mutableStateOf<String?>(null) }
     var pilotPageStartedSeq by remember { mutableIntStateOf(0) }
     var pilotPageFinishedSeq by remember { mutableIntStateOf(0) }
@@ -968,7 +982,22 @@ fun WebBrowserScreen(
         }
     }
 
+    fun cancelInteractivePrepareOnly() {
+        interactivePrepareJob?.cancel()
+        interactivePrepareJob = null
+        val cur = interactiveSelectionLatest
+        if (cur.isPreparingDownload) {
+            interactiveSelection = cur.copy(
+                isPreparingDownload = false,
+                prepareStatusText = null
+            )
+        }
+    }
+
     fun closeInteractiveSelection(cleanWebView: Boolean = true) {
+        interactivePrepareJob?.cancel()
+        interactivePrepareJob = null
+        interactiveSelectionMinimized = false
         interactiveSelection = InteractiveImageSelectionState()
         webHolder.onInteractiveAssetsPrepared = null
         if (cleanWebView) {
@@ -979,6 +1008,41 @@ fun WebBrowserScreen(
                 )
             }
         }
+    }
+
+    fun minimizeInteractiveSelectionToBackground() {
+        interactiveSelectionMinimized = true
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__kuroSelectMode && window.__kuroSelectMode.setOverlayVisible && window.__kuroSelectMode.setOverlayVisible(false);",
+                null
+            )
+        }
+    }
+
+    val hudForegroundVisible = interactiveSelection.isActive && !interactiveSelectionMinimized
+    LaunchedEffect(hudForegroundVisible) {
+        onInteractiveHudVisibilityChanged(hudForegroundVisible)
+    }
+
+    LaunchedEffect(
+        interactiveSelection.isActive,
+        interactiveSelection.isPreparingDownload,
+        interactiveSelection.mangaTitle,
+        interactiveSelection.prepareStatusText
+    ) {
+        onInteractivePrepareStateChanged(
+            interactiveSelection.isActive && interactiveSelection.isPreparingDownload,
+            interactiveSelection.mangaTitle.ifBlank { "Manga Web" },
+            interactiveSelection.prepareStatusText,
+            {
+                interactiveSelectionMinimized = false
+                if (!interactiveSelectionLatest.isPreparingDownload && !isCreatingWebMangaLatest) {
+                    syncInteractiveSelectionToWebView(interactiveSelectionLatest, activateIfNeeded = true)
+                }
+            },
+            { cancelInteractivePrepareOnly() }
+        )
     }
 
     fun triggerInteractiveSelectionDownload() {
@@ -994,15 +1058,73 @@ fun WebBrowserScreen(
             isPreparingDownload = true,
             prepareStatusText = "Preparando imágenes seleccionadas…"
         )
-
-        ioScope.launch {
+        interactivePrepareJob?.cancel()
+        interactivePrepareJob = ioScope.launch {
             try {
                 val liveUrl = withContext(Dispatchers.Main) { webView.url?.takeIf { it.isNotBlank() } ?: activeLoadedUrl }
                 val liveUa = withContext(Dispatchers.Main) { webView.settings.userAgentString.orEmpty() }
                 val liveCookies = runCatching { CookieManager.getInstance().getCookie(liveUrl).orEmpty() }.getOrDefault("")
 
+                // 0. Re-hydrate selected DOM nodes right before packaging so late-loaded lazy URLs are never missed
+                val allKeys = nonEmptyChapters.flatMap { it.items }.map { it.key }.distinct()
+                val refreshedByKey = if (allKeys.isNotEmpty()) {
+                    val keysArg = JSONObject.quote(JSONArray(allKeys).toString())
+                    val rawRefreshed = withContext(Dispatchers.Main) {
+                        webView.evalJsForPilot(
+                            "window.__kuroSelectMode && window.__kuroSelectMode.refreshSelected ? window.__kuroSelectMode.refreshSelected($keysArg) : '[]';"
+                        )
+                    }
+                    val unwrapped = unwrapScannedJsonPayload(rawRefreshed)
+                    WebInteractiveImageSelector.parseItemsArray(unwrapped, liveUrl, liveCookies, liveUa)
+                        .associateBy { it.key }
+                } else {
+                    emptyMap()
+                }
+                currentCoroutineContext().ensureActive()
+
+                val refreshedChapters = nonEmptyChapters.map { ch ->
+                    ch.copy(
+                        items = ch.items.map { item ->
+                            val live = refreshedByKey[item.key] ?: return@map item
+                            val useLiveRawUrl = live.url.startsWith("http", ignoreCase = true) && (
+                                item.url.isBlank() ||
+                                    item.url.startsWith("data:image/svg", ignoreCase = true) ||
+                                    live.width > item.width
+                                )
+                            val mergedUrl = if (useLiveRawUrl) live.url else item.url
+                            val mergedHighRes = when {
+                                !live.highResUrl.isNullOrBlank() && !WebPageImageScanner.isLikelyThumbnailUrl(live.highResUrl) -> live.highResUrl
+                                !item.highResUrl.isNullOrBlank() && !WebPageImageScanner.isLikelyThumbnailUrl(item.highResUrl) -> item.highResUrl
+                                !live.highResUrl.isNullOrBlank() -> live.highResUrl
+                                else -> item.highResUrl
+                            }
+                            val mergedCandidates = (
+                                listOfNotNull(mergedHighRes, live.highResUrl, item.highResUrl, live.url, item.url) +
+                                    live.candidateUrls +
+                                    item.candidateUrls
+                                ).filter { it.isNotBlank() }.distinct()
+                            val keepLiveViewer = if (!mergedHighRes.isNullOrBlank() &&
+                                !WebPageImageScanner.isLikelyThumbnailUrl(mergedHighRes) &&
+                                maxOf(live.width, live.height) >= 520
+                            ) {
+                                live.viewerPageUrl
+                            } else {
+                                live.viewerPageUrl ?: item.viewerPageUrl
+                            }
+                            item.copy(
+                                url = mergedUrl,
+                                highResUrl = mergedHighRes,
+                                viewerPageUrl = keepLiveViewer,
+                                width = maxOf(item.width, live.width),
+                                height = maxOf(item.height, live.height),
+                                candidateUrls = mergedCandidates
+                            )
+                        }
+                    )
+                }
+
                 // 1. Materialize any canvas:// or blob: items via live WebView before downloading
-                val specialKeys = nonEmptyChapters.flatMap { it.items }
+                val specialKeys = refreshedChapters.flatMap { it.items }
                     .filter {
                         it.isCanvasDataUri ||
                             it.url.startsWith("canvas://", ignoreCase = true) ||
@@ -1046,8 +1168,9 @@ fun WebBrowserScreen(
                 } else {
                     emptyMap()
                 }
+                currentCoroutineContext().ensureActive()
 
-                val materializedChapters = nonEmptyChapters.map { ch ->
+                val materializedChapters = refreshedChapters.map { ch ->
                     ch.copy(
                         items = ch.items.map { item ->
                             val localFileUri = resolvedLocalMap[item.key]
@@ -1073,11 +1196,16 @@ fun WebBrowserScreen(
                     fallbackCookies = liveCookies
                 )
 
-                // 3. Resolve any gallery viewer links (e.g., 3hentai thumbnails -> original full-res URL) invisibly
+                // 3. Fast CDN probe + invisible viewer resolution (e.g., 3hentai thumbnails -> full-res CDN URLs)
                 val finalStaged = mutableListOf<StagedWebChapter>()
                 for ((idx, ch) in rawStaged.withIndex()) {
-                    val hasUnresolvedViewer = ch.images.any { !it.viewerPageUrl.isNullOrBlank() }
-                    val resolvedCh = if (hasUnresolvedViewer) {
+                    currentCoroutineContext().ensureActive()
+                    val needsInvisibleResolution = ch.images.any { img ->
+                        !img.viewerPageUrl.isNullOrBlank() ||
+                            WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl ?: img.url) ||
+                            maxOf(img.width, img.height) < 480
+                    }
+                    val resolvedCh = if (needsInvisibleResolution) {
                         val draft = WebCaptureDraft(
                             pageUrl = ch.pageUrl,
                             pageTitle = ch.title,
@@ -1092,13 +1220,17 @@ fun WebBrowserScreen(
                             liveUrl = ch.pageUrl.ifBlank { liveUrl },
                             adGuardEnabled = adGuardEnabledState,
                             onProgress = { done, total ->
-                                interactiveSelection = interactiveSelection.copy(
-                                    prepareStatusText = if (rawStaged.size > 1) {
-                                        "Resolviendo originales Cap. ${idx + 1}: $done/$total…"
-                                    } else {
-                                        "Resolviendo originales ($done/$total)…"
+                                val statusMsg = if (rawStaged.size > 1) {
+                                    "Resolviendo originales Cap. ${idx + 1}: $done/$total…"
+                                } else {
+                                    "Resolviendo originales ($done/$total)…"
+                                }
+                                webView.post {
+                                    val cur = interactiveSelectionLatest
+                                    if (cur.isActive && cur.isPreparingDownload) {
+                                        interactiveSelection = cur.copy(prepareStatusText = statusMsg)
                                     }
-                                )
+                                }
                             }
                         )
                         // Preserve every manually selected image (never auto-deselect user picks)
@@ -1113,9 +1245,10 @@ fun WebBrowserScreen(
                         finalStaged.add(resolvedCh)
                     }
                 }
+                currentCoroutineContext().ensureActive()
 
                 withContext(Dispatchers.Main) {
-                    interactiveSelection = interactiveSelection.copy(
+                    interactiveSelection = interactiveSelectionLatest.copy(
                         isPreparingDownload = false,
                         prepareStatusText = null
                     )
@@ -1135,20 +1268,36 @@ fun WebBrowserScreen(
                         if (created) {
                             closeInteractiveSelection(cleanWebView = true)
                         } else if (interactiveSelectionLatest.isActive) {
-                            syncInteractiveSelectionToWebView(
-                                interactiveSelectionLatest,
-                                activateIfNeeded = true
-                            )
+                            if (interactiveSelectionMinimizedLatest) {
+                                closeInteractiveSelection(cleanWebView = true)
+                            } else {
+                                syncInteractiveSelectionToWebView(
+                                    interactiveSelectionLatest,
+                                    activateIfNeeded = true
+                                )
+                            }
                         }
                     }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                withContext(Dispatchers.Main) {
+                    interactiveSelection = interactiveSelectionLatest.copy(
+                        isPreparingDownload = false,
+                        prepareStatusText = null
+                    )
+                }
+                throw ce
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) {
-                    interactiveSelection = interactiveSelection.copy(
+                    interactiveSelection = interactiveSelectionLatest.copy(
                         isPreparingDownload = false,
                         prepareStatusText = null
                     )
                     onShowMessage(e.message ?: "Error al preparar imágenes seleccionadas.")
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    interactivePrepareJob = null
                 }
             }
         }
@@ -1161,7 +1310,10 @@ fun WebBrowserScreen(
     }
 
     LaunchedEffect(activeWebTabId) {
-        if (interactiveSelectionLatest.isActive) {
+        if (interactiveSelectionLatest.isActive || interactivePrepareJob != null) {
+            interactivePrepareJob?.cancel()
+            interactivePrepareJob = null
+            interactiveSelectionMinimized = false
             interactiveSelection = InteractiveImageSelectionState()
         }
     }
@@ -1459,7 +1611,7 @@ fun WebBrowserScreen(
                 if (isInteractiveSelectionActive && !autoPilotActiveState && url != null && url != "about:blank" && blockedMainHost == null) {
                     view?.postDelayed({
                         val latest = interactiveSelectionLatest
-                        if (latest.isActive && !latest.isPreparingDownload) {
+                        if (latest.isActive && !latest.isPreparingDownload && !isCreatingWebMangaLatest && !interactiveSelectionMinimizedLatest) {
                             syncInteractiveSelectionToWebView(latest, activateIfNeeded = true)
                         }
                     }, 220L)
@@ -2050,8 +2202,10 @@ fun WebBrowserScreen(
         }
     }
 
-    BackHandler(enabled = interactiveSelection.isActive) {
-        if (!interactiveSelection.isPreparingDownload && !isCreatingWebManga) {
+    BackHandler(enabled = interactiveSelection.isActive && !interactiveSelectionMinimized) {
+        if (interactiveSelection.isPreparingDownload || isCreatingWebManga) {
+            minimizeInteractiveSelectionToBackground()
+        } else {
             closeInteractiveSelection(cleanWebView = true)
         }
     }
@@ -2759,7 +2913,7 @@ fun WebBrowserScreen(
                 }
 
                 // Interactive In-Page Image Selection HUD
-                if (interactiveSelection.isActive) {
+                if (interactiveSelection.isActive && !interactiveSelectionMinimized) {
                     WebImageSelectionHud(
                         state = interactiveSelection,
                         isDownloading = isCreatingWebManga,
@@ -2808,13 +2962,23 @@ fun WebBrowserScreen(
                             interactiveSelection = interactiveSelection.copy(mangaTitle = newTitle)
                         },
                         onDownload = { triggerInteractiveSelectionDownload() },
-                        onCancelDownload = { onCancelInteractiveDownload() },
-                        onClose = { closeInteractiveSelection(cleanWebView = true) }
+                        onBackground = { minimizeInteractiveSelectionToBackground() },
+                        onCancelDownload = {
+                            cancelInteractivePrepareOnly()
+                            onCancelInteractiveDownload()
+                        },
+                        onClose = {
+                            if (interactiveSelectionLatest.isPreparingDownload || isCreatingWebManga) {
+                                cancelInteractivePrepareOnly()
+                                onCancelInteractiveDownload()
+                            }
+                            closeInteractiveSelection(cleanWebView = true)
+                        }
                     )
                 }
 
-                // Compact Draggable Floating Capture Action Pill (hidden during interactive selection HUD)
-                if (!interactiveSelection.isActive) {
+                // Compact Draggable Floating Capture Action Pill (hidden during visible interactive selection HUD)
+                if (!interactiveSelection.isActive || interactiveSelectionMinimized) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -2951,6 +3115,7 @@ fun WebBrowserScreen(
                                 showCaptureMenu = false
                                 val curTitle = webView.title?.takeIf { it.isNotBlank() } ?: pageTitle
                                 val initState = WebInteractiveImageSelector.createInitialState(curTitle)
+                                interactiveSelectionMinimized = false
                                 interactiveSelection = initState
                                 syncInteractiveSelectionToWebView(initState, activateIfNeeded = true)
                             },
@@ -7000,32 +7165,90 @@ private suspend fun resolveDraftViewerLinksInvisibly(
     adGuardEnabled: Boolean,
     onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
 ): WebCaptureDraft {
-    val viewerUrls = draft.images
-        .filter { img ->
-            !img.viewerPageUrl.isNullOrBlank() &&
-                !img.qualityReason.contains("ruido", ignoreCase = true) &&
-                !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
-                (img.highResUrl.isNullOrBlank() ||
-                    WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
-                    (img.highResUrl.equals(img.url, ignoreCase = true) && maxOf(img.width, img.height) < 480))
+    currentCoroutineContext().ensureActive()
+    val appContext = withContext(Dispatchers.Main) { webView.context.applicationContext }
+
+    fun needsHighResLookup(img: ExtractedWebImage): Boolean =
+        !img.qualityReason.contains("ruido", ignoreCase = true) &&
+            !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
+            (img.highResUrl.isNullOrBlank() ||
+                WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
+                (img.highResUrl.equals(img.url, ignoreCase = true) && maxOf(img.width, img.height) < 480))
+
+    // 0. Fast Direct-CDN HEAD/Range probe (skips HTML/HiddenWebView scraping completely on sites like 3hentai/nhentai)
+    val directProbeItems = draft.images
+        .filter { needsHighResLookup(it) }
+        .mapNotNull { img ->
+            val rawBase = img.url.trim()
+            val hiBase = img.highResUrl?.trim().orEmpty()
+            val probeCandidates = (
+                listOfNotNull(hiBase.takeIf { it.isNotBlank() && !it.equals(rawBase, ignoreCase = true) }) +
+                    img.candidateUrls +
+                    (if (hiBase.isNotBlank()) WebMangaCreator.deriveFullResolutionCandidates(hiBase, includeSpeculative = false) else emptyList()) +
+                    (if (rawBase.isNotBlank()) WebMangaCreator.deriveFullResolutionCandidates(rawBase, includeSpeculative = false) else emptyList())
+                )
+                .filter { it.startsWith("http", ignoreCase = true) && !WebPageImageScanner.isLikelyThumbnailUrl(it) }
+                .distinct()
+                .take(10)
+            if (probeCandidates.isEmpty()) null else img.id to probeCandidates
         }
+
+    var workingDraft = draft
+    if (directProbeItems.isNotEmpty()) {
+        val probeTotal = directProbeItems.size
+        onProgress(0, probeTotal)
+        val probedById = WebMangaCreator.probeDirectHighResCandidatesFast(
+            context = appContext,
+            items = directProbeItems,
+            pageReferer = liveUrl,
+            userAgent = draft.userAgent,
+            cookies = draft.cookies,
+            onProgress = { done, total ->
+                onProgress(done.coerceAtMost(total), total.coerceAtLeast(probeTotal))
+            }
+        )
+        if (probedById.isNotEmpty()) {
+            workingDraft = workingDraft.copy(
+                images = workingDraft.images.map { img ->
+                    val verifiedUrl = probedById[img.id] ?: return@map img
+                    img.copy(
+                        url = verifiedUrl,
+                        highResUrl = verifiedUrl,
+                        candidateUrls = (listOf(verifiedUrl) + img.candidateUrls).distinct(),
+                        viewerPageUrl = null,
+                        isLowQuality = false,
+                        qualityReason = "Resolución original verificada"
+                    )
+                }
+            )
+        }
+    }
+
+    currentCoroutineContext().ensureActive()
+
+    val viewerUrls = workingDraft.images
+        .filter { img -> !img.viewerPageUrl.isNullOrBlank() && needsHighResLookup(img) }
         .mapNotNull { it.viewerPageUrl?.trim()?.takeIf { u -> u.isNotBlank() } }
         .distinct()
-    if (viewerUrls.isEmpty()) return draft
+    if (viewerUrls.isEmpty()) {
+        val freshCookies = runCatching {
+            CookieManager.getInstance().getCookie(liveUrl).orEmpty()
+        }.getOrDefault("")
+        return if (freshCookies.isNotBlank()) workingDraft.copy(cookies = freshCookies) else workingDraft
+    }
 
     val total = viewerUrls.size
     onProgress(0, total)
 
-    val appContext = withContext(Dispatchers.Main) { webView.context.applicationContext }
     val combinedMap = LinkedHashMap<String, WebPageImageScanner.ViewerLinkResolution>()
 
-    // 1. Fast parallel OkHttp HTML resolution (up to 48 connections, zero WebView overhead)
+    // 1. Fast parallel OkHttp HTML resolution (capped concurrency, zero WebView overhead)
     val fastMap = WebMangaCreator.resolveViewerPagesBatchFast(
         context = appContext,
         viewerUrls = viewerUrls,
         pageReferer = liveUrl,
-        userAgent = draft.userAgent,
-        cookies = draft.cookies,
+        userAgent = workingDraft.userAgent,
+        cookies = workingDraft.cookies,
         onProgress = { done, _ ->
             onProgress(done.coerceAtMost(total), total)
         }
@@ -7042,6 +7265,8 @@ private suspend fun resolveDraftViewerLinksInvisibly(
             )
         }
     }
+
+    currentCoroutineContext().ensureActive()
 
     // 2. For any links blocked by Cloudflare/TLS or needing live WebView cookies, resolve via in-page JS (24 concurrent)
     val jsPendingUrls = viewerUrls.filter { it !in combinedMap }
@@ -7088,6 +7313,8 @@ private suspend fun resolveDraftViewerLinksInvisibly(
         }
     }
 
+    currentCoroutineContext().ensureActive()
+
     // 3. Real hidden WebView fallback only for SPA/JS-rendered or challenge-protected links
     if (remainingUrls.isNotEmpty()) {
         val alreadyDone = combinedMap.size
@@ -7115,8 +7342,11 @@ private suspend fun resolveDraftViewerLinksInvisibly(
         }
     }
 
-    if (combinedMap.isEmpty()) return draft
-    val upgraded = WebPageImageScanner.applyViewerLinkResolutionsToDraft(draft, combinedMap)
+    val upgraded = if (combinedMap.isEmpty()) {
+        workingDraft
+    } else {
+        WebPageImageScanner.applyViewerLinkResolutionsToDraft(workingDraft, combinedMap)
+    }
     val freshCookies = runCatching {
         CookieManager.getInstance().getCookie(liveUrl).orEmpty()
     }.getOrDefault("")

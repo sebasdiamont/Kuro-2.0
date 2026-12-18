@@ -275,6 +275,12 @@ data class KuroUiState(
     val translationProgress: TranslationProgress? = null,
     val isCreatingWebManga: Boolean = false,
     val webCreateProgress: Pair<Int, Int>? = null,
+    val webCreateTitle: String = "",
+    val showCbzProgressModal: Boolean = false,
+    val isInteractivePreparingCbz: Boolean = false,
+    val interactivePrepareTitle: String = "",
+    val interactivePrepareStatusText: String? = null,
+    val isInteractiveHudForegroundVisible: Boolean = false,
     val adGuardBlockedCount: Int = 0,
     // Modals
     val selectedDetailsMangaId: String? = null,
@@ -457,6 +463,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     private var enhancerRunJob: Job? = null
     private var aiModelDownloadJob: Job? = null
     private var webMangaCreateJob: Job? = null
+    private var interactivePrepareRestoreCb: (() -> Unit)? = null
+    private var interactivePrepareCancelCb: (() -> Unit)? = null
 
     val vaultConfigured: StateFlow<Boolean> = privateVaultManager.isConfigured
     val vaultUnlocked: StateFlow<Boolean> = privateVaultManager.isUnlocked
@@ -860,6 +868,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (st.webNovelDraft != null) {
             _uiState.update { it.copy(webNovelDraft = null) }
+            return true
+        }
+        if (st.showCbzProgressModal) {
+            _uiState.update { it.copy(showCbzProgressModal = false) }
             return true
         }
         if (st.showStagedMangaReviewDialog) {
@@ -2155,6 +2167,58 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(showStagedMangaReviewDialog = false) }
     }
 
+    fun updateInteractiveHudForegroundVisibility(visible: Boolean) {
+        _uiState.update { st ->
+            if (st.isInteractiveHudForegroundVisible == visible) st
+            else st.copy(isInteractiveHudForegroundVisible = visible)
+        }
+    }
+
+    fun updateInteractivePrepareState(
+        active: Boolean,
+        title: String,
+        statusText: String?,
+        onRestore: () -> Unit,
+        onCancel: () -> Unit
+    ) {
+        if (active) {
+            interactivePrepareRestoreCb = onRestore
+            interactivePrepareCancelCb = onCancel
+        } else {
+            interactivePrepareCancelCb = null
+        }
+        _uiState.update { st ->
+            st.copy(
+                isInteractivePreparingCbz = active,
+                interactivePrepareTitle = if (active) title else "",
+                interactivePrepareStatusText = if (active) statusText else null
+            )
+        }
+    }
+
+    fun openActiveCbzBuildDetails() {
+        val st = _uiState.value
+        when {
+            st.stagedWebChapters.isNotEmpty() -> {
+                _uiState.update { it.copy(showStagedMangaReviewDialog = true) }
+            }
+            st.isCreatingWebManga -> {
+                _uiState.update { it.copy(showCbzProgressModal = true) }
+            }
+            st.isInteractivePreparingCbz -> {
+                interactivePrepareRestoreCb?.invoke()
+                _uiState.update { it.copy(currentTab = NavTab.WEB) }
+            }
+            else -> {
+                showSnackbar("No hay empaquetado de .cbz activo.")
+            }
+        }
+    }
+
+    fun dismissCbzProgressModal() {
+        _uiState.update { it.copy(showCbzProgressModal = false) }
+    }
+
     fun clearStagedWebChapters() {
         _uiState.update {
             it.copy(
@@ -2273,7 +2337,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 startOrUpdateMangaBuildForeground(buildTitle, 0, total, 0L, 0L)
             }
-            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total) }
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to total, webCreateTitle = buildTitle) }
             try {
                 runCatching {
                     repository.createMultiChapterMangaFromWebWithReport(
@@ -2319,6 +2383,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isCreatingWebManga = false,
                             webCreateProgress = null,
+                            webCreateTitle = "",
                             snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
                         )
                     }
@@ -2361,6 +2426,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isCreatingWebManga = false,
                         webCreateProgress = null,
+                        webCreateTitle = "",
                         webCaptureDraft = null,
                         stagedWebChapters = emptyList(),
                         stagedMangaTitle = "",
@@ -2393,6 +2459,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isCreatingWebManga = false,
                             webCreateProgress = null,
+                            webCreateTitle = "",
                             snackbarMessage = "Descarga cancelada"
                         )
                     }
@@ -2402,6 +2469,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isCreatingWebManga = false,
                         webCreateProgress = null,
+                        webCreateTitle = "",
                         snackbarMessage = err.message ?: "No se pudo crear el manga multi-capítulo"
                     )
                 }
@@ -2464,7 +2532,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         val firstCh = chaptersToBuild.first()
         webMangaCreateJob?.cancel()
         webMangaCreateJob = viewModelScope.launch {
-            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
+            val captureTitle = title.ifBlank { st.stagedMangaTitle.ifBlank { "Manga Web" } }
+            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages, webCreateTitle = captureTitle) }
             runCatching {
                 repository.createMultiChapterMangaFromWebWithReport(
                     title = title.ifBlank { st.stagedMangaTitle.ifBlank { "Manga Web" } },
@@ -2483,6 +2552,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isCreatingWebManga = false,
                             webCreateProgress = null,
+                            webCreateTitle = "",
+                            showCbzProgressModal = false,
                             snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
                         )
                     }
@@ -2525,6 +2596,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isCreatingWebManga = false,
                         webCreateProgress = null,
+                        webCreateTitle = "",
+                        showCbzProgressModal = false,
                         webCaptureDraft = null,
                         stagedWebChapters = emptyList(),
                         stagedMangaTitle = "",
@@ -2555,6 +2628,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isCreatingWebManga = false,
                             webCreateProgress = null,
+                            webCreateTitle = "",
+                            showCbzProgressModal = false,
                             snackbarMessage = "Descarga cancelada"
                         )
                     }
@@ -2564,6 +2639,8 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isCreatingWebManga = false,
                         webCreateProgress = null,
+                        webCreateTitle = "",
+                        showCbzProgressModal = false,
                         snackbarMessage = err.message ?: "No se pudo crear el manga desde la web"
                     )
                 }
@@ -2598,112 +2675,159 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
         webMangaCreateJob?.cancel()
         webMangaCreateJob = viewModelScope.launch {
-            _uiState.update { it.copy(isCreatingWebManga = true, webCreateProgress = 0 to totalImages) }
-            if (totalImages >= 25) {
-                startOrUpdateMangaBuildForeground(resolvedTitle, 0, totalImages, 0L, 0L)
+            val prevCancelCallback = VideoDownloadForegroundService.onCancelRequested
+            val latestDone = AtomicInteger(0)
+            val latestBytes = AtomicLong(0L)
+            val lastFgUpdateMono = AtomicLong(0L)
+            val speedWindowStartMono = AtomicLong(android.os.SystemClock.elapsedRealtime())
+            val speedWindowStartBytes = AtomicLong(0L)
+            val lastSpeedBps = AtomicLong(0L)
+            if (prevCancelCallback == null) {
+                VideoDownloadForegroundService.onCancelRequested = { cancelWebMangaCreation() }
             }
-            try {
-            runCatching {
-                repository.createMultiChapterMangaFromWebWithReport(
-                    title = resolvedTitle,
-                    author = "Web",
-                    readingDirection = direction,
-                    seriesId = null,
-                    chapters = validChapters,
-                    onProgress = { done, total ->
-                        _uiState.update { cur -> cur.copy(webCreateProgress = done to total) }
-                    },
-                    resumeKey = resumeKey
+            _uiState.update {
+                it.copy(
+                    isCreatingWebManga = true,
+                    webCreateProgress = 0 to totalImages,
+                    webCreateTitle = resolvedTitle,
+                    isInteractivePreparingCbz = false,
+                    interactivePrepareTitle = "",
+                    interactivePrepareStatusText = null
                 )
-            }.onSuccess { result ->
-                val created = result.manga
-                if (created == null) {
-                    _uiState.update {
-                        it.copy(
-                            isCreatingWebManga = false,
-                            webCreateProgress = null,
-                            snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
-                        )
-                    }
-                    onFinished(false)
-                    return@onSuccess
-                }
-                refreshStorageStats()
-                val hasFailures = result.failedImages.isNotEmpty()
-                if (hasFailures) {
-                    offlineStatusStore.recordPartial(
-                        mangaId = created.id,
-                        savedUnits = result.savedCount,
-                        expectedUnits = result.requestedCount,
-                        failedItems = result.failedImages.mapIndexed { idx, img ->
-                            FailedOfflineItem(
-                                index = idx + 1,
-                                title = img.alt.ifBlank { "Página fallida ${idx + 1}" },
-                                url = img.highResUrl ?: img.url,
-                                reason = img.lastError ?: "No descargada",
-                                isChapter = false
-                            )
-                        },
-                        sourceUrl = firstCh.pageUrl,
-                        originalResCount = result.originalResCount,
-                        smallOnlyCount = result.smallOnlyCount,
-                        referer = firstCh.pageUrl,
-                        userAgent = firstCh.userAgent,
-                        cookies = firstCh.cookies
-                    )
-                } else {
-                    offlineStatusStore.recordComplete(
-                        mangaId = created.id,
-                        expectedUnits = created.pageCount,
-                        sourceUrl = firstCh.pageUrl,
-                        originalResCount = result.originalResCount,
-                        smallOnlyCount = result.smallOnlyCount
-                    )
-                }
-                _uiState.update {
-                    it.copy(
-                        isCreatingWebManga = false,
-                        webCreateProgress = null,
-                        webCaptureRetryManga = if (hasFailures) created else null,
-                        webCaptureFailedImages = result.failedImages,
-                        webCaptureDiagnostics = result.diagnostics,
-                        webCaptureOriginalResCount = result.originalResCount,
-                        webCaptureSmallOnlyCount = result.smallOnlyCount,
-                        webCaptureRetryReferer = firstCh.pageUrl,
-                        webCaptureRetryUserAgent = firstCh.userAgent,
-                        webCaptureRetryCookies = firstCh.cookies,
-                        snackbarMessage = when {
-                            hasFailures -> "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
-                            else -> "\"${created.title}\" guardado en biblioteca (${created.chapters.size} cap. · ${created.pageCount} págs.)"
-                        }
-                    )
-                }
-                onFinished(true)
-            }.onFailure { err ->
-                if (err is CancellationException) {
-                    _uiState.update {
-                        it.copy(
-                            isCreatingWebManga = false,
-                            webCreateProgress = null,
-                            snackbarMessage = "Descarga cancelada"
-                        )
-                    }
-                    onFinished(false)
-                    return@onFailure
-                }
-                _uiState.update {
-                    it.copy(
-                        isCreatingWebManga = false,
-                        webCreateProgress = null,
-                        snackbarMessage = err.message ?: "No se pudo descargar y crear el .cbz"
-                    )
-                }
-                onFinished(false)
             }
-            } finally {
-                if (totalImages >= 25) {
-                    stopMangaBuildForegroundIfIdle()
+            startOrUpdateMangaBuildForeground(resolvedTitle, 0, totalImages, 0L, 0L)
+            try {
+                runCatching {
+                    repository.createMultiChapterMangaFromWebWithReport(
+                        title = resolvedTitle,
+                        author = "Web",
+                        readingDirection = direction,
+                        seriesId = null,
+                        chapters = validChapters,
+                        onProgress = { done, total ->
+                            latestDone.set(done)
+                            _uiState.update { cur -> cur.copy(webCreateProgress = done to total) }
+                            val nowMono = android.os.SystemClock.elapsedRealtime()
+                            val prevMono = lastFgUpdateMono.get()
+                            if (done == total || (nowMono - prevMono >= 900L && lastFgUpdateMono.compareAndSet(prevMono, nowMono))) {
+                                startOrUpdateMangaBuildForeground(resolvedTitle, done, total, latestBytes.get(), lastSpeedBps.get())
+                            }
+                        },
+                        onBytesProgress = { bytes ->
+                            latestBytes.set(bytes)
+                            val nowMono = android.os.SystemClock.elapsedRealtime()
+                            val winStart = speedWindowStartMono.get()
+                            val dt = nowMono - winStart
+                            if (dt >= 800L && speedWindowStartMono.compareAndSet(winStart, nowMono)) {
+                                val prevB = speedWindowStartBytes.getAndSet(bytes)
+                                val db = (bytes - prevB).coerceAtLeast(0L)
+                                lastSpeedBps.set((db * 1000L) / dt.coerceAtLeast(1L))
+                            }
+                            val prevMono = lastFgUpdateMono.get()
+                            if (nowMono - prevMono >= 900L && lastFgUpdateMono.compareAndSet(prevMono, nowMono)) {
+                                startOrUpdateMangaBuildForeground(resolvedTitle, latestDone.get(), totalImages, bytes, lastSpeedBps.get())
+                            }
+                        },
+                        resumeKey = resumeKey
+                    )
+                }.onSuccess { result ->
+                    val created = result.manga
+                    if (created == null) {
+                        _uiState.update {
+                            it.copy(
+                                isCreatingWebManga = false,
+                                webCreateProgress = null,
+                                webCreateTitle = "",
+                                showCbzProgressModal = false,
+                                snackbarMessage = "No se pudo descargar ninguna imagen (${result.failedImages.size} fallidas)."
+                            )
+                        }
+                        onFinished(false)
+                        return@onSuccess
+                    }
+                    refreshStorageStats()
+                    val hasFailures = result.failedImages.isNotEmpty()
+                    if (hasFailures) {
+                        offlineStatusStore.recordPartial(
+                            mangaId = created.id,
+                            savedUnits = result.savedCount,
+                            expectedUnits = result.requestedCount,
+                            failedItems = result.failedImages.mapIndexed { idx, img ->
+                                FailedOfflineItem(
+                                    index = idx + 1,
+                                    title = img.alt.ifBlank { "Página fallida ${idx + 1}" },
+                                    url = img.highResUrl ?: img.url,
+                                    reason = img.lastError ?: "No descargada",
+                                    isChapter = false
+                                )
+                            },
+                            sourceUrl = firstCh.pageUrl,
+                            originalResCount = result.originalResCount,
+                            smallOnlyCount = result.smallOnlyCount,
+                            referer = firstCh.pageUrl,
+                            userAgent = firstCh.userAgent,
+                            cookies = firstCh.cookies
+                        )
+                    } else {
+                        offlineStatusStore.recordComplete(
+                            mangaId = created.id,
+                            expectedUnits = created.pageCount,
+                            sourceUrl = firstCh.pageUrl,
+                            originalResCount = result.originalResCount,
+                            smallOnlyCount = result.smallOnlyCount
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            webCreateProgress = null,
+                            webCreateTitle = "",
+                            showCbzProgressModal = false,
+                            webCaptureRetryManga = if (hasFailures) created else null,
+                            webCaptureFailedImages = result.failedImages,
+                            webCaptureDiagnostics = result.diagnostics,
+                            webCaptureOriginalResCount = result.originalResCount,
+                            webCaptureSmallOnlyCount = result.smallOnlyCount,
+                            webCaptureRetryReferer = firstCh.pageUrl,
+                            webCaptureRetryUserAgent = firstCh.userAgent,
+                            webCaptureRetryCookies = firstCh.cookies,
+                            snackbarMessage = when {
+                                hasFailures -> "\"${created.title}\" guardado con ${result.savedCount}/${result.requestedCount} imágenes (${result.failedImages.size} fallidas)."
+                                else -> "\"${created.title}\" guardado en biblioteca (${created.chapters.size} cap. · ${created.pageCount} págs.)"
+                            }
+                        )
+                    }
+                    onFinished(true)
+                }.onFailure { err ->
+                    if (err is CancellationException) {
+                        _uiState.update {
+                            it.copy(
+                                isCreatingWebManga = false,
+                                webCreateProgress = null,
+                                webCreateTitle = "",
+                                showCbzProgressModal = false,
+                                snackbarMessage = "Descarga cancelada"
+                            )
+                        }
+                        onFinished(false)
+                        return@onFailure
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isCreatingWebManga = false,
+                            webCreateProgress = null,
+                            webCreateTitle = "",
+                            showCbzProgressModal = false,
+                            snackbarMessage = err.message ?: "No se pudo descargar y crear el .cbz"
+                        )
+                    }
+                    onFinished(false)
                 }
+            } finally {
+                if (prevCancelCallback == null) {
+                    VideoDownloadForegroundService.onCancelRequested = null
+                }
+                stopMangaBuildForegroundIfIdle()
             }
         }
     }
@@ -2711,10 +2835,18 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelWebMangaCreation() {
         webMangaCreateJob?.cancel()
         webMangaCreateJob = null
+        interactivePrepareCancelCb?.invoke()
+        interactivePrepareCancelCb = null
+        stopMangaBuildForegroundIfIdle()
         _uiState.update {
             it.copy(
                 isCreatingWebManga = false,
                 webCreateProgress = null,
+                webCreateTitle = "",
+                showCbzProgressModal = false,
+                isInteractivePreparingCbz = false,
+                interactivePrepareTitle = "",
+                interactivePrepareStatusText = null,
                 snackbarMessage = "Descarga cancelada"
             )
         }

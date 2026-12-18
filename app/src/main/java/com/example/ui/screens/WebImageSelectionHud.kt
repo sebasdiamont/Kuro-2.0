@@ -71,6 +71,7 @@ fun BoxScope.WebImageSelectionHud(
     onRenameChapter: (chapterId: String, newTitle: String) -> Unit,
     onRenameMangaTitle: (newTitle: String) -> Unit,
     onDownload: () -> Unit,
+    onBackground: () -> Unit = onClose,
     onCancelDownload: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -158,27 +159,9 @@ fun BoxScope.WebImageSelectionHud(
                     )
                 }
 
-                if (isDownloading) {
-                    TextButton(
-                        onClick = onClose,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .testTag("web_sel_top_background")
-                    ) {
-                        Text(
-                            text = "Segundo plano",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.accent,
-                            maxLines = 1
-                        )
-                    }
-                }
-
                 TextButton(
                     onClick = {
-                        if (isDownloading) {
+                        if (busy) {
                             onCancelDownload()
                         }
                         onClose()
@@ -190,7 +173,7 @@ fun BoxScope.WebImageSelectionHud(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Cerrar selección",
+                        contentDescription = if (busy) "Cancelar y cerrar" else "Cerrar selección",
                         tint = kuro.danger,
                         modifier = Modifier.size(15.dp)
                     )
@@ -332,7 +315,7 @@ fun BoxScope.WebImageSelectionHud(
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(4.dp))
-                        if (total > 0) {
+                        if (!state.isPreparingDownload && total > 0) {
                             LinearProgressIndicator(
                                 progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
                                 color = kuro.accent,
@@ -353,23 +336,54 @@ fun BoxScope.WebImageSelectionHud(
                             )
                         }
                     }
-                    if (isDownloading) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
-                                onClick = onClose,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                modifier = Modifier.heightIn(min = 36.dp)
-                            ) {
-                                Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(
-                                onClick = onCancelDownload,
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                modifier = Modifier.heightIn(min = 36.dp)
-                            ) {
-                                Text("Cancelar", color = kuro.danger, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = onBackground,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("web_sel_top_background")
+                    ) {
+                        Text(
+                            text = "Segundo plano",
+                            color = kuro.accent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("web_sel_cancel_download")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = null,
+                            tint = kuro.danger,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Cancelar",
+                            color = kuro.danger,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             } else {
