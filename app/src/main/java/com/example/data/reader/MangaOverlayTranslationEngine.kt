@@ -3141,23 +3141,28 @@ class MangaChapterTranslationCoordinator(
         awaitTask(translator.downloadModelIfNeeded(conditions))
         updateStage(MangaTranslationStage.RECEIVING_TRANSLATIONS)
 
-        val blocksOut = ArrayList<TranslatedTextBlockOverlay>(indexedInputs.size)
-        for ((id, item) in indexedInputs) {
-            if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return null
-            val translated = runCatching {
-                awaitTask(translator.translate(item.cleanedText)).trim()
-            }.getOrNull().orEmpty()
-            if (translated.isNotBlank()) {
-                blocksOut += buildOverlayBlock(
-                    blockId = id,
-                    extraction = item,
-                    translatedText = translated,
-                    detectedLang = effectiveSource,
-                    bitmap = workingBitmap
-                )
-            }
+        val blocksOut = java.util.Collections.synchronizedList(ArrayList<TranslatedTextBlockOverlay>(indexedInputs.size))
+        coroutineScope {
+            indexedInputs.map { (id, item) ->
+                async(Dispatchers.IO) {
+                    if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@async
+                    val translated = runCatching {
+                        awaitTask(translator.translate(item.cleanedText)).trim()
+                    }.getOrNull().orEmpty()
+                    if (translated.isNotBlank()) {
+                        val overlay = buildOverlayBlock(
+                            blockId = id,
+                            extraction = item,
+                            translatedText = translated,
+                            detectedLang = effectiveSource,
+                            bitmap = workingBitmap
+                        )
+                        blocksOut.add(overlay)
+                    }
+                }
+            }.awaitAll()
         }
-        return blocksOut
+        return blocksOut.toList()
     }
 
     private suspend fun runOcrWithAutoSelection(

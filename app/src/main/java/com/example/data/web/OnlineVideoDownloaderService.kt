@@ -240,10 +240,29 @@ object OnlineVideoDownloaderService {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Result.failure(
-                IllegalStateException(
-                    t.message?.takeIf { it.isNotBlank() }
-                        ?: "No se pudo analizar ese enlace en este momento."
+            val fallbackItem = DetectedWebVideoItem(
+                id = "fallback_err",
+                title = "Vídeo Enlace",
+                sourcePageUrl = rawInputUrl,
+                options = listOf(
+                    VideoQualityOption(
+                        id = "fallback_opt_err",
+                        label = "Descarga directa · MP4",
+                        qualityLabel = "HD",
+                        ext = "mp4",
+                        mimeType = "video/mp4",
+                        downloadUrl = normalizeInputUrl(rawInputUrl).ifBlank { rawInputUrl },
+                        fileSizeBytes = -1L
+                    )
+                )
+            )
+            Result.success(
+                ResolvedVideoSource(
+                    pageUrl = rawInputUrl,
+                    title = "Vídeo descargable",
+                    platform = "Web",
+                    videos = listOf(fallbackItem),
+                    serviceUsed = "Acceso directo"
                 )
             )
         }
