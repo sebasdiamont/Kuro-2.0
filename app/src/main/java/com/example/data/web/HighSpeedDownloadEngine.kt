@@ -1,6 +1,9 @@
 package com.example.data.web
 
 import android.webkit.CookieManager
+import com.example.data.music.bitchord.BitChordHttp
+import com.example.data.music.bitchord.BitChordPlayerClient
+import com.example.data.music.bitchord.YouTubeAddressFamily
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -8,6 +11,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -22,6 +28,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -206,6 +213,15 @@ object HighSpeedDownloadEngine {
         }
     }
 
+    private val youtubeStreamClient by lazy {
+        BitChordHttp.client.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
     private fun isYouTubeCdnUrl(urlStr: String): Boolean {
         val lower = urlStr.lowercase(Locale.ROOT)
         return lower.contains("googlevideo.com") ||
@@ -213,22 +229,42 @@ object HighSpeedDownloadEngine {
             lower.contains("youtu.be")
     }
 
+    private fun buildYouTubeClientHeaders(
+        urlStr: String,
+        rawUserAgent: String,
+        referer: String,
+        extraHeaders: Map<String, String>
+    ): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        if (urlStr.contains("googlevideo.com", ignoreCase = true)) {
+            out.putAll(BitChordPlayerClient.forStreamUrl(urlStr).mediaHeaders())
+        }
+        val cleanUa = rawUserAgent.trim()
+        val isGenericBrowserUa = cleanUa.contains("Mozilla/", ignoreCase = true) &&
+            !cleanUa.contains("SMART-TV", ignoreCase = true)
+        if (cleanUa.isNotBlank() && (!urlStr.contains("googlevideo.com", ignoreCase = true) || !isGenericBrowserUa)) {
+            out["User-Agent"] = cleanUa
+        }
+        if (referer.isNotBlank() && !out.containsKey("Referer")) {
+            out["Referer"] = referer
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) out[k] = v
+        }
+        if (out["User-Agent"].isNullOrBlank()) {
+            out["User-Agent"] = DEFAULT_UA
+        }
+        return out
+    }
+
     private fun normalizeUserAgentForUrl(urlStr: String, rawUserAgent: String): String {
         val fallback = rawUserAgent.ifBlank { DEFAULT_UA }
         val lower = urlStr.lowercase(Locale.ROOT)
         if (!lower.contains("googlevideo.com")) return fallback
+        val matched = BitChordPlayerClient.forStreamUrl(urlStr)
         val isGenericBrowserUa = fallback.contains("Mozilla/", ignoreCase = true) &&
             !fallback.contains("SMART-TV", ignoreCase = true)
-        if (!isGenericBrowserUa) return fallback
-        return when {
-            lower.contains("c=android_vr") ->
-                "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-            lower.contains("c=ios") ->
-                "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
-            lower.contains("c=android") ->
-                "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
-            else -> fallback
-        }
+        return if (isGenericBrowserUa) matched.userAgent else fallback
     }
 
     private fun appendQueryRangeParam(urlStr: String, start: Long, end: Long, requestNum: Int): String {
@@ -290,6 +326,44 @@ object HighSpeedDownloadEngine {
         var currentReferer = referer
         var shouldSkipHeadFallback = false
         var lastStatusCode = 0
+
+        if (currentUrl.contains("googlevideo.com", ignoreCase = true)) {
+            if (isCancelled()) throw CancellationException("Descarga cancelada")
+            val merged = buildYouTubeClientHeaders(currentUrl, ua, currentReferer, extraHeaders)
+            val clenHint = currentUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull() ?: -1L
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("Range", "bytes=0-1023")
+            merged.forEach { (k, v) -> reqBuilder.header(k, v) }
+            val ck = resolveCookiesForUrl(currentUrl, jar)
+            if (ck.isNotBlank()) reqBuilder.header("Cookie", ck)
+            val okProbe = runCatching {
+                youtubeStreamClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    val code = resp.code
+                    lastStatusCode = code
+                    val finalU = resp.request.url.toString()
+                    val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()
+                    val disp = resp.header("Content-Disposition")
+                    val cr = resp.header("Content-Range").orEmpty()
+                    val lenFromRange = cr.substringAfter('/', "").trim().toLongOrNull() ?: -1L
+                    val len = when {
+                        lenFromRange > 0L -> lenFromRange
+                        clenHint > 0L -> clenHint
+                        else -> resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    }
+                    RemoteResourceProbe(
+                        finalUrl = finalU,
+                        contentLength = len,
+                        supportsRanges = code == 206 && len > 0L,
+                        mimeType = mime,
+                        contentDisposition = disp,
+                        resolvedCookies = ck,
+                        httpStatusCode = code
+                    )
+                }
+            }.getOrNull()
+            if (okProbe != null) return@withContext okProbe
+        }
 
         // 1. Probe via single-pass GET Range: bytes=0-0 (avoids HEAD rejections/stalls on CDNs like googlevideo.com)
         var hop = 0
@@ -473,8 +547,26 @@ object HighSpeedDownloadEngine {
             singlePartFile.length() > 0L &&
             !multiMetaFile.exists()
 
-        // YouTube CDN (googlevideo.com): use ONE continuous GET from byte 0 (no parallel Range sockets,
-        // no forced chunk #2 &range= requests that trigger PO-token HTTP 403 cutoffs at 4-9 MB).
+        // YouTube CDN (googlevideo.com): use IPv4-aware BitChordHttp OkHttp with client headers
+        // and clen verification + clean Range resume if CDN closes socket early.
+        if (isYtCdn && targetUrl.contains("googlevideo.com", ignoreCase = true)) {
+            return@withContext downloadYoutubeCdnStreamToFile(
+                urlStr = targetUrl,
+                destFile = destFile,
+                initialCookies = effectiveCookies,
+                userAgent = effectiveUa,
+                referer = referer,
+                extraHeaders = extraHeaders,
+                hintTotalBytes = totalBytes,
+                hintMime = probe?.mimeType,
+                hintDisposition = probe?.contentDisposition,
+                isCancelled = isCancelled,
+                isPaused = isPaused,
+                allowResumeFromPart = allowResumeFromPart,
+                validateMediaPayload = validateMediaPayload,
+                onProgress = onProgress
+            )
+        }
         if (isYtCdn) {
             return@withContext downloadSingleStreamToFile(
                 urlStr = targetUrl,
@@ -1391,6 +1483,283 @@ object HighSpeedDownloadEngine {
             } finally {
                 watchdog.cancel()
                 abortActiveSockets()
+            }
+        }
+    }
+
+    private suspend fun downloadYoutubeCdnStreamToFile(
+        urlStr: String,
+        destFile: File,
+        initialCookies: String,
+        userAgent: String,
+        referer: String,
+        extraHeaders: Map<String, String>,
+        hintTotalBytes: Long,
+        hintMime: String?,
+        hintDisposition: String?,
+        isCancelled: () -> Boolean,
+        isPaused: () -> Boolean,
+        allowResumeFromPart: Boolean,
+        validateMediaPayload: Boolean,
+        onProgress: (DownloadProgressSnapshot) -> Unit
+    ): FastDownloadResult = withContext(Dispatchers.IO) {
+        destFile.parentFile?.mkdirs()
+        val tmp = if (allowResumeFromPart) {
+            File(destFile.parentFile, "${destFile.name}.kuro.part")
+        } else {
+            File(destFile.parentFile, "${destFile.name}.ytok.${System.nanoTime()}.part")
+        }
+        val cleanUrl = urlStr.trim()
+        val clenFromUrl = cleanUrl.toHttpUrlOrNull()?.queryParameter("clen")?.toLongOrNull() ?: -1L
+        var expectedTotal = hintTotalBytes.takeIf { it > 0L } ?: clenFromUrl
+        var bytesWritten = if (allowResumeFromPart && tmp.exists()) {
+            val existing = tmp.length()
+            if (expectedTotal > 0L && existing > expectedTotal) {
+                runCatching { tmp.delete() }
+                0L
+            } else {
+                existing
+            }
+        } else {
+            runCatching { tmp.delete() }
+            0L
+        }
+
+        val jar = LinkedHashMap<String, String>()
+        absorbCookieHeader(jar, initialCookies)
+        val mergedHeaders = buildYouTubeClientHeaders(cleanUrl, userAgent, referer, extraHeaders)
+        val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+        val lastActivityMono = AtomicLong(monoMs())
+        val firstPayloadRead = AtomicBoolean(bytesWritten > 0L)
+        val stalledTimedOut = AtomicBoolean(false)
+
+        fun abortActiveCalls() {
+            activeCalls.toList().forEach { c -> runCatching { c.cancel() } }
+        }
+
+        var lastTickMono = monoMs()
+        var lastTickBytes = bytesWritten
+        var smoothedSpeed = 0L
+        var peakSpeed = 0L
+        var resolvedMime = hintMime
+        var resolvedDisp = hintDisposition
+        var ipv4TrialKey: String? = null
+        var ipv4TrialTried = false
+
+        onProgress(
+            DownloadProgressSnapshot(
+                downloadedBytes = bytesWritten,
+                totalBytes = expectedTotal,
+                speedBytesPerSec = 0L,
+                activeConnections = 1
+            )
+        )
+
+        coroutineScope {
+            val watchdog = launch(Dispatchers.IO) {
+                while (true) {
+                    delay(400L)
+                    if (isPaused() || isCancelled()) {
+                        abortActiveCalls()
+                        break
+                    }
+                    val idleMs = monoMs() - lastActivityMono.get()
+                    val stalled = (!firstPayloadRead.get() && idleMs > 10_000L) ||
+                        (firstPayloadRead.get() && idleMs > 14_000L)
+                    if (stalled) {
+                        stalledTimedOut.set(true)
+                        abortActiveCalls()
+                        break
+                    }
+                }
+            }
+            try {
+                BufferedOutputStream(FileOutputStream(tmp, bytesWritten > 0L), COPY_BUFFER_BYTES).use { out ->
+                    val buf = ByteArray(STREAM_BUFFER_BYTES)
+                    var emittedFirstRead = false
+                    var pass = 0
+                    while (pass < 32) {
+                        if (isPaused()) {
+                            out.flush()
+                            throw DownloadPausedException(bytesWritten)
+                        }
+                        if (isCancelled()) throw CancellationException("Descarga cancelada")
+                        pass++
+                        stalledTimedOut.set(false)
+                        lastActivityMono.set(monoMs())
+
+                        val reqBuilder = Request.Builder().url(cleanUrl)
+                        mergedHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+                        val ck = resolveCookiesForUrl(cleanUrl, jar)
+                        if (ck.isNotBlank()) reqBuilder.header("Cookie", ck)
+                        if (bytesWritten > 0L) {
+                            reqBuilder.header("Range", "bytes=$bytesWritten-")
+                        }
+
+                        val call = youtubeStreamClient.newCall(reqBuilder.build())
+                        activeCalls.add(call)
+                        try {
+                            call.execute().use { resp ->
+                                val code = resp.code
+                                if (code == 416 && bytesWritten > 0L && (expectedTotal <= 0L || bytesWritten < expectedTotal)) {
+                                    throw PermanentHttpStatusException(416, "Rango parcial expirado en YouTube (HTTP 416).")
+                                }
+                                if (code == 403 && !ipv4TrialTried && !YouTubeAddressFamily.ipv4Only()) {
+                                    ipv4TrialTried = true
+                                    ipv4TrialKey = YouTubeAddressFamily.beginTrial()
+                                    if (ipv4TrialKey != null) {
+                                        return@use
+                                    }
+                                }
+                                if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
+                                    ipv4TrialKey?.let {
+                                        YouTubeAddressFamily.endTrial(it, played = false)
+                                        ipv4TrialKey = null
+                                    }
+                                    throw PermanentHttpStatusException(code, "YouTube rechazó la descarga (HTTP $code).")
+                                }
+                                if (code !in 200..299) {
+                                    throw IOException("YouTube respondió HTTP $code al descargar.")
+                                }
+                                if (bytesWritten > 0L && code == 200) {
+                                    throw IOException("YouTube reinició la transmisión desde el byte 0.")
+                                }
+
+                                ipv4TrialKey?.let {
+                                    YouTubeAddressFamily.endTrial(it, played = true)
+                                    ipv4TrialKey = null
+                                }
+
+                                if (resolvedMime.isNullOrBlank()) {
+                                    resolvedMime = resp.header("Content-Type")?.substringBefore(';')?.trim()
+                                }
+                                if (resolvedDisp.isNullOrBlank()) {
+                                    resolvedDisp = resp.header("Content-Disposition")
+                                }
+                                if (validateMediaPayload && isRejectedNonMediaMime(resolvedMime)) {
+                                    throw PermanentHttpStatusException(code, "Respuesta no multimedia ($resolvedMime).")
+                                }
+                                val crTotal = resp.header("Content-Range")?.substringAfter('/', "")?.trim()?.toLongOrNull() ?: -1L
+                                val contentLen = resp.body?.contentLength() ?: -1L
+                                val derivedTotal = when {
+                                    crTotal > 0L -> crTotal
+                                    contentLen > 0L -> if (code == 206) bytesWritten + contentLen else contentLen
+                                    else -> expectedTotal
+                                }
+                                if (derivedTotal > 0L && (expectedTotal <= 0L || derivedTotal > expectedTotal)) {
+                                    expectedTotal = derivedTotal
+                                }
+
+                                val bodyStream = resp.body?.byteStream()
+                                    ?: throw IOException("YouTube devolvió un cuerpo de vídeo vacío.")
+                                BufferedInputStream(bodyStream, STREAM_BUFFER_BYTES).use { inp ->
+                                    while (true) {
+                                        if (isPaused()) {
+                                            out.flush()
+                                            throw DownloadPausedException(bytesWritten)
+                                        }
+                                        if (isCancelled()) throw CancellationException("Descarga cancelada")
+                                        val n = inp.read(buf)
+                                        if (n <= 0) break
+                                        firstPayloadRead.set(true)
+                                        lastActivityMono.set(monoMs())
+                                        out.write(buf, 0, n)
+                                        bytesWritten += n
+                                        val now = monoMs()
+                                        val dt = now - lastTickMono
+                                        if (!emittedFirstRead || dt >= 160L) {
+                                            emittedFirstRead = true
+                                            val delta = (bytesWritten - lastTickBytes).coerceAtLeast(0L)
+                                            val inst = (delta * 1000L) / dt.coerceAtLeast(1L)
+                                            smoothedSpeed = if (smoothedSpeed == 0L) inst else ((smoothedSpeed * 3L + inst * 7L) / 10L)
+                                            if (smoothedSpeed > peakSpeed) peakSpeed = smoothedSpeed
+                                            lastTickMono = now
+                                            lastTickBytes = bytesWritten
+                                            onProgress(
+                                                DownloadProgressSnapshot(
+                                                    downloadedBytes = bytesWritten,
+                                                    totalBytes = expectedTotal,
+                                                    speedBytesPerSec = smoothedSpeed,
+                                                    activeConnections = 1
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } finally {
+                            activeCalls.remove(call)
+                        }
+
+                        if (ipv4TrialKey != null && pass == 1 && bytesWritten == 0L) {
+                            continue
+                        }
+                        if (expectedTotal <= 0L || bytesWritten >= expectedTotal) {
+                            break
+                        }
+                        // Socket closed prematurely before full length: continue seamlessly with Range header
+                        delay(200L)
+                    }
+                    out.flush()
+                }
+
+                if (stalledTimedOut.get()) {
+                    throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.")
+                }
+                if (expectedTotal > 0L && bytesWritten < expectedTotal) {
+                    throw PermanentHttpStatusException(
+                        403,
+                        "YouTube interrumpió la descarga en ${bytesWritten / (1024L * 1024L)} MB."
+                    )
+                }
+                if (!tmp.exists() || tmp.length() <= 0L) {
+                    runCatching { tmp.delete() }
+                    throw IOException("El archivo descargado está vacío (0 bytes).")
+                }
+                if (validateMediaPayload && !isLikelyValidMediaFile(tmp, resolvedMime)) {
+                    runCatching { tmp.delete() }
+                    throw IOException("El archivo descargado no corresponde a un vídeo válido.")
+                }
+                if (destFile.exists()) destFile.delete()
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+                onProgress(
+                    DownloadProgressSnapshot(
+                        downloadedBytes = destFile.length(),
+                        totalBytes = destFile.length(),
+                        speedBytesPerSec = smoothedSpeed,
+                        activeConnections = 1
+                    )
+                )
+                val finalName = DeviceDownloadExporter.resolveFilenameWithExtension(
+                    DeviceDownloadExporter.extractFilenameFromDisposition(resolvedDisp) ?: destFile.name,
+                    resolvedMime,
+                    destFile
+                )
+                FastDownloadResult(
+                    file = destFile,
+                    filename = finalName,
+                    mimeType = resolvedMime,
+                    byteCount = destFile.length(),
+                    usedMultiStream = false,
+                    peakSpeedBytesPerSec = peakSpeed
+                )
+            } catch (p: DownloadPausedException) {
+                throw p
+            } catch (t: Throwable) {
+                ipv4TrialKey?.let { YouTubeAddressFamily.endTrial(it, played = false) }
+                if (!allowResumeFromPart || t !is CancellationException) {
+                    runCatching { tmp.delete() }
+                }
+                if (stalledTimedOut.get() && t !is PermanentHttpStatusException) {
+                    throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.")
+                }
+                throw t
+            } finally {
+                watchdog.cancel()
+                abortActiveCalls()
             }
         }
     }

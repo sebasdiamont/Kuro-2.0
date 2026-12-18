@@ -2,6 +2,8 @@ package com.example.data.web
 
 import android.content.Context
 import com.example.data.music.KuroNewPipeAudioResolver
+import com.example.data.music.bitchord.BitChordPlayerClient
+import com.example.data.music.bitchord.BitChordStreamResolver
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoInfo
@@ -25,6 +27,8 @@ import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.File
 import java.net.URL
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Multi-engine, self-healing video extraction & recovery engine for Kuro 2.0.
@@ -284,10 +288,14 @@ object UniversalVideoExtractorEngine {
      */
     suspend fun resolveYoutubeWithNewPipe(
         cleanUrl: String,
-        timeoutMs: Long = 9_500L
+        timeoutMs: Long = 9_500L,
+        context: Context? = null
     ): ResolvedVideoSource? = withTimeoutOrNull(timeoutMs) {
         withContext(Dispatchers.IO) {
             runCatching {
+                if (context != null) {
+                    runCatching { BitChordStreamResolver.installEarly(context.applicationContext) }
+                }
                 KuroNewPipeAudioResolver.init()
                 val info = StreamInfo.getInfo(ServiceList.YouTube, cleanUrl)
                 mapNewPipeStreamInfoToResolved(info, cleanUrl)
@@ -307,6 +315,9 @@ object UniversalVideoExtractorEngine {
             val mime = vs.format?.mimeType?.takeIf { it.isNotBlank() } ?: "video/mp4"
             val qLabel = vs.resolution.takeIf { it.isNotBlank() }
                 ?: if (vs.height > 0) "${vs.height}p" else "SD"
+            val clientHdrs = if (dlUrl.contains("googlevideo.com", true)) {
+                BitChordPlayerClient.forStreamUrl(dlUrl).mediaHeaders()
+            } else emptyMap()
             candidates.add(
                 YoutubeHybridExtractor.StreamCandidate(
                     id = "np_mux_$idx",
@@ -322,6 +333,7 @@ object UniversalVideoExtractorEngine {
                     isMuxed = true,
                     isVideo = true,
                     isAudio = true,
+                    headers = clientHdrs,
                     formatId = vs.itag.takeIf { it > 0 }?.toString().orEmpty()
                 )
             )
@@ -337,6 +349,9 @@ object UniversalVideoExtractorEngine {
                 mime.contains("webm", true) -> "vp9"
                 else -> vs.itagItem?.codec?.takeIf { it.isNotBlank() } ?: "avc1"
             }
+            val clientHdrs = if (dlUrl.contains("googlevideo.com", true)) {
+                BitChordPlayerClient.forStreamUrl(dlUrl).mediaHeaders()
+            } else emptyMap()
             candidates.add(
                 YoutubeHybridExtractor.StreamCandidate(
                     id = "np_vo_$idx",
@@ -352,6 +367,7 @@ object UniversalVideoExtractorEngine {
                     isMuxed = false,
                     isVideo = true,
                     isAudio = false,
+                    headers = clientHdrs,
                     formatId = vs.itag.takeIf { it > 0 }?.toString().orEmpty()
                 )
             )
@@ -362,6 +378,9 @@ object UniversalVideoExtractorEngine {
             if (!dlUrl.startsWith("http")) return@forEachIndexed
             val mime = aud.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
             val bps = if (aud.averageBitrate > 0) aud.averageBitrate * 1000 else aud.bitrate.coerceAtLeast(0)
+            val clientHdrs = if (dlUrl.contains("googlevideo.com", true)) {
+                BitChordPlayerClient.forStreamUrl(dlUrl).mediaHeaders()
+            } else emptyMap()
             candidates.add(
                 YoutubeHybridExtractor.StreamCandidate(
                     id = "np_aud_$idx",
@@ -377,6 +396,7 @@ object UniversalVideoExtractorEngine {
                     isMuxed = false,
                     isVideo = false,
                     isAudio = true,
+                    headers = clientHdrs,
                     formatId = aud.itag.takeIf { it > 0 }?.toString().orEmpty()
                 )
             )
