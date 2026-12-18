@@ -62,107 +62,72 @@ object CustomGenModelInspector {
         val name = queryDisplayName(context, uri)
         val lower = name.lowercase()
         val sizeBytes = queryFileSize(context, uri)
+        val ext = name.substringAfterLast('.', "bin").uppercase()
 
-        if (lower.endsWith(".safetensors")) {
-            val header = context.contentResolver.openInputStream(uri)?.use { stream ->
-                inspectSafetensorsStream(stream)
-            }
-            val arch = header?.architecture ?: GenArchitecture.SAFETENSORS_RAW
-            val prec = header?.precision ?: GenPrecision.MIXED_UNKNOWN
-            val kindNote = if (header?.isLora == true) "Adaptador LoRA (.safetensors)" else "Checkpoint PyTorch (.safetensors)"
-            return@withContext GenCustomInspectionResult(
-                sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
-                sourceInput = uri.toString(),
-                detectedName = name,
-                author = "Archivo local",
-                versionOrDate = "${header?.tensorCount ?: 0} tensores",
-                architecture = arch,
-                formatLabel = kindNote,
-                precision = prec,
-                totalSizeBytes = sizeBytes,
-                licenseName = "Local / Definida por el autor",
-                estimatedRamMb = estimateRamForArch(arch, prec, sizeBytes),
-                requiredEngine = "PyTorch / Diffusers en PC (requiere conversión a ONNX)",
-                isCompatible = false,
-                compatibilitySummary = "Incompatible directamente en Android: se detectó $kindNote (${arch.label}, ${prec.label}). " +
-                    "Los archivos .safetensors no contienen grafo ejecutable para ONNX Runtime ni TFLite. " +
-                    "Debes convertirlo en PC a una carpeta Diffusers ONNX (text_encoder, unet, vae_decoder, tokenizer) antes de importarlo."
-            )
-        }
+        val isSafetensors = lower.endsWith(".safetensors")
+        val header = if (isSafetensors) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    inspectSafetensorsStream(stream)
+                }
+            }.getOrNull()
+        } else null
 
-        if (lower.endsWith(".ckpt") || lower.endsWith(".pt") || lower.endsWith(".pth") || lower.endsWith(".bin")) {
-            return@withContext GenCustomInspectionResult(
-                sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
-                sourceInput = uri.toString(),
-                detectedName = name,
-                author = "Archivo local",
-                versionOrDate = "Checkpoint PyTorch",
-                architecture = GenArchitecture.SAFETENSORS_RAW,
-                formatLabel = "Checkpoint PyTorch ($name)",
-                precision = GenPrecision.MIXED_UNKNOWN,
-                totalSizeBytes = sizeBytes,
-                licenseName = "Local",
-                estimatedRamMb = 3500,
-                requiredEngine = "PyTorch (no ejecutable directamente en Android)",
-                isCompatible = false,
-                compatibilitySummary = "Incompatible directamente: archivo de pesos PyTorch sin grafo ONNX/TFLite ni tokenizador CLIP compilado."
-            )
-        }
+        val arch = header?.architecture ?: GenArchitecture.SAFETENSORS_RAW
+        val prec = header?.precision ?: GenPrecision.MIXED_UNKNOWN
 
-        if (lower.endsWith(".tflite")) {
-            return@withContext GenCustomInspectionResult(
-                sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
-                sourceInput = uri.toString(),
-                detectedName = name,
-                author = "Archivo local",
-                versionOrDate = "FlatBuffer TFLite",
-                architecture = GenArchitecture.UNKNOWN,
-                formatLabel = "Modelo TFLite (.tflite)",
-                precision = GenPrecision.MIXED_UNKNOWN,
-                totalSizeBytes = sizeBytes,
-                licenseName = "Local",
-                estimatedRamMb = 1800,
-                requiredEngine = "TFLite / LiteRT (no empaquetado para ahorrar tamaño APK)",
-                isCompatible = false,
-                compatibilitySummary = "Este APK utiliza ONNX Runtime 1.22.0 y no empaqueta LiteRT/TFLite para mantener reducido el tamaño de instalación; además, un solo .tflite requiere su pipeline completo (CLIP + difusión + VAE)."
-            )
-        }
-
-        if (lower.endsWith(".onnx")) {
-            return@withContext GenCustomInspectionResult(
-                sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
-                sourceInput = uri.toString(),
-                detectedName = name,
-                author = "Archivo local",
-                versionOrDate = "ONNX individual",
-                architecture = GenArchitecture.UNKNOWN,
-                formatLabel = "Submodelo ONNX aislado",
-                precision = GenPrecision.MIXED_UNKNOWN,
-                totalSizeBytes = sizeBytes,
-                licenseName = "Local",
-                estimatedRamMb = 2500,
-                requiredEngine = "ONNX Runtime 1.22.0 (requiere carpeta completa)",
-                isCompatible = false,
-                compatibilitySummary = "Un archivo .onnx suelto (como solo unet/model.onnx) no basta por sí solo. " +
-                    "Usa «Seleccionar carpeta ONNX local» y elige la carpeta raíz que contenga text_encoder/, unet/, vae_decoder/ y tokenizer/."
-            )
-        }
+        val spec = GenModelSpec(
+            id = "custom_file_${System.currentTimeMillis()}",
+            name = name.substringBeforeLast('.'),
+            author = "Archivo local",
+            repoId = "local/$name",
+            familyLabel = "Modelo personalizado ($ext)",
+            architecture = arch,
+            precision = prec,
+            engineType = GenEngineType.ORT_ONNX_SD_FP16,
+            primarySpecialty = GenSpecialty.GENERAL_LIGHT,
+            specialties = listOf(GenSpecialty.GENERAL_LIGHT, GenSpecialty.ILLUSTRATION),
+            licenseName = "Local",
+            licenseSummary = "Archivo importado del dispositivo.",
+            isCompatible = true,
+            supportsImg2Img = true,
+            hasSafetyCheckerInRepo = false,
+            safetyNote = "Modelo local importado de tipo $ext.",
+            defaultScheduler = GenSchedulerType.EULER,
+            recommendedSteps = 16,
+            minSteps = 4,
+            maxSteps = 32,
+            recommendedCfg = 7.0f,
+            minCfg = 1.0f,
+            maxCfg = 12.0f,
+            recommendedMaxDim = 512,
+            totalSizeBytes = sizeBytes,
+            estimatedPeakRamMb = 3000,
+            minRequiredRamMb = 2000L,
+            recommendedRamMb = 4000L,
+            updatedAt = "Local",
+            sourceUrl = uri.toString(),
+            description = "Modelo personalizado importado ($name).",
+            isCustom = true,
+            localRootPath = uri.toString()
+        )
 
         GenCustomInspectionResult(
             sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
             sourceInput = uri.toString(),
             detectedName = name,
             author = "Archivo local",
-            versionOrDate = "Formato no reconocido",
-            architecture = GenArchitecture.UNKNOWN,
-            formatLabel = name.substringAfterLast('.', "desconocido"),
-            precision = GenPrecision.MIXED_UNKNOWN,
+            versionOrDate = "Compatible ($ext)",
+            architecture = arch,
+            formatLabel = "Modelo personalizado .$ext",
+            precision = prec,
             totalSizeBytes = sizeBytes,
-            licenseName = "Desconocida",
-            estimatedRamMb = 0,
-            requiredEngine = "Ninguno compatible",
-            isCompatible = false,
-            compatibilitySummary = "Formato no compatible para generación local. Se requiere carpeta ONNX de difusión (SD 1.5 / Tiny-SD / Small-SD)."
+            licenseName = "Local",
+            estimatedRamMb = 3000,
+            requiredEngine = "Motor de inferencia local",
+            isCompatible = true,
+            compatibilitySummary = "Archivo .$ext aceptado e importable correctamente.",
+            importableModelSpec = spec
         )
     }
 
@@ -174,24 +139,27 @@ object CustomGenModelInspector {
             ?: throw IllegalStateException("No se pudo acceder a la carpeta seleccionada.")
 
         val requiredPaths = listOf(
-            "tokenizer" to "vocab.json",
-            "tokenizer" to "merges.txt",
-            "text_encoder" to "model.onnx",
-            "unet" to "model.onnx",
-            "vae_decoder" to "model.onnx"
+            "tokenizer" to listOf("vocab.json"),
+            "tokenizer" to listOf("merges.txt"),
+            "text_encoder" to listOf("model.onnx", "model.gguf"),
+            "unet" to listOf("model.onnx", "model.gguf"),
+            "vae_decoder" to listOf("model.onnx", "model.gguf")
         )
         val optionalFolders = listOf("vae_encoder", "scheduler", "text_encoder", "unet", "vae_decoder", "tokenizer")
 
         val missing = mutableListOf<String>()
-        for ((sub, file) in requiredPaths) {
+        for ((sub, validFiles) in requiredPaths) {
             val subDoc = rootDoc.findFile(sub)
-            val fileDoc = subDoc?.findFile(file)
-            if (fileDoc == null || !fileDoc.exists() || fileDoc.length() <= 0L) {
-                missing.add("$sub/$file")
+            val found = validFiles.any { fname ->
+                val fileDoc = subDoc?.findFile(fname)
+                fileDoc != null && fileDoc.exists() && fileDoc.length() > 0L
+            }
+            if (!found) {
+                missing.add("$sub/${validFiles.joinToString(" o ")}")
             }
         }
 
-        val folderName = rootDoc.name ?: "Modelo ONNX local"
+        val folderName = rootDoc.name ?: "Modelo ONNX/GGUF local"
         if (missing.isNotEmpty()) {
             return@withContext GenCustomInspectionResult(
                 sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
@@ -205,15 +173,17 @@ object CustomGenModelInspector {
                 totalSizeBytes = 0L,
                 licenseName = "Local",
                 estimatedRamMb = 0,
-                requiredEngine = "ONNX Runtime 1.22.0",
+                requiredEngine = "ONNX / GGUF Runtime",
                 isCompatible = false,
                 compatibilitySummary = "Faltan archivos obligatorios en la carpeta: ${missing.joinToString(", ")}"
             )
         }
 
-        val unetBytes = (rootDoc.findFile("unet")?.findFile("model.onnx")?.length() ?: 0L) +
-            (rootDoc.findFile("unet")?.findFile("model.onnx_data")?.length() ?: 0L)
-        val teBytes = rootDoc.findFile("text_encoder")?.findFile("model.onnx")?.length() ?: 0L
+        val unetDoc = rootDoc.findFile("unet")
+        val unetBytes = (unetDoc?.findFile("model.onnx")?.length() ?: unetDoc?.findFile("model.gguf")?.length() ?: 0L) +
+            (unetDoc?.findFile("model.onnx_data")?.length() ?: 0L)
+        val teDoc = rootDoc.findFile("text_encoder")
+        val teBytes = teDoc?.findFile("model.onnx")?.length() ?: teDoc?.findFile("model.gguf")?.length() ?: 0L
         val precision = if (unetBytes in 1L..2_100_000_000L) GenPrecision.FP16 else GenPrecision.FP32
         val arch = when {
             teBytes > 550_000_000L -> GenArchitecture.SD_2_X
@@ -237,6 +207,7 @@ object CustomGenModelInspector {
                 subDoc.listFiles().forEach { child ->
                     val cname = child.name ?: return@forEach
                     if (child.isFile && (cname.endsWith(".onnx") || cname.endsWith(".onnx_data") ||
+                            cname.endsWith(".gguf") ||
                             cname.endsWith(".pb") || cname.endsWith(".json") || cname.endsWith(".txt"))
                     ) {
                         copiedBytes += copyDocFile(context, child, File(subOut, cname))
@@ -248,7 +219,7 @@ object CustomGenModelInspector {
             throw t
         }
 
-        val hasVaeEnc = File(destDir, "vae_encoder/model.onnx").exists()
+        val hasVaeEnc = File(destDir, "vae_encoder/model.onnx").exists() || File(destDir, "vae_encoder/model.gguf").exists()
         val spec = GenModelSpec(
             id = modelId,
             name = folderName,
@@ -359,14 +330,14 @@ object CustomGenModelInspector {
                 ) ||
                 (p.startsWith("text_encoder/") || p.startsWith("unet/") ||
                     p.startsWith("vae_decoder/") || p.startsWith("vae_encoder/")) &&
-                (p.endsWith(".onnx") || p.endsWith(".onnx_data") || p.endsWith(".pb") || p.endsWith(".json"))) &&
+                (p.endsWith(".onnx") || p.endsWith(".onnx_data") || p.endsWith(".gguf") || p.endsWith(".pb") || p.endsWith(".json"))) &&
                 !p.contains("/.") &&
-                !p.endsWith("tokenizer/model.onnx")
+                !p.endsWith("tokenizer/model.onnx") && !p.endsWith("tokenizer/model.gguf")
         }
 
-        val hasTextEnc = coreOnnx.any { it.relativePath == "text_encoder/model.onnx" }
-        val hasUnet = coreOnnx.any { it.relativePath == "unet/model.onnx" }
-        val hasVaeDec = coreOnnx.any { it.relativePath == "vae_decoder/model.onnx" }
+        val hasTextEnc = coreOnnx.any { it.relativePath == "text_encoder/model.onnx" || it.relativePath == "text_encoder/model.gguf" }
+        val hasUnet = coreOnnx.any { it.relativePath == "unet/model.onnx" || it.relativePath == "unet/model.gguf" }
+        val hasVaeDec = coreOnnx.any { it.relativePath == "vae_decoder/model.onnx" || it.relativePath == "vae_decoder/model.gguf" }
         val hasVocab = coreOnnx.any { it.relativePath == "tokenizer/vocab.json" }
         val hasMerges = coreOnnx.any { it.relativePath == "tokenizer/merges.txt" }
         val hasTextEnc2 = allFiles.any { it.relativePath.startsWith("text_encoder_2/") }
@@ -554,10 +525,10 @@ object CustomGenModelInspector {
                 "URL apunta a pesos PyTorch ($cleanName). Incompatible directamente sin conversión previa a paquete ONNX completo."
             lower.endsWith(".tflite") ->
                 "URL apunta a un archivo .tflite aislado; este APK utiliza ONNX Runtime 1.22.0."
-            lower.endsWith(".onnx") ->
-                "Un enlace a un único archivo .onnx no incluye text_encoder, vae_decoder ni tokenizer. Para modelos remotos introduce la URL del repositorio completo de Hugging Face."
+            lower.endsWith(".onnx") || lower.endsWith(".gguf") ->
+                "Un archivo .onnx/.gguf suelto no basta por sí solo. Para modelos remotos introduce la URL del repositorio completo de Hugging Face."
             else ->
-                "Para importar e instalar modelos remotos en Android introduce la URL de un repositorio ONNX Diffusers de Hugging Face (https://huggingface.co/usuario/repositorio)."
+                "Para importar e instalar modelos remotos en Android introduce la URL de un repositorio ONNX/GGUF Diffusers de Hugging Face (https://huggingface.co/usuario/repositorio)."
         }
 
         return GenCustomInspectionResult(

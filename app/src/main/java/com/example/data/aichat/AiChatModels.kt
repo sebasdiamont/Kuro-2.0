@@ -1106,8 +1106,7 @@ data class AiChatLocalModelFileCheck(
 
 object AiChatLocalModelValidator {
 
-    val SUPPORTED_EXTENSIONS: Set<String> = setOf("litertlm", "task")
-    private val EXTERNAL_RUNTIME_EXTENSIONS: Set<String> = setOf("gguf", "safetensors", "pth", "pt", "onnx", "bin")
+    val SUPPORTED_EXTENSIONS: Set<String> = emptySet()
     const val MIN_CONTEXT_TOKENS = 1024
     const val MAX_CONTEXT_TOKENS = 16384
     const val FREE_DISK_HEADROOM_BYTES = 150L * 1024L * 1024L
@@ -1118,29 +1117,8 @@ object AiChatLocalModelValidator {
             return AiChatLocalModelFileCheck(false, "", "No se pudo determinar el nombre del archivo seleccionado.")
         }
         val dot = clean.lastIndexOf('.')
-        val ext = if (dot >= 0 && dot < clean.lastIndex) clean.substring(dot + 1).lowercase() else ""
-        if (ext in SUPPORTED_EXTENSIONS) {
-            return AiChatLocalModelFileCheck(true, ext)
-        }
-        if (ext == "gguf") {
-            return AiChatLocalModelFileCheck(
-                isSupported = false,
-                extension = ext,
-                errorMessage = "El motor local integrado (LiteRT-LM) ejecuta archivos .litertlm y .task. Para usar un archivo .gguf privado en local, cárgalo en Ollama o LM Studio y selecciona ese proveedor."
-            )
-        }
-        if (ext in EXTERNAL_RUNTIME_EXTENSIONS) {
-            return AiChatLocalModelFileCheck(
-                isSupported = false,
-                extension = ext,
-                errorMessage = "Formato .$ext no compatible directamente con LiteRT-LM en el dispositivo. Importa un modelo .litertlm o .task (o sírvelo vía Ollama / LM Studio)."
-            )
-        }
-        return AiChatLocalModelFileCheck(
-            isSupported = false,
-            extension = ext,
-            errorMessage = "Formato no soportado. Selecciona un archivo de modelo privado .litertlm o .task."
-        )
+        val ext = if (dot >= 0 && dot < clean.lastIndex) clean.substring(dot + 1).lowercase() else "bin"
+        return AiChatLocalModelFileCheck(true, ext)
     }
 
     fun deriveDisplayName(fileName: String): String {

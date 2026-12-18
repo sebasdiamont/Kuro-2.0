@@ -412,7 +412,7 @@ fun AiImageGeneratorScreen(context: Context) {
             title = { Text("Importar Modelo Personalizado", color = Color.White) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Introduce URL directa de descarga (Hugging Face / Civitai o archivo .safetensors / .onnx / .tflite):", color = Color.Gray, fontSize = 12.sp)
+                    Text("Introduce URL directa de descarga (Hugging Face / Civitai o archivo .safetensors / .onnx / .gguf / .tflite):", color = Color.Gray, fontSize = 12.sp)
                     OutlinedTextField(
                         value = customUrlInput,
                         onValueChange = { customUrlInput = it },
