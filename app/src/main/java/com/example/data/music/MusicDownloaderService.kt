@@ -670,8 +670,8 @@ class MusicDownloaderService(
                         HighSpeedDownloadEngine.downloadToFileFast(
                             urlStr = resolvedStream.url,
                             destFile = extStage,
-                            userAgent = ua,
-                            referer = ref,
+                            userAgent = ua.orEmpty(),
+                            referer = ref.orEmpty(),
                             extraHeaders = streamHeaders,
                             maxParallelSegments = 3,
                             isCancelled = { cancelledIds.contains(task.id) },
