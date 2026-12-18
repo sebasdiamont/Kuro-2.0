@@ -12,9 +12,16 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * Encrypted credential vault for AI Chat API keys and the optional proxy password.
@@ -90,6 +97,18 @@ class AiChatStore(context: Context) {
     private val indexFile = File(rootDir, "conversations_index.json")
 
     private val fileLock = Any()
+
+    private val repoDownloadClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     init {
         rootDir.mkdirs()
@@ -433,6 +452,185 @@ class AiChatStore(context: Context) {
             stagingDir?.deleteRecursively()
             Result.failure(IllegalArgumentException(t.message ?: "No se pudo importar el modelo privado."))
         }
+    }
+
+    suspend fun downloadUncensoredRepoModel(
+        spec: AiChatUncensoredRepoModel,
+        onCallCreated: (Call) -> Unit,
+        onProgress: (downloadedBytes: Long, totalBytes: Long, bytesPerSecond: Long) -> Unit,
+        onVerifying: () -> Unit
+    ): Result<AiChatLocalModel> = withContext(Dispatchers.IO) {
+        val modelId = AiChatUrlValidator.sanitizeId(spec.localModelId)
+        val safeFileName = AiChatLocalModelValidator.sanitizeModelFileName(spec.fileName)
+        val modelFolder = File(modelsDir, modelId)
+        val finalFile = File(modelFolder, safeFileName)
+        val partFile = File(modelFolder, "$safeFileName.part")
+        try {
+            modelsDir.mkdirs()
+            val canonicalRoot = modelsDir.canonicalPath + File.separator
+            modelFolder.mkdirs()
+            if (!partFile.canonicalPath.startsWith(canonicalRoot) || !finalFile.canonicalPath.startsWith(canonicalRoot)) {
+                throw SecurityException("Ruta de destino fuera del directorio de modelos.")
+            }
+
+            // Fast path if final file is already intact on disk
+            if (finalFile.isFile && finalFile.length() == spec.sizeBytes) {
+                onVerifying()
+                if (sha256Hex(finalFile).equals(spec.sha256, ignoreCase = true)) {
+                    return@withContext Result.success(buildRepoLocalModel(spec, modelId, safeFileName, finalFile))
+                }
+                finalFile.delete()
+            }
+
+            var existingBytes = if (partFile.isFile) partFile.length() else 0L
+            if (existingBytes > spec.sizeBytes) {
+                partFile.delete()
+                existingBytes = 0L
+            }
+
+            val remainingNeeded = (spec.sizeBytes - existingBytes).coerceAtLeast(0L) +
+                AiChatLocalModelValidator.FREE_DISK_HEADROOM_BYTES
+            val available = runCatching { StatFs(modelsDir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
+            if (available < remainingNeeded) {
+                val neededMb = (remainingNeeded / (1024L * 1024L)).coerceAtLeast(1L)
+                val availMb = (available / (1024L * 1024L)).coerceAtLeast(0L)
+                return@withContext Result.failure(
+                    IllegalArgumentException("Espacio insuficiente: se requieren ~${neededMb} MB libres y hay ${availMb} MB.")
+                )
+            }
+
+            onProgress(existingBytes, spec.sizeBytes, 0L)
+
+            val reqBuilder = Request.Builder()
+                .url(spec.downloadUrl)
+                .header("Accept-Encoding", "identity")
+            if (existingBytes > 0L) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
+
+            val call = repoDownloadClient.newCall(reqBuilder.build())
+            onCallCreated(call)
+
+            call.execute().use { response ->
+                if (!response.isSuccessful && response.code != 416) {
+                    throw IOException("Error del servidor HTTP ${response.code}")
+                }
+                if (response.code == 416 && partFile.isFile && partFile.length() == spec.sizeBytes) {
+                    // Already complete
+                } else {
+                    val body = response.body ?: throw IOException("Respuesta vacía al descargar el modelo.")
+                    val appendMode = response.code == 206 && existingBytes > 0L
+                    var downloaded = if (appendMode) existingBytes else 0L
+                    if (!appendMode && existingBytes > 0L) {
+                        partFile.delete()
+                    }
+                    var lastEmitMs = System.currentTimeMillis()
+                    var speedWindowBytes = 0L
+                    var speedWindowStartMs = lastEmitMs
+                    var lastSpeedBps = 0L
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile, appendMode).use { output ->
+                            val buffer = ByteArray(256 * 1024)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                speedWindowBytes += read
+
+                                val now = System.currentTimeMillis()
+                                val speedElapsed = now - speedWindowStartMs
+                                if (speedElapsed >= 750L) {
+                                    lastSpeedBps = (speedWindowBytes * 1000L) / speedElapsed.coerceAtLeast(1L)
+                                    speedWindowBytes = 0L
+                                    speedWindowStartMs = now
+                                }
+                                if (now - lastEmitMs >= 220L) {
+                                    lastEmitMs = now
+                                    onProgress(downloaded.coerceAtMost(spec.sizeBytes), spec.sizeBytes, lastSpeedBps)
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                }
+            }
+
+            currentCoroutineContext().ensureActive()
+            if (!partFile.isFile || partFile.length() != spec.sizeBytes) {
+                throw IOException("Descarga incompleta (${partFile.length()} / ${spec.sizeBytes} bytes).")
+            }
+
+            onVerifying()
+            val actualHash = sha256Hex(partFile)
+            if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
+                partFile.delete()
+                throw IOException("Error de verificación SHA-256. Intenta descargarlo de nuevo.")
+            }
+
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+
+            Result.success(buildRepoLocalModel(spec, modelId, safeFileName, finalFile))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(IllegalArgumentException(t.message ?: "No se pudo descargar el modelo."))
+        }
+    }
+
+    suspend fun clearRepoPartialDownload(specId: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val modelId = AiChatUrlValidator.sanitizeId("repo_$specId")
+            val folder = File(modelsDir, modelId)
+            val canonicalRoot = modelsDir.canonicalPath + File.separator
+            if (folder.canonicalPath.startsWith(canonicalRoot) && folder.exists()) {
+                val hasInstalledModel = folder.listFiles()?.any { f ->
+                    f.isFile && !f.name.endsWith(".part")
+                } == true
+                if (!hasInstalledModel) {
+                    folder.deleteRecursively()
+                } else {
+                    folder.listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
+                }
+            }
+        }
+    }
+
+    private fun buildRepoLocalModel(
+        spec: AiChatUncensoredRepoModel,
+        modelId: String,
+        safeFileName: String,
+        finalFile: File
+    ): AiChatLocalModel = AiChatLocalModel(
+        id = modelId,
+        displayName = spec.displayName,
+        fileName = safeFileName,
+        filePath = finalFile.canonicalPath,
+        fileSizeBytes = finalFile.length(),
+        contextTokens = spec.contextTokens,
+        preferGpu = spec.preferGpu,
+        notes = "${spec.quantizationLabel} · ${spec.author} · Sin censura (100% offline)",
+        importedAtMs = System.currentTimeMillis(),
+        repoCatalogId = spec.id
+    )
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     suspend fun deleteLocalModelFiles(model: AiChatLocalModel) = withContext(Dispatchers.IO) {

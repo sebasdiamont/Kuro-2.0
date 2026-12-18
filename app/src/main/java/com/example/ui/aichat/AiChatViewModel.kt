@@ -29,7 +29,10 @@ import com.example.data.aichat.AiChatPromptMessage
 import com.example.data.aichat.AiChatProviderFormat
 import com.example.data.aichat.AiChatProviderProfile
 import com.example.data.aichat.AiChatProxyConfig
+import com.example.data.aichat.AiChatRepoDownloadState
+import com.example.data.aichat.AiChatRepoDownloadStatus
 import com.example.data.aichat.AiChatStore
+import com.example.data.aichat.AiChatUncensoredRepoModel
 import com.example.data.aichat.AiChatUrlValidator
 import com.example.data.aichat.DEFAULT_AI_CHAT_PROVIDERS
 import com.example.data.model.TranslationApiFormat
@@ -63,6 +66,7 @@ data class AiChatMessageTranslation(
     val originalContent: String,
     val translatedText: String = "",
     val targetLang: String = "Español",
+    val modelKey: String = "",
     val isLoading: Boolean = false,
     val error: String? = null,
     val isVisible: Boolean = true
@@ -80,6 +84,7 @@ data class AiChatUiState(
     val isSummarizing: Boolean = false,
     val isTestingConnection: Boolean = false,
     val modelImportState: AiChatModelImportState? = null,
+    val repoDownloads: Map<String, AiChatRepoDownloadState> = emptyMap(),
     val loadedLocalModelId: String? = null,
     val loadedLocalBackendLabel: String = "",
     val isLoadingLocalModel: Boolean = false,
@@ -122,6 +127,21 @@ data class AiChatUiState(
     val activeProviderMissingModel: Boolean
         get() = effectiveConfig.provider.requiresManualModelId && effectiveConfig.modelId.isBlank()
 
+    val activeChatModelDisplayLabel: String
+        get() = if (effectiveConfig.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+            activeLocalModel?.displayName ?: "Local privado"
+        } else {
+            effectiveConfig.modelId.ifBlank { effectiveConfig.provider.format.shortLabelEs }
+        }
+
+    val activeTranslationModelDisplayLabel: String
+        get() = if (effectiveConfig.translationProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+            globalConfig.localModels.firstOrNull { it.id == effectiveConfig.translationModelId }?.displayName
+                ?: "Local privado"
+        } else {
+            effectiveConfig.translationModelId.ifBlank { effectiveConfig.translationProvider.format.shortLabelEs }
+        }
+
     fun summariesForCharacter(characterId: String): List<AiChatConversationSummary> =
         conversationSummaries.filter { it.characterId == characterId }
 }
@@ -143,6 +163,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
     private val activeTranslationJobs = ConcurrentHashMap<String, Job>()
+    private val repoDownloadJobs = ConcurrentHashMap<String, Job>()
+    private val repoDownloadCalls = ConcurrentHashMap<String, Call>()
     private var modelImportJob: Job? = null
 
     init {
@@ -740,7 +762,11 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun translateMessage(messageId: String, targetLang: String = "Español") {
+    fun translateMessage(
+        messageId: String,
+        targetLang: String = "Español",
+        forceRetranslate: Boolean = false
+    ) {
         val state = _uiState.value
         val conversation = state.activeConversation ?: return
         val character = state.activeCharacter
@@ -752,11 +778,18 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         ).trim()
         if (renderedSource.isEmpty()) return
 
+        val effective = AiChatPromptBuilder.resolveEffectiveConfig(state.globalConfig, character)
+        val txProvider = effective.translationProvider
+        val txModelId = effective.translationModelId
+        val txModelKey = "${txProvider.id}:$txModelId"
+
         val existing = state.translationsByMessageId[messageId]
-        if (existing != null &&
+        if (!forceRetranslate &&
+            existing != null &&
             existing.translatedText.isNotBlank() &&
             existing.originalContent == renderedSource &&
             existing.targetLang == targetLang &&
+            existing.modelKey == txModelKey &&
             existing.error == null &&
             !existing.isLoading
         ) {
@@ -769,9 +802,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val effective = AiChatPromptBuilder.resolveEffectiveConfig(state.globalConfig, character)
         val global = state.globalConfig
-        val apiKey = vault.getApiKey(effective.provider.id)
+        val apiKey = vault.getApiKey(txProvider.id)
         val proxyPassword = vault.getProxyPassword()
 
         activeTranslationJobs.remove(messageId)?.cancel()
@@ -781,9 +813,11 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     translationsByMessageId = current.translationsByMessageId + (
                         messageId to AiChatMessageTranslation(
                             originalContent = renderedSource,
+                            translatedText = existing?.translatedText.orEmpty(),
                             targetLang = targetLang,
+                            modelKey = txModelKey,
                             isLoading = true,
-                            isVisible = true
+                            isVisible = existing?.isVisible ?: false
                         )
                     )
                 )
@@ -794,15 +828,15 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 messages = listOf(AiChatPromptMessage(role = "user", content = renderedSource)),
                 omittedEarlierCount = 0
             )
-            val txParams = effective.generationParams.copy(
+            val txParams = effective.generationParams.validatedFor(txProvider.format).copy(
                 temperature = 0.15f,
                 maxOutputTokens = effective.generationParams.maxOutputTokens.coerceAtLeast(1024)
             )
 
-            val result = if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
-                val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
+            val result = if (txProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                val localModel = global.localModels.firstOrNull { it.id == txModelId }
                 if (localModel == null) {
-                    AiChatCompletionResult.Failure("No hay ningún modelo privado local seleccionado en esta conversación.")
+                    AiChatCompletionResult.Failure("No hay ningún modelo privado local seleccionado para traducir.")
                 } else {
                     AiChatLocalModelEngine.generateStream(
                         context = getApplication(),
@@ -819,8 +853,8 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 AiChatApiClient.streamOrSendChat(
                     context = getApplication(),
-                    provider = effective.provider,
-                    modelId = effective.modelId,
+                    provider = txProvider,
+                    modelId = txModelId,
                     apiKey = apiKey,
                     proxyConfig = global.proxy,
                     proxyPassword = proxyPassword,
@@ -840,6 +874,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         originalContent = renderedSource,
                         translatedText = result.text.trim(),
                         targetLang = targetLang,
+                        modelKey = txModelKey,
                         isLoading = false,
                         error = null,
                         isVisible = true
@@ -848,16 +883,19 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         originalContent = renderedSource,
                         translatedText = result.partialText.trim(),
                         targetLang = targetLang,
+                        modelKey = txModelKey,
                         isLoading = false,
                         error = if (result.partialText.isBlank()) "Traducción cancelada." else null,
-                        isVisible = true
+                        isVisible = result.partialText.isNotBlank()
                     )
                     is AiChatCompletionResult.Failure -> AiChatMessageTranslation(
                         originalContent = renderedSource,
+                        translatedText = existing?.translatedText.orEmpty(),
                         targetLang = targetLang,
+                        modelKey = txModelKey,
                         isLoading = false,
                         error = result.message,
-                        isVisible = true
+                        isVisible = false
                     )
                 }
                 current.copy(
@@ -1378,10 +1416,38 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             state.globalConfig.defaultProviderId
         }
+        val clearTx = state.globalConfig.translationProviderId == providerId
         updateGlobalConfig { cfg ->
-            cfg.copy(providers = remaining, defaultProviderId = newDefaultId)
+            cfg.copy(
+                providers = remaining,
+                defaultProviderId = newDefaultId,
+                translationProviderId = if (clearTx) null else cfg.translationProviderId,
+                translationModelId = if (clearTx) null else cfg.translationModelId
+            )
         }
         showStatus("Proveedor eliminado.")
+    }
+
+    fun setGlobalTranslationModel(providerId: String?, modelId: String?) {
+        val cleanProvider = providerId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanModel = modelId?.trim()?.takeIf { it.isNotEmpty() }
+        updateGlobalConfig { cfg ->
+            cfg.copy(
+                translationProviderId = cleanProvider,
+                translationModelId = cleanModel
+            )
+        }
+    }
+
+    fun setCharacterTranslationModel(providerId: String?, modelId: String?) {
+        val cleanProvider = providerId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanModel = modelId?.trim()?.takeIf { it.isNotEmpty() }
+        updateActiveCharacterOverrides { ov ->
+            ov.copy(
+                translationProviderId = cleanProvider,
+                translationModelId = cleanModel
+            )
+        }
     }
 
     /**
@@ -1558,6 +1624,130 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         modelImportJob = null
     }
 
+    fun downloadUncensoredRepoModel(spec: AiChatUncensoredRepoModel) {
+        if (repoDownloadJobs[spec.id]?.isActive == true) return
+        val job = viewModelScope.launch {
+            _uiState.update { current ->
+                current.copy(
+                    repoDownloads = current.repoDownloads + (
+                        spec.id to AiChatRepoDownloadState(
+                            modelId = spec.id,
+                            status = AiChatRepoDownloadStatus.DOWNLOADING,
+                            downloadedBytes = 0L,
+                            totalBytes = spec.sizeBytes
+                        )
+                    ),
+                    errorMessage = null,
+                    statusMessage = null
+                )
+            }
+            try {
+                val result = store.downloadUncensoredRepoModel(
+                    spec = spec,
+                    onCallCreated = { call -> repoDownloadCalls[spec.id] = call },
+                    onProgress = { downloaded, total, speedBps ->
+                        _uiState.update { current ->
+                            current.copy(
+                                repoDownloads = current.repoDownloads + (
+                                    spec.id to AiChatRepoDownloadState(
+                                        modelId = spec.id,
+                                        status = AiChatRepoDownloadStatus.DOWNLOADING,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = total,
+                                        bytesPerSecond = speedBps
+                                    )
+                                )
+                            )
+                        }
+                    },
+                    onVerifying = {
+                        _uiState.update { current ->
+                            current.copy(
+                                repoDownloads = current.repoDownloads + (
+                                    spec.id to AiChatRepoDownloadState(
+                                        modelId = spec.id,
+                                        status = AiChatRepoDownloadStatus.VERIFYING,
+                                        downloadedBytes = spec.sizeBytes,
+                                        totalBytes = spec.sizeBytes
+                                    )
+                                )
+                            )
+                        }
+                    }
+                )
+                result.onSuccess { imported ->
+                    val state = _uiState.value
+                    val isFirst = state.globalConfig.localModels.isEmpty()
+                    val filteredExisting = state.globalConfig.localModels.filterNot {
+                        it.id == imported.id || it.repoCatalogId == spec.id
+                    }
+                    val updatedModels = filteredExisting + imported
+                    val updatedProviders = state.globalConfig.normalizedProviders().map { p ->
+                        if (p.id == AI_CHAT_PROVIDER_ON_DEVICE_ID && (isFirst || p.modelId.isBlank())) {
+                            p.copy(modelId = imported.id)
+                        } else {
+                            p
+                        }
+                    }
+                    val updatedDefaultModel = if (
+                        state.globalConfig.defaultProviderId == AI_CHAT_PROVIDER_ON_DEVICE_ID &&
+                        state.globalConfig.defaultModelId.isBlank()
+                    ) {
+                        imported.id
+                    } else {
+                        state.globalConfig.defaultModelId
+                    }
+                    val updatedConfig = state.globalConfig.copy(
+                        providers = updatedProviders,
+                        localModels = updatedModels,
+                        defaultModelId = updatedDefaultModel
+                    )
+                    store.saveConfig(updatedConfig)
+                    _uiState.update { current ->
+                        current.copy(
+                            globalConfig = updatedConfig,
+                            repoDownloads = current.repoDownloads - spec.id,
+                            storageBytes = store.estimateStorageBytes(),
+                            statusMessage = "Modelo sin censura «${imported.displayName}» descargado y listo."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update { current ->
+                        current.copy(
+                            repoDownloads = current.repoDownloads + (
+                                spec.id to AiChatRepoDownloadState(
+                                    modelId = spec.id,
+                                    status = AiChatRepoDownloadStatus.ERROR,
+                                    totalBytes = spec.sizeBytes,
+                                    errorMessage = err.message ?: "Error al descargar el modelo."
+                                )
+                            ),
+                            errorMessage = err.message ?: "Error al descargar «${spec.displayName}»."
+                        )
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                store.clearRepoPartialDownload(spec.id)
+                _uiState.update { current ->
+                    current.copy(
+                        repoDownloads = current.repoDownloads - spec.id,
+                        storageBytes = store.estimateStorageBytes(),
+                        statusMessage = "Descarga de «${spec.displayName}» cancelada."
+                    )
+                }
+            } finally {
+                repoDownloadCalls.remove(spec.id)
+                repoDownloadJobs.remove(spec.id)
+            }
+        }
+        repoDownloadJobs[spec.id] = job
+    }
+
+    fun cancelUncensoredRepoDownload(specId: String) {
+        repoDownloadCalls.remove(specId)?.let { call -> runCatching { call.cancel() } }
+        repoDownloadJobs.remove(specId)?.cancel()
+    }
+
     fun selectDefaultLocalModel(modelId: String) {
         val state = _uiState.value
         val model = state.globalConfig.localModels.firstOrNull { it.id == modelId } ?: return
@@ -1632,16 +1822,31 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 state.globalConfig.defaultModelId
             }
+            val updatedDefaultTxModel = if (state.globalConfig.translationProviderId == AI_CHAT_PROVIDER_ON_DEVICE_ID &&
+                state.globalConfig.translationModelId == modelId
+            ) {
+                fallbackId.takeIf { it.isNotEmpty() }
+            } else {
+                state.globalConfig.translationModelId
+            }
             val updatedConfig = state.globalConfig.copy(
                 providers = updatedProviders,
                 localModels = remaining,
-                defaultModelId = updatedDefaultModel
+                defaultModelId = updatedDefaultModel,
+                translationModelId = updatedDefaultTxModel
             )
             store.saveConfig(updatedConfig)
 
             val updatedChars = state.characters.map { ch ->
-                if (ch.overrides.modelId == modelId) {
-                    ch.copy(overrides = ch.overrides.copy(modelId = null))
+                val clearChatModel = ch.overrides.modelId == modelId
+                val clearTxModel = ch.overrides.translationModelId == modelId
+                if (clearChatModel || clearTxModel) {
+                    ch.copy(
+                        overrides = ch.overrides.copy(
+                            modelId = if (clearChatModel) null else ch.overrides.modelId,
+                            translationModelId = if (clearTxModel) null else ch.overrides.translationModelId
+                        )
+                    )
                 } else {
                     ch
                 }
@@ -1736,6 +1941,10 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         modelImportJob?.cancel()
         modelImportJob = null
+        repoDownloadCalls.values.forEach { runCatching { it.cancel() } }
+        repoDownloadJobs.values.forEach { it.cancel() }
+        repoDownloadCalls.clear()
+        repoDownloadJobs.clear()
         activeCalls.values.forEach { runCatching { it.cancel() } }
         AiChatLocalModelEngine.cancelActiveGeneration()
         activeJobs.values.forEach { it.cancel() }

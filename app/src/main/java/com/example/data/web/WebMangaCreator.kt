@@ -20,8 +20,10 @@ import com.example.data.system.AdaptiveResourceManager
 import com.example.data.system.KuroDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -66,7 +68,11 @@ object WebMangaCreator {
     private const val MAX_DIAGNOSTICS_IN_MEMORY = 1000
     private const val RESUME_ROOT_DIR_NAME = "kuro_build_resume"
     private const val STALE_RESUME_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
+    private const val MAX_PARSED_VISUAL_HASH_FULL_PACK = 2500
+    private const val MAX_CHAPTER_VISUAL_WINDOW = 160
+    private const val PREFETCH_BUFFER_FILE_LIMIT = 1024 * 1024
 
+    private val bgCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val readChunkBufferLocal = ThreadLocal.withInitial { ByteArray(64 * 1024) }
 
     private val httpDispatcher = Dispatcher().apply {
@@ -200,7 +206,10 @@ object WebMangaCreator {
         val isThumbnailWarning: Boolean = false,
         val candidatesTested: Int = 0,
         val error: String? = null,
-        val crc32: Long = -1L
+        val crc32: Long = -1L,
+        val dHash: Long = 0L,
+        val luminanceSpread: Int = 0,
+        val hasVisualHash: Boolean = false
     )
 
     data class DiskCbzPageSpec(
@@ -213,7 +222,10 @@ object WebMangaCreator {
         val byteSize: Long,
         val isThumbnailWarning: Boolean,
         val candidatesTested: Int,
-        val precomputedCrc32: Long = -1L
+        val precomputedCrc32: Long = -1L,
+        val dHash: Long = 0L,
+        val luminanceSpread: Int = 0,
+        val hasVisualHash: Boolean = false
     )
 
     data class DiskCbzChapterSpec(
@@ -221,6 +233,124 @@ object WebMangaCreator {
         val title: String,
         val pages: List<DiskCbzPageSpec>
     )
+
+    private data class PrefetchedZipEntryData(
+        val file: File,
+        val fileSize: Long,
+        val crc32: Long,
+        val cachedBytes: ByteArray?,
+        val visualFingerprint: ImageVisualHash.VisualFingerprint?
+    )
+
+    private fun deleteDirectoryAsyncBestEffort(dir: File) {
+        if (!dir.exists()) return
+        val parent = dir.parentFile
+        if (parent != null && parent.exists()) {
+            val trashDir = File(parent, ".kuro_trash_${dir.name}_${System.nanoTime()}")
+            if (runCatching { dir.renameTo(trashDir) }.getOrDefault(false)) {
+                bgCleanupScope.launch {
+                    runCatching { trashDir.deleteRecursively() }
+                }
+                return
+            }
+        }
+        bgCleanupScope.launch {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    private fun readFileExactUpToLimit(file: File, fileSize: Long): ByteArray? {
+        if (fileSize <= 0L || fileSize > PREFETCH_BUFFER_FILE_LIMIT) return null
+        val targetLen = fileSize.toInt()
+        val buf = ByteArray(targetLen)
+        var offset = 0
+        FileInputStream(file).use { inp ->
+            while (offset < targetLen) {
+                val n = inp.read(buf, offset, targetLen - offset)
+                if (n < 0) break
+                offset += n
+            }
+        }
+        return if (offset == targetLen) buf else buf.copyOf(offset)
+    }
+
+    private fun prefetchFileForZip(
+        file: File,
+        precomputedCrc: Long,
+        knownSize: Long,
+        knownWidth: Int,
+        knownHeight: Int,
+        existingDHash: Long,
+        existingLuminanceSpread: Int,
+        hasVisualHash: Boolean,
+        computeVisualHashIfMissing: Boolean
+    ): PrefetchedZipEntryData? {
+        if (!file.exists()) return null
+        val fileLen = if (knownSize > 0L) knownSize else file.length()
+        if (fileLen <= 0L) return null
+        val intSize = fileLen.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val cachedBytes = runCatching { readFileExactUpToLimit(file, fileLen) }.getOrNull()
+        val crc = when {
+            precomputedCrc >= 0L -> precomputedCrc
+            cachedBytes != null -> computeCrc32(cachedBytes)
+            else -> runCatching { computeFileCrc32(file) }.getOrDefault(-1L)
+        }
+        val fp = when {
+            hasVisualHash -> ImageVisualHash.VisualFingerprint(
+                dHash = existingDHash,
+                width = knownWidth,
+                height = knownHeight,
+                luminanceSpread = existingLuminanceSpread,
+                byteCrc32 = crc,
+                byteSize = intSize
+            )
+            computeVisualHashIfMissing && cachedBytes != null ->
+                ImageVisualHash.computeFromBytes(cachedBytes, crc32Hint = crc, knownWidth = knownWidth, knownHeight = knownHeight)
+            computeVisualHashIfMissing ->
+                ImageVisualHash.computeFromFile(file, crc32Hint = crc, knownWidth = knownWidth, knownHeight = knownHeight)
+            else -> ImageVisualHash.VisualFingerprint(
+                dHash = 0L,
+                width = knownWidth,
+                height = knownHeight,
+                luminanceSpread = 0,
+                byteCrc32 = crc,
+                byteSize = intSize
+            )
+        }
+        return PrefetchedZipEntryData(
+            file = file,
+            fileSize = fileLen,
+            crc32 = crc,
+            cachedBytes = cachedBytes,
+            visualFingerprint = fp
+        )
+    }
+
+    private fun putCompressedZipEntryFromPrefetched(
+        zos: ZipOutputStream,
+        entryName: String,
+        data: PrefetchedZipEntryData,
+        ioBuffer: ByteArray
+    ) {
+        val bytes = data.cachedBytes
+        if (bytes != null) {
+            putCompressedZipEntry(
+                zos = zos,
+                entryName = entryName,
+                bytes = bytes,
+                precomputedCrc = data.crc32
+            )
+        } else {
+            putCompressedZipEntryFromFile(
+                zos = zos,
+                entryName = entryName,
+                file = data.file,
+                ioBuffer = ioBuffer,
+                precomputedCrc = data.crc32,
+                fileSize = data.fileSize
+            )
+        }
+    }
 
     private fun putCompressedZipEntry(
         zos: ZipOutputStream,
@@ -356,6 +486,11 @@ object WebMangaCreator {
             ?: throw IllegalStateException("No se pudo descargar ninguna de las imágenes seleccionadas.")
     }
 
+    private fun canAcceptDiagnostic(
+        list: List<CapturedImageDiagnostic>,
+        isThumbnailWarning: Boolean
+    ): Boolean = list.size < MAX_DIAGNOSTICS_IN_MEMORY || isThumbnailWarning
+
     private fun recordBoundedDiagnostic(
         list: MutableList<CapturedImageDiagnostic>,
         diag: CapturedImageDiagnostic
@@ -485,12 +620,17 @@ object WebMangaCreator {
             val cleanKey = resumeKey!!.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(48).ifBlank { "default" }
             val staleCutoff = System.currentTimeMillis() - STALE_RESUME_MAX_AGE_MS
             resumeRoot.listFiles()?.forEach { sibling ->
-                if (sibling.isDirectory && sibling.name != cleanKey && sibling.lastModified() < staleCutoff) {
-                    runCatching { sibling.deleteRecursively() }
+                if (sibling.isDirectory && (sibling.name.startsWith(".kuro_trash_") || (sibling.name != cleanKey && sibling.lastModified() < staleCutoff))) {
+                    deleteDirectoryAsyncBestEffort(sibling)
                 }
             }
             File(resumeRoot, cleanKey).apply { mkdirs() }
         } else {
+            context.cacheDir.listFiles()?.forEach { sibling ->
+                if (sibling.isDirectory && sibling.name.startsWith(".kuro_trash_")) {
+                    deleteDirectoryAsyncBestEffort(sibling)
+                }
+            }
             File(context.cacheDir, "kuro_cbz_stage_$id").apply { mkdirs() }
         }
 
@@ -983,111 +1123,237 @@ object WebMangaCreator {
             coroutineContext.ensureActive()
             onBytesProgress(totalBytesCounter.get())
 
-            // Empaquetado secuencial ultrarrápido desde disco (STORED + CRC32 precalculado + deduplicación sin decodificar bitmaps)
-            val ioBuffer = ByteArray(128 * 1024)
-            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(512 * 1024)).use { zos ->
-                val chapterVisualFingerprints = ArrayList<ImageVisualHash.VisualFingerprint>(64)
+            // Empaquetado paralelo (prefetch IO multi-hilo con RAM acotada + escritura secuencial STORED en ZIP)
+            data class StagedZipSlot(
+                val chIdx: Int,
+                val imgIdx: Int,
+                val origImg: ExtractedWebImage,
+                val meta: StagedPageFileMeta?,
+                val failedImg: ExtractedWebImage?,
+                val deferred: CompletableDeferred<PrefetchedZipEntryData?>?
+            )
 
-                for (chIdx in normalizedChapters.indices) {
-                    coroutineContext.ensureActive()
-                    val stagedCh = normalizedChapters[chIdx]
-                    val chNum = chIdx + 1
-                    val chStartPage = totalSaved + 1
-                    var chPageCount = 0
-                    val folderName = sanitizeCbzFolderName(stagedCh.title, chNum)
-                    val chSavedMap = savedPagesByChapter[chIdx]
-                    val chFailedMap = failedSlots[chIdx]
-                    chapterVisualFingerprints.clear()
+            val prefetchWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
+            val maxInFlightPrefetch = if (resourceProfile.isLowRamDevice) 16 else 28
+            val prefetchSlotSem = Semaphore(maxInFlightPrefetch)
+            val workChannel = Channel<StagedZipSlot>(Channel.UNLIMITED)
+            val orderedChannel = Channel<StagedZipSlot>(Channel.UNLIMITED)
 
-                    for (imgIdx in stagedCh.images.indices) {
-                        coroutineContext.ensureActive()
-                        val origImg = stagedCh.images[imgIdx]
-                        val meta = chSavedMap[imgIdx]
-                        if (meta == null || !meta.file.exists() || meta.file.length() <= 0L) {
-                            failedImages.add(
-                                chFailedMap[imgIdx] ?: origImg.copy(lastError = "No se pudo descargar o validar la imagen")
-                            )
-                            continue
-                        }
-
-                        val fileBytesLen = meta.file.length()
-                        val fp = ImageVisualHash.VisualFingerprint(
-                            dHash = meta.dHash,
-                            width = meta.width,
-                            height = meta.height,
-                            luminanceSpread = meta.luminanceSpread,
-                            byteCrc32 = meta.crc32,
-                            byteSize = fileBytesLen.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                        )
-                        val dupMatch = chapterVisualFingerprints.firstNotNullOfOrNull { prevFp ->
-                            ImageVisualHash.isDuplicate(prevFp, fp).takeIf { it.isDuplicate }
-                        }
-                        if (dupMatch != null) {
-                            KuroDiagnostics.record(
-                                operation = "image_dedup",
-                                stage = "VISUAL_DEDUP",
-                                message = "Descartado duplicado en Cap. $chNum: ${dupMatch.reason} (${KuroDiagnostics.sanitizeUrl(origImg.highResUrl ?: origImg.url)})"
-                            )
-                            continue
-                        }
-                        chapterVisualFingerprints.add(fp)
-
-                        totalSaved++
-                        chPageCount++
-                        if (meta.isThumbnailWarning) smallOnlyCount++ else originalResCount++
-                        if (firstSavedImageFile == null) {
-                            firstSavedImageFile = meta.file
-                        }
-
-                        recordBoundedDiagnostic(
-                            diagnostics,
-                            CapturedImageDiagnostic(
-                                id = origImg.id,
-                                urlUsed = origImg.highResUrl ?: origImg.url,
-                                width = meta.width,
-                                height = meta.height,
-                                byteSize = fileBytesLen.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                                format = meta.ext.uppercase(),
-                                isThumbnailWarning = meta.isThumbnailWarning,
-                                candidatesTested = meta.candidatesTested,
-                                note = buildString {
-                                    if (meta.isThumbnailWarning) {
-                                        append("Solo disponible en baja resolución (${meta.width}x${meta.height} px · ${fileBytesLen / 1024} KB)")
+            val ioBuffer = ByteArray(256 * 1024)
+            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(1024 * 1024)).use { zos ->
+                coroutineScope {
+                    val parentJob = coroutineContext[Job]
+                    val producerJob = launch(Dispatchers.IO) {
+                        try {
+                            for (chIdx in normalizedChapters.indices) {
+                                val stagedCh = normalizedChapters[chIdx]
+                                val chSavedMap = savedPagesByChapter[chIdx]
+                                val chFailedMap = failedSlots[chIdx]
+                                for (imgIdx in stagedCh.images.indices) {
+                                    coroutineContext.ensureActive()
+                                    val origImg = stagedCh.images[imgIdx]
+                                    val meta = chSavedMap[imgIdx]
+                                    if (meta == null) {
+                                        orderedChannel.send(
+                                            StagedZipSlot(
+                                                chIdx = chIdx,
+                                                imgIdx = imgIdx,
+                                                origImg = origImg,
+                                                meta = null,
+                                                failedImg = chFailedMap[imgIdx] ?: origImg.copy(lastError = "No se pudo descargar o validar la imagen"),
+                                                deferred = null
+                                            )
+                                        )
                                     } else {
-                                        append("${meta.width}x${meta.height} px · ${fileBytesLen / 1024} KB")
-                                    }
-                                    if (origImg.width >= 600 && meta.width > 0 && meta.width < origImg.width / 2) {
-                                        append(" · Aviso: origen DOM declaraba ${origImg.width}x${origImg.height} px")
+                                        prefetchSlotSem.acquire()
+                                        val deferred = CompletableDeferred<PrefetchedZipEntryData?>()
+                                        val slot = StagedZipSlot(
+                                            chIdx = chIdx,
+                                            imgIdx = imgIdx,
+                                            origImg = origImg,
+                                            meta = meta,
+                                            failedImg = null,
+                                            deferred = deferred
+                                        )
+                                        workChannel.send(slot)
+                                        orderedChannel.send(slot)
                                     }
                                 }
-                            )
-                        )
-
-                        val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", folderName, chPageCount, meta.ext)
-                        putCompressedZipEntryFromFile(
-                            zos = zos,
-                            entryName = entryName,
-                            file = meta.file,
-                            ioBuffer = ioBuffer,
-                            precomputedCrc = meta.crc32,
-                            fileSize = fileBytesLen
-                        )
+                            }
+                        } finally {
+                            workChannel.close()
+                            orderedChannel.close()
+                        }
                     }
 
-                    if (chPageCount > 0) {
-                        builtChapters.add(
-                            MangaChapter(
-                                id = "${id}_ch$chNum",
-                                mangaId = id,
-                                title = stagedCh.title.trim().ifBlank { "Capítulo $chNum" },
-                                chapterNumber = chNum,
-                                pageCount = chPageCount,
-                                currentPage = chStartPage,
-                                isRead = false,
-                                startPage = chStartPage,
-                                endPage = totalSaved
+                    val prefetchWorkers = (0 until prefetchWorkerCount).map {
+                        launch(Dispatchers.IO) {
+                            for (slot in workChannel) {
+                                val meta = slot.meta
+                                if (meta == null) {
+                                    slot.deferred?.complete(null)
+                                    continue
+                                }
+                                try {
+                                    if (parentJob?.isActive == false) {
+                                        slot.deferred?.cancel()
+                                        continue
+                                    }
+                                    val data = runCatching {
+                                        prefetchFileForZip(
+                                            file = meta.file,
+                                            precomputedCrc = meta.crc32,
+                                            knownSize = -1L,
+                                            knownWidth = meta.width,
+                                            knownHeight = meta.height,
+                                            existingDHash = meta.dHash,
+                                            existingLuminanceSpread = meta.luminanceSpread,
+                                            hasVisualHash = true,
+                                            computeVisualHashIfMissing = false
+                                        )
+                                    }.getOrNull()
+                                    slot.deferred?.complete(data)
+                                } catch (t: Throwable) {
+                                    slot.deferred?.completeExceptionally(t)
+                                }
+                            }
+                        }
+                    }
+
+                    val seenExactKeys = HashSet<ImageVisualHash.ExactDuplicateKey>()
+                    val recentVisualFingerprints = ArrayDeque<ImageVisualHash.VisualFingerprint>(MAX_CHAPTER_VISUAL_WINDOW)
+                    var currentChIdx = -1
+                    var currentChNum = 0
+                    var currentChStartPage = 1
+                    var currentChPageCount = 0
+                    var currentFolderName = ""
+
+                    fun finishCurrentChapter() {
+                        if (currentChIdx >= 0 && currentChPageCount > 0) {
+                            val stagedCh = normalizedChapters[currentChIdx]
+                            builtChapters.add(
+                                MangaChapter(
+                                    id = "${id}_ch$currentChNum",
+                                    mangaId = id,
+                                    title = stagedCh.title.trim().ifBlank { "Capítulo $currentChNum" },
+                                    chapterNumber = currentChNum,
+                                    pageCount = currentChPageCount,
+                                    currentPage = currentChStartPage,
+                                    isRead = false,
+                                    startPage = currentChStartPage,
+                                    endPage = totalSaved
+                                )
                             )
-                        )
+                        }
+                    }
+
+                    try {
+                        for (slot in orderedChannel) {
+                            coroutineContext.ensureActive()
+                            if (slot.chIdx != currentChIdx) {
+                                finishCurrentChapter()
+                                currentChIdx = slot.chIdx
+                                currentChNum = slot.chIdx + 1
+                                currentChStartPage = totalSaved + 1
+                                currentChPageCount = 0
+                                currentFolderName = sanitizeCbzFolderName(normalizedChapters[slot.chIdx].title, currentChNum)
+                                seenExactKeys.clear()
+                                recentVisualFingerprints.clear()
+                            }
+
+                            val meta = slot.meta
+                            val prefetched = try {
+                                slot.deferred?.await()
+                            } finally {
+                                if (slot.deferred != null) prefetchSlotSem.release()
+                            }
+
+                            if (meta == null || prefetched == null || prefetched.fileSize <= 0L) {
+                                failedImages.add(
+                                    slot.failedImg ?: slot.origImg.copy(lastError = "No se pudo descargar o validar la imagen")
+                                )
+                                continue
+                            }
+
+                            val origImg = slot.origImg
+                            val fileBytesLen = prefetched.fileSize
+                            val fp = prefetched.visualFingerprint
+                            var dupReason: String? = null
+                            if (fp != null) {
+                                if (fp.byteCrc32 >= 0L) {
+                                    val exactKey = ImageVisualHash.ExactDuplicateKey(fp.byteCrc32, fp.byteSize, fp.width, fp.height)
+                                    if (!seenExactKeys.add(exactKey)) {
+                                        dupReason = "Duplicado técnico exacto (CRC32=${fp.byteCrc32}, ${fp.width}×${fp.height})"
+                                    }
+                                }
+                                if (dupReason == null) {
+                                    val visualDup = recentVisualFingerprints.firstNotNullOfOrNull { prevFp ->
+                                        ImageVisualHash.isVisualDuplicateOnly(prevFp, fp).takeIf { it.isDuplicate }
+                                    }
+                                    if (visualDup != null) {
+                                        dupReason = visualDup.reason
+                                    } else {
+                                        if (recentVisualFingerprints.size >= MAX_CHAPTER_VISUAL_WINDOW) {
+                                            recentVisualFingerprints.removeFirst()
+                                        }
+                                        recentVisualFingerprints.addLast(fp)
+                                    }
+                                }
+                            }
+                            if (dupReason != null) {
+                                KuroDiagnostics.record(
+                                    operation = "image_dedup",
+                                    stage = "VISUAL_DEDUP",
+                                    message = "Descartado duplicado en Cap. $currentChNum: $dupReason (${KuroDiagnostics.sanitizeUrl(origImg.highResUrl ?: origImg.url)})"
+                                )
+                                continue
+                            }
+
+                            totalSaved++
+                            currentChPageCount++
+                            if (meta.isThumbnailWarning) smallOnlyCount++ else originalResCount++
+                            if (firstSavedImageFile == null) {
+                                firstSavedImageFile = meta.file
+                            }
+
+                            if (canAcceptDiagnostic(diagnostics, meta.isThumbnailWarning)) {
+                                recordBoundedDiagnostic(
+                                    diagnostics,
+                                    CapturedImageDiagnostic(
+                                        id = origImg.id,
+                                        urlUsed = origImg.highResUrl ?: origImg.url,
+                                        width = meta.width,
+                                        height = meta.height,
+                                        byteSize = fileBytesLen.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                                        format = meta.ext.uppercase(),
+                                        isThumbnailWarning = meta.isThumbnailWarning,
+                                        candidatesTested = meta.candidatesTested,
+                                        note = buildString {
+                                            if (meta.isThumbnailWarning) {
+                                                append("Solo disponible en baja resolución (${meta.width}x${meta.height} px · ${fileBytesLen / 1024} KB)")
+                                            } else {
+                                                append("${meta.width}x${meta.height} px · ${fileBytesLen / 1024} KB")
+                                            }
+                                            if (origImg.width >= 600 && meta.width > 0 && meta.width < origImg.width / 2) {
+                                                append(" · Aviso: origen DOM declaraba ${origImg.width}x${origImg.height} px")
+                                            }
+                                        }
+                                    )
+                                )
+                            }
+
+                            val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", currentFolderName, currentChPageCount, meta.ext)
+                            putCompressedZipEntryFromPrefetched(
+                                zos = zos,
+                                entryName = entryName,
+                                data = prefetched,
+                                ioBuffer = ioBuffer
+                            )
+                        }
+                        finishCurrentChapter()
+                    } finally {
+                        producerJob.cancel()
+                        prefetchWorkers.forEach { it.cancel() }
                     }
                 }
             }
@@ -1096,7 +1362,7 @@ object WebMangaCreator {
             if (totalSaved == 0) {
                 runCatching { tempStagingCbz.delete() }
                 if (!isResumable || alreadyDoneCount == 0) {
-                    runCatching { if (stageDir.exists()) stageDir.deleteRecursively() }
+                    deleteDirectoryAsyncBestEffort(stageDir)
                 }
                 return@withContext WebCaptureBuildResult(
                     manga = null,
@@ -1135,7 +1401,7 @@ object WebMangaCreator {
             throw t
         } finally {
             if (packagingSucceeded || !isResumable) {
-                runCatching { if (stageDir.exists()) stageDir.deleteRecursively() }
+                deleteDirectoryAsyncBestEffort(stageDir)
             }
         }
 
@@ -1790,88 +2056,202 @@ object WebMangaCreator {
         val builtChapters = mutableListOf<MangaChapter>()
         val diagnostics = mutableListOf<CapturedImageDiagnostic>()
         val ioBuffer = ByteArray(512 * 1024)
+        val computeVisualHashesOnDisk = totalToPack <= MAX_PARSED_VISUAL_HASH_FULL_PACK
+        val progressEmitStep = when {
+            totalToPack >= 1000 -> 100
+            totalToPack >= 200 -> 20
+            else -> 5
+        }
+        val resourceProfile = AdaptiveResourceManager.recommendProfile(context)
+        val prefetchWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
+        val maxInFlightPrefetch = if (resourceProfile.isLowRamDevice) 16 else 28
+
+        data class DiskPrefetchSlot(
+            val chIdx: Int,
+            val page: DiskCbzPageSpec,
+            val deferred: CompletableDeferred<PrefetchedZipEntryData?>
+        )
 
         try {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 1024 * 1024)).use { zos ->
-                validChapters.forEachIndexed { chIdx, spec ->
-                    if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
-                    val chNum = chIdx + 1
-                    val chStartPage = totalSaved + 1
-                    var chPageCount = 0
-                    val folderPrefix = sanitizeCbzFolderName(spec.title, chNum)
-                    val chapterVisualFingerprints = mutableListOf<ImageVisualHash.VisualFingerprint>()
+                coroutineScope {
+                    val prefetchSlotSem = Semaphore(maxInFlightPrefetch)
+                    val workChannel = Channel<DiskPrefetchSlot>(Channel.UNLIMITED)
+                    val orderedChannel = Channel<DiskPrefetchSlot>(Channel.UNLIMITED)
 
-                    spec.pages.forEach { page ->
-                        if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
-                        if (!page.imageFile.exists() || page.imageFile.length() == 0L) return@forEach
-                        val pageFp = ImageVisualHash.computeFromFile(page.imageFile, page.precomputedCrc32, page.width, page.height)
-                        val dupMatch = if (pageFp != null) {
-                            chapterVisualFingerprints.firstNotNullOfOrNull { prevFp ->
-                                ImageVisualHash.isDuplicate(prevFp, pageFp).takeIf { it.isDuplicate }
-                            }
-                        } else null
-                        if (dupMatch != null) {
-                            KuroDiagnostics.record(
-                                operation = "image_dedup",
-                                stage = "DISK_CBZ_DEDUP",
-                                message = "Descartado duplicado en Cap. $chNum (${spec.title}): ${dupMatch.reason} (${KuroDiagnostics.sanitizeUrl(page.urlUsed)})"
-                            )
-                            return@forEach
-                        }
-                        if (pageFp != null) chapterVisualFingerprints.add(pageFp)
-
-                        totalSaved++
-                        chPageCount++
-                        if (page.isThumbnailWarning) smallOnlyCount++ else originalResCount++
-                        if (firstImageFile == null) firstImageFile = page.imageFile
-
-                        recordBoundedDiagnostic(
-                            diagnostics,
-                            CapturedImageDiagnostic(
-                                id = page.id,
-                                urlUsed = page.urlUsed,
-                                width = page.width,
-                                height = page.height,
-                                byteSize = page.byteSize.toInt(),
-                                format = page.ext.uppercase(),
-                                isThumbnailWarning = page.isThumbnailWarning,
-                                candidatesTested = page.candidatesTested,
-                                note = if (page.isThumbnailWarning) {
-                                    "Solo disponible en baja resolución (${page.width}x${page.height} px · ${page.byteSize / 1024} KB)"
-                                } else {
-                                    "${page.width}x${page.height} px · ${page.byteSize / 1024} KB"
+                    val producerJob = launch(Dispatchers.IO) {
+                        try {
+                            validChapters.forEachIndexed { chIdx, spec ->
+                                spec.pages.forEach { page ->
+                                    if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
+                                    prefetchSlotSem.acquire()
+                                    val slot = DiskPrefetchSlot(
+                                        chIdx = chIdx,
+                                        page = page,
+                                        deferred = CompletableDeferred()
+                                    )
+                                    workChannel.send(slot)
+                                    orderedChannel.send(slot)
                                 }
-                            )
-                        )
-
-                        val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", folderPrefix, chPageCount, page.ext)
-                        putCompressedZipEntryFromFile(
-                            zos = zos,
-                            entryName = entryName,
-                            file = page.imageFile,
-                            ioBuffer = ioBuffer,
-                            precomputedCrc = page.precomputedCrc32,
-                            fileSize = page.byteSize
-                        )
-                        if (totalSaved % 5 == 0 || totalSaved == totalToPack) {
-                            onProgress(totalSaved, totalToPack)
+                            }
+                        } finally {
+                            workChannel.close()
+                            orderedChannel.close()
                         }
                     }
 
-                    if (chPageCount > 0) {
-                        builtChapters.add(
-                            MangaChapter(
-                                id = "${id}_ch$chNum",
-                                mangaId = id,
-                                title = spec.title.trim().ifBlank { "Capítulo $chNum" },
-                                chapterNumber = chNum,
-                                pageCount = chPageCount,
-                                currentPage = chStartPage,
-                                isRead = false,
-                                startPage = chStartPage,
-                                endPage = totalSaved
+                    val prefetchWorkers = (0 until prefetchWorkerCount).map {
+                        launch(Dispatchers.IO) {
+                            for (slot in workChannel) {
+                                try {
+                                    if (isCancelledOrPaused()) {
+                                        slot.deferred.completeExceptionally(InterruptedException("Pausado o cancelado"))
+                                        continue
+                                    }
+                                    val page = slot.page
+                                    val data = runCatching {
+                                        prefetchFileForZip(
+                                            file = page.imageFile,
+                                            precomputedCrc = page.precomputedCrc32,
+                                            knownSize = page.byteSize,
+                                            knownWidth = page.width,
+                                            knownHeight = page.height,
+                                            existingDHash = page.dHash,
+                                            existingLuminanceSpread = page.luminanceSpread,
+                                            hasVisualHash = page.hasVisualHash,
+                                            computeVisualHashIfMissing = computeVisualHashesOnDisk
+                                        )
+                                    }.getOrNull()
+                                    slot.deferred.complete(data)
+                                } catch (t: Throwable) {
+                                    slot.deferred.completeExceptionally(t)
+                                }
+                            }
+                        }
+                    }
+
+                    val seenExactKeys = HashSet<ImageVisualHash.ExactDuplicateKey>()
+                    val recentVisualFingerprints = ArrayDeque<ImageVisualHash.VisualFingerprint>(MAX_CHAPTER_VISUAL_WINDOW)
+                    var currentChIdx = -1
+                    var currentChNum = 0
+                    var currentChStartPage = 1
+                    var currentChPageCount = 0
+                    var currentFolderPrefix = ""
+
+                    fun finishCurrentDiskChapter() {
+                        if (currentChIdx >= 0 && currentChPageCount > 0) {
+                            val spec = validChapters[currentChIdx]
+                            builtChapters.add(
+                                MangaChapter(
+                                    id = "${id}_ch$currentChNum",
+                                    mangaId = id,
+                                    title = spec.title.trim().ifBlank { "Capítulo $currentChNum" },
+                                    chapterNumber = currentChNum,
+                                    pageCount = currentChPageCount,
+                                    currentPage = currentChStartPage,
+                                    isRead = false,
+                                    startPage = currentChStartPage,
+                                    endPage = totalSaved
+                                )
                             )
-                        )
+                        }
+                    }
+
+                    try {
+                        for (slot in orderedChannel) {
+                            if (isCancelledOrPaused()) throw InterruptedException("Pausado o cancelado")
+                            if (slot.chIdx != currentChIdx) {
+                                finishCurrentDiskChapter()
+                                currentChIdx = slot.chIdx
+                                currentChNum = slot.chIdx + 1
+                                currentChStartPage = totalSaved + 1
+                                currentChPageCount = 0
+                                currentFolderPrefix = sanitizeCbzFolderName(validChapters[slot.chIdx].title, currentChNum)
+                                seenExactKeys.clear()
+                                recentVisualFingerprints.clear()
+                            }
+
+                            val page = slot.page
+                            val prefetched = try {
+                                slot.deferred.await()
+                            } finally {
+                                prefetchSlotSem.release()
+                            }
+                            if (prefetched == null || prefetched.fileSize <= 0L) continue
+
+                            val fp = prefetched.visualFingerprint
+                            var dupReason: String? = null
+                            if (fp != null) {
+                                if (fp.byteCrc32 >= 0L) {
+                                    val exactKey = ImageVisualHash.ExactDuplicateKey(fp.byteCrc32, fp.byteSize, fp.width, fp.height)
+                                    if (!seenExactKeys.add(exactKey)) {
+                                        dupReason = "Duplicado técnico exacto (CRC32=${fp.byteCrc32}, ${fp.width}×${fp.height})"
+                                    }
+                                }
+                                if (dupReason == null && (page.hasVisualHash || computeVisualHashesOnDisk)) {
+                                    val visualDup = recentVisualFingerprints.firstNotNullOfOrNull { prevFp ->
+                                        ImageVisualHash.isVisualDuplicateOnly(prevFp, fp).takeIf { it.isDuplicate }
+                                    }
+                                    if (visualDup != null) {
+                                        dupReason = visualDup.reason
+                                    } else {
+                                        if (recentVisualFingerprints.size >= MAX_CHAPTER_VISUAL_WINDOW) {
+                                            recentVisualFingerprints.removeFirst()
+                                        }
+                                        recentVisualFingerprints.addLast(fp)
+                                    }
+                                }
+                            }
+                            if (dupReason != null) {
+                                KuroDiagnostics.record(
+                                    operation = "image_dedup",
+                                    stage = "DISK_CBZ_DEDUP",
+                                    message = "Descartado duplicado en Cap. $currentChNum (${validChapters[slot.chIdx].title}): $dupReason (${KuroDiagnostics.sanitizeUrl(page.urlUsed)})"
+                                )
+                                continue
+                            }
+
+                            totalSaved++
+                            currentChPageCount++
+                            if (page.isThumbnailWarning) smallOnlyCount++ else originalResCount++
+                            if (firstImageFile == null) firstImageFile = page.imageFile
+
+                            if (canAcceptDiagnostic(diagnostics, page.isThumbnailWarning)) {
+                                recordBoundedDiagnostic(
+                                    diagnostics,
+                                    CapturedImageDiagnostic(
+                                        id = page.id,
+                                        urlUsed = page.urlUsed,
+                                        width = page.width,
+                                        height = page.height,
+                                        byteSize = prefetched.fileSize.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                                        format = page.ext.uppercase(),
+                                        isThumbnailWarning = page.isThumbnailWarning,
+                                        candidatesTested = page.candidatesTested,
+                                        note = if (page.isThumbnailWarning) {
+                                            "Solo disponible en baja resolución (${page.width}x${page.height} px · ${prefetched.fileSize / 1024} KB)"
+                                        } else {
+                                            "${page.width}x${page.height} px · ${prefetched.fileSize / 1024} KB"
+                                        }
+                                    )
+                                )
+                            }
+
+                            val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", currentFolderPrefix, currentChPageCount, page.ext)
+                            putCompressedZipEntryFromPrefetched(
+                                zos = zos,
+                                entryName = entryName,
+                                data = prefetched,
+                                ioBuffer = ioBuffer
+                            )
+                            if (totalSaved % progressEmitStep == 0 || totalSaved == totalToPack) {
+                                onProgress(totalSaved, totalToPack)
+                            }
+                        }
+                        finishCurrentDiskChapter()
+                    } finally {
+                        producerJob.cancel()
+                        prefetchWorkers.forEach { it.cancel() }
                     }
                 }
             }

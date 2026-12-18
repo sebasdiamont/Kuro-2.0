@@ -15,7 +15,16 @@ import kotlin.math.abs
  */
 object ImageVisualHash {
 
-    private val bitmapDecodeSemaphore = Semaphore(4)
+    private val bitmapDecodeSemaphore = Semaphore(
+        Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
+    )
+
+    data class ExactDuplicateKey(
+        val byteCrc32: Long,
+        val byteSize: Int,
+        val width: Int,
+        val height: Int
+    )
 
     data class VisualFingerprint(
         val dHash: Long,
@@ -243,6 +252,27 @@ object ImageVisualHash {
             return DuplicateMatchResult(isDuplicate = false)
         }
 
+        val dist = hammingDistance(a.dHash, b.dHash)
+        if (dist <= 3) {
+            return DuplicateMatchResult(
+                isDuplicate = true,
+                reason = "Duplicado visual dHash (dist=$dist/64, ${a.width}×${a.height} ≈ ${b.width}×${b.height})",
+                hammingDistance = dist
+            )
+        }
+        return DuplicateMatchResult(isDuplicate = false, hammingDistance = dist)
+    }
+
+    fun isVisualDuplicateOnly(a: VisualFingerprint, b: VisualFingerprint): DuplicateMatchResult {
+        if (a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) {
+            return DuplicateMatchResult(isDuplicate = false)
+        }
+        if (a.luminanceSpread < 12 || b.luminanceSpread < 12) {
+            return DuplicateMatchResult(isDuplicate = false)
+        }
+        if (abs(a.aspectRatio - b.aspectRatio) > 0.08f) {
+            return DuplicateMatchResult(isDuplicate = false)
+        }
         val dist = hammingDistance(a.dHash, b.dHash)
         if (dist <= 3) {
             return DuplicateMatchResult(

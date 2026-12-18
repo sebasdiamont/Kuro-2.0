@@ -509,7 +509,52 @@ class BackgroundTaskManager(
         val inMemoryAdditions = _tasks.value.filter { it.id !in loadedIds }
         _tasks.value = inMemoryAdditions + normalized
         hasRestoredFromDisk = true
+        scope.launch(Dispatchers.IO) {
+            runCatching { File(context.filesDir, ".kuro_trash").deleteRecursively() }
+        }
         persistTasks(force = true)
+    }
+
+    private fun deleteDirectoryAsyncBestEffort(dir: File) {
+        if (!dir.exists()) return
+        val trashRoot = File(context.filesDir, ".kuro_trash").apply { mkdirs() }
+        val trashDir = File(trashRoot, "${dir.name}_${System.nanoTime()}")
+        if (runCatching { dir.renameTo(trashDir) }.getOrDefault(false)) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { trashDir.deleteRecursively() }
+            }
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    private fun hasAnyImageFileInDir(dir: File): Boolean {
+        if (!dir.exists() || !dir.isDirectory) return false
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val entries = cur.listFiles() ?: continue
+            for (f in entries) {
+                val name = f.name
+                if (name.startsWith(".")) continue
+                if (f.isFile && f.length() > 0L) {
+                    val lower = name.lowercase()
+                    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                        lower.endsWith(".png") || lower.endsWith(".webp") ||
+                        lower.endsWith(".avif") || lower.endsWith(".gif") ||
+                        lower.endsWith(".bmp") || lower.endsWith(".heic")
+                    ) {
+                        return true
+                    }
+                } else if (f.isDirectory) {
+                    stack.addLast(f)
+                }
+            }
+        }
+        return false
     }
 
     private fun sanitizeFolderSegment(raw: String, fallback: String): String {
@@ -2327,76 +2372,13 @@ class BackgroundTaskManager(
             }
         }
 
-        suspend fun syncProgressiveMangaToLibrary(): MangaItem? = librarySyncMutex.withLock {
-            val orderedChapters = snapshotOrderedChapterStates()
-            val orderedFiles = FileParserService.collectOrderedFolderImages(mangaRootDir)
-            if (orderedFiles.isEmpty()) return@withLock null
-
-            val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
-            val coverFile = File(coversDir, "${targetMangaId}_cover.jpg")
-            if (!coverFile.exists() || coverFile.length() == 0L) {
-                runCatching {
-                    orderedFiles.first().inputStream().buffered().use { stream ->
-                        FileParserService.saveBitmapStreamAsJpeg(stream, coverFile)
-                    }
-                }.onFailure {
-                    runCatching { orderedFiles.first().copyTo(coverFile, overwrite = true) }
-                }
-            }
-
-            var pageCursor = 0
-            val mangaChapters = mutableListOf<MangaChapter>()
-            orderedChapters.forEach { chState ->
-                val chDir = chapterFolderFor(chState.chapterIndex, chState.folderPath)
-                val chImages = FileParserService.collectOrderedFolderImages(chDir)
-                if (chImages.isNotEmpty()) {
-                    mangaChapters.add(
-                        MangaChapter(
-                            id = "${targetMangaId}_ch_${chState.chapterNumber}",
-                            mangaId = targetMangaId,
-                            title = chState.title,
-                            chapterNumber = chState.chapterNumber,
-                            pageCount = chImages.size,
-                            startPage = pageCursor + 1,
-                            endPage = pageCursor + chImages.size,
-                            folderPath = chDir.absolutePath
-                        )
-                    )
-                    pageCursor += chImages.size
-                }
-            }
-
-            val existing = existingManga ?: repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == targetMangaId }
+        fun recordOfflineStatusFromChapterStates(
+            mangaId: String,
+            savedUnits: Int,
+            orderedChapters: List<ChapterTaskState>
+        ) {
             val originalCount = orderedChapters.sumOf { ch -> ch.images.count { it.completed && !it.isThumbnailWarning } }
             val warnCount = orderedChapters.sumOf { ch -> ch.images.count { it.completed && it.isThumbnailWarning } }
-
-            val item = (existing ?: MangaItem(
-                id = targetMangaId,
-                title = task.title,
-                originalFilename = sanitizeFolderSegment(task.title, "manga"),
-                author = task.author.ifBlank { "Web" },
-                description = task.summary,
-                format = SupportedFormat.FOLDER,
-                storageType = StorageType.INTERNAL,
-                internalFilePath = mangaRootDir.absolutePath,
-                readingDirection = task.readingDirection,
-                status = ReadingStatus.READING,
-                seriesId = task.seriesId,
-                tags = listOf("Manga Web")
-            )).copy(
-                title = task.title,
-                author = task.author.ifBlank { existing?.author ?: "Web" },
-                format = SupportedFormat.FOLDER,
-                storageType = StorageType.INTERNAL,
-                internalFilePath = mangaRootDir.absolutePath,
-                coverPath = if (coverFile.exists() && coverFile.length() > 0L) coverFile.absolutePath else (existing?.coverPath ?: ""),
-                pageCount = orderedFiles.size,
-                chapters = mangaChapters,
-                lastReadDate = existing?.lastReadDate ?: System.currentTimeMillis()
-            )
-            repository.saveManga(item)
-            task.seriesId?.let { sid -> repository.addTomeToSeries(sid, item.id) }
-
             val failedChapters = orderedChapters.filter { it.status == ChapterDownloadStatus.FAILED }
             val failedImgItems = orderedChapters.flatMap { ch ->
                 ch.images.filter { !it.completed && !it.error.isNullOrBlank() }.map { img ->
@@ -2418,20 +2400,20 @@ class BackgroundTaskManager(
                     isChapter = true
                 )
             }
-            val totalRequested = orderedChapters.sumOf { it.detectedCount }.coerceAtLeast(orderedFiles.size)
+            val totalRequested = orderedChapters.sumOf { it.detectedCount }.coerceAtLeast(savedUnits)
             val allOfflineFails = failedChItems + failedImgItems
             if (allOfflineFails.isEmpty() && orderedChapters.none { it.status != ChapterDownloadStatus.COMPLETED && it.status != ChapterDownloadStatus.CANCELLED }) {
                 offlineStatusStore.recordComplete(
-                    mangaId = item.id,
-                    expectedUnits = item.pageCount,
+                    mangaId = mangaId,
+                    expectedUnits = savedUnits,
                     sourceUrl = task.sourceUrl,
                     originalResCount = originalCount,
                     smallOnlyCount = warnCount
                 )
             } else {
                 offlineStatusStore.recordPartial(
-                    mangaId = item.id,
-                    savedUnits = orderedFiles.size,
+                    mangaId = mangaId,
+                    savedUnits = savedUnits,
                     expectedUnits = totalRequested,
                     failedItems = allOfflineFails,
                     sourceUrl = task.sourceUrl,
@@ -2439,6 +2421,77 @@ class BackgroundTaskManager(
                     smallOnlyCount = warnCount
                 )
             }
+        }
+
+        suspend fun syncProgressiveMangaToLibrary(): MangaItem? = librarySyncMutex.withLock {
+            val orderedChapters = snapshotOrderedChapterStates()
+            var pageCursor = 0
+            var firstCoverSourceFile: File? = null
+            val mangaChapters = mutableListOf<MangaChapter>()
+            orderedChapters.forEach { chState ->
+                val chDir = chapterFolderFor(chState.chapterIndex, chState.folderPath)
+                val chImages = FileParserService.collectOrderedFolderImages(chDir)
+                if (chImages.isNotEmpty()) {
+                    if (firstCoverSourceFile == null) firstCoverSourceFile = chImages.first()
+                    mangaChapters.add(
+                        MangaChapter(
+                            id = "${targetMangaId}_ch_${chState.chapterNumber}",
+                            mangaId = targetMangaId,
+                            title = chState.title,
+                            chapterNumber = chState.chapterNumber,
+                            pageCount = chImages.size,
+                            startPage = pageCursor + 1,
+                            endPage = pageCursor + chImages.size,
+                            folderPath = chDir.absolutePath
+                        )
+                    )
+                    pageCursor += chImages.size
+                }
+            }
+            if (pageCursor <= 0) return@withLock null
+
+            val coversDir = File(context.filesDir, "kuro_covers").apply { mkdirs() }
+            val coverFile = File(coversDir, "${targetMangaId}_cover.jpg")
+            if ((!coverFile.exists() || coverFile.length() == 0L) && firstCoverSourceFile != null) {
+                val srcFile = firstCoverSourceFile!!
+                runCatching {
+                    srcFile.inputStream().buffered().use { stream ->
+                        FileParserService.saveBitmapStreamAsJpeg(stream, coverFile)
+                    }
+                }.onFailure {
+                    runCatching { srcFile.copyTo(coverFile, overwrite = true) }
+                }
+            }
+
+            val existing = existingManga ?: repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == targetMangaId }
+
+            val item = (existing ?: MangaItem(
+                id = targetMangaId,
+                title = task.title,
+                originalFilename = sanitizeFolderSegment(task.title, "manga"),
+                author = task.author.ifBlank { "Web" },
+                description = task.summary,
+                format = SupportedFormat.FOLDER,
+                storageType = StorageType.INTERNAL,
+                internalFilePath = mangaRootDir.absolutePath,
+                readingDirection = task.readingDirection,
+                status = ReadingStatus.READING,
+                seriesId = task.seriesId,
+                tags = listOf("Manga Web")
+            )).copy(
+                title = task.title,
+                author = task.author.ifBlank { existing?.author ?: "Web" },
+                format = SupportedFormat.FOLDER,
+                storageType = StorageType.INTERNAL,
+                internalFilePath = mangaRootDir.absolutePath,
+                coverPath = if (coverFile.exists() && coverFile.length() > 0L) coverFile.absolutePath else (existing?.coverPath ?: ""),
+                pageCount = pageCursor,
+                chapters = mangaChapters,
+                lastReadDate = existing?.lastReadDate ?: System.currentTimeMillis()
+            )
+            repository.saveManga(item)
+            task.seriesId?.let { sid -> repository.addTomeToSeries(sid, item.id) }
+            recordOfflineStatusFromChapterStates(item.id, pageCursor, orderedChapters)
             onRefreshStats()
             item
         }
@@ -2534,9 +2587,10 @@ class BackgroundTaskManager(
                 flushCheckpointNow()
             }
             if (doneCount > 0) {
+                val minSyncIntervalMs = if (totalChapters >= 50) 60_000L else 25_000L
                 val prevSync = lastLibrarySyncMono.get()
                 val shouldSyncLibrary = hasSyncedLibraryOnce.compareAndSet(false, true) ||
-                    (nowMono - prevSync >= 25_000L && lastLibrarySyncMono.compareAndSet(prevSync, nowMono))
+                    (nowMono - prevSync >= minSyncIntervalMs && lastLibrarySyncMono.compareAndSet(prevSync, nowMono))
                 if (shouldSyncLibrary) {
                     lastLibrarySyncMono.set(nowMono)
                     syncProgressiveMangaToLibrary()
@@ -3267,14 +3321,16 @@ class BackgroundTaskManager(
 
             ensureTaskRunningOrThrow(taskId)
             finalizingTaskIds.add(taskId)
-            flushCheckpointNow()
             stageTimers[BackgroundTaskStage.DOWNLOADING_CONTENT.name] = SystemClock.elapsedRealtime() - dlStartMono
 
             val finalStates = snapshotOrderedChapterStates()
             val pausedCount = finalStates.count { it.status == ChapterDownloadStatus.PAUSED }
             val completedCount = finalStates.count { it.status == ChapterDownloadStatus.COMPLETED }
             val failedCount = finalStates.count { it.status == ChapterDownloadStatus.FAILED }
-            val anySavedImages = FileParserService.collectOrderedFolderImages(mangaRootDir).isNotEmpty()
+            if (pausedCount > 0 || failedCount > 0) {
+                flushCheckpointNow()
+            }
+            val anySavedImages = finalStates.any { it.downloadedCount > 0 } || hasAnyImageFileInDir(mangaRootDir)
 
             if (!anySavedImages && pausedCount == 0) {
                 val firstErr = finalStates.firstNotNullOfOrNull { it.errorMessage }
@@ -3284,16 +3340,19 @@ class BackgroundTaskManager(
 
             val savedItem = if (anySavedImages) {
                 val valStart = SystemClock.elapsedRealtime()
-                val syncedFolderItem = syncProgressiveMangaToLibrary()
                 if (pausedCount == 0 && completedCount > 0) {
                     val buildStart = SystemClock.elapsedRealtime()
                     val chapterSpecs = finalStates.mapNotNull { chState ->
                         val chDir = chapterFolderFor(chState.chapterIndex, chState.folderPath)
                         val diskFiles = FileParserService.collectOrderedFolderImages(chDir)
                         if (diskFiles.isEmpty()) return@mapNotNull null
+                        val recordedByPath = if (chState.images.isNotEmpty()) {
+                            chState.images.associateBy { it.localPath }
+                        } else emptyMap()
                         val pageSpecs = diskFiles.mapIndexed { pageIdx, imgFile ->
-                            val recorded = chState.images.firstOrNull { it.localPath == imgFile.absolutePath }
-                                ?: chState.images.getOrNull(pageIdx)
+                            val absPath = imgFile.absolutePath
+                            val recorded = recordedByPath[absPath] ?: chState.images.getOrNull(pageIdx)
+                            val fileLen = recorded?.byteSize?.takeIf { it > 0L } ?: imgFile.length()
                             WebMangaCreator.DiskCbzPageSpec(
                                 id = "${targetMangaId}_c${chState.chapterNumber}_p$pageIdx",
                                 imageFile = imgFile,
@@ -3301,10 +3360,10 @@ class BackgroundTaskManager(
                                 urlUsed = recorded?.sourceUrl ?: chState.chapterUrl,
                                 width = recorded?.width ?: 0,
                                 height = recorded?.height ?: 0,
-                                byteSize = imgFile.length(),
+                                byteSize = fileLen,
                                 isThumbnailWarning = recorded?.isThumbnailWarning ?: false,
                                 candidatesTested = 1,
-                                precomputedCrc32 = fileCrc32Map[imgFile.absolutePath] ?: -1L
+                                precomputedCrc32 = fileCrc32Map[absPath] ?: -1L
                             )
                         }
                         WebMangaCreator.DiskCbzChapterSpec(
@@ -3315,12 +3374,13 @@ class BackgroundTaskManager(
                     }
 
                     if (chapterSpecs.isNotEmpty()) {
+                        val totalExpectedImgs = finalStates.sumOf { it.detectedCount }.coerceAtLeast(chapterSpecs.sumOf { it.pages.size })
                         updateStage(
                             taskId = taskId,
                             stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
                             detail = "Unificando ${chapterSpecs.size} capítulo(s) en un solo archivo .CBZ...",
                             completed = finalStates.sumOf { it.downloadedCount },
-                            total = finalStates.sumOf { it.detectedCount }.coerceAtLeast(1),
+                            total = totalExpectedImgs.coerceAtLeast(1),
                             stageDurations = stageTimers,
                             forcePersist = true
                         )
@@ -3334,7 +3394,18 @@ class BackgroundTaskManager(
                             sourceUrl = task.sourceUrl,
                             chapterSpecs = chapterSpecs,
                             failedImages = failedList,
-                            requestedCount = finalStates.sumOf { it.detectedCount }.coerceAtLeast(chapterSpecs.sumOf { it.pages.size }),
+                            requestedCount = totalExpectedImgs,
+                            onProgress = { packed, totalPacked ->
+                                updateStage(
+                                    taskId = taskId,
+                                    stage = BackgroundTaskStage.BUILDING_EPUB_CBZ,
+                                    detail = "Empaquetando .CBZ: $packed/$totalPacked págs...",
+                                    completed = packed,
+                                    total = totalPacked.coerceAtLeast(1),
+                                    stageDurations = stageTimers,
+                                    forcePersist = false
+                                )
+                            },
                             isCancelledOrPaused = { !isTokenActive(taskId) }
                         )
                         stageTimers[BackgroundTaskStage.BUILDING_EPUB_CBZ.name] = SystemClock.elapsedRealtime() - buildStart
@@ -3348,9 +3419,10 @@ class BackgroundTaskManager(
                                 completed = builtCbz.pageCount,
                                 total = builtCbz.pageCount,
                                 stageDurations = stageTimers,
-                                forcePersist = true
+                                forcePersist = false
                             )
-                            val unifiedItem = (syncedFolderItem ?: existingManga ?: builtCbz).copy(
+                            val baseExisting = existingManga ?: repository.mangasFlow.firstOrNull()?.firstOrNull { it.id == targetMangaId }
+                            val unifiedItem = (baseExisting ?: builtCbz).copy(
                                 id = targetMangaId,
                                 title = task.title,
                                 originalFilename = builtCbz.originalFilename,
@@ -3359,22 +3431,24 @@ class BackgroundTaskManager(
                                 format = SupportedFormat.CBZ,
                                 storageType = StorageType.INTERNAL,
                                 internalFilePath = builtCbz.internalFilePath,
-                                coverPath = builtCbz.coverPath.ifBlank { syncedFolderItem?.coverPath ?: existingManga?.coverPath.orEmpty() },
+                                coverPath = builtCbz.coverPath.ifBlank { baseExisting?.coverPath.orEmpty() },
                                 pageCount = builtCbz.pageCount,
                                 fileSize = builtCbz.fileSize,
                                 readingDirection = task.readingDirection,
-                                seriesId = task.seriesId ?: existingManga?.seriesId,
+                                seriesId = task.seriesId ?: baseExisting?.seriesId,
                                 chapters = builtCbz.chapters.map { ch -> ch.copy(mangaId = targetMangaId) },
-                                lastReadDate = syncedFolderItem?.lastReadDate ?: System.currentTimeMillis()
+                                lastReadDate = baseExisting?.lastReadDate ?: System.currentTimeMillis()
                             )
-                            val readerSession = runCatching { FileParserService.openReaderSession(context, unifiedItem) }.getOrNull()
-                            val validPages = readerSession?.totalPageCount ?: 0
-                            runCatching { readerSession?.close() }
+                            val builtFile = unifiedItem.internalFilePath?.let(::File)
+                            val validPages = if (builtFile != null && builtFile.exists() && builtFile.length() > 0L && unifiedItem.pageCount > 0) {
+                                unifiedItem.pageCount
+                            } else 0
                             if (validPages > 0) {
                                 repository.saveManga(unifiedItem)
                                 task.seriesId?.let { sid -> repository.addTomeToSeries(sid, unifiedItem.id) }
+                                recordOfflineStatusFromChapterStates(unifiedItem.id, unifiedItem.pageCount, finalStates)
                                 if (failedCount == 0) {
-                                    runCatching { mangaRootDir.deleteRecursively() }
+                                    deleteDirectoryAsyncBestEffort(mangaRootDir)
                                 } else {
                                     // Completed chapters are already safely packed inside unifiedItem (.cbz);
                                     // remove their staging folders immediately so disk usage doesn't double.
@@ -3382,7 +3456,7 @@ class BackgroundTaskManager(
                                         runCatching {
                                             val doneDir = chapterFolderFor(doneCh.chapterIndex, doneCh.folderPath)
                                             if (doneDir.exists() && doneDir.parentFile?.absolutePath == mangaRootDir.absolutePath) {
-                                                doneDir.deleteRecursively()
+                                                deleteDirectoryAsyncBestEffort(doneDir)
                                             }
                                         }
                                     }
@@ -3391,15 +3465,16 @@ class BackgroundTaskManager(
                                 stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
                                 unifiedItem
                             } else {
-                                syncedFolderItem
+                                syncProgressiveMangaToLibrary()
                             }
                         } else {
-                            syncedFolderItem
+                            syncProgressiveMangaToLibrary()
                         }
                     } else {
-                        syncedFolderItem
+                        syncProgressiveMangaToLibrary()
                     }
                 } else {
+                    val syncedFolderItem = syncProgressiveMangaToLibrary()
                     updateStage(
                         taskId = taskId,
                         stage = BackgroundTaskStage.VALIDATING_FINAL,
@@ -3407,10 +3482,12 @@ class BackgroundTaskManager(
                         completed = finalStates.sumOf { it.downloadedCount },
                         total = finalStates.sumOf { it.detectedCount }.coerceAtLeast(1),
                         stageDurations = stageTimers,
-                        forcePersist = true
+                        forcePersist = false
                     )
-                    val session = syncedFolderItem?.let { runCatching { FileParserService.openReaderSession(context, it) }.getOrNull() }
-                    runCatching { session?.close() }
+                    if (syncedFolderItem != null && syncedFolderItem.pageCount <= 0) {
+                        val session = runCatching { FileParserService.openReaderSession(context, syncedFolderItem) }.getOrNull()
+                        runCatching { session?.close() }
+                    }
                     stageTimers[BackgroundTaskStage.VALIDATING_FINAL.name] = SystemClock.elapsedRealtime() - valStart
                     syncedFolderItem
                 }
@@ -3432,6 +3509,12 @@ class BackgroundTaskManager(
                 else -> "Archivo completo listo ($completedCount/$totalChapters cap., ${savedItem?.pageCount ?: doneImgs} págs.)"
             }
 
+            val persistedStates = if (finalTaskStatus == BackgroundTaskStatus.COMPLETED && failedCount == 0 && savedItem != null) {
+                finalStates.map { it.copy(images = emptyList()) }
+            } else {
+                finalStates
+            }
+
             updateTask(taskId, forcePersist = true) {
                 it.copy(
                     stage = if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) BackgroundTaskStage.SAVING_OFFLINE else BackgroundTaskStage.DOWNLOADING_CONTENT,
@@ -3444,11 +3527,14 @@ class BackgroundTaskManager(
                     currentSpeedBytesPerSec = 0L,
                     createdMangaId = savedItem?.id ?: it.createdMangaId,
                     mangaOutputRootPath = mangaRootDir.absolutePath,
-                    chapterStates = finalStates,
+                    chapterStates = persistedStates,
                     completedAtMs = if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) System.currentTimeMillis() else null,
                     elapsedMs = (System.currentTimeMillis() - it.startedAtMs).coerceAtLeast(0L),
                     stageDurationsMs = stageTimers.toMap()
                 )
+            }
+            if (finalTaskStatus == BackgroundTaskStatus.COMPLETED && failedCount == 0 && savedItem != null) {
+                deleteCheckpoint(taskId)
             }
 
             if (finalTaskStatus == BackgroundTaskStatus.COMPLETED) {
@@ -4136,6 +4222,14 @@ class BackgroundTaskManager(
         checkpointMutex.withLock {
             runCatching {
                 AdaptiveResourceManager.writeAtomicText(file, json.encodeToString(payload))
+            }
+        }
+    }
+
+    private suspend fun deleteCheckpoint(taskId: String) {
+        checkpointMutex.withLock {
+            runCatching {
+                File(File(tasksDir, taskId), "checkpoint.json").delete()
             }
         }
     }

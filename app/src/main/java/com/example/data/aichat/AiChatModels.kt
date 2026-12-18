@@ -533,6 +533,8 @@ data class AiChatExtraInstructions(
 data class AiChatCharacterOverrides(
     val providerId: String? = null,
     val modelId: String? = null,
+    val translationProviderId: String? = null,
+    val translationModelId: String? = null,
     val generationParams: AiChatGenerationParams? = null,
     val appearance: AiChatAppearance? = null,
     val extraInstructions: AiChatExtraInstructions? = null,
@@ -541,6 +543,8 @@ data class AiChatCharacterOverrides(
     val hasAnyOverride: Boolean
         get() = providerId != null ||
             !modelId.isNullOrBlank() ||
+            translationProviderId != null ||
+            !translationModelId.isNullOrBlank() ||
             generationParams != null ||
             appearance != null ||
             (extraInstructions != null && !extraInstructions.isBlank) ||
@@ -932,7 +936,8 @@ data class AiChatLocalModel(
     val contextTokens: Int = 4096,
     val preferGpu: Boolean = true,
     val notes: String = "",
-    val importedAtMs: Long = 0L
+    val importedAtMs: Long = 0L,
+    val repoCatalogId: String? = null
 )
 
 @Serializable
@@ -940,6 +945,8 @@ data class AiChatGlobalConfig(
     val providers: List<AiChatProviderProfile> = DEFAULT_AI_CHAT_PROVIDERS,
     val defaultProviderId: String = AI_CHAT_PROVIDER_GEMINI_ID,
     val defaultModelId: String = "gemini-2.5-flash",
+    val translationProviderId: String? = null,
+    val translationModelId: String? = null,
     val userDisplayName: String = AI_CHAT_DEFAULT_USER_NAME,
     val proxy: AiChatProxyConfig = AiChatProxyConfig(),
     val defaultGenerationParams: AiChatGenerationParams = AiChatGenerationParams.DEFAULT,
@@ -961,6 +968,8 @@ data class AiChatGlobalConfig(
 data class AiChatEffectiveConfig(
     val provider: AiChatProviderProfile,
     val modelId: String,
+    val translationProvider: AiChatProviderProfile = provider,
+    val translationModelId: String = modelId,
     val generationParams: AiChatGenerationParams,
     val appearance: AiChatAppearance,
     val memoryConfig: AiChatMemoryConfig,
@@ -968,6 +977,8 @@ data class AiChatEffectiveConfig(
     val characterInstructions: AiChatExtraInstructions,
     val usesProviderOverride: Boolean,
     val usesModelOverride: Boolean,
+    val usesTranslationOverride: Boolean = false,
+    val usesSeparateTranslationModel: Boolean = false,
     val usesParamsOverride: Boolean,
     val usesAppearanceOverride: Boolean,
     val usesMemoryOverride: Boolean
@@ -1004,12 +1015,47 @@ object AiChatPromptBuilder {
             else -> resolvedProvider.modelId.trim()
         }
 
+        // Resolve message translation provider & model (character override -> global override -> same as chat)
+        val charTxProvider = overrides?.translationProviderId?.let { id -> providers.firstOrNull { it.id == id } }
+        val charTxModel = overrides?.translationModelId?.trim().orEmpty()
+        val hasCharTxOverride = charTxProvider != null || charTxModel.isNotEmpty()
+
+        val globalTxProvider = global.translationProviderId?.let { id -> providers.firstOrNull { it.id == id } }
+        val globalTxModel = global.translationModelId?.trim().orEmpty()
+        val hasGlobalTxConfig = globalTxProvider != null || globalTxModel.isNotEmpty()
+
+        val resolvedTxProvider = when {
+            charTxProvider != null -> charTxProvider
+            charTxModel.isNotEmpty() -> resolvedProvider
+            globalTxProvider != null -> globalTxProvider
+            globalTxModel.isNotEmpty() -> resolvedProvider
+            else -> resolvedProvider
+        }
+        val resolvedTxModel = when {
+            hasCharTxOverride -> when {
+                charTxModel.isNotEmpty() -> charTxModel
+                resolvedTxProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
+                    resolvedTxProvider.modelId.trim().ifEmpty { global.localModels.firstOrNull()?.id.orEmpty() }
+                else -> resolvedTxProvider.modelId.trim()
+            }
+            hasGlobalTxConfig -> when {
+                globalTxModel.isNotEmpty() -> globalTxModel
+                resolvedTxProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
+                    resolvedTxProvider.modelId.trim().ifEmpty { global.localModels.firstOrNull()?.id.orEmpty() }
+                else -> resolvedTxProvider.modelId.trim()
+            }
+            else -> resolvedModel
+        }
+        val isSeparateTx = resolvedTxProvider.id != resolvedProvider.id || resolvedTxModel != resolvedModel
+
         val rawParams = overrides?.generationParams ?: global.defaultGenerationParams
         val validatedParams = rawParams.validatedFor(resolvedProvider.format)
 
         return AiChatEffectiveConfig(
             provider = resolvedProvider,
             modelId = resolvedModel,
+            translationProvider = resolvedTxProvider,
+            translationModelId = resolvedTxModel,
             generationParams = validatedParams,
             appearance = (overrides?.appearance ?: global.defaultAppearance).clamped(),
             memoryConfig = (overrides?.memoryConfig ?: global.defaultMemoryConfig).clamped(),
@@ -1017,6 +1063,8 @@ object AiChatPromptBuilder {
             characterInstructions = overrides?.extraInstructions ?: AiChatExtraInstructions.EMPTY,
             usesProviderOverride = overrideProvider != null,
             usesModelOverride = overrideModel.isNotEmpty(),
+            usesTranslationOverride = hasCharTxOverride,
+            usesSeparateTranslationModel = isSeparateTx,
             usesParamsOverride = overrides?.generationParams != null,
             usesAppearanceOverride = overrides?.appearance != null,
             usesMemoryOverride = overrides?.memoryConfig != null
@@ -1415,6 +1463,124 @@ object AiChatLocalModelValidator {
             }
             append("Continúa la conversación respondiendo ahora como $safeChar (sin repetir el prefijo «$safeChar:»):")
         }
+    }
+}
+
+data class AiChatUncensoredRepoModel(
+    val id: String,
+    val displayName: String,
+    val author: String,
+    val license: String,
+    val quantizationLabel: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val contextTokens: Int,
+    val minRamMb: Long,
+    val preferGpu: Boolean = true,
+    val languagesLabel: String,
+    val summaryEs: String
+) {
+    val localModelId: String get() = "repo_$id"
+}
+
+enum class AiChatRepoDownloadStatus {
+    IDLE,
+    DOWNLOADING,
+    VERIFYING,
+    ERROR
+}
+
+data class AiChatRepoDownloadState(
+    val modelId: String,
+    val status: AiChatRepoDownloadStatus = AiChatRepoDownloadStatus.IDLE,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val bytesPerSecond: Long = 0L,
+    val errorMessage: String? = null
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Curated mini-repository of lightweight, 100% offline/private & uncensored/abliterated
+ * `.litertlm` models compatible with the module's LiteRT-LM runtime (`0.16.1`),
+ * pinned to immutable Hugging Face commits with verified byte sizes and SHA-256 hashes.
+ */
+object AiChatUncensoredCatalog {
+    val models: List<AiChatUncensoredRepoModel> = listOf(
+        AiChatUncensoredRepoModel(
+            id = "qwen2_5_1_5b_uncensored_wi8",
+            displayName = "Qwen 2.5 1.5B Uncensored",
+            author = "Shaurya2020 / ThirdeyeAI",
+            license = "Apache 2.0",
+            quantizationLabel = "INT8 · 1.68 GB",
+            fileName = "Qwen2.5-1.5B-Instruct-uncensored_dynamic_wi8_afp32_ekv1280.litertlm",
+            downloadUrl = "https://huggingface.co/Shaurya2020/Qwen2.5-1.5B-Instruct-uncensored-litert/resolve/3be3dd861757702033192e2789d6fc8e854a6234/Qwen2.5-1.5B-Instruct-uncensored_dynamic_wi8_afp32_ekv1280.litertlm",
+            sizeBytes = 1_802_859_440L,
+            sha256 = "9000d4e547e06e3e97393979c3452cc2ea0793132c51a08457f94b261357022e",
+            contextTokens = 1280,
+            minRamMb = 5000L,
+            preferGpu = true,
+            languagesLabel = "Multilingüe (ES, EN, JA, ZH)",
+            summaryEs = "El más ligero y rápido sin censura. Ideal para móviles con 6 GB de RAM y charlas privadas 100% offline."
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gemma4_e2b_uncensored_max_int4",
+            displayName = "Gemma 4 E2B Uncensored MAX",
+            author = "PeppX / PrithivMLmods",
+            license = "Apache 2.0",
+            quantizationLabel = "INT4 · 2.37 GB",
+            fileName = "gemma-4-E2B-it-Uncensored-MAX.litertlm",
+            downloadUrl = "https://huggingface.co/PeppX/gemma-4-e2b-uncensored-litertlm/resolve/0adcc4e5497d0bd4202a7a6f2c72c00d1a0d4be9/gemma-4-E2B-it-Uncensored-MAX.litertlm",
+            sizeBytes = 2_550_041_824L,
+            sha256 = "34738f7eb50d04ee123d23dcea0df0b49e074b555134101251685f9416f39bb9",
+            contextTokens = 4096,
+            minRamMb = 6000L,
+            preferGpu = true,
+            languagesLabel = "EN / Multilingüe",
+            summaryEs = "Solo texto en INT4 (sin pesos de visión/audio para reducir peso). Conversaciones largas y fluidas sin filtros."
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gemma4_e2b_abliterated_int4",
+            displayName = "Gemma 4 E2B Abliterated",
+            author = "DuoNeural / TurboGemma4",
+            license = "Gemma",
+            quantizationLabel = "INT4 · 2.38 GB",
+            fileName = "Gemma-4-E2B-Abliterated.litertlm",
+            downloadUrl = "https://huggingface.co/DuoNeural/Gemma-4-Abliterated-LiteRT/resolve/1c6b2a8b6866c5c6afad718ddec0dbacb6ad5eb8/Gemma-4-E2B-Abliterated.litertlm",
+            sizeBytes = 2_556_215_296L,
+            sha256 = "e8c197596ccf8ec20553eb467675291a30212f3a27a52f75e37f9c9b1b1c6db5",
+            contextTokens = 4096,
+            minRamMb = 6000L,
+            preferGpu = true,
+            languagesLabel = "EN / Multilingüe",
+            summaryEs = "Modelo abliterado por proyección ortogonal para evitar negativas manteniendo buena coherencia y roleplay."
+        ),
+        AiChatUncensoredRepoModel(
+            id = "gemmasutra_mini_2b_q8",
+            displayName = "Gemmasutra Mini 2B Roleplay",
+            author = "SuperPauly / TheDrummer",
+            license = "Gemma",
+            quantizationLabel = "INT8 · 2.46 GB",
+            fileName = "gemmasutra_mini_2b_q8_ekv1024.litertlm",
+            downloadUrl = "https://huggingface.co/SuperPauly/Gemmasutra_LiteRT-LM/resolve/64a926763d574044b233cbbcd02d153667b81f80/gemmasutra_mini_2b_q8_ekv1024.litertlm",
+            sizeBytes = 2_644_836_352L,
+            sha256 = "0af4a3ad61d2325d4c83cfb9f8dd2dbcd89bc232d3f302db6a41523fa5dbcb1c",
+            contextTokens = 1024,
+            minRamMb = 6000L,
+            preferGpu = true,
+            languagesLabel = "Inglés (Roleplay / Ficción)",
+            summaryEs = "Ajustado para narrativa y rol sin censura en cuantización INT8 dentro de un paquete ligero de 2B."
+        )
+    )
+
+    fun findById(id: String?): AiChatUncensoredRepoModel? {
+        val clean = id?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        return models.firstOrNull { it.id == clean }
     }
 }
 

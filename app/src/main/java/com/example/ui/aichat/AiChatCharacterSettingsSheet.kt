@@ -1,13 +1,13 @@
 package com.example.ui.aichat
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,13 +26,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,9 +68,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.aichat.AI_CHAT_PROVIDER_ON_DEVICE_ID
 import com.example.data.aichat.AiChatAppearance
 import com.example.data.aichat.AiChatExtraInstructions
 import com.example.data.aichat.AiChatGenerationParams
@@ -73,13 +82,13 @@ import com.example.ui.theme.KuroMonoFont
 import com.example.ui.theme.LocalKuroColors
 import kotlin.math.roundToInt
 
-private val CHAR_SETTINGS_TABS = listOf(
-    "Proveedor",
-    "Memoria",
-    "Apariencia",
-    "Parámetros",
-    "Instrucciones"
-)
+// Sub-page IDs:
+// 0 = Hub principal de este chat
+// 1 = Modelos (mensajes y traducción)
+// 2 = Memoria de la conversación
+// 3 = Reglas e instrucciones extra
+// 4 = Estilo de respuesta (parámetros)
+// 5 = Fondo y colores de este chat
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -97,13 +106,18 @@ fun AiChatCharacterSettingsSheet(
     val overrides = character.overrides
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var section by remember(character.id) { mutableIntStateOf(0) }
+    var modelSlot by remember(character.id) { mutableIntStateOf(0) } // 0 = mensajes, 1 = traducir
     var confirmClearMemory by remember { mutableStateOf(false) }
 
     val bgPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) aiChatViewModel.pickCharacterBackgroundImage(uri)
+    }
+
+    BackHandler(enabled = section != 0) {
+        section = 0
     }
 
     ModalBottomSheet(
@@ -117,72 +131,59 @@ fun AiChatCharacterSettingsSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.88f)
         ) {
-            // Pinned header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
-            ) {
-                CharacterAvatarBadge(
-                    name = character.name,
-                    avatarPath = character.avatarPath,
-                    size = 38.dp,
-                    highlightBorder = true
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Ajustes · ${character.name}",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            // Clean single header (Hub vs Sub-page)
+            if (section == 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    CharacterAvatarBadge(
+                        name = character.name,
+                        avatarPath = character.avatarPath,
+                        size = 38.dp,
+                        highlightBorder = true
                     )
-                    Text(
-                        text = "Solo afectan a este personaje y conversación",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
-                    )
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Cerrar ajustes", tint = kuro.textSecondary)
-                }
-            }
-
-            // Pinned category tabs
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp)
-            ) {
-                CHAR_SETTINGS_TABS.forEachIndexed { idx, label ->
-                    val active = selectedTab == idx
-                    Surface(
-                        color = if (active) kuro.accentSubtle else kuro.bgCard,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { selectedTab = idx }
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) kuro.accentSecondary else kuro.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            text = "Ajustes · ${character.name}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Solo afectan a este personaje y conversación",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textSecondary
                         )
                     }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Cerrar ajustes", tint = kuro.textSecondary)
+                    }
                 }
+            } else {
+                val sectionTitle = when (section) {
+                    1 -> "Modelos de ${character.name}"
+                    2 -> "Memoria de esta charla"
+                    3 -> "Reglas e instrucciones extra"
+                    4 -> "Parámetros de respuesta"
+                    5 -> "Fondo y colores del chat"
+                    else -> "Ajustes"
+                }
+                AiChatSubPageHeader(
+                    title = sectionTitle,
+                    subtitle = character.name,
+                    onBack = { section = 0 },
+                    onClose = onDismiss
+                )
             }
-            Spacer(Modifier.height(6.dp))
             HorizontalDivider(color = kuro.border)
 
-            // Scrollable tab content (no nested LazyColumn)
+            // Scrollable content
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
@@ -191,122 +192,406 @@ fun AiChatCharacterSettingsSheet(
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp)
             ) {
-                when (selectedTab) {
+                when (section) {
                     0 -> {
-                        // 4.1 Provider & Model
-                        val useCustomProvider = overrides.providerId != null
-                        AiChatSectionCard(
-                            title = "Proveedor y modelo",
-                            subtitle = "Puedes asignar un proveedor y modelo distintos solo para ${character.name}, o heredar los generales."
+                        // Quick dual model status cards at top (no hunting in tabs)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            AiChatToggleRow(
-                                title = "Usar proveedor propio para este personaje",
-                                subtitle = if (useCustomProvider) "Anulación activa" else "Heredando: ${effective.provider.name}",
-                                checked = useCustomProvider,
-                                onCheckedChange = { enabled ->
-                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                        if (enabled) {
-                                            ov.copy(providerId = effective.provider.id)
-                                        } else {
-                                            ov.copy(providerId = null, modelId = null)
-                                        }
-                                    }
-                                }
+                            AiChatQuickStatusCard(
+                                icon = Icons.Default.Memory,
+                                label = "Para mensajes",
+                                value = state.activeChatModelDisplayLabel,
+                                hint = if (overrides.providerId != null) "Propio de este chat" else "Heredado · tocar para cambiar",
+                                accentHighlight = overrides.providerId != null,
+                                onClick = {
+                                    modelSlot = 0
+                                    section = 1
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            AiChatQuickStatusCard(
+                                icon = Icons.Default.Translate,
+                                label = "Para traducir",
+                                value = if (effective.usesSeparateTranslationModel) {
+                                    state.activeTranslationModelDisplayLabel
+                                } else {
+                                    "Igual que mensajes"
+                                },
+                                hint = if (overrides.translationProviderId != null) "Propio de este chat" else "Tocar para elegir otro",
+                                accentHighlight = effective.usesSeparateTranslationModel,
+                                onClick = {
+                                    modelSlot = 1
+                                    section = 1
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
 
-                        AiChatSectionCard(title = "Seleccionar proveedor guardado") {
-                            val providers = state.globalConfig.normalizedProviders()
-                            providers.forEach { p ->
-                                val selected = effective.provider.id == p.id
-                                val hint = state.keyHintsByProviderId[p.id]
+                        // Clean menu rows covering 100% of character & conversation options
+                        val convMemory = conversation?.memory
+                        val memSummaryInfo = buildString {
+                            append(if (convMemory?.summary.isNullOrBlank()) "Sin resumen aún" else "Resumen guardado")
+                            append(" · Ventana ${effective.memoryConfig.contextWindowMessages} msgs")
+                        }
+                        AiChatSettingsMenuRow(
+                            icon = Icons.Default.AutoAwesome,
+                            title = "Memoria de esta charla",
+                            subtitle = memSummaryInfo,
+                            onClick = { section = 2 }
+                        )
+
+                        val activeExtraCount = overrides.extraInstructions?.let { ex ->
+                            listOf(
+                                ex.characterInstructions,
+                                ex.systemInstructions,
+                                ex.personalityAndStyle,
+                                ex.messageFormat,
+                                ex.additionalContext
+                            ).count { it.isNotBlank() }
+                        } ?: 0
+                        AiChatSettingsMenuRow(
+                            icon = Icons.Default.EditNote,
+                            title = "Reglas e instrucciones extra",
+                            subtitle = if (activeExtraCount > 0) {
+                                "$activeExtraCount apartado(s) personalizado(s)"
+                            } else {
+                                "Usando ficha del personaje y reglas generales"
+                            },
+                            onClick = { section = 3 }
+                        )
+
+                        val paramsScope = if (overrides.generationParams != null) "Propio" else "General"
+                        AiChatSettingsMenuRow(
+                            icon = Icons.Default.Tune,
+                            title = "Estilo de respuesta (Parámetros)",
+                            subtitle = "$paramsScope · Creatividad ${effective.generationParams.temperature} · ${effective.generationParams.maxOutputTokens} tokens",
+                            onClick = { section = 4 }
+                        )
+
+                        val appScope = if (overrides.appearance != null) "Personalizado" else "Apariencia general"
+                        AiChatSettingsMenuRow(
+                            icon = Icons.Default.Palette,
+                            title = "Fondo y colores de este chat",
+                            subtitle = "$appScope · Texto ${effective.appearance.fontSizeSp.toInt()}sp",
+                            onClick = { section = 5 }
+                        )
+                    }
+
+                    1 -> {
+                        // Models sub-page: simple 2-pill switcher (Mensajes vs Traducción)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            listOf(0 to "Para mensajes", 1 to "Para traducir").forEach { (idx, title) ->
+                                val active = modelSlot == idx
                                 Surface(
-                                    color = if (selected) kuro.accentSubtle else kuro.bgElevated,
+                                    color = if (active) kuro.accentSubtle else kuro.bgCard,
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                        .weight(1f)
+                                        .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                         .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                                ov.copy(providerId = p.id, modelId = p.modelId.takeIf { it.isNotBlank() })
-                                            }
-                                        }
+                                        .clickable { modelSlot = idx }
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier.padding(10.dp)
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (active) kuro.accentSecondary else kuro.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (modelSlot == 0) {
+                            // Chat message model
+                            val useCustomProvider = overrides.providerId != null
+                            AiChatSectionCard(
+                                title = "Proveedor y modelo para mensajes",
+                                subtitle = "Puedes asignar un proveedor y modelo distintos solo para ${character.name}, o heredar los generales."
+                            ) {
+                                AiChatToggleRow(
+                                    title = "Usar proveedor propio para este personaje",
+                                    subtitle = if (useCustomProvider) "Anulación activa" else "Heredando: ${effective.provider.name}",
+                                    checked = useCustomProvider,
+                                    onCheckedChange = { enabled ->
+                                        aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                            if (enabled) {
+                                                ov.copy(providerId = effective.provider.id)
+                                            } else {
+                                                ov.copy(providerId = null, modelId = null)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+
+                            AiChatSectionCard(title = "Seleccionar proveedor guardado") {
+                                val providers = state.globalConfig.normalizedProviders()
+                                providers.forEach { p ->
+                                    val selected = effective.provider.id == p.id
+                                    val hint = state.keyHintsByProviderId[p.id]
+                                    Surface(
+                                        color = if (selected) kuro.accentSubtle else kuro.bgElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                                    ov.copy(providerId = p.id, modelId = p.modelId.takeIf { it.isNotBlank() })
+                                                }
+                                            }
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(if (selected) kuro.accent else kuro.bgInput)
-                                                .border(1.dp, if (selected) kuro.accent else kuro.borderSubtle, CircleShape)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.padding(10.dp)
                                         ) {
-                                            if (selected) {
-                                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (selected) kuro.accent else kuro.bgInput)
+                                                    .border(1.dp, if (selected) kuro.accent else kuro.borderSubtle, CircleShape)
+                                            ) {
+                                                if (selected) {
+                                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                                val keyStatus = when {
+                                                    p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
+                                                        "${state.globalConfig.localModels.size} importado(s) · sin conexión"
+                                                    !p.requiresApiKey -> "Sin clave API requerida"
+                                                    !hint.isNullOrBlank() -> "Clave: $hint"
+                                                    else -> "Falta clave API"
+                                                }
+                                                Text(
+                                                    text = "${p.format.shortLabelEs} · $keyStatus",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (p.requiresApiKey && hint.isNullOrBlank()) kuro.warning else kuro.textSecondary
+                                                )
+                                            }
+                                            if (p.requiresApiKey && !hint.isNullOrBlank()) {
+                                                Icon(Icons.Default.Key, contentDescription = null, tint = kuro.success, modifier = Modifier.size(16.dp))
                                             }
                                         }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
-                                            val keyStatus = when {
-                                                p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL ->
-                                                    "${state.globalConfig.localModels.size} importado(s) · sin conexión"
-                                                !p.requiresApiKey -> "Sin clave API requerida"
-                                                !hint.isNullOrBlank() -> "Clave: $hint"
-                                                else -> "Falta clave API"
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenGeneralProviders,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Administrar proveedores, claves y proxy")
+                                }
+                            }
+
+                            if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                                val localModels = state.globalConfig.localModels
+                                AiChatSectionCard(
+                                    title = "Modelo privado local",
+                                    subtitle = "Elige qué archivo privado importado usará ${character.name} sin conexión."
+                                ) {
+                                    if (localModels.isEmpty()) {
+                                        Text(
+                                            text = "Aún no hay modelos privados importados.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = kuro.textSecondary
+                                        )
+                                    } else {
+                                        localModels.forEach { m ->
+                                            val isSel = effective.modelId == m.id
+                                            Surface(
+                                                color = if (isSel) kuro.accentSubtle else kuro.bgElevated,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                                            ov.copy(providerId = effective.provider.id, modelId = m.id)
+                                                        }
+                                                    }
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.padding(10.dp)
+                                                ) {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .clip(CircleShape)
+                                                            .background(if (isSel) kuro.accent else kuro.bgInput)
+                                                            .border(1.dp, if (isSel) kuro.accent else kuro.borderSubtle, CircleShape)
+                                                    ) {
+                                                        if (isSel) {
+                                                            Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                        }
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                                        Text(
+                                                            text = "${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx · ${if (m.preferGpu) "GPU/CPU" else "CPU"}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = kuro.textSecondary
+                                                        )
+                                                    }
+                                                }
                                             }
-                                            Text(
-                                                text = "${p.format.shortLabelEs} · $keyStatus",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (p.requiresApiKey && hint.isNullOrBlank()) kuro.warning else kuro.textSecondary
-                                            )
                                         }
-                                        if (p.requiresApiKey && !hint.isNullOrBlank()) {
-                                            Icon(Icons.Default.Key, contentDescription = null, tint = kuro.success, modifier = Modifier.size(16.dp))
+                                        Button(
+                                            onClick = { aiChatViewModel.testProviderConnection(effective.provider, effective.modelId) },
+                                            enabled = !state.isTestingConnection && effective.modelId.isNotBlank(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (state.isTestingConnection) {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Cargando y probando…")
+                                            } else {
+                                                Text("Probar modelo privado")
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(onClick = onOpenLocalModels, modifier = Modifier.fillMaxWidth()) {
+                                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Importar o gestionar modelos privados")
+                                    }
+                                }
+                            } else {
+                                var modelDraft by remember(character.id, effective.provider.id, effective.modelId) {
+                                    mutableStateOf(effective.modelId)
+                                }
+                                AiChatSectionCard(
+                                    title = "Modelo (ID manual)",
+                                    subtitle = "Escribe el identificador exacto que acepta tu proveedor sin depender de una lista cerrada."
+                                ) {
+                                    OutlinedTextField(
+                                        value = modelDraft,
+                                        onValueChange = { raw ->
+                                            modelDraft = raw.take(120)
+                                            aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                                ov.copy(modelId = raw.trim().takeIf { it.isNotEmpty() })
+                                            }
+                                        },
+                                        label = { Text("Nombre o ID del modelo") },
+                                        placeholder = { Text(effective.provider.modelExamples.firstOrNull() ?: "gemini-2.5-flash") },
+                                        singleLine = true,
+                                        colors = kuroTextFieldColors(kuro),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    val examples = effective.provider.modelExamples
+                                    if (examples.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            examples.forEach { ex ->
+                                                Surface(
+                                                    color = kuro.bgElevated,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier
+                                                        .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            modelDraft = ex
+                                                            aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(modelId = ex) }
+                                                        }
+                                                ) {
+                                                    Text(
+                                                        text = ex,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = KuroMonoFont,
+                                                        color = kuro.textSecondary,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Button(
+                                        onClick = { aiChatViewModel.testProviderConnection(effective.provider, modelDraft.ifBlank { effective.modelId }) },
+                                        enabled = !state.isTestingConnection,
+                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        if (state.isTestingConnection) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Probando conexión…")
+                                        } else {
+                                            Text("Probar conexión con este modelo")
                                         }
                                     }
                                 }
                             }
-                            OutlinedButton(
-                                onClick = onOpenGeneralProviders,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Administrar proveedores, claves y proxy")
-                            }
-                        }
-
-                        if (effective.provider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                        } else {
+                            // Translation model override for this character
+                            val useCustomTx = overrides.translationProviderId != null || !overrides.translationModelId.isNullOrBlank()
+                            val txProvider = effective.translationProvider
+                            val providers = state.globalConfig.normalizedProviders()
                             val localModels = state.globalConfig.localModels
+
                             AiChatSectionCard(
-                                title = "Modelo privado local",
-                                subtitle = "Elige qué archivo privado importado usará ${character.name} sin conexión."
+                                title = "Modelo para traducir mensajes",
+                                subtitle = "Elige una IA distinta para traducir mensajes en esta charla, o usa la misma configuración de mensajes/general."
                             ) {
-                                if (localModels.isEmpty()) {
-                                    Text(
-                                        text = "Aún no hay modelos privados importados.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = kuro.textSecondary
-                                    )
-                                } else {
-                                    localModels.forEach { m ->
-                                        val isSel = effective.modelId == m.id
+                                AiChatToggleRow(
+                                    title = "Usar modelo de traducción propio en esta charla",
+                                    subtitle = if (useCustomTx) {
+                                        "Activo: ${state.activeTranslationModelDisplayLabel}"
+                                    } else {
+                                        "Siguiendo configuración general / mensajes"
+                                    },
+                                    checked = useCustomTx,
+                                    onCheckedChange = { enabled ->
+                                        if (enabled) {
+                                            aiChatViewModel.setCharacterTranslationModel(
+                                                providerId = txProvider.id,
+                                                modelId = effective.translationModelId.ifBlank { txProvider.modelId }
+                                            )
+                                        } else {
+                                            aiChatViewModel.setCharacterTranslationModel(null, null)
+                                        }
+                                    }
+                                )
+                            }
+
+                            if (useCustomTx) {
+                                AiChatSectionCard(title = "Proveedor para traducir") {
+                                    providers.forEach { p ->
+                                        val selected = txProvider.id == p.id
+                                        val hint = state.keyHintsByProviderId[p.id]
                                         Surface(
-                                            color = if (isSel) kuro.accentSubtle else kuro.bgElevated,
+                                            color = if (selected) kuro.accentSubtle else kuro.bgElevated,
                                             shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .clickable {
-                                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                                        ov.copy(providerId = effective.provider.id, modelId = m.id)
+                                                    val fallbackModel = if (p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                                                        p.modelId.ifBlank { localModels.firstOrNull()?.id.orEmpty() }
+                                                    } else {
+                                                        p.modelId
                                                     }
+                                                    aiChatViewModel.setCharacterTranslationModel(p.id, fallbackModel.ifBlank { null })
                                                 }
                                         ) {
                                             Row(
@@ -317,119 +602,136 @@ fun AiChatCharacterSettingsSheet(
                                                 Box(
                                                     contentAlignment = Alignment.Center,
                                                     modifier = Modifier
-                                                        .size(20.dp)
+                                                        .size(22.dp)
                                                         .clip(CircleShape)
-                                                        .background(if (isSel) kuro.accent else kuro.bgInput)
-                                                        .border(1.dp, if (isSel) kuro.accent else kuro.borderSubtle, CircleShape)
+                                                        .background(if (selected) kuro.accent else kuro.bgInput)
+                                                        .border(1.dp, if (selected) kuro.accent else kuro.borderSubtle, CircleShape)
                                                 ) {
-                                                    if (isSel) {
-                                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                    if (selected) {
+                                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                                                     }
                                                 }
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                                    Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                                    val status = when {
+                                                        p.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL -> "${localModels.size} importado(s) · sin conexión"
+                                                        !p.requiresApiKey -> "Sin clave API requerida"
+                                                        !hint.isNullOrBlank() -> "Clave: $hint"
+                                                        else -> "Falta clave API"
+                                                    }
                                                     Text(
-                                                        text = "${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx · ${if (m.preferGpu) "GPU/CPU" else "CPU"}",
+                                                        text = "${p.format.shortLabelEs} · $status",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = kuro.textSecondary
+                                                        color = if (p.requiresApiKey && hint.isNullOrBlank()) kuro.warning else kuro.textSecondary
                                                     )
                                                 }
                                             }
                                         }
                                     }
-                                    Button(
-                                        onClick = { aiChatViewModel.testProviderConnection(effective.provider, effective.modelId) },
-                                        enabled = !state.isTestingConnection && effective.modelId.isNotBlank(),
-                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        if (state.isTestingConnection) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Cargando y probando…")
+                                }
+
+                                if (txProvider.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL) {
+                                    AiChatSectionCard(title = "Modelo local para traducir") {
+                                        if (localModels.isEmpty()) {
+                                            Text("Aún no hay modelos privados importados.", style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
                                         } else {
-                                            Text("Probar modelo privado")
-                                        }
-                                    }
-                                }
-                                OutlinedButton(onClick = onOpenLocalModels, modifier = Modifier.fillMaxWidth()) {
-                                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Importar o gestionar modelos privados")
-                                }
-                            }
-                        } else {
-                            // Manual model ID input
-                            var modelDraft by remember(character.id, effective.provider.id, effective.modelId) {
-                                mutableStateOf(effective.modelId)
-                            }
-                            AiChatSectionCard(
-                                title = "Modelo (ID manual)",
-                                subtitle = "Escribe el identificador exacto que acepta tu proveedor sin depender de una lista cerrada."
-                            ) {
-                                OutlinedTextField(
-                                    value = modelDraft,
-                                    onValueChange = { raw ->
-                                        modelDraft = raw.take(120)
-                                        aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                            ov.copy(modelId = raw.trim().takeIf { it.isNotEmpty() })
-                                        }
-                                    },
-                                    label = { Text("Nombre o ID del modelo") },
-                                    placeholder = { Text(effective.provider.modelExamples.firstOrNull() ?: "gemini-2.5-flash") },
-                                    singleLine = true,
-                                    colors = kuroTextFieldColors(kuro),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                val examples = effective.provider.modelExamples
-                                if (examples.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        examples.forEach { ex ->
-                                            Surface(
-                                                color = kuro.bgElevated,
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier
-                                                    .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        modelDraft = ex
-                                                        aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(modelId = ex) }
+                                            localModels.forEach { m ->
+                                                val isSel = effective.translationModelId == m.id
+                                                Surface(
+                                                    color = if (isSel) kuro.accentSubtle else kuro.bgElevated,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .border(1.dp, if (isSel) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .clickable {
+                                                            aiChatViewModel.setCharacterTranslationModel(AI_CHAT_PROVIDER_ON_DEVICE_ID, m.id)
+                                                        }
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                        modifier = Modifier.padding(10.dp)
+                                                    ) {
+                                                        if (isSel) {
+                                                            Icon(Icons.Default.Check, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                                        }
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = kuro.textPrimary)
+                                                            Text("${formatByteSize(m.fileSizeBytes)} · ${m.contextTokens} ctx", style = MaterialTheme.typography.labelSmall, color = kuro.textSecondary)
+                                                        }
                                                     }
-                                            ) {
-                                                Text(
-                                                    text = ex,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontFamily = KuroMonoFont,
-                                                    color = kuro.textSecondary,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                                )
+                                                }
                                             }
                                         }
+                                        OutlinedButton(onClick = onOpenLocalModels, modifier = Modifier.fillMaxWidth()) {
+                                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Importar o gestionar modelos privados")
+                                        }
                                     }
-                                }
-                                Button(
-                                    onClick = { aiChatViewModel.testProviderConnection(effective.provider, modelDraft.ifBlank { effective.modelId }) },
-                                    enabled = !state.isTestingConnection,
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    if (state.isTestingConnection) {
-                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Probando conexión…")
-                                    } else {
-                                        Text("Probar conexión con este modelo")
+                                } else {
+                                    var txModelDraft by remember(character.id, txProvider.id, effective.translationModelId) {
+                                        mutableStateOf(effective.translationModelId)
+                                    }
+                                    AiChatSectionCard(title = "Modelo para traducir (ID manual)") {
+                                        OutlinedTextField(
+                                            value = txModelDraft,
+                                            onValueChange = { raw ->
+                                                txModelDraft = raw.take(120)
+                                                aiChatViewModel.setCharacterTranslationModel(txProvider.id, raw.trim())
+                                            },
+                                            label = { Text("Nombre o ID del modelo") },
+                                            placeholder = { Text(txProvider.modelExamples.firstOrNull() ?: "gemini-2.5-flash-lite") },
+                                            singleLine = true,
+                                            colors = kuroTextFieldColors(kuro),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        val examples = txProvider.modelExamples
+                                        if (examples.isNotEmpty()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                examples.forEach { ex ->
+                                                    Surface(
+                                                        color = kuro.bgElevated,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                txModelDraft = ex
+                                                                aiChatViewModel.setCharacterTranslationModel(txProvider.id, ex)
+                                                            }
+                                                    ) {
+                                                        Text(
+                                                            text = ex,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = KuroMonoFont,
+                                                            color = kuro.textSecondary,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Button(
+                                            onClick = { aiChatViewModel.testProviderConnection(txProvider, txModelDraft.ifBlank { txProvider.modelId }) },
+                                            enabled = !state.isTestingConnection,
+                                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(if (state.isTestingConnection) "Probando…" else "Probar modelo de traducción")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    1 -> {
-                        // 4.2 Memory (independent per conversation)
+                    2 -> {
+                        // Memory (independent per conversation)
                         val convMemory = conversation?.memory
                         var summaryDraft by remember(conversation?.id, convMemory?.updatedAtMs) {
                             mutableStateOf(convMemory?.summary.orEmpty())
@@ -524,69 +826,8 @@ fun AiChatCharacterSettingsSheet(
                         }
                     }
 
-                    2 -> {
-                        // 4.3 Visual customization
-                        val customApp = overrides.appearance != null
-                        AiChatSectionCard(title = "Alcance de apariencia") {
-                            AiChatToggleRow(
-                                title = "Personalizar apariencia solo para ${character.name}",
-                                subtitle = if (customApp) "Usando estilo propio" else "Heredando apariencia general",
-                                checked = customApp,
-                                onCheckedChange = { on ->
-                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                        ov.copy(appearance = if (on) effective.appearance else null)
-                                    }
-                                }
-                            )
-                        }
-                        AiChatAppearanceEditorContent(
-                            appearance = effective.appearance,
-                            onChange = { next ->
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(appearance = next) }
-                            },
-                            onPickBackground = {
-                                bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            },
-                            onClearBackground = {
-                                aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                    ov.copy(appearance = (ov.appearance ?: effective.appearance).copy(backgroundImagePath = null))
-                                }
-                            },
-                            onResetDefaults = {
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(appearance = AiChatAppearance.DEFAULT) }
-                            }
-                        )
-                    }
-
                     3 -> {
-                        // 4.4 Generation parameters
-                        val customParams = overrides.generationParams != null
-                        AiChatSectionCard(title = "Alcance de parámetros") {
-                            AiChatToggleRow(
-                                title = "Usar parámetros propios para ${character.name}",
-                                subtitle = if (customParams) "Anulación activa" else "Heredando parámetros generales",
-                                checked = customParams,
-                                onCheckedChange = { on ->
-                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
-                                        ov.copy(generationParams = if (on) effective.generationParams else null)
-                                    }
-                                }
-                            )
-                        }
-                        AiChatGenerationParamsEditorContent(
-                            format = effective.provider.format,
-                            params = overrides.generationParams ?: state.globalConfig.defaultGenerationParams,
-                            onChange = { next ->
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(generationParams = next) }
-                            },
-                            onReset = {
-                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(generationParams = AiChatGenerationParams.DEFAULT) }
-                            }
-                        )
-                    }
-
-                    4 -> {
-                        // 4.5 Additional instructions
+                        // Additional instructions
                         val initial = overrides.extraInstructions ?: AiChatExtraInstructions.EMPTY
                         var charInstr by remember(character.id) { mutableStateOf(initial.characterInstructions) }
                         var sysInstr by remember(character.id) { mutableStateOf(initial.systemInstructions) }
@@ -665,6 +906,67 @@ fun AiChatCharacterSettingsSheet(
                             )
                         }
                     }
+
+                    4 -> {
+                        // Generation parameters
+                        val customParams = overrides.generationParams != null
+                        AiChatSectionCard(title = "Alcance de parámetros") {
+                            AiChatToggleRow(
+                                title = "Usar parámetros propios para ${character.name}",
+                                subtitle = if (customParams) "Anulación activa" else "Heredando parámetros generales",
+                                checked = customParams,
+                                onCheckedChange = { on ->
+                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                        ov.copy(generationParams = if (on) effective.generationParams else null)
+                                    }
+                                }
+                            )
+                        }
+                        AiChatGenerationParamsEditorContent(
+                            format = effective.provider.format,
+                            params = overrides.generationParams ?: state.globalConfig.defaultGenerationParams,
+                            onChange = { next ->
+                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(generationParams = next) }
+                            },
+                            onReset = {
+                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(generationParams = AiChatGenerationParams.DEFAULT) }
+                            }
+                        )
+                    }
+
+                    5 -> {
+                        // Visual customization
+                        val customApp = overrides.appearance != null
+                        AiChatSectionCard(title = "Alcance de apariencia") {
+                            AiChatToggleRow(
+                                title = "Personalizar apariencia solo para ${character.name}",
+                                subtitle = if (customApp) "Usando estilo propio" else "Heredando apariencia general",
+                                checked = customApp,
+                                onCheckedChange = { on ->
+                                    aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                        ov.copy(appearance = if (on) effective.appearance else null)
+                                    }
+                                }
+                            )
+                        }
+                        AiChatAppearanceEditorContent(
+                            appearance = effective.appearance,
+                            onChange = { next ->
+                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(appearance = next) }
+                            },
+                            onPickBackground = {
+                                bgPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            onClearBackground = {
+                                aiChatViewModel.updateActiveCharacterOverrides { ov ->
+                                    ov.copy(appearance = (ov.appearance ?: effective.appearance).copy(backgroundImagePath = null))
+                                }
+                            },
+                            onResetDefaults = {
+                                aiChatViewModel.updateActiveCharacterOverrides { ov -> ov.copy(appearance = AiChatAppearance.DEFAULT) }
+                            }
+                        )
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -697,6 +999,182 @@ fun AiChatCharacterSettingsSheet(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun AiChatSubPageHeader(
+    title: String,
+    subtitle: String? = null,
+    onBack: () -> Unit,
+    onClose: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Volver",
+                tint = kuro.textPrimary
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        IconButton(onClick = onClose) {
+            Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = kuro.textSecondary)
+        }
+    }
+}
+
+@Composable
+internal fun AiChatQuickStatusCard(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    hint: String,
+    accentHighlight: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = if (accentHighlight) kuro.accentSubtle else kuro.bgCard,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .border(
+                1.dp,
+                if (accentHighlight) kuro.accent else kuro.border,
+                RoundedCornerShape(14.dp)
+            )
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (accentHighlight) kuro.accentSecondary else kuro.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (accentHighlight) kuro.accentSecondary else kuro.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = kuro.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AiChatSettingsMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() }
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(kuro.bgElevated)
+                    .border(1.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = kuro.accentSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = kuro.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = kuro.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = kuro.textMuted,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 

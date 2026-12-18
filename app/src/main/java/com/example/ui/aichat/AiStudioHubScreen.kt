@@ -37,14 +37,14 @@ import com.example.ui.gen.GenViewModel
 import com.example.ui.theme.LocalKuroColors
 
 private enum class AiStudioModule(val labelEs: String) {
-    IMAGES("Imágenes"),
-    CHAT("Conversación IA")
+    CHAT("Conversación IA"),
+    IMAGES("Imágenes")
 }
 
 /**
  * Unified top-level hub for the "Generación con IA" tab, cleanly separating:
- *  - Imágenes: existing local image generation + image enhancement/upscaling.
  *  - Conversación IA: independent AI character chat module.
+ *  - Imágenes: existing local image generation + image enhancement/upscaling.
  *
  * Both ViewModels remain activity-scoped so switching modules never cancels or
  * loses an active image generation or streaming chat reply.
@@ -58,7 +58,7 @@ fun AiStudioHubScreen(
     modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
-    var activeModule by rememberSaveable { mutableStateOf(AiStudioModule.IMAGES) }
+    var activeModule by rememberSaveable { mutableStateOf(AiStudioModule.CHAT) }
 
     Column(
         modifier = modifier
