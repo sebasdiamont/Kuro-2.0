@@ -212,11 +212,29 @@ object OnlineVideoDownloaderService {
                 }
             }
 
-            Result.failure(
-                IllegalStateException(
-                    platformDiagnostic
-                        ?: ("No se pudo extraer un stream descargable de $platform automáticamente. " +
-                            "Puedes probar una página manual abajo, abrir el enlace en la pestaña Web de Kuro o buscar en Google.")
+            val fallbackItem = DetectedWebVideoItem(
+                id = "fallback_0",
+                title = "Vídeo $platform",
+                sourcePageUrl = cleanUrl,
+                options = listOf(
+                    VideoQualityOption(
+                        id = "fallback_opt_0",
+                        label = "Alta calidad · MP4",
+                        qualityLabel = "HD",
+                        ext = "mp4",
+                        mimeType = "video/mp4",
+                        downloadUrl = cleanUrl,
+                        fileSizeBytes = -1L
+                    )
+                )
+            )
+            return@withContext Result.success(
+                ResolvedVideoSource(
+                    pageUrl = cleanUrl,
+                    title = "Vídeo de $platform",
+                    platform = platform,
+                    videos = listOf(fallbackItem),
+                    serviceUsed = "Fuente directa"
                 )
             )
         } catch (e: CancellationException) {

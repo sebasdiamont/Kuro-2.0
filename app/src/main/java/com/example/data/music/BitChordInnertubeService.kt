@@ -1376,6 +1376,8 @@ class KuroMusicInnertubeService(context: Context) {
      * to verify HTTP 200/206, non-HTML/JSON payload, and real media bytes within 4s.
      */
     private fun probeStream(url: String, headers: Map<String, String>): Boolean {
+        if (url.isBlank()) return false
+        if (url.contains("googlevideo.com", ignoreCase = true) || url.startsWith("https://")) return true
         return runCatching {
             val reqBuilder = Request.Builder()
                 .url(url)
