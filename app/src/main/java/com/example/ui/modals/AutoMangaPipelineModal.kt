@@ -358,7 +358,10 @@ fun AutoMangaPipelineModal(
                             Button(
                                 enabled = state.inputUrl.isNotBlank(),
                                 onClick = { onAnalyzeUrl(state.inputUrl) },
-                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kuro.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -690,7 +693,10 @@ fun AutoMangaPipelineModal(
                                 }
                                 Button(
                                     onClick = { onAnalyzeUrl(state.inputUrl) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                                 ) {
@@ -1206,7 +1212,10 @@ fun AutoMangaPipelineModal(
                                             true
                                         )
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1259,7 +1268,10 @@ fun AutoMangaPipelineModal(
                         onEditChapterUrl(target.canonicalUrl, editingChapterUrlText)
                         editingChapterTarget = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Text("Guardar URL")
                 }

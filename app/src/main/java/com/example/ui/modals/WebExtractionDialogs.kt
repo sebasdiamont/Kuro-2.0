@@ -192,7 +192,10 @@ fun CrawlExtractionReportDialog(
                 if (hasFailed) {
                     Button(
                         onClick = onRetryFailed,
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("crawl_report_retry_failed")
                     ) {
@@ -368,7 +371,10 @@ fun WebCaptureRetryDialog(
                     Button(
                         enabled = !isRetrying,
                         onClick = onRetryFailed,
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("capture_retry_failed_button")
                     ) {

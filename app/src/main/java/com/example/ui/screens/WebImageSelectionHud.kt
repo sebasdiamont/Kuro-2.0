@@ -388,22 +388,26 @@ fun BoxScope.WebImageSelectionHud(
                         )
                     }
 
+                    val onAccent = MaterialTheme.colorScheme.onPrimary
                     Button(
                         onClick = onDownload,
                         enabled = state.totalSelectedCount > 0,
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = onAccent
+                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         modifier = Modifier
                             .heightIn(min = 40.dp)
                             .testTag("web_sel_download")
                     ) {
-                        Icon(Icons.Default.CloudDownload, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.CloudDownload, null, tint = onAccent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = "Descargar (${state.totalSelectedCount})",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = onAccent,
                             maxLines = 1
                         )
                     }
@@ -438,9 +442,12 @@ fun BoxScope.WebImageSelectionHud(
                         }
                         renamingChapter = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Text("Guardar", color = Color.White)
+                    Text("Guardar")
                 }
             },
             dismissButton = {
@@ -476,9 +483,12 @@ fun BoxScope.WebImageSelectionHud(
                         }
                         editingMangaTitle = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Text("Guardar", color = Color.White)
+                    Text("Guardar")
                 }
             },
             dismissButton = {

@@ -781,7 +781,10 @@ fun WebCaptureReviewModal(
                                     onClick = {
                                         onCreate(title, author, direction, selectedSeriesId, chapterTitle, images, true)
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -1561,7 +1564,10 @@ fun WebCaptureFinalizeDialog(
                                 Button(
                                     enabled = canBuild,
                                     onClick = { onBuildNow(title, author, direction, selectedSeriesId, true) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1.25f)
@@ -1668,7 +1674,10 @@ private fun StagedChapterPagesEditorDialog(
                                 )
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)

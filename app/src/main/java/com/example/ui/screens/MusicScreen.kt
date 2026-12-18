@@ -627,7 +627,9 @@ fun MusicScreen(
                             colors = bc,
                             videos = videos,
                             videoFolders = videoFolders,
+                            activeDownloadsCount = activeDownloadsCount,
                             bottomPad = bottomScrollPad,
+                            onOpenDownloads = { showDownloadsDialog = true },
                             onPlayVideo = onPlayVideo,
                             onImportVideos = onImportVideos,
                             onOpenUrlDownloader = onOpenUrlDownloader,
@@ -973,6 +975,65 @@ private fun KuroMusicHomeTab(
                     }
                 }
             }
+        }
+
+        // Quick Access Banner for Link Downloading (Music, Playlists & Video URLs)
+        item {
+            Surface(
+                color = colors.surfaceVariant,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .border(1.dp, colors.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenUrlDownloader)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.accent.copy(alpha = 0.16f))
+                    ) {
+                        Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(22.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Descargar por enlace",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onBackground
+                        )
+                        Text(
+                            text = "Pega enlaces de música, playlists o vídeos (YouTube, Spotify, TikTok…)",
+                            fontSize = 12.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.accent)
+                            .padding(horizontal = 11.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "Pegar URL",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
         }
 
         if (offlineShowcase.isNotEmpty()) {
@@ -3203,7 +3264,9 @@ private fun KuroMusicVideosTab(
     colors: KuroMusicColors,
     videos: List<VideoItem>,
     videoFolders: List<VideoFolder>,
+    activeDownloadsCount: Int,
     bottomPad: androidx.compose.ui.unit.Dp,
+    onOpenDownloads: () -> Unit,
     onPlayVideo: (VideoItem) -> Unit,
     onImportVideos: (List<android.net.Uri>, VideoStorageMode, String?) -> Unit,
     onOpenUrlDownloader: (String?) -> Unit,
@@ -3237,17 +3300,31 @@ private fun KuroMusicVideosTab(
     ) {
         item {
             KuroMusicPageHeader(
-                title = "Vídeos y Multimedia",
+                title = "Vídeos",
                 colors = colors,
-                activeDownloadsCount = 0,
-                onOpenDownloads = {},
+                activeDownloadsCount = activeDownloadsCount,
+                onOpenDownloads = onOpenDownloads,
                 extraAction = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IconButton(onClick = { onOpenUrlDownloader(null) }) {
-                            Icon(Icons.Rounded.Download, "Descargar vídeo", tint = colors.accent)
-                        }
-                        IconButton(onClick = { importLauncher.launch(arrayOf("video/*")) }) {
-                            Icon(Icons.Rounded.Add, "Importar vídeo", tint = colors.onSurfaceVariant)
+                    Surface(
+                        color = colors.surfaceVariant,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .border(0.8.dp, colors.outline, CircleShape)
+                            .clickable { importLauncher.launch(arrayOf("video/*")) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Importar",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onBackground
+                            )
                         }
                     }
                 }
@@ -3259,12 +3336,89 @@ private fun KuroMusicVideosTab(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = { Text("Buscar vídeos...", color = colors.onSurfaceVariant) },
+                leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp)) },
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
                 shape = RoundedCornerShape(14.dp)
             )
+        }
+
+        item {
+            Surface(
+                color = colors.surfaceVariant,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .border(1.2.dp, colors.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(18.dp))
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.accent.copy(alpha = 0.16f))
+                        ) {
+                            Icon(Icons.Rounded.CloudDownload, null, tint = colors.accent, modifier = Modifier.size(22.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Descargar vídeo por enlace",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onBackground
+                            )
+                            Text(
+                                text = "YouTube, TikTok, Instagram, X o web directa (${videos.size} guardados · ${videoFolders.size} carpetas)",
+                                fontSize = 12.sp,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = { onOpenUrlDownloader(null) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                        ) {
+                            Icon(Icons.Rounded.Download, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Descargar por URL", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                        OutlinedButton(
+                            onClick = { importLauncher.launch(arrayOf("video/*")) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.heightIn(min = 46.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Local", color = colors.onBackground, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
 
         if (filteredVideos.isEmpty()) {
@@ -3272,20 +3426,17 @@ private fun KuroMusicVideosTab(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 64.dp),
+                        .padding(horizontal = 24.dp, vertical = 40.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(Icons.Rounded.VideoLibrary, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(48.dp))
                         Spacer(Modifier.height(12.dp))
-                        Text("No hay vídeos descargados o importados", color = colors.onSurfaceVariant, fontSize = 14.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = { onOpenUrlDownloader(null) },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
-                        ) {
-                            Text("Descargar un vídeo de YouTube")
-                        }
+                        Text(
+                            text = if (searchQuery.isBlank()) "Aún no hay vídeos en tu lista" else "Sin resultados para \"$searchQuery\"",
+                            color = colors.onSurfaceVariant,
+                            fontSize = 14.sp
+                        )
                     }
                 }
             }
@@ -3294,10 +3445,12 @@ private fun KuroMusicVideosTab(
                 var menuOpen by remember { mutableStateOf(false) }
                 Surface(
                     color = colors.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 6.dp)
+                        .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable { onPlayVideo(vid) }
                 ) {
                     Row(
@@ -3307,8 +3460,8 @@ private fun KuroMusicVideosTab(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(64.dp, 44.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .size(72.dp, 46.dp)
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(colors.outline)
                         ) {
                             val thumbFile = vid.thumbnailPath?.takeIf { it.isNotBlank() }?.let { File(it) }

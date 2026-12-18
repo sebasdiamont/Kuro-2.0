@@ -131,8 +131,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -2183,7 +2181,7 @@ fun WebBrowserScreen(
                                     text = if (s.isEnglish) "Go" else "Ir",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -2404,7 +2402,10 @@ fun WebBrowserScreen(
                         }
                         Button(
                             onClick = onOpenStagedMangaReview,
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = kuro.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 40.dp)
@@ -2448,7 +2449,10 @@ fun WebBrowserScreen(
                         }
                         Button(
                             onClick = { onFinalizeStagedNovel(true) },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = kuro.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                             modifier = Modifier
                                 .height(32.dp)
@@ -2685,7 +2689,10 @@ fun WebBrowserScreen(
                                 if (isErrorStep) {
                                     Button(
                                         onClick = onRetryAutoPilotChapter,
-                                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = kuro.accent,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         modifier = Modifier
                                             .weight(1f)
@@ -2814,6 +2821,7 @@ fun WebBrowserScreen(
                         .padding(end = 16.dp, bottom = 18.dp)
                         .offset { IntOffset(fabOffsetX.roundToInt(), fabOffsetY.roundToInt()) }
                 ) {
+                    val fabContentColor = MaterialTheme.colorScheme.onPrimary
                     Box(
                         modifier = Modifier
                             .pointerInput(maxW, maxH) {
@@ -2832,7 +2840,7 @@ fun WebBrowserScreen(
                                     Brush.linearGradient(listOf(kuro.accent, kuro.accentSecondary))
                                 }
                             )
-                            .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                            .border(1.dp, fabContentColor.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
                             .clickable {
                                 if (isScanning) {
                                     activeCaptureJob?.cancel()
@@ -2854,13 +2862,13 @@ fun WebBrowserScreen(
                         ) {
                             when {
                                 pilotChapterPlusOneText != null -> {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = fabContentColor, modifier = Modifier.size(19.dp))
                                 }
                                 isScanning -> {
-                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                    CircularProgressIndicator(color = fabContentColor, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                                 }
                                 else -> {
-                                    Icon(Icons.Default.Collections, contentDescription = s.capturePageBtn, tint = Color.White, modifier = Modifier.size(19.dp))
+                                    Icon(Icons.Default.Collections, contentDescription = s.capturePageBtn, tint = fabContentColor, modifier = Modifier.size(19.dp))
                                 }
                             }
                             Text(
@@ -2871,13 +2879,13 @@ fun WebBrowserScreen(
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = fabContentColor
                             )
                             if (isScanning) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Cancelar escaneo",
-                                    tint = Color.White,
+                                    tint = fabContentColor,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -3295,7 +3303,10 @@ fun WebBrowserScreen(
                                 showTabSwitcherSheet = false
                                 onNewTab(null)
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = kuro.accent,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
@@ -3609,78 +3620,93 @@ fun WebBrowserScreen(
 
                 HorizontalDivider(color = kuro.border)
 
-                // Protección y AdGuard
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(Icons.Default.Shield, null, tint = kuro.success, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = s.adGuardTitle,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary
-                    )
-                }
-                Text(s.adGuardDesc, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = if (settings.adGuardDnsEnabled) s.adGuardOn else s.adGuardOff,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = kuro.textPrimary
-                    )
-                    Switch(
-                        checked = settings.adGuardDnsEnabled,
-                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.success),
-                        modifier = Modifier.testTag("adguard_dns_switch")
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = s.adGuardBlockPopups,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = kuro.textSecondary,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    Switch(
-                        checked = settings.adGuardBlockPopups,
-                        onCheckedChange = { enabled -> onUpdateSettings { it.copy(adGuardBlockPopups = enabled) } },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // Protección y AdGuard agrupado
+                Surface(
+                    color = kuro.bgElevated,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(kuro.bgElevated)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
                 ) {
-                    Text(
-                        text = "${s.adGuardBlockedSession}: $adGuardBlockedCount",
-                        fontFamily = KuroMonoFont,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = kuro.textPrimary
-                    )
-                    Text(
-                        text = s.clearLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = kuro.accent,
-                        modifier = Modifier.clickable { onResetBlocked() }
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Shield, null, tint = kuro.success, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = s.adGuardTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                        }
+                        Text(s.adGuardDesc, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (settings.adGuardDnsEnabled) s.adGuardOn else s.adGuardOff,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = kuro.textPrimary
+                            )
+                            Switch(
+                                checked = settings.adGuardDnsEnabled,
+                                onCheckedChange = { enabled -> onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) } },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.success),
+                                modifier = Modifier.testTag("adguard_dns_switch")
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = s.adGuardBlockPopups,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = kuro.textSecondary,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Switch(
+                                checked = settings.adGuardBlockPopups,
+                                onCheckedChange = { enabled -> onUpdateSettings { it.copy(adGuardBlockPopups = enabled) } },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = kuro.accent)
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.bgCard)
+                                .border(1.dp, kuro.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = "${s.adGuardBlockedSession}: $adGuardBlockedCount",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = s.clearLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.accent,
+                                modifier = Modifier.clickable { onResetBlocked() }
+                            )
+                        }
+                    }
                 }
 
                 OutlinedButton(
@@ -3782,7 +3808,10 @@ fun WebBrowserScreen(
                         onUpdateSettings { it.copy(webTranslationEnabled = true) }
                         applyInPageTranslationState(true, langOption.code)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Text("Activar traducción")
                 }
@@ -4322,7 +4351,10 @@ private fun WebStartPortal(
                             if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
                                 Button(
                                     onClick = { onOpenAutoMangaPipeline(prefillUrl) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(12.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
@@ -4392,7 +4424,7 @@ private fun WebStartPortal(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(kuro.accent)
                                 ) {
-                                    Icon(Icons.Default.Collections, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Default.Collections, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -4425,7 +4457,10 @@ private fun WebStartPortal(
                                 }
                                 Button(
                                     onClick = onOpenStagedMangaReview,
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -5265,6 +5300,7 @@ private fun BottomNavActionItem(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
+            .background(if (highlighted) kuro.accentSubtle.copy(alpha = 0.55f) else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 4.dp, horizontal = 2.dp)
     ) {
@@ -5283,7 +5319,7 @@ private fun BottomNavActionItem(
                         text = if (badgeCount > 9) "9+" else "$badgeCount",
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onPrimary,
                         maxLines = 1
                     )
                 }
@@ -5969,7 +6005,10 @@ private fun WebBrowserSettingsSheet(
                             val clean = homepageUrlDraft.trim()
                             onUpdateSettings { it.copy(webHomepageUrl = clean) }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Guardar")
@@ -6267,7 +6306,14 @@ private fun SaveOrEditWebPageDialog(
             }
         },
         confirmButton = {
-            Button(enabled = url.isNotBlank(), onClick = { onConfirm(title, url, category, notes) }, colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)) {
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = { onConfirm(title, url, category, notes) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = kuro.accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
                 Text("Guardar")
             }
         },
@@ -6324,7 +6370,14 @@ private fun BookmarkEditDialog(
             }
         },
         confirmButton = {
-            Button(enabled = url.isNotBlank(), onClick = { onConfirm(title, url, folder) }, colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)) {
+            Button(
+                enabled = url.isNotBlank(),
+                onClick = { onConfirm(title, url, folder) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = kuro.accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
                 Text("Guardar")
             }
         },
@@ -6380,7 +6433,10 @@ private fun BookmarkFolderPickerDialog(
             Button(
                 enabled = folder.isNotBlank(),
                 onClick = { onConfirm(folder.trim()) },
-                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = kuro.accent,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
             ) { Text("Mover") }
         },
         dismissButton = {
@@ -6614,19 +6670,31 @@ private fun ExternalWebDownloadDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ExternalDownloadDestination.entries.forEach { dest ->
-                        FilterChip(
-                            selected = destination == dest,
-                            enabled = !isDownloading,
-                            onClick = { destination = dest },
-                            label = { Text(dest.label, maxLines = 1, softWrap = false) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = kuro.accentSubtle,
-                                selectedLabelColor = kuro.accent
-                            ),
+                        val selected = destination == dest
+                        Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+                                .border(
+                                    1.dp,
+                                    if (selected) kuro.accent else kuro.border,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable(enabled = !isDownloading) { destination = dest }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
                                 .testTag("web_dl_dest_${dest.id}")
-                        )
+                        ) {
+                            Text(
+                                text = dest.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) kuro.accent else kuro.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
 
@@ -6747,7 +6815,10 @@ private fun ExternalWebDownloadDialog(
                 Button(
                     enabled = !isDownloading && filenameText.isNotBlank(),
                     onClick = { startDownload(destination) },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("web_dl_confirm_button")
@@ -6766,7 +6837,10 @@ private fun ExternalWebDownloadDialog(
                         runCatching { capturedFile?.delete() }
                         onDismiss()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("web_dl_done_button")

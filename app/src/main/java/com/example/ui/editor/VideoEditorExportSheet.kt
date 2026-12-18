@@ -293,7 +293,10 @@ fun VideoEditorExportDialog(
                                 )
                             )
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = kuro.accent,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -322,7 +325,7 @@ private fun ExportOptionChip(
         contentAlignment = Alignment.Center,
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (active) kuro.accentSubtle else kuro.bgCard)
+            .background(if (active) kuro.accent else kuro.bgCard)
             .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
             .clickable(enabled = enabled) { onClick() }
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -331,7 +334,7 @@ private fun ExportOptionChip(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            color = if (active) kuro.accent else kuro.textSecondary
+            color = if (active) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary
         )
     }
 }

@@ -52,8 +52,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -282,123 +280,146 @@ fun VideoDownloaderModal(
                     .heightIn(max = 520.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                // URL Input Section (shown in URL mode, or collapsible fallback in Web mode)
+                // 1. URL Input Section Card
                 if (state.mode == VideoDownloaderEntryMode.URL_SERVICE) {
                     val isMusicUi = state.mediaMode == ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS ||
                         state.musicCollection != null
-                    OutlinedTextField(
-                        value = state.inputUrl,
-                        onValueChange = onUrlChange,
-                        enabled = !state.isResolving && !state.isDownloading,
-                        label = {
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
                             Text(
-                                if (isMusicUi) {
-                                    "Enlace de Spotify, YT Music, SoundCloud, etc."
+                                text = "1 · ENLACE O FUENTE",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent
+                            )
+                            OutlinedTextField(
+                                value = state.inputUrl,
+                                onValueChange = onUrlChange,
+                                enabled = !state.isResolving && !state.isDownloading,
+                                label = {
+                                    Text(
+                                        if (isMusicUi) {
+                                            "Enlace de Spotify, YT Music, SoundCloud, etc."
+                                        } else {
+                                            "Enlace de TikTok, Instagram, YouTube, X, etc."
+                                        }
+                                    )
+                                },
+                                placeholder = {
+                                    Text(
+                                        if (isMusicUi) "https://open.spotify.com/playlist/..."
+                                        else "https://www.tiktok.com/..."
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        if (state.inputUrl.isNotBlank() && !state.isResolving) {
+                                            onResolveUrl(state.inputUrl)
+                                        }
+                                    }
+                                ),
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (state.inputUrl.isNotBlank()) {
+                                            IconButton(
+                                                onClick = { onUrlChange("") },
+                                                enabled = !state.isResolving && !state.isDownloading,
+                                                modifier = Modifier.size(44.dp)
+                                            ) {
+                                                Icon(Icons.Default.Close, "Limpiar", tint = kuro.textMuted)
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val pasted = runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
+                                                if (pasted.isNotBlank()) onUrlChange(pasted)
+                                            },
+                                            enabled = !state.isResolving && !state.isDownloading,
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .testTag("video_url_paste_btn")
+                                        ) {
+                                            Icon(Icons.Default.ContentPaste, "Pegar enlace", tint = kuro.accent)
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("video_url_input")
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val tags = if (isMusicUi) {
+                                    listOf("Spotify", "YT Music", "Playlists", "SoundCloud", "Deezer", "Apple Music", "Bandcamp", "MP3 / M4A")
                                 } else {
-                                    "Enlace de TikTok, Instagram, YouTube, X, etc."
+                                    listOf("TikTok", "Instagram", "Facebook", "X / Twitter", "Reddit", "Pinterest", "Vimeo", "Dailymotion", "MP4 / M3U8")
                                 }
-                            )
-                        },
-                        placeholder = {
-                            Text(
-                                if (isMusicUi) "https://open.spotify.com/playlist/..."
-                                else "https://www.tiktok.com/..."
-                            )
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (state.inputUrl.isNotBlank() && !state.isResolving) {
-                                    onResolveUrl(state.inputUrl)
-                                }
-                            }
-                        ),
-                        trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (state.inputUrl.isNotBlank()) {
-                                    IconButton(
-                                        onClick = { onUrlChange("") },
-                                        enabled = !state.isResolving && !state.isDownloading,
-                                        modifier = Modifier.size(44.dp)
+                                tags.forEach { tag ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(kuro.bgCard)
+                                            .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
                                     ) {
-                                        Icon(Icons.Default.Close, "Limpiar", tint = kuro.textMuted)
+                                        Text(
+                                            text = tag,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = kuro.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                 }
-                                IconButton(
-                                    onClick = {
-                                        val pasted = runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
-                                        if (pasted.isNotBlank()) onUrlChange(pasted)
-                                    },
-                                    enabled = !state.isResolving && !state.isDownloading,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .testTag("video_url_paste_btn")
-                                ) {
-                                    Icon(Icons.Default.ContentPaste, "Pegar enlace", tint = kuro.accent)
+                            }
+
+                            Button(
+                                enabled = state.inputUrl.isNotBlank() && !state.isResolving && !state.isDownloading,
+                                onClick = { onResolveUrl(state.inputUrl) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kuro.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("video_url_resolve_btn")
+                            ) {
+                                if (state.isResolving) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = state.resolveStatusText.ifBlank { "Analizando enlace…" },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Search, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Analizar enlace en línea", fontWeight = FontWeight.Bold)
                                 }
                             }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("video_url_input")
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val tags = if (isMusicUi) {
-                            listOf("Spotify", "YT Music", "Playlists", "SoundCloud", "Deezer", "Apple Music", "Bandcamp", "MP3 / M4A")
-                        } else {
-                            listOf("TikTok", "Instagram", "Facebook", "X / Twitter", "Reddit", "Pinterest", "Vimeo", "Dailymotion", "MP4 / M3U8")
-                        }
-                        tags.forEach { tag ->
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(kuro.bgElevated)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = tag,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = kuro.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-
-                    Button(
-                        enabled = state.inputUrl.isNotBlank() && !state.isResolving && !state.isDownloading,
-                        onClick = { onResolveUrl(state.inputUrl) },
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("video_url_resolve_btn")
-                    ) {
-                        if (state.isResolving) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = state.resolveStatusText.ifBlank { "Analizando enlace…" },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
-                            Icon(Icons.Default.Search, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Analizar enlace en línea", fontWeight = FontWeight.Bold)
                         }
                     }
 
@@ -844,133 +865,135 @@ fun VideoDownloaderModal(
                         }
                     }
 
-                    // Quality / Format Selection for the chosen video
+                    // 2. Quality / Format Selection & 3. Destination Cards
                     if (selectedVideo != null) {
-                        Text(
-                            text = "Calidad y formato",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
                         ) {
-                            selectedVideo.options.forEachIndexed { optIdx, opt ->
-                                val isOptSel = opt.id == selectedOption?.id
-                                val sizeHint = if (opt.fileSizeBytes > 0L) {
-                                    " (${Formatter.formatShortFileSize(context, opt.fileSizeBytes)})"
-                                } else ""
-                                FilterChip(
-                                    selected = isOptSel,
-                                    enabled = !state.isDownloading,
-                                    onClick = { onSelectQuality(opt.id) },
-                                    leadingIcon = if (opt.isAudioOnly) {
-                                        { Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(16.dp)) }
-                                    } else null,
-                                    label = {
-                                        Text(
-                                            text = "${opt.label}$sizeHint",
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    ),
-                                    modifier = Modifier.testTag("video_quality_chip_$optIdx")
-                                )
-                            }
-                        }
-
-                        // Custom Title & Folder Assignment
-                        OutlinedTextField(
-                            value = customTitle,
-                            onValueChange = { customTitle = it },
-                            enabled = !state.isDownloading,
-                            label = { Text("Nombre del vídeo") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        // Destination Selector (App only, Device only, or Both)
-                        Text(
-                            text = "¿Dónde guardarlo?",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = kuro.textPrimary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                Triple(ExternalDownloadDestination.APP_ONLY, "Solo en Kuro", Icons.Default.VideoLibrary),
-                                Triple(ExternalDownloadDestination.DEVICE_ONLY, "Solo en dispositivo", Icons.Default.PhoneAndroid),
-                                Triple(ExternalDownloadDestination.APP_AND_DEVICE, "App y dispositivo", Icons.Default.SaveAlt)
-                            ).forEach { (dest, label, icon) ->
-                                val isSel = state.destination == dest
-                                FilterChip(
-                                    selected = isSel,
-                                    enabled = !state.isDownloading,
-                                    onClick = { onSelectDestination(dest) },
-                                    leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text(label, maxLines = 1, softWrap = false) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    ),
-                                    modifier = Modifier.testTag("video_dest_${dest.id}")
-                                )
-                            }
-                        }
-                        Text(
-                            text = when (state.destination) {
-                                ExternalDownloadDestination.APP_ONLY ->
-                                    "Se guarda únicamente dentro de la Sala de Vídeos de Kuro."
-                                ExternalDownloadDestination.DEVICE_ONLY ->
-                                    "Se guarda directo en Descargas/Kuro del dispositivo (sin ocupar espacio en Kuro)."
-                                ExternalDownloadDestination.APP_AND_DEVICE ->
-                                    "Se guarda en la Sala de Vídeos de Kuro y además en Descargas/Kuro del dispositivo."
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = kuro.textSecondary
-                        )
-
-                        if (state.destination != ExternalDownloadDestination.DEVICE_ONLY && folders.isNotEmpty()) {
-                            Text(
-                                text = "Carpeta en Sala de Vídeos",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = kuro.textSecondary
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp)
                             ) {
-                                FilterChip(
-                                    selected = state.targetFolderId == null,
-                                    enabled = !state.isDownloading,
-                                    onClick = { onSelectFolder(null) },
-                                    label = { Text("Sin carpeta") },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = kuro.accentSubtle,
-                                        selectedLabelColor = kuro.accent
-                                    )
+                                Text(
+                                    text = "2 · CALIDAD Y TÍTULO",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent
                                 )
-                                folders.forEach { folder ->
-                                    FilterChip(
-                                        selected = state.targetFolderId == folder.id,
-                                        enabled = !state.isDownloading,
-                                        onClick = { onSelectFolder(folder.id) },
-                                        leadingIcon = { Icon(Icons.Default.Folder, null, modifier = Modifier.size(15.dp)) },
-                                        label = { Text(folder.name) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = kuro.accentSubtle,
-                                            selectedLabelColor = kuro.accent
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    selectedVideo.options.forEachIndexed { optIdx, opt ->
+                                        val isOptSel = opt.id == selectedOption?.id
+                                        val sizeHint = if (opt.fileSizeBytes > 0L) {
+                                            " (${Formatter.formatShortFileSize(context, opt.fileSizeBytes)})"
+                                        } else ""
+                                        DownloaderOptionPill(
+                                            label = "${opt.label}$sizeHint",
+                                            selected = isOptSel,
+                                            enabled = !state.isDownloading,
+                                            icon = if (opt.isAudioOnly) Icons.Default.MusicNote else null,
+                                            onClick = { onSelectQuality(opt.id) },
+                                            modifier = Modifier.testTag("video_quality_chip_$optIdx")
                                         )
+                                    }
+                                }
+
+                                OutlinedTextField(
+                                    value = customTitle,
+                                    onValueChange = { customTitle = it },
+                                    enabled = !state.isDownloading,
+                                    label = { Text("Nombre del vídeo") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = kuro.bgElevated,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp)
+                            ) {
+                                Text(
+                                    text = "3 · DESTINO Y CARPETA",
+                                    fontFamily = KuroMonoFont,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.accent
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        Triple(ExternalDownloadDestination.APP_ONLY, "Solo en Kuro", Icons.Default.VideoLibrary),
+                                        Triple(ExternalDownloadDestination.DEVICE_ONLY, "Solo en dispositivo", Icons.Default.PhoneAndroid),
+                                        Triple(ExternalDownloadDestination.APP_AND_DEVICE, "App y dispositivo", Icons.Default.SaveAlt)
+                                    ).forEach { (dest, label, icon) ->
+                                        DownloaderOptionPill(
+                                            label = label,
+                                            selected = state.destination == dest,
+                                            enabled = !state.isDownloading,
+                                            icon = icon,
+                                            onClick = { onSelectDestination(dest) },
+                                            modifier = Modifier.testTag("video_dest_${dest.id}")
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = when (state.destination) {
+                                        ExternalDownloadDestination.APP_ONLY ->
+                                            "Se guarda únicamente dentro de la Sala de Vídeos de Kuro."
+                                        ExternalDownloadDestination.DEVICE_ONLY ->
+                                            "Se guarda directo en Descargas/Kuro del dispositivo (sin ocupar espacio en Kuro)."
+                                        ExternalDownloadDestination.APP_AND_DEVICE ->
+                                            "Se guarda en la Sala de Vídeos de Kuro y además en Descargas/Kuro del dispositivo."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = kuro.textSecondary
+                                )
+
+                                if (state.destination != ExternalDownloadDestination.DEVICE_ONLY && folders.isNotEmpty()) {
+                                    Text(
+                                        text = "Carpeta en Sala de Vídeos",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textPrimary
                                     )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        DownloaderOptionPill(
+                                            label = "Sin carpeta",
+                                            selected = state.targetFolderId == null,
+                                            enabled = !state.isDownloading,
+                                            onClick = { onSelectFolder(null) }
+                                        )
+                                        folders.forEach { folder ->
+                                            DownloaderOptionPill(
+                                                label = folder.name,
+                                                selected = state.targetFolderId == folder.id,
+                                                enabled = !state.isDownloading,
+                                                icon = Icons.Default.Folder,
+                                                onClick = { onSelectFolder(folder.id) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1120,81 +1143,87 @@ fun VideoDownloaderModal(
                         }
                     }
 
-                    Text(
-                        text = "Formato de audio",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Surface(
+                        color = kuro.bgElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
                     ) {
-                        ExternalAudioFormat.entries.forEach { fmt ->
-                            FilterChip(
-                                selected = state.selectedAudioFormat == fmt,
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Text(
+                                text = "FORMATOS Y DESTINO",
+                                fontFamily = KuroMonoFont,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ExternalAudioFormat.entries.forEach { fmt ->
+                                    DownloaderOptionPill(
+                                        label = fmt.label,
+                                        selected = state.selectedAudioFormat == fmt,
+                                        enabled = !state.isDownloading,
+                                        icon = Icons.Default.MusicNote,
+                                        onClick = { onSelectAudioFormat(fmt) }
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = state.musicFolderName,
+                                onValueChange = onMusicFolderNameChange,
                                 enabled = !state.isDownloading,
-                                onClick = { onSelectAudioFormat(fmt) },
-                                leadingIcon = { Icon(Icons.Default.MusicNote, null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(fmt.label, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
+                                label = { Text(if (musicCol.tracks.size > 1) "Nombre de la playlist / carpeta" else "Nombre de la canción") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Text(
+                                text = "¿Dónde guardarla?",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.textPrimary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    Triple(ExternalDownloadDestination.APP_ONLY, "Solo en Kuro Music", Icons.Default.MusicNote),
+                                    Triple(ExternalDownloadDestination.DEVICE_ONLY, "Solo en dispositivo", Icons.Default.PhoneAndroid),
+                                    Triple(ExternalDownloadDestination.APP_AND_DEVICE, "Kuro y dispositivo", Icons.Default.SaveAlt)
+                                ).forEach { (dest, label, icon) ->
+                                    DownloaderOptionPill(
+                                        label = label,
+                                        selected = state.destination == dest,
+                                        enabled = !state.isDownloading,
+                                        icon = icon,
+                                        onClick = { onSelectDestination(dest) }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = when (state.destination) {
+                                    ExternalDownloadDestination.APP_ONLY ->
+                                        "Se guarda dentro de la biblioteca offline de Kuro Music."
+                                    ExternalDownloadDestination.DEVICE_ONLY ->
+                                        "Se guarda directo en la carpeta Música/Kuro del dispositivo."
+                                    ExternalDownloadDestination.APP_AND_DEVICE ->
+                                        "Se guarda en Kuro Music y además en la carpeta Música/Kuro del dispositivo."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
                             )
                         }
                     }
-
-                    OutlinedTextField(
-                        value = state.musicFolderName,
-                        onValueChange = onMusicFolderNameChange,
-                        enabled = !state.isDownloading,
-                        label = { Text(if (musicCol.tracks.size > 1) "Nombre de la playlist / carpeta" else "Nombre de la canción") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Text(
-                        text = "¿Dónde guardarla?",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            Triple(ExternalDownloadDestination.APP_ONLY, "Solo en Kuro Music", Icons.Default.MusicNote),
-                            Triple(ExternalDownloadDestination.DEVICE_ONLY, "Solo en dispositivo", Icons.Default.PhoneAndroid),
-                            Triple(ExternalDownloadDestination.APP_AND_DEVICE, "Kuro y dispositivo", Icons.Default.SaveAlt)
-                        ).forEach { (dest, label, icon) ->
-                            FilterChip(
-                                selected = state.destination == dest,
-                                enabled = !state.isDownloading,
-                                onClick = { onSelectDestination(dest) },
-                                leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) },
-                                label = { Text(label, maxLines = 1, softWrap = false) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = kuro.accentSubtle,
-                                    selectedLabelColor = kuro.accent
-                                )
-                            )
-                        }
-                    }
-                    Text(
-                        text = when (state.destination) {
-                            ExternalDownloadDestination.APP_ONLY ->
-                                "Se guarda dentro de la biblioteca offline de Kuro Music."
-                            ExternalDownloadDestination.DEVICE_ONLY ->
-                                "Se guarda directo en la carpeta Música/Kuro del dispositivo."
-                            ExternalDownloadDestination.APP_AND_DEVICE ->
-                                "Se guarda en Kuro Music y además en la carpeta Música/Kuro del dispositivo."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.textSecondary
-                    )
                 }
 
                 // Live Download Progress Card (active or paused)
@@ -1517,7 +1546,7 @@ fun VideoDownloaderModal(
                     }
                     Button(
                         onClick = onResumeDownload,
-                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                        colors = ButtonDefaults.buttonColors(containerColor = kuro.accent, contentColor = MaterialTheme.colorScheme.onPrimary),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(18.dp))
@@ -1606,4 +1635,48 @@ fun VideoDownloaderModal(
             }
         }
     )
+}
+
+@Composable
+private fun DownloaderOptionPill(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = if (selected) kuro.accent else kuro.bgCard,
+        shape = RoundedCornerShape(11.dp),
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(11.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.accent,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.textPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
 }

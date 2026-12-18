@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +43,6 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -246,20 +246,34 @@ fun AutoNovelPipelineModal(
                                     .testTag("auto_novel_url_input")
                             )
 
-                            Text("Motor de extracción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                            Text("Motor de extracción", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 NovelAcquisitionSource.entries.forEach { src ->
-                                    FilterChip(
-                                        selected = state.preferredSource == src,
-                                        onClick = { onSourceChange(src) },
-                                        label = {
-                                            Text(src.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                                        },
-                                        modifier = Modifier.testTag("auto_novel_src_${src.id}")
-                                    )
+                                    val selected = state.preferredSource == src
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .heightIn(min = 42.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+                                            .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                            .clickable { onSourceChange(src) }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .testTag("auto_novel_src_${src.id}")
+                                    ) {
+                                        Text(
+                                            text = src.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) kuro.accent else kuro.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
 
@@ -268,8 +282,9 @@ fun AutoNovelPipelineModal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(14.dp))
                                     .background(kuro.bgCard)
+                                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
@@ -288,32 +303,62 @@ fun AutoNovelPipelineModal(
                             }
 
                             if (state.translateEnabled) {
-                                Text("Motor de traducción", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                                Text("Motor de traducción", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     DocumentTranslationProvider.entries.forEach { prov ->
-                                        FilterChip(
-                                            selected = state.selectedProvider == prov,
-                                            onClick = { onProviderChange(prov) },
-                                            label = { Text(prov.labelEs, maxLines = 1, softWrap = false) }
-                                        )
+                                        val selected = state.selectedProvider == prov
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 42.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable { onProviderChange(prov) }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = prov.labelEs,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) kuro.accent else kuro.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
 
-                                Text("Idioma de destino", style = MaterialTheme.typography.labelLarge, color = kuro.textPrimary)
+                                Text("Idioma de destino", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = kuro.textPrimary)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     SUPPORTED_TRANSLATION_LANGUAGES.filter { it.code != "auto" }.forEach { opt ->
-                                        FilterChip(
-                                            selected = state.targetLang == opt.code,
-                                            onClick = { onTargetLangChange(opt.code) },
-                                            label = { Text(opt.labelEs) },
-                                            modifier = Modifier.testTag("auto_novel_lang_${opt.code}")
-                                        )
+                                        val selected = state.targetLang == opt.code
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 40.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (selected) kuro.accentSubtle else kuro.bgElevated)
+                                                .border(1.dp, if (selected) kuro.accent else kuro.border, RoundedCornerShape(10.dp))
+                                                .clickable { onTargetLangChange(opt.code) }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                                .testTag("auto_novel_lang_${opt.code}")
+                                        ) {
+                                            Text(
+                                                text = opt.labelEs,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) kuro.accent else kuro.textPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -355,6 +400,10 @@ fun AutoNovelPipelineModal(
                             }
                             Button(
                                 onClick = onStartPipeline,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = kuro.accent,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
                                 modifier = Modifier
                                     .weight(1.6f)
                                     .heightIn(min = 48.dp)
@@ -561,7 +610,10 @@ fun AutoNovelPipelineModal(
                                             if (state.translateEnabled) state.targetLang else null
                                         )
                                     },
-                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = kuro.accent,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)

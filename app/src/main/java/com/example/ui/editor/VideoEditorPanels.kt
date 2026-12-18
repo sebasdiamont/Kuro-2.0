@@ -141,7 +141,7 @@ fun VideoEditorToolInspector(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (selected) kuro.accentSubtle else Color.Transparent)
+                        .background(if (selected) kuro.accent else Color.Transparent)
                         .border(
                             width = 1.dp,
                             color = if (selected) kuro.accent else kuro.border.copy(alpha = 0.6f),
@@ -155,7 +155,7 @@ fun VideoEditorToolInspector(
                         text = tab.label,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (selected) kuro.accent else kuro.textSecondary
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary
                     )
                 }
             }
@@ -1359,7 +1359,10 @@ private fun EmptyClipPrompt(
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = kuro.textSecondary)
         Button(
             onClick = onAction,
-            colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = kuro.accent,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ),
             shape = RoundedCornerShape(10.dp)
         ) {
             Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
@@ -1406,17 +1409,17 @@ private fun InspectorChoiceChip(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) kuro.accentSubtle else kuro.bgCard)
-            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) kuro.accent else kuro.bgCard)
+            .border(1.dp, if (active) kuro.accent else kuro.border, RoundedCornerShape(9.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            color = if (active) kuro.accent else kuro.textSecondary
+            color = if (active) MaterialTheme.colorScheme.onPrimary else kuro.textSecondary
         )
     }
 }

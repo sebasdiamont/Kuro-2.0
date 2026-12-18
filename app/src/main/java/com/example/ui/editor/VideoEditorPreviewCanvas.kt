@@ -276,7 +276,10 @@ fun VideoEditorTopBar(
                 Button(
                     enabled = project.totalDurationMs > 0L,
                     onClick = onOpenExport,
-                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = kuro.accent,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .height(38.dp)
