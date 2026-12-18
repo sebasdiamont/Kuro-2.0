@@ -846,7 +846,8 @@ fun KuroLibraryApp(
                                                         viewModel.navigateToTab(NavTab.LIBRARY)
                                                     },
                                                     onOpenAutoManga = { viewModel.openAutoMangaPipelineModal() },
-                                                    onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() }
+                                                    onOpenAutoNovel = { viewModel.openAutoNovelPipelineModal() },
+                                                    onOpenMediaDownloader = { viewModel.openVideoUrlDownloader() }
                                                 )
                                             }
 
@@ -2394,6 +2395,12 @@ private fun VideoDownloaderModalHost(
                 viewModel.selectKuroMusicTab(com.example.data.music.KuroMusicTab.LIBRARY)
                 viewModel.navigateToTab(NavTab.MULTIMEDIA)
             },
+            onSwitchToMangaUrl = if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                {
+                    viewModel.dismissVideoDownloader()
+                    viewModel.openAutoMangaPipelineModal()
+                }
+            } else null,
             onDismiss = viewModel::dismissVideoDownloader
         )
     }
@@ -2500,6 +2507,10 @@ private fun AutoMangaPipelineModalHost(
                 viewModel.dismissAutoMangaPipelineModal()
                 viewModel.openWebUrl(url)
                 viewModel.navigateToTab(NavTab.WEB)
+            },
+            onSwitchToVideoUrl = {
+                viewModel.dismissAutoMangaPipelineModal()
+                viewModel.openVideoUrlDownloader()
             },
             onDismiss = viewModel::dismissAutoMangaPipelineModal
         )

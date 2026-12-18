@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -173,6 +174,7 @@ fun AutoMangaPipelineModal(
         useLiveBrowserPilot: Boolean
     ) -> Unit,
     onOpenInBrowser: (String) -> Unit,
+    onSwitchToVideoUrl: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -241,6 +243,66 @@ fun AutoMangaPipelineModal(
                     }
                 }
                 HorizontalDivider(color = kuro.border)
+
+                if (onSwitchToVideoUrl != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(kuro.bgElevated)
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .padding(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSwitchToVideoUrl.invoke() }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("downloader_hub_tab_videos")
+                        ) {
+                            Icon(Icons.Default.VideoLibrary, null, tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Vídeos y más",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = kuro.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.accentSubtle)
+                                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("downloader_hub_tab_manga")
+                        ) {
+                            Icon(Icons.Default.Collections, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Manga por URL",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = kuro.border)
+                }
 
                 when (state.phase) {
                     AutoMangaPhase.INPUT -> {

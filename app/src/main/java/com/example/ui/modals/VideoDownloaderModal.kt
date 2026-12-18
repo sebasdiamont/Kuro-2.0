@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
@@ -189,6 +190,7 @@ fun VideoDownloaderModal(
     onMusicFolderNameChange: (String) -> Unit = {},
     onStartMusicDownload: () -> Unit = {},
     onOpenKuroMusic: () -> Unit = {},
+    onSwitchToMangaUrl: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -221,67 +223,134 @@ fun VideoDownloaderModal(
         pendingDownloadTrigger = null
     }
 
+    val isMusicFlow = state.mediaMode == ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS ||
+        state.musicCollection != null
+    val showHubTabs = onSwitchToMangaUrl != null &&
+        state.mode == VideoDownloaderEntryMode.URL_SERVICE &&
+        !isMusicFlow
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = kuro.bgCard,
         title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val isMusicFlow = state.mediaMode == ExternalDownloaderMediaMode.MUSIC_AND_PLAYLISTS ||
-                    state.musicCollection != null
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(kuro.accentSubtle)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = when {
-                            isMusicFlow -> Icons.Default.MusicNote
-                            state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> Icons.Default.VideoLibrary
-                            else -> Icons.Default.CloudDownload
-                        },
-                        contentDescription = null,
-                        tint = kuro.accent
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(kuro.accentSubtle)
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isMusicFlow -> Icons.Default.MusicNote
+                                state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> Icons.Default.VideoLibrary
+                                else -> Icons.Default.CloudDownload
+                            },
+                            contentDescription = null,
+                            tint = kuro.accent
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isMusicFlow -> "Descargar música o playlist"
+                                state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> "Vídeos en esta página"
+                                else -> "Descargar por enlace"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.textPrimary
+                        )
+                        Text(
+                            text = if (isMusicFlow) {
+                                "Spotify, YT Music, SoundCloud, Deezer, Bandcamp y MP3"
+                            } else {
+                                "Sin límite de velocidad · Flujos paralelos"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.accent
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("video_downloader_header_close_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = if (state.isDownloading || state.isResolving) "Minimizar en segundo plano" else "Cerrar",
+                            tint = kuro.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            isMusicFlow -> "Descargar música o playlist"
-                            state.mode == VideoDownloaderEntryMode.WEB_PAGE_CAPTURE -> "Vídeos en esta página"
-                            else -> "Descargar vídeo por enlace"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = kuro.textPrimary
-                    )
-                    Text(
-                        text = if (isMusicFlow) {
-                            "Spotify, YT Music, SoundCloud, Deezer, Bandcamp y MP3"
-                        } else {
-                            "Sin límite de velocidad · Flujos paralelos"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = kuro.accent
-                    )
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("video_downloader_header_close_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = if (state.isDownloading || state.isResolving) "Minimizar en segundo plano" else "Cerrar",
-                        tint = kuro.textSecondary,
-                        modifier = Modifier.size(20.dp)
-                    )
+
+                if (showHubTabs) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(kuro.bgElevated)
+                            .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                            .padding(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(kuro.accentSubtle)
+                                .border(1.dp, kuro.accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("downloader_hub_tab_videos")
+                        ) {
+                            Icon(Icons.Default.VideoLibrary, null, tint = kuro.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Vídeos y más",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = kuro.accent,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSwitchToMangaUrl?.invoke() }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("downloader_hub_tab_manga")
+                        ) {
+                            Icon(Icons.Default.Collections, null, tint = kuro.textMuted, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Manga por URL",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = kuro.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         },
