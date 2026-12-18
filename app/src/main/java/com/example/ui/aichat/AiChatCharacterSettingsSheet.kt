@@ -289,7 +289,7 @@ fun AiChatCharacterSettingsSheet(
                             ) {
                                 if (localModels.isEmpty()) {
                                     Text(
-                                        text = "Aún no hay modelos privados importados (.litertlm / .task).",
+                                        text = "Aún no hay modelos privados importados.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = kuro.textSecondary
                                     )

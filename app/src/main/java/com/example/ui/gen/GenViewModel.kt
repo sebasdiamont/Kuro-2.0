@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.gen.CustomGenModelInspector
 import com.example.data.gen.GenCustomInspectionResult
+import com.example.data.gen.GenCustomSourceKind
 import com.example.data.gen.GenDeviceCapabilities
 import com.example.data.gen.GenDeviceProfiler
 import com.example.data.gen.GenDownloadState
@@ -556,7 +557,65 @@ class GenViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun installInspectedRemoteModel() {
-        val spec = _uiState.value.customInspection?.importableModelSpec ?: return
+        val inspection = _uiState.value.customInspection ?: return
+        val spec = inspection.importableModelSpec ?: return
+        val isLocalNoDownload =
+            inspection.sourceKind == GenCustomSourceKind.LOCAL_FILE_OR_DIR && spec.files.isEmpty()
+
+        if (isLocalNoDownload) {
+            if (spec.localRootPath.isNullOrBlank()) {
+                if (downloadJobs[spec.id]?.isActive == true) {
+                    _uiState.update { it.copy(statusBannerMessage = "La importación de ${spec.name} ya está en curso.") }
+                    return
+                }
+                GenModelDownloadManager.saveCustomModel(appCtx, spec)
+                refreshEverything()
+                _uiState.update {
+                    it.copy(
+                        customInspection = null,
+                        customSourceInput = "",
+                        customError = null,
+                        statusBannerMessage = "Añadiendo ${spec.name} al dispositivo sin descargar nada..."
+                    )
+                }
+                val job = viewModelScope.launch {
+                    val result = GenModelDownloadManager.importLocalFile(appCtx, spec)
+                    result.onSuccess { updated ->
+                        _uiState.update {
+                            it.copy(
+                                selectedModelId = updated.id,
+                                statusBannerMessage = "${updated.name} añadido al dispositivo sin descargar nada.",
+                                managedStorageBytes = GenModelDownloadManager.totalManagedStorageBytes(appCtx)
+                            )
+                        }
+                        refreshEverything()
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            _uiState.update {
+                                it.copy(statusBannerMessage = err.message ?: "No se pudo importar ${spec.name}.")
+                            }
+                        }
+                    }
+                }
+                downloadJobs[spec.id] = job
+                job.invokeOnCompletion { downloadJobs.remove(spec.id) }
+            } else {
+                GenModelDownloadManager.saveCustomModel(appCtx, spec)
+                _uiState.update {
+                    it.copy(
+                        customInspection = null,
+                        customSourceInput = "",
+                        customError = null,
+                        selectedModelId = spec.id,
+                        statusBannerMessage = "${spec.name} añadido localmente sin descargar nada.",
+                        managedStorageBytes = GenModelDownloadManager.totalManagedStorageBytes(appCtx)
+                    )
+                }
+                refreshEverything()
+            }
+            return
+        }
+
         GenModelDownloadManager.saveCustomModel(appCtx, spec)
         refreshEverything()
         _uiState.update { it.copy(customInspection = null, customSourceInput = "") }

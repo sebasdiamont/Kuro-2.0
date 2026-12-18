@@ -758,7 +758,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                 val localModel = global.localModels.firstOrNull { it.id == effective.modelId }
                 if (localModel == null) {
                     AiChatCompletionResult.Failure(
-                        "No hay ningún modelo privado local seleccionado. Importa un archivo .litertlm o .task en Ajustes generales → Modelos locales."
+                        "No hay ningún modelo privado local seleccionado. Importa un archivo de modelo en Ajustes generales → Modelos locales."
                     )
                 } else {
                     AiChatLocalModelEngine.generateStream(

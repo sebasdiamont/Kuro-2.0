@@ -105,6 +105,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.data.gen.GenCompatibilityTier
 import com.example.data.gen.GenCustomInspectionResult
+import com.example.data.gen.GenCustomSourceKind
 import com.example.data.gen.GenDeviceCapabilities
 import com.example.data.gen.GenDownloadState
 import com.example.data.gen.GenDownloadStatus
@@ -1369,7 +1370,7 @@ private fun CustomModelImportCard(
                         OutlinedButton(onClick = onPickLocalFolder, enabled = !isInspecting) {
                             Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Carpeta ONNX")
+                            Text("Carpeta")
                         }
                     }
 
@@ -1420,12 +1421,16 @@ private fun CustomModelImportCard(
                                     color = if (res.isCompatible) kuro.success else kuro.warning
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (res.isCompatible && res.importableModelSpec != null) {
+                                    val importableSpec = res.importableModelSpec
+                                    if (res.isCompatible && importableSpec != null) {
+                                        val isLocalNoDownload =
+                                            res.sourceKind == GenCustomSourceKind.LOCAL_FILE_OR_DIR &&
+                                                importableSpec.files.isEmpty()
                                         Button(
                                             onClick = onInstallInspected,
                                             colors = ButtonDefaults.buttonColors(containerColor = kuro.success)
                                         ) {
-                                            Text("Añadir y descargar")
+                                            Text(if (isLocalNoDownload) "Añadir modelo" else "Añadir y descargar")
                                         }
                                     }
                                     TextButton(onClick = onClearInspection) {
@@ -1529,8 +1534,9 @@ private fun ModelCatalogCard(
             )
 
             if (model.isCompatible && rating != null) {
+                val sizeLabel = if (model.isCustom && model.files.isEmpty()) "Archivo" else "Descarga"
                 Text(
-                    text = "Descarga: ${formatSizeGb(model.totalSizeBytes)} · RAM est.: ~${rating.estimate.estimatedPeakRamMb} MB · Est.: ${rating.estimate.estimatedGenerationSecondsMin}-${rating.estimate.estimatedGenerationSecondsMax}s (${rating.estimate.recommendedResolutionLabel})",
+                    text = "$sizeLabel: ${formatSizeGb(model.totalSizeBytes)} · RAM est.: ~${rating.estimate.estimatedPeakRamMb} MB · Est.: ${rating.estimate.estimatedGenerationSecondsMin}-${rating.estimate.estimatedGenerationSecondsMax}s (${rating.estimate.recommendedResolutionLabel})",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = KuroMonoFont,
                     color = kuro.textMuted
@@ -1617,9 +1623,14 @@ private fun ModelCatalogCard(
                             colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(16.dp))
+                            Icon(
+                                if (model.isCustom && model.files.isEmpty()) Icons.Default.UploadFile else Icons.Default.CloudDownload,
+                                null,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.width(6.dp))
-                            Text("Descargar (${formatSizeGb(model.totalSizeBytes)})")
+                            val btnAction = if (model.isCustom && model.files.isEmpty()) "Importar" else "Descargar"
+                            Text("$btnAction (${formatSizeGb(model.totalSizeBytes)})")
                         }
                         IconButton(onClick = onOpenDetail) {
                             Icon(Icons.Default.Info, "Detalles técnicos", tint = kuro.textSecondary)

@@ -217,18 +217,19 @@ class AiChatTest {
         assertNull(task.errorMessage)
 
         val gguf = AiChatLocalModelValidator.classifyFileName("llama-3.2-3b-q4_k_m.gguf")
-        assertFalse(gguf.isSupported)
+        assertTrue(gguf.isSupported)
         assertEquals("gguf", gguf.extension)
-        assertTrue(gguf.errorMessage!!.contains("Ollama", ignoreCase = true))
+        assertNull(gguf.errorMessage)
 
         val safetensors = AiChatLocalModelValidator.classifyFileName("weights.safetensors")
-        assertFalse(safetensors.isSupported)
+        assertTrue(safetensors.isSupported)
         assertEquals("safetensors", safetensors.extension)
-        assertNotNull(safetensors.errorMessage)
+        assertNull(safetensors.errorMessage)
 
         val txt = AiChatLocalModelValidator.classifyFileName("readme.txt")
-        assertFalse(txt.isSupported)
-        assertNotNull(txt.errorMessage)
+        assertTrue(txt.isSupported)
+        assertEquals("txt", txt.extension)
+        assertNull(txt.errorMessage)
 
         val empty = AiChatLocalModelValidator.classifyFileName("   ")
         assertFalse(empty.isSupported)
@@ -247,8 +248,8 @@ class AiChatTest {
         assertFalse(safe.contains(".."))
         assertTrue(safe.endsWith(".litertlm"))
 
-        val safeFallbackExt = AiChatLocalModelValidator.sanitizeModelFileName("...bad?.gguf")
-        assertEquals("bad_.litertlm", safeFallbackExt)
+        val safePreservedExt = AiChatLocalModelValidator.sanitizeModelFileName("...bad?.gguf")
+        assertEquals("bad_.gguf", safePreservedExt)
 
         assertEquals(AiChatLocalModelValidator.MIN_CONTEXT_TOKENS, AiChatLocalModelValidator.clampContextTokens(128))
         assertEquals(4096, AiChatLocalModelValidator.clampContextTokens(4096))

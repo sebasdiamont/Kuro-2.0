@@ -73,15 +73,15 @@ object CustomGenModelInspector {
             }.getOrNull()
         } else null
 
-        val arch = header?.architecture ?: GenArchitecture.SAFETENSORS_RAW
+        val arch = header?.architecture ?: GenArchitecture.UNKNOWN
         val prec = header?.precision ?: GenPrecision.MIXED_UNKNOWN
 
         val spec = GenModelSpec(
             id = "custom_file_${System.currentTimeMillis()}",
-            name = name.substringBeforeLast('.'),
+            name = name.substringBeforeLast('.').ifBlank { name },
             author = "Archivo local",
             repoId = "local/$name",
-            familyLabel = "Modelo personalizado ($ext)",
+            familyLabel = "Archivo local .$ext",
             architecture = arch,
             precision = prec,
             engineType = GenEngineType.ORT_ONNX_SD_FP16,
@@ -92,7 +92,7 @@ object CustomGenModelInspector {
             isCompatible = true,
             supportsImg2Img = true,
             hasSafetyCheckerInRepo = false,
-            safetyNote = "Modelo local importado de tipo $ext.",
+            safetyNote = "Modelo local importado (.$ext).",
             defaultScheduler = GenSchedulerType.EULER,
             recommendedSteps = 16,
             minSteps = 4,
@@ -102,14 +102,14 @@ object CustomGenModelInspector {
             maxCfg = 12.0f,
             recommendedMaxDim = 512,
             totalSizeBytes = sizeBytes,
-            estimatedPeakRamMb = 3000,
+            estimatedPeakRamMb = estimateRamForArch(arch, prec, sizeBytes),
             minRequiredRamMb = 2000L,
             recommendedRamMb = 4000L,
             updatedAt = "Local",
             sourceUrl = uri.toString(),
-            description = "Modelo personalizado importado ($name).",
+            description = "Modelo local importado ($name).",
             isCustom = true,
-            localRootPath = uri.toString()
+            localRootPath = null
         )
 
         GenCustomInspectionResult(
@@ -117,16 +117,16 @@ object CustomGenModelInspector {
             sourceInput = uri.toString(),
             detectedName = name,
             author = "Archivo local",
-            versionOrDate = "Compatible ($ext)",
+            versionOrDate = "Archivo local ($ext)",
             architecture = arch,
-            formatLabel = "Modelo personalizado .$ext",
+            formatLabel = "Archivo .$ext",
             precision = prec,
             totalSizeBytes = sizeBytes,
             licenseName = "Local",
-            estimatedRamMb = 3000,
-            requiredEngine = "Motor de inferencia local",
+            estimatedRamMb = spec.estimatedPeakRamMb,
+            requiredEngine = "Archivo local listo",
             isCompatible = true,
-            compatibilitySummary = "Archivo .$ext aceptado e importable correctamente.",
+            compatibilitySummary = "Archivo .$ext detectado. Ya lo tienes en tu dispositivo: pulsa «Añadir modelo» para importarlo sin descargar nada.",
             importableModelSpec = spec
         )
     }
@@ -138,97 +138,83 @@ object CustomGenModelInspector {
         val rootDoc = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw IllegalStateException("No se pudo acceder a la carpeta seleccionada.")
 
-        val requiredPaths = listOf(
-            "tokenizer" to listOf("vocab.json"),
-            "tokenizer" to listOf("merges.txt"),
-            "text_encoder" to listOf("model.onnx", "model.gguf"),
-            "unet" to listOf("model.onnx", "model.gguf"),
-            "vae_decoder" to listOf("model.onnx", "model.gguf")
-        )
-        val optionalFolders = listOf("vae_encoder", "scheduler", "text_encoder", "unet", "vae_decoder", "tokenizer")
+        val folderName = rootDoc.name ?: "Modelo local"
+        val unetDoc = rootDoc.findFile("unet")
+        val unetBytes = (unetDoc?.findFile("model.onnx")?.length() ?: unetDoc?.findFile("model.gguf")?.length() ?: 0L) +
+            (unetDoc?.findFile("model.onnx_data")?.length() ?: 0L)
+        val teDoc = rootDoc.findFile("text_encoder")
+        val teBytes = teDoc?.findFile("model.onnx")?.length() ?: teDoc?.findFile("model.gguf")?.length() ?: 0L
 
-        val missing = mutableListOf<String>()
-        for ((sub, validFiles) in requiredPaths) {
-            val subDoc = rootDoc.findFile(sub)
-            val found = validFiles.any { fname ->
-                val fileDoc = subDoc?.findFile(fname)
-                fileDoc != null && fileDoc.exists() && fileDoc.length() > 0L
-            }
-            if (!found) {
-                missing.add("$sub/${validFiles.joinToString(" o ")}")
+        val modelId = "custom_local_${System.currentTimeMillis()}"
+        val destDir = GenModelDownloadManager.modelDir(context, modelId).apply { mkdirs() }
+        var copiedBytes = 0L
+        var copiedFiles = 0
+
+        fun copyTreeRecursive(dirDoc: DocumentFile, outDir: File) {
+            dirDoc.listFiles().forEach { child ->
+                val cname = child.name?.takeIf { it.isNotBlank() && !it.startsWith(".") } ?: return@forEach
+                if (child.isDirectory) {
+                    val subOut = File(outDir, cname).apply { mkdirs() }
+                    copyTreeRecursive(child, subOut)
+                } else if (child.isFile) {
+                    copiedBytes += copyDocFile(context, child, File(outDir, cname))
+                    copiedFiles++
+                }
             }
         }
 
-        val folderName = rootDoc.name ?: "Modelo ONNX/GGUF local"
-        if (missing.isNotEmpty()) {
+        try {
+            copyTreeRecursive(rootDoc, destDir)
+        } catch (t: Throwable) {
+            destDir.deleteRecursively()
+            throw t
+        }
+
+        if (copiedFiles == 0) {
+            destDir.deleteRecursively()
             return@withContext GenCustomInspectionResult(
                 sourceKind = GenCustomSourceKind.LOCAL_FILE_OR_DIR,
                 sourceInput = treeUri.toString(),
                 detectedName = folderName,
                 author = "Carpeta del dispositivo",
-                versionOrDate = "Incompleto",
+                versionOrDate = "Vacía",
                 architecture = GenArchitecture.UNKNOWN,
                 formatLabel = "Carpeta local",
                 precision = GenPrecision.MIXED_UNKNOWN,
                 totalSizeBytes = 0L,
                 licenseName = "Local",
                 estimatedRamMb = 0,
-                requiredEngine = "ONNX / GGUF Runtime",
+                requiredEngine = "Local",
                 isCompatible = false,
-                compatibilitySummary = "Faltan archivos obligatorios en la carpeta: ${missing.joinToString(", ")}"
+                compatibilitySummary = "La carpeta seleccionada no contiene archivos."
             )
         }
 
-        val unetDoc = rootDoc.findFile("unet")
-        val unetBytes = (unetDoc?.findFile("model.onnx")?.length() ?: unetDoc?.findFile("model.gguf")?.length() ?: 0L) +
-            (unetDoc?.findFile("model.onnx_data")?.length() ?: 0L)
-        val teDoc = rootDoc.findFile("text_encoder")
-        val teBytes = teDoc?.findFile("model.onnx")?.length() ?: teDoc?.findFile("model.gguf")?.length() ?: 0L
-        val precision = if (unetBytes in 1L..2_100_000_000L) GenPrecision.FP16 else GenPrecision.FP32
+        val hasOnnxGraph = File(destDir, "unet/model.onnx").exists() &&
+            File(destDir, "text_encoder/model.onnx").exists() &&
+            File(destDir, "vae_decoder/model.onnx").exists()
+        val precision = when {
+            unetBytes in 1L..2_100_000_000L -> GenPrecision.FP16
+            unetBytes > 2_100_000_000L -> GenPrecision.FP32
+            else -> GenPrecision.MIXED_UNKNOWN
+        }
         val arch = when {
+            !hasOnnxGraph -> GenArchitecture.UNKNOWN
             teBytes > 550_000_000L -> GenArchitecture.SD_2_X
             unetBytes in 1L..800_000_000L -> GenArchitecture.TINY_SD
             unetBytes in 800_000_001L..1_350_000_000L -> GenArchitecture.SMALL_SD
             else -> GenArchitecture.SD_1_5
         }
-
-        val modelId = "custom_local_${System.currentTimeMillis()}"
-        val destDir = GenModelDownloadManager.modelDir(context, modelId).apply { mkdirs() }
-        var copiedBytes = 0L
-
-        try {
-            rootDoc.findFile("model_index.json")?.let { f ->
-                copiedBytes += copyDocFile(context, f, File(destDir, "model_index.json"))
-            }
-            for (subName in optionalFolders) {
-                val subDoc = rootDoc.findFile(subName) ?: continue
-                if (!subDoc.isDirectory) continue
-                val subOut = File(destDir, subName).apply { mkdirs() }
-                subDoc.listFiles().forEach { child ->
-                    val cname = child.name ?: return@forEach
-                    if (child.isFile && (cname.endsWith(".onnx") || cname.endsWith(".onnx_data") ||
-                            cname.endsWith(".gguf") ||
-                            cname.endsWith(".pb") || cname.endsWith(".json") || cname.endsWith(".txt"))
-                    ) {
-                        copiedBytes += copyDocFile(context, child, File(subOut, cname))
-                    }
-                }
-            }
-        } catch (t: Throwable) {
-            destDir.deleteRecursively()
-            throw t
-        }
-
         val hasVaeEnc = File(destDir, "vae_encoder/model.onnx").exists() || File(destDir, "vae_encoder/model.gguf").exists()
         val spec = GenModelSpec(
             id = modelId,
             name = folderName,
             author = "Importado localmente",
             repoId = "local/$folderName",
-            familyLabel = arch.label,
+            familyLabel = if (hasOnnxGraph) arch.label else "Carpeta local ($copiedFiles archivos)",
             architecture = arch,
             precision = precision,
-            engineType = if (precision == GenPrecision.FP16) GenEngineType.ORT_ONNX_SD_FP16 else GenEngineType.ORT_ONNX_SD_FP32,
+            engineType = if (precision == GenPrecision.FP32) GenEngineType.ORT_ONNX_SD_FP32 else GenEngineType.ORT_ONNX_SD_FP16,
             primarySpecialty = GenSpecialty.GENERAL_LIGHT,
             specialties = listOf(GenSpecialty.GENERAL_LIGHT, GenSpecialty.ILLUSTRATION),
             licenseName = "Archivo local del usuario",
@@ -236,7 +222,7 @@ object CustomGenModelInspector {
             isCompatible = true,
             supportsImg2Img = hasVaeEnc,
             hasSafetyCheckerInRepo = false,
-            safetyNote = "Modelo local importado manualmente por el usuario.",
+            safetyNote = "Carpeta local importada manualmente por el usuario.",
             defaultScheduler = GenSchedulerType.EULER,
             recommendedSteps = if (arch == GenArchitecture.TINY_SD) 14 else 18,
             minSteps = 4,
@@ -247,11 +233,11 @@ object CustomGenModelInspector {
             recommendedMaxDim = 512,
             totalSizeBytes = copiedBytes,
             estimatedPeakRamMb = estimateRamForArch(arch, precision, copiedBytes),
-            minRequiredRamMb = if (precision == GenPrecision.FP16) 4096L else 7600L,
-            recommendedRamMb = if (precision == GenPrecision.FP16) 6000L else 10000L,
+            minRequiredRamMb = 2000L,
+            recommendedRamMb = 4000L,
             updatedAt = "Local",
             sourceUrl = treeUri.toString(),
-            description = "Paquete ONNX local verificado e importado al almacenamiento interno de Kuro.",
+            description = "Carpeta local importada ($copiedFiles archivo(s)) sin descargar nada.",
             isCustom = true,
             localRootPath = destDir.absolutePath
         )
@@ -265,14 +251,14 @@ object CustomGenModelInspector {
             author = "Importado del dispositivo",
             versionOrDate = "Offline listo",
             architecture = arch,
-            formatLabel = "Paquete ONNX completo",
+            formatLabel = "Carpeta local ($copiedFiles archivos)",
             precision = precision,
             totalSizeBytes = copiedBytes,
             licenseName = "Local",
             estimatedRamMb = spec.estimatedPeakRamMb,
-            requiredEngine = spec.engineType.labelEs,
+            requiredEngine = if (hasOnnxGraph) spec.engineType.labelEs else "Almacenamiento local listo",
             isCompatible = true,
-            compatibilitySummary = "Importado y listo para usar sin conexión (${spec.engineType.labelEs}).",
+            compatibilitySummary = "Carpeta importada localmente ($copiedFiles archivo(s)) sin descargar nada.",
             importableModelSpec = spec
         )
     }
@@ -374,24 +360,32 @@ object CustomGenModelInspector {
         val bundleBytes = if (coreOnnx.isNotEmpty() && hasUnet) coreOnnx.sumOf { it.sizeBytes }
         else allFiles.sumOf { it.sizeBytes }
 
-        val compatible = hasTextEnc && hasUnet && hasVaeDec && hasVocab && hasMerges &&
+        val hasFullOnnx = hasTextEnc && hasUnet && hasVaeDec && hasVocab && hasMerges &&
             arch in setOf(GenArchitecture.TINY_SD, GenArchitecture.SMALL_SD, GenArchitecture.SD_1_5, GenArchitecture.SD_2_X)
+        val downloadFiles = if (hasFullOnnx) {
+            coreOnnx
+        } else {
+            allFiles.filter { f ->
+                val p = f.relativePath
+                !p.startsWith(".") && !p.contains("/.") &&
+                    !p.equals("README.md", ignoreCase = true) &&
+                    !p.lowercase().endsWith(".png") && !p.lowercase().endsWith(".jpg") && !p.lowercase().endsWith(".jpeg")
+            }.ifEmpty { allFiles }
+        }
+        val finalBundleBytes = downloadFiles.sumOf { it.sizeBytes }
 
         val summary = when {
-            arch == GenArchitecture.SDXL ->
-                "Incompatible: repositorio SDXL (doble codificador + UNet de alto consumo) fuera del límite seguro de RAM móvil."
-            arch == GenArchitecture.FLUX || arch == GenArchitecture.Z_IMAGE ->
-                "Incompatible: arquitectura DiT (${arch.label}) distinta del pipeline UNet SD implementado en Android."
-            hasSafetensorsOnly ->
-                "Incompatible directamente: este repositorio solo publica pesos PyTorch (.safetensors) sin exportación ONNX lista para Android."
-            !hasTextEnc || !hasUnet || !hasVaeDec || !hasVocab || !hasMerges ->
-                "Paquete ONNX incompleto: faltan componentes necesarios (text_encoder, unet, vae_decoder o tokenizer CLIP)."
-            else ->
+            hasFullOnnx ->
                 "Compatible con ONNX Runtime 1.22.0 (${arch.label}, ${precision.label}). Listo para importar y descargar."
+            downloadFiles.isNotEmpty() ->
+                "Repositorio detectado (${downloadFiles.size} archivo(s)). Aceptado para añadir y descargar sin límite de formato."
+            else ->
+                "No se encontraron archivos descargables en el repositorio."
         }
 
         val isLcm = "lcm" in lowerRepo || "hyper" in lowerRepo
-        val spec = if (compatible) {
+        val canImport = downloadFiles.isNotEmpty()
+        val spec = if (canImport) {
             GenModelSpec(
                 id = "custom_hf_${repoId.replace('/', '_').lowercase()}",
                 name = repoId.substringAfter('/'),
@@ -408,7 +402,7 @@ object CustomGenModelInspector {
                 primarySpecialty = GenSpecialty.GENERAL_LIGHT,
                 specialties = listOf(GenSpecialty.GENERAL_LIGHT, GenSpecialty.ILLUSTRATION),
                 licenseName = license,
-                licenseSummary = "Verificado vía API de Hugging Face.",
+                licenseSummary = "Importado desde Hugging Face.",
                 isCompatible = true,
                 supportsImg2Img = coreOnnx.any { it.relativePath == "vae_encoder/model.onnx" },
                 hasSafetyCheckerInRepo = allFiles.any { it.relativePath.startsWith("safety_checker/") },
@@ -421,14 +415,14 @@ object CustomGenModelInspector {
                 minCfg = 1.0f,
                 maxCfg = 12.0f,
                 recommendedMaxDim = 512,
-                totalSizeBytes = bundleBytes,
-                estimatedPeakRamMb = estimateRamForArch(arch, precision, bundleBytes),
-                minRequiredRamMb = if (precision == GenPrecision.FP16) 4400L else 7600L,
-                recommendedRamMb = if (precision == GenPrecision.FP16) 7200L else 11000L,
+                totalSizeBytes = finalBundleBytes,
+                estimatedPeakRamMb = estimateRamForArch(arch, precision, finalBundleBytes),
+                minRequiredRamMb = 2000L,
+                recommendedRamMb = 4000L,
                 updatedAt = updatedAt,
                 sourceUrl = "https://huggingface.co/$repoId",
-                description = "Modelo ONNX personalizado detectado en Hugging Face ($repoId).",
-                files = coreOnnx,
+                description = "Modelo personalizado detectado en Hugging Face ($repoId).",
+                files = downloadFiles,
                 isCustom = true
             )
         } else null
@@ -440,13 +434,13 @@ object CustomGenModelInspector {
             author = author,
             versionOrDate = updatedAt.ifBlank { "main" },
             architecture = arch,
-            formatLabel = if (hasUnet) "ONNX Diffusers" else if (hasSafetensorsOnly) "PyTorch (.safetensors)" else "Desconocido",
+            formatLabel = if (hasUnet) "ONNX Diffusers" else if (hasSafetensorsOnly) "PyTorch (.safetensors)" else "Repositorio HF",
             precision = precision,
-            totalSizeBytes = bundleBytes,
+            totalSizeBytes = finalBundleBytes,
             licenseName = license,
-            estimatedRamMb = estimateRamForArch(arch, precision, bundleBytes),
-            requiredEngine = if (compatible) spec!!.engineType.labelEs else "No ejecutable en motor móvil",
-            isCompatible = compatible,
+            estimatedRamMb = estimateRamForArch(arch, precision, finalBundleBytes),
+            requiredEngine = if (hasFullOnnx) spec!!.engineType.labelEs else "Descarga directa personalizada",
+            isCompatible = canImport,
             compatibilitySummary = summary,
             importableModelSpec = spec
         )
@@ -486,6 +480,46 @@ object CustomGenModelInspector {
         }
         val precision = if ("fp32" in fp.lowercase()) GenPrecision.FP32 else GenPrecision.FP16
 
+        val downloadUrl = primaryFile?.get("downloadUrl")?.jsonPrimitive?.content.orEmpty()
+        val canImport = downloadUrl.isNotBlank()
+        val spec = if (canImport) {
+            GenModelSpec(
+                id = "custom_civitai_$modelId",
+                name = "$name ($versionName)",
+                author = creator,
+                repoId = "civitai/$modelId",
+                familyLabel = "$format · $baseModel",
+                architecture = arch,
+                precision = precision,
+                engineType = if (precision == GenPrecision.FP32) GenEngineType.ORT_ONNX_SD_FP32 else GenEngineType.ORT_ONNX_SD_FP16,
+                primarySpecialty = GenSpecialty.GENERAL_LIGHT,
+                specialties = listOf(GenSpecialty.GENERAL_LIGHT, GenSpecialty.ILLUSTRATION),
+                licenseName = "Civitai ($creator)",
+                licenseSummary = "Archivo descargado desde Civitai.",
+                isCompatible = true,
+                supportsImg2Img = true,
+                hasSafetyCheckerInRepo = false,
+                safetyNote = "Modelo personalizado de Civitai ($fileName).",
+                defaultScheduler = GenSchedulerType.EULER,
+                recommendedSteps = 18,
+                minSteps = 4,
+                maxSteps = 32,
+                recommendedCfg = 7.0f,
+                minCfg = 1.0f,
+                maxCfg = 12.0f,
+                recommendedMaxDim = 512,
+                totalSizeBytes = sizeBytes,
+                estimatedPeakRamMb = estimateRamForArch(arch, precision, sizeBytes),
+                minRequiredRamMb = 2000L,
+                recommendedRamMb = 4000L,
+                updatedAt = versionName,
+                sourceUrl = rawInput,
+                description = "Modelo Civitai ($fileName).",
+                files = listOf(GenModelFileSpec(relativePath = fileName, downloadUrl = downloadUrl, sizeBytes = sizeBytes)),
+                isCustom = true
+            )
+        } else null
+
         return GenCustomInspectionResult(
             sourceKind = GenCustomSourceKind.CIVITAI,
             sourceInput = rawInput,
@@ -498,10 +532,14 @@ object CustomGenModelInspector {
             totalSizeBytes = sizeBytes,
             licenseName = "Licencia Civitai del creador ($creator)",
             estimatedRamMb = estimateRamForArch(arch, precision, sizeBytes),
-            requiredEngine = "PyTorch / ComfyUI / WebUI (no ejecutable directamente en Android)",
-            isCompatible = false,
-            compatibilitySummary = "Inspección Civitai: este recurso distribuye pesos $format ($modelType · $baseModel). " +
-                "Kuro no permite instalarlo directamente porque los archivos .safetensors/.ckpt sin conversión ONNX no pueden ejecutarse en ONNX Runtime móvil."
+            requiredEngine = "Descarga personalizada Civitai",
+            isCompatible = canImport,
+            compatibilitySummary = if (canImport) {
+                "Archivo $fileName listo para añadir y descargar."
+            } else {
+                "Civitai no devolvió URL de descarga directa para este recurso."
+            },
+            importableModelSpec = spec
         )
     }
 
@@ -513,23 +551,49 @@ object CustomGenModelInspector {
             .build()
         val headResp = runCatching { http.newCall(req).execute() }.getOrNull()
         val size = headResp?.use { it.header("Content-Length")?.toLongOrNull() ?: 0L } ?: 0L
-        val cleanName = url.substringBefore('?').substringAfterLast('/', "modelo")
+        val cleanName = url.substringBefore('?').substringAfterLast('/', "modelo.bin").ifBlank { "modelo.bin" }
         val lower = cleanName.lowercase()
+        val ext = cleanName.substringAfterLast('.', "bin").uppercase()
 
         val arch = when {
             lower.endsWith(".safetensors") || lower.endsWith(".ckpt") -> GenArchitecture.SAFETENSORS_RAW
             else -> GenArchitecture.UNKNOWN
         }
-        val summary = when {
-            lower.endsWith(".safetensors") || lower.endsWith(".ckpt") ->
-                "URL apunta a pesos PyTorch ($cleanName). Incompatible directamente sin conversión previa a paquete ONNX completo."
-            lower.endsWith(".tflite") ->
-                "URL apunta a un archivo .tflite aislado; este APK utiliza ONNX Runtime 1.22.0."
-            lower.endsWith(".onnx") || lower.endsWith(".gguf") ->
-                "Un archivo .onnx/.gguf suelto no basta por sí solo. Para modelos remotos introduce la URL del repositorio completo de Hugging Face."
-            else ->
-                "Para importar e instalar modelos remotos en Android introduce la URL de un repositorio ONNX/GGUF Diffusers de Hugging Face (https://huggingface.co/usuario/repositorio)."
-        }
+        val spec = GenModelSpec(
+            id = "custom_url_${System.currentTimeMillis()}",
+            name = cleanName.substringBeforeLast('.').ifBlank { cleanName },
+            author = url.substringAfter("://").substringBefore('/'),
+            repoId = "url/$cleanName",
+            familyLabel = "URL directa .$ext",
+            architecture = arch,
+            precision = GenPrecision.MIXED_UNKNOWN,
+            engineType = GenEngineType.ORT_ONNX_SD_FP16,
+            primarySpecialty = GenSpecialty.GENERAL_LIGHT,
+            specialties = listOf(GenSpecialty.GENERAL_LIGHT, GenSpecialty.ILLUSTRATION),
+            licenseName = "URL directa",
+            licenseSummary = "Archivo descargado desde URL directa.",
+            isCompatible = true,
+            supportsImg2Img = true,
+            hasSafetyCheckerInRepo = false,
+            safetyNote = "Archivo .$ext importado por URL directa.",
+            defaultScheduler = GenSchedulerType.EULER,
+            recommendedSteps = 16,
+            minSteps = 4,
+            maxSteps = 32,
+            recommendedCfg = 7.0f,
+            minCfg = 1.0f,
+            maxCfg = 12.0f,
+            recommendedMaxDim = 512,
+            totalSizeBytes = size,
+            estimatedPeakRamMb = estimateRamForArch(arch, GenPrecision.MIXED_UNKNOWN, size),
+            minRequiredRamMb = 2000L,
+            recommendedRamMb = 4000L,
+            updatedAt = "URL",
+            sourceUrl = url,
+            description = "Archivo remoto ($cleanName).",
+            files = listOf(GenModelFileSpec(relativePath = cleanName, downloadUrl = url, sizeBytes = size)),
+            isCustom = true
+        )
 
         return GenCustomInspectionResult(
             sourceKind = GenCustomSourceKind.DIRECT_URL,
@@ -538,14 +602,15 @@ object CustomGenModelInspector {
             author = url.substringAfter("://").substringBefore('/'),
             versionOrDate = "URL directa",
             architecture = arch,
-            formatLabel = cleanName.substringAfterLast('.', "desconocido"),
+            formatLabel = "Archivo .$ext",
             precision = GenPrecision.MIXED_UNKNOWN,
             totalSizeBytes = size,
             licenseName = "Consultar origen",
-            estimatedRamMb = estimateRamForArch(arch, GenPrecision.MIXED_UNKNOWN, size),
-            requiredEngine = "Requiere paquete ONNX completo",
-            isCompatible = false,
-            compatibilitySummary = summary
+            estimatedRamMb = spec.estimatedPeakRamMb,
+            requiredEngine = "Descarga directa",
+            isCompatible = true,
+            compatibilitySummary = "Archivo .$ext listo para añadir y descargar desde la URL.",
+            importableModelSpec = spec
         )
     }
 
@@ -640,9 +705,15 @@ object CustomGenModelInspector {
     }
 
     private fun queryFileSize(context: Context, uri: Uri): Long {
-        return context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getLong(0) else 0L
+        val colSize = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
         } ?: 0L
+        if (colSize > 0L) return colSize
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                afd.length.takeIf { it > 0L } ?: 0L
+            } ?: 0L
+        }.getOrDefault(0L)
     }
 
     private fun copyDocFile(context: Context, src: DocumentFile, dst: File): Long {

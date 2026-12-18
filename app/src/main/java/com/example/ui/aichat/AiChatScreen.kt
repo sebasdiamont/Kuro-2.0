@@ -323,7 +323,7 @@ fun AiChatScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         val reason = when {
-                            state.activeLocalModelMissing -> "Importa o selecciona un modelo privado (.litertlm / .task) para chatear sin conexión."
+                            state.activeLocalModelMissing -> "Importa o selecciona un modelo privado local para chatear sin conexión."
                             state.activeProviderMissingUrl -> "Configura la URL base de «${effective.provider.name}»."
                             state.activeProviderMissingModel -> "Indica un ID de modelo para «${effective.provider.name}»."
                             else -> "Añade una clave API para «${effective.provider.name}» o usa un endpoint sin autenticación."

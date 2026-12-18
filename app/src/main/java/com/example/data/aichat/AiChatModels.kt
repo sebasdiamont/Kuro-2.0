@@ -89,7 +89,7 @@ enum class AiChatProviderFormat(
         id = "local_private_model",
         labelEs = "Modelo privado local (en dispositivo)",
         shortLabelEs = "Local privado",
-        descriptionEs = "Ejecuta tus propios archivos .litertlm o .task directamente en el dispositivo con LiteRT-LM, sin internet ni servidores externos."
+        descriptionEs = "Importa y usa tus propios modelos locales (GGUF, LiteRT-LM, Task, Safetensors, etc.) directamente en el dispositivo, sin internet ni servidores externos."
     );
 
     val capabilities: AiChatProviderCapabilities
@@ -1377,7 +1377,8 @@ object AiChatLocalModelValidator {
 
     fun sanitizeModelFileName(fileName: String): String {
         val clean = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
-        val ext = clean.substringAfterLast('.', "").lowercase().takeIf { it in SUPPORTED_EXTENSIONS } ?: "litertlm"
+        val ext = clean.substringAfterLast('.', "").lowercase()
+            .takeIf { it.matches(Regex("[a-z0-9]{1,16}")) } ?: "bin"
         val stem = clean.substringBeforeLast('.', "model")
             .replace(Regex("[^A-Za-z0-9._\\-]"), "_")
             .trim('.')

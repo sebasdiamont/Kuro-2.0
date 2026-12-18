@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -241,39 +242,58 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(video.id, externalSubUri) {
-        // If switching from another video, persist position of the previous video first
-        if (lastProcessedVideoId != null && lastProcessedVideoId != video.id) {
-            latestOnSavePosition(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
+        val isSameVideo = lastProcessedVideoId == video.id
+        val startPosMs = if (isSameVideo) {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        } else {
+            if (video.lastPositionMs > 1_500L) video.lastPositionMs else 0L
         }
         lastProcessedVideoId = video.id
 
         // Reset video-specific display and playback state
         isFirstFrameRendered = false
         isBuffering = true
-        currentPosMs = video.lastPositionMs
+        currentPosMs = startPosMs
         totalDurationMs = video.durationMs
         bufferedRatio = 0f
         playbackErrorMsg = null
-        videoScale = 1.0f
-        videoOffsetX = 0f
-        videoOffsetY = 0f
-        hudZoomRatio = null
-        loopStartMs = null
-        loopEndMs = null
+        currentTracks = Tracks.EMPTY
+        if (!isSameVideo) {
+            videoScale = 1.0f
+            videoOffsetX = 0f
+            videoOffsetY = 0f
+            hudZoomRatio = null
+            loopStartMs = null
+            loopEndMs = null
+            videoFormat = null
+            audioFormat = null
+        }
 
-        // Stop current media and clear old video frames completely from player pipeline
+        // Stop current media, attach new media item with exact start position, then prepare & play
+        exoPlayer.playWhenReady = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
-        exoPlayer.setMediaItem(buildMediaItem(video, externalSubUri))
-        exoPlayer.prepare()
+        exoPlayer.setMediaItem(buildMediaItem(video, externalSubUri), startPosMs)
         exoPlayer.setPlaybackSpeed(speed)
-        val resumeAt = video.lastPositionMs
-        if (resumeAt > 1_500L) {
-            exoPlayer.seekTo(resumeAt)
-        } else {
-            exoPlayer.seekTo(0L)
-        }
+        exoPlayer.prepare()
         exoPlayer.playWhenReady = true
+    }
+
+    // Safety guard: never stay stuck on the loading shutter once ExoPlayer reaches STATE_READY
+    LaunchedEffect(video.id, isFirstFrameRendered, playbackErrorMsg) {
+        if (!isFirstFrameRendered && playbackErrorMsg == null) {
+            while (!isFirstFrameRendered && playbackErrorMsg == null) {
+                if (exoPlayer.playbackState == Player.STATE_READY) {
+                    delay(650L)
+                    if (!isFirstFrameRendered && exoPlayer.playbackState == Player.STATE_READY) {
+                        isFirstFrameRendered = true
+                        isBuffering = false
+                    }
+                    break
+                }
+                delay(120L)
+            }
+        }
     }
 
     DisposableEffect(componentActivity) {
@@ -684,46 +704,53 @@ fun VideoPlayerScreen(
             translationY = videoOffsetY
         }
 
-        AndroidView(
-            factory = { ctx ->
-                (LayoutInflater.from(ctx).inflate(R.layout.kuro_player_view, null) as PlayerView).apply {
-                    useController = false
-                    player = exoPlayer
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            },
-            update = { view ->
-                if (view.player !== exoPlayer) {
-                    view.player = exoPlayer
-                }
-                view.resizeMode = aspectMode.resizeMode
-                view.subtitleView?.apply {
-                    setApplyEmbeddedStyles(false)
-                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleFontSp)
-                    setBottomPaddingFraction(subtitleBottomFraction)
-                    val bgArgb = android.graphics.Color.argb((subtitleBgAlpha * 255).toInt(), 0, 0, 0)
-                    setStyle(
-                        CaptionStyleCompat(
-                            android.graphics.Color.WHITE,
-                            bgArgb,
-                            android.graphics.Color.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                            android.graphics.Color.BLACK,
-                            null
+        key(video.id) {
+            AndroidView(
+                factory = { ctx ->
+                    (LayoutInflater.from(ctx).inflate(R.layout.kuro_player_view, null) as PlayerView).apply {
+                        useController = false
+                        player = exoPlayer
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
                         )
-                    )
-                }
-            },
-            modifier = playerModifier
-        )
+                    }
+                },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                    view.resizeMode = aspectMode.resizeMode
+                    view.subtitleView?.apply {
+                        setApplyEmbeddedStyles(false)
+                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleFontSp)
+                        setBottomPaddingFraction(subtitleBottomFraction)
+                        val bgArgb = android.graphics.Color.argb((subtitleBgAlpha * 255).toInt(), 0, 0, 0)
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                bgArgb,
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
+                    }
+                },
+                onRelease = { view ->
+                    if (view.player === exoPlayer) {
+                        view.player = null
+                    }
+                },
+                modifier = playerModifier
+            )
+        }
 
         // Shutter & loading transition between videos: guarantees previous frozen frame is NEVER shown
         AnimatedVisibility(
-            visible = !isFirstFrameRendered,
+            visible = !isFirstFrameRendered && playbackErrorMsg == null,
             enter = fadeIn(),
             exit = fadeOut()
         ) {

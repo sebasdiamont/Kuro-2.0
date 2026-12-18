@@ -1,7 +1,9 @@
 package com.example.data.gen
 
 import android.content.Context
+import android.net.Uri
 import android.os.StatFs
+import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -74,13 +76,26 @@ object GenModelDownloadManager {
     }
 
     fun resolveExistingModelDir(context: Context, model: GenModelSpec): File? {
-        val localOverride = model.localRootPath?.let(::File)
+        val localOverride = model.localRootPath
+            ?.takeIf { it.isNotBlank() && !it.startsWith("content://") && !it.startsWith("file://") }
+            ?.let(::File)
         if (localOverride != null && localOverride.exists()) return localOverride
         val managed = modelDir(context, model.id)
         return if (managed.exists()) managed else null
     }
 
     fun isBundleReady(dir: File, model: GenModelSpec): Boolean {
+        if (model.isCustom) {
+            if (!dir.exists()) return false
+            if (model.files.isNotEmpty()) {
+                return model.files.all { spec ->
+                    val f = File(dir, spec.relativePath)
+                    f.exists() && f.length() > 0L && (spec.sizeBytes <= 0L || f.length() == spec.sizeBytes)
+                }
+            }
+            if (dir.isFile) return dir.length() > 0L
+            return dir.walkTopDown().any { it.isFile && it.length() > 0L && !it.name.endsWith(".part") }
+        }
         val required = listOf(
             "tokenizer/vocab.json",
             "tokenizer/merges.txt",
@@ -100,6 +115,147 @@ object GenModelDownloadManager {
         return true
     }
 
+    suspend fun importLocalFile(
+        context: Context,
+        model: GenModelSpec
+    ): Result<GenModelSpec> = withContext(Dispatchers.IO) {
+        if (activeDownloads.putIfAbsent(model.id, true) != null) {
+            return@withContext Result.failure(
+                IllegalStateException("La importación de ${model.name} ya está en curso.")
+            )
+        }
+        val targetDir = modelDir(context, model.id)
+        val tmpDir = File(modelsRootDir(context), ".tmp_${model.id}")
+        try {
+            val uri = Uri.parse(model.sourceUrl)
+            val rawName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: model.repoId.substringAfterLast('/').ifBlank { "${model.name}.bin" }
+            val safeFileName = rawName.substringAfterLast('/').substringAfterLast('\\')
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .ifBlank { "${model.id}.bin" }
+            val expectedSize = model.totalSizeBytes.coerceAtLeast(0L)
+
+            if (expectedSize > 0L) {
+                val stat = StatFs(context.filesDir.absolutePath)
+                val freeBytes = stat.availableBytes
+                val neededBytes = expectedSize + 64L * 1024L * 1024L
+                if (freeBytes < neededBytes) {
+                    val neededGb = String.format("%.2f GB", neededBytes / (1024.0 * 1024.0 * 1024.0))
+                    val availGb = String.format("%.2f GB", freeBytes / (1024.0 * 1024.0 * 1024.0))
+                    throw IllegalStateException(
+                        "Espacio insuficiente: se requieren $neededGb y solo hay $availGb libres."
+                    )
+                }
+            }
+
+            tmpDir.deleteRecursively()
+            tmpDir.mkdirs()
+            val partFile = File(tmpDir, "$safeFileName.part")
+            var copied = 0L
+            var lastEmit = 0L
+
+            updateState(
+                GenDownloadState(
+                    modelId = model.id,
+                    status = GenDownloadStatus.DOWNLOADING,
+                    downloadedBytes = 0L,
+                    totalBytes = expectedSize,
+                    currentFileName = "Copiando $safeFileName...",
+                    currentFileIndex = 1,
+                    totalFiles = 1
+                )
+            )
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(partFile).use { output ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        output.write(buf, 0, read)
+                        copied += read
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 150L) {
+                            lastEmit = now
+                            updateState(
+                                GenDownloadState(
+                                    modelId = model.id,
+                                    status = GenDownloadStatus.DOWNLOADING,
+                                    downloadedBytes = copied,
+                                    totalBytes = expectedSize.coerceAtLeast(copied),
+                                    currentFileName = "Copiando $safeFileName...",
+                                    currentFileIndex = 1,
+                                    totalFiles = 1
+                                )
+                            )
+                        }
+                    }
+                    output.flush()
+                }
+            } ?: throw IllegalStateException("No se pudo abrir el archivo seleccionado.")
+
+            if (copied <= 0L) {
+                throw IllegalStateException("El archivo seleccionado está vacío.")
+            }
+
+            if (targetDir.exists()) targetDir.deleteRecursively()
+            targetDir.mkdirs()
+            val finalFile = File(targetDir, safeFileName)
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            tmpDir.deleteRecursively()
+
+            val updatedSpec = model.copy(
+                totalSizeBytes = finalFile.length(),
+                localRootPath = targetDir.absolutePath,
+                isCustom = true
+            )
+            saveCustomModel(context, updatedSpec)
+
+            val finalBytes = dirSizeBytes(targetDir)
+            updateState(
+                GenDownloadState(
+                    modelId = updatedSpec.id,
+                    status = GenDownloadStatus.READY,
+                    downloadedBytes = finalBytes,
+                    totalBytes = finalBytes,
+                    diskSizeBytes = finalBytes,
+                    totalFiles = 1
+                )
+            )
+            Result.success(updatedSpec)
+        } catch (ce: CancellationException) {
+            runCatching { tmpDir.deleteRecursively() }
+            updateState(
+                GenDownloadState(
+                    modelId = model.id,
+                    status = GenDownloadStatus.NOT_DOWNLOADED,
+                    totalBytes = model.totalSizeBytes,
+                    totalFiles = 1
+                )
+            )
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { tmpDir.deleteRecursively() }
+            updateState(
+                GenDownloadState(
+                    modelId = model.id,
+                    status = GenDownloadStatus.ERROR,
+                    totalBytes = model.totalSizeBytes,
+                    totalFiles = 1,
+                    errorMessage = t.message ?: "No se pudo importar el archivo local."
+                )
+            )
+            Result.failure(t)
+        } finally {
+            activeDownloads.remove(model.id)
+        }
+    }
+
     suspend fun downloadModel(
         context: Context,
         model: GenModelSpec
@@ -110,6 +266,24 @@ object GenModelDownloadManager {
             )
         }
         if (model.files.isEmpty()) {
+            val localDir = resolveExistingModelDir(context, model)
+            if (localDir != null && isBundleReady(localDir, model)) {
+                val diskBytes = dirSizeBytes(localDir)
+                updateState(
+                    GenDownloadState(
+                        modelId = model.id,
+                        status = GenDownloadStatus.READY,
+                        downloadedBytes = diskBytes,
+                        totalBytes = diskBytes,
+                        diskSizeBytes = diskBytes,
+                        totalFiles = 1
+                    )
+                )
+                return@withContext Result.success(localDir)
+            }
+            if (model.sourceUrl.startsWith("content://") || model.sourceUrl.startsWith("file://")) {
+                return@withContext importLocalFile(context, model).map { File(it.localRootPath ?: modelDir(context, it.id).absolutePath) }
+            }
             return@withContext Result.failure(
                 IllegalStateException("Este modelo no tiene archivos descargables configurados.")
             )

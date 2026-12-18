@@ -727,8 +727,8 @@ object MangaStorageOptimizer {
     }
 
     /**
-     * Measures residual staging folders (e.g. `filesDir/Manga/*` leftover after CBZ creation),
-     * unreferenced `kuro_folders/*`, `.tmp` staging archives, and extract/decode caches.
+     * Measures residual staging folders (e.g. `filesDir/Manga/` leftover after CBZ creation),
+     * unreferenced `kuro_folders/` directories, `.tmp` staging archives, and extract/decode caches.
      */
     fun estimateResidualStorageBytes(
         context: Context,

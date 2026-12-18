@@ -219,7 +219,7 @@ fun AiChatGeneralSettingsSheet(
                                 .border(1.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         ) {
                             Text(
-                                text = "El servicio gratuito integrado de Kuro solo realiza traducción de texto. Para conversar puedes importar tus propios modelos privados locales (.litertlm / .task sin internet), o usar Gemini, OpenAI/compatibles, Ollama/LM Studio o un proxy personalizado.",
+                                text = "El servicio gratuito integrado de Kuro solo realiza traducción de texto. Para conversar puedes importar cualquier modelo privado local sin internet, o usar Gemini, OpenAI/compatibles, Ollama/LM Studio o un proxy personalizado.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary,
                                 modifier = Modifier.padding(10.dp)
@@ -237,7 +237,7 @@ fun AiChatGeneralSettingsSheet(
                                     text = if (selectedLocal != null) {
                                         "${formatByteSize(selectedLocal.fileSizeBytes)} · contexto ${selectedLocal.contextTokens} tokens · 100% sin conexión"
                                     } else {
-                                        "Importa un archivo .litertlm o .task en la pestaña «Modelos locales»."
+                                        "Importa cualquier archivo de modelo en la pestaña «Modelos locales»."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = kuro.textSecondary
@@ -454,7 +454,7 @@ fun AiChatGeneralSettingsSheet(
                                 .border(1.dp, kuro.borderSubtle, RoundedCornerShape(10.dp))
                         ) {
                             Text(
-                                text = "100% privado y sin conexión. Los archivos se guardan en una carpeta privada exclusiva de Conversación IA (separada del traductor de manga y libros). El motor integrado (LiteRT-LM) ejecuta .litertlm y .task; si usas archivos .gguf, cárgalos en Ollama o LM Studio desde la pestaña Proveedores.",
+                                text = "100% privado y sin conexión. Los archivos se guardan en una carpeta privada exclusiva de Conversación IA (separada del traductor de manga y libros). Se acepta cualquier tipo de archivo (.gguf, .litertlm, .task, .safetensors, .bin, etc.).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary,
                                 modifier = Modifier.padding(10.dp)
@@ -469,7 +469,7 @@ fun AiChatGeneralSettingsSheet(
                         ) {
                             Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Importar modelo privado (.litertlm / .task)", fontWeight = FontWeight.SemiBold)
+                            Text("Importar modelo privado (cualquier archivo)", fontWeight = FontWeight.SemiBold)
                         }
 
                         state.modelImportState?.let { imp ->
