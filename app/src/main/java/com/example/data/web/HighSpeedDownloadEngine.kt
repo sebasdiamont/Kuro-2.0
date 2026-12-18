@@ -870,7 +870,7 @@ object HighSpeedDownloadEngine {
                     runCatching { tmp.delete() }
                 }
                 if (stalledTimedOut.get() && t !is PermanentHttpStatusException) {
-                    throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.", t)
+                    throw PermanentHttpStatusException(408, "YouTube dejó de enviar datos.")
                 }
                 throw t
             } finally {
