@@ -71,9 +71,9 @@ fun BoxScope.WebImageSelectionHud(
     onRenameChapter: (chapterId: String, newTitle: String) -> Unit,
     onRenameMangaTitle: (newTitle: String) -> Unit,
     onDownload: () -> Unit,
+    onClose: () -> Unit,
     onBackground: () -> Unit = onClose,
-    onCancelDownload: () -> Unit,
-    onClose: () -> Unit
+    onCancelDownload: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
     var renamingChapter by remember { mutableStateOf<InteractiveSelectionChapter?>(null) }
