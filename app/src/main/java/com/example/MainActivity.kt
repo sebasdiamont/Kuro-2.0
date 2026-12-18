@@ -479,6 +479,7 @@ fun KuroLibraryApp(
         uiState.autoCrawlDraft != null ||
         uiState.webTextEditorPayload != null ||
         uiState.webNovelDraft != null ||
+        uiState.showStagedMangaReviewDialog ||
         uiState.webCaptureDraft != null ||
         uiState.selectedDetailsMangaId != null ||
         uiState.isImportOpen ||
@@ -1980,7 +1981,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
         onOpenTasks = viewModel::openBackgroundTasksModal
     )
 
-    if (uiState.isCreatingWebManga) {
+    if (uiState.isCreatingWebManga && !uiState.showStagedMangaReviewDialog) {
         val done = uiState.webCreateProgress?.first ?: 0
         val total = uiState.webCreateProgress?.second ?: 0
         val pct = if (total > 0) ((done * 100) / total).coerceIn(0, 100) else 0
@@ -1992,6 +1993,7 @@ private fun MinimizedProcessBannersHost(viewModel: KuroViewModel) {
                 .padding(horizontal = 12.dp, vertical = 4.dp)
                 .border(1.dp, kuro.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                 .clip(RoundedCornerShape(14.dp))
+                .clickable { viewModel.openStagedMangaReview() }
                 .testTag("minimized_cbz_packaging_banner")
         ) {
             Row(

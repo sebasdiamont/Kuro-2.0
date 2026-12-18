@@ -862,6 +862,10 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(webNovelDraft = null) }
             return true
         }
+        if (st.showStagedMangaReviewDialog) {
+            _uiState.update { it.copy(showStagedMangaReviewDialog = false) }
+            return true
+        }
         if (st.webCaptureDraft != null) {
             _uiState.update { it.copy(webCaptureDraft = null) }
             return true
@@ -2040,9 +2044,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissWebCaptureDraft() {
-        if (!_uiState.value.isCreatingWebManga) {
-            _uiState.update { it.copy(webCaptureDraft = null) }
-        }
+        _uiState.update { it.copy(webCaptureDraft = null) }
     }
 
     fun confirmChapterAndAddMore(
@@ -2150,7 +2152,6 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissStagedMangaReview() {
-        if (_uiState.value.isCreatingWebManga) return
         _uiState.update { it.copy(showStagedMangaReviewDialog = false) }
     }
 

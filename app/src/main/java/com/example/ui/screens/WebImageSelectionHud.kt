@@ -158,9 +158,31 @@ fun BoxScope.WebImageSelectionHud(
                     )
                 }
 
+                if (isDownloading) {
+                    TextButton(
+                        onClick = onClose,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .testTag("web_sel_top_background")
+                    ) {
+                        Text(
+                            text = "Segundo plano",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = kuro.accent,
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 TextButton(
-                    onClick = onClose,
-                    enabled = !busy,
+                    onClick = {
+                        if (isDownloading) {
+                            onCancelDownload()
+                        }
+                        onClose()
+                    },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier
                         .heightIn(min = 32.dp)
@@ -169,7 +191,7 @@ fun BoxScope.WebImageSelectionHud(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Cerrar selección",
-                        tint = if (busy) kuro.textMuted else kuro.danger,
+                        tint = kuro.danger,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(3.dp))
@@ -177,7 +199,7 @@ fun BoxScope.WebImageSelectionHud(
                         text = "Cerrar",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (busy) kuro.textMuted else kuro.danger,
+                        color = kuro.danger,
                         maxLines = 1
                     )
                 }

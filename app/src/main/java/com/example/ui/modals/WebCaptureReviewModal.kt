@@ -194,12 +194,29 @@ fun WebCaptureReviewModal(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         IconButton(
-                            onClick = { onDismiss() },
+                            onClick = {
+                                if (isCreating) {
+                                    onCancelCreate()
+                                }
+                                onDismiss()
+                            },
                             modifier = Modifier
                                 .defaultMinSize(48.dp, 48.dp)
                                 .testTag("capture_close_button")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Segundo plano", tint = kuro.textPrimary)
+                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                        }
+                        if (isCreating) {
+                            OutlinedButton(
+                                onClick = { onDismiss() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .heightIn(min = 34.dp)
+                                    .testTag("capture_top_background_btn")
+                            ) {
+                                Text("Segundo plano", color = kuro.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
                         }
                         Column {
                             Text(
@@ -716,7 +733,10 @@ fun WebCaptureReviewModal(
                                     Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
-                                    onClick = onCancelCreate,
+                                    onClick = {
+                                        onCancelCreate()
+                                        onDismiss()
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -1213,10 +1233,27 @@ fun WebCaptureFinalizeDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         IconButton(
-                            onClick = { onDismiss() },
+                            onClick = {
+                                if (isCreating) {
+                                    onCancelCreate()
+                                }
+                                onDismiss()
+                            },
                             modifier = Modifier.defaultMinSize(48.dp, 48.dp)
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Segundo plano", tint = kuro.textPrimary)
+                            Icon(Icons.Default.Close, contentDescription = if (isCreating) "Cancelar descarga" else "Cerrar", tint = kuro.textPrimary)
+                        }
+                        if (isCreating) {
+                            OutlinedButton(
+                                onClick = { onDismiss() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier
+                                    .padding(end = 6.dp)
+                                    .heightIn(min = 34.dp)
+                                    .testTag("finalize_top_background_btn")
+                            ) {
+                                Text("Segundo plano", color = kuro.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
                         }
                         Column {
                             Text(
@@ -1555,7 +1592,10 @@ fun WebCaptureFinalizeDialog(
                                     Text("Segundo plano", color = kuro.accent, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                                 OutlinedButton(
-                                    onClick = onCancelCreate,
+                                    onClick = {
+                                        onCancelCreate()
+                                        onDismiss()
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
