@@ -151,6 +151,9 @@ import com.example.data.music.MusicTrack
 import com.example.data.music.YtmAccountLibraryState
 import com.example.data.music.YtmAccountManager
 import com.example.data.music.YtmAccountSession
+import com.example.data.music.YtmChannelOption
+import com.example.data.music.bitchord.BitChordInnertube
+import com.example.data.music.bitchord.normalizeDataSyncId
 import com.example.data.web.HiddenWebViewHost
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.ui.components.KuroMusicAccentRed
@@ -261,6 +264,8 @@ fun MusicScreen(
     onExportVideoToDevice: (VideoItem) -> Unit = {},
     ytmSession: YtmAccountSession = YtmAccountSession(),
     ytmLibrary: YtmAccountLibraryState = YtmAccountLibraryState(),
+    ytmChannels: List<YtmChannelOption> = emptyList(),
+    onSelectYtmChannel: (YtmChannelOption) -> Unit = {},
     onCompleteYtmSignIn: (String) -> Unit = {},
     onSignOutYtm: () -> Unit = {},
     onRefreshYtmLibrary: () -> Unit = {},
@@ -733,8 +738,13 @@ fun MusicScreen(
     if (showYtmAccountDialog && ytmSession.isSignedIn) {
         YtmAccountOverviewDialog(
             session = ytmSession,
+            channels = ytmChannels,
             colors = bc,
             isSyncing = ytmLibrary.isLoading,
+            onSelectChannel = { ch ->
+                onSelectYtmChannel(ch)
+                showYtmAccountDialog = false
+            },
             onSyncNow = {
                 onRefreshYtmLibrary()
                 onRefreshHome()
@@ -3570,8 +3580,10 @@ private fun KuroMusicVideosTab(
 @Composable
 private fun YtmAccountOverviewDialog(
     session: YtmAccountSession,
+    channels: List<YtmChannelOption> = emptyList(),
     colors: KuroMusicColors,
     isSyncing: Boolean,
+    onSelectChannel: (YtmChannelOption) -> Unit = {},
     onSyncNow: () -> Unit,
     onSwitchAccount: () -> Unit,
     onSignOut: () -> Unit,
@@ -3629,6 +3641,28 @@ private fun YtmAccountOverviewDialog(
                     fontSize = 13.sp,
                     color = colors.onSurfaceVariant
                 )
+                if (channels.size > 1) {
+                    Text(
+                        text = "Canales disponibles",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onBackground
+                    )
+                    channels.take(4).forEach { ch ->
+                        OutlinedButton(
+                            onClick = { onSelectChannel(ch) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = if (ch.isSelected) "${ch.name} (Activo)" else ch.name,
+                                color = if (ch.isSelected) KuroMusicAccentRed else colors.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
                 OutlinedButton(
                     onClick = onSyncNow,
                     enabled = !isSyncing,
@@ -3691,6 +3725,49 @@ private fun YtmSignInWebViewDialog(
             runCatching { cm.getCookie("https://youtube.com/") }.getOrNull()
         )
         if (YtmAccountManager.hasAuthCookies(merged)) {
+            val view = webViewRef
+            if (view != null) {
+                val probeJs = """
+                    (function(){
+                      try {
+                        var d = window.ytcfg && window.ytcfg.data_;
+                        if (!d) return '';
+                        return JSON.stringify({
+                          loggedIn: !!d.LOGGED_IN,
+                          dataSyncId: d.DATASYNC_ID || '',
+                          pageId: d.DELEGATED_SESSION_ID || '',
+                          sessionIndex: d.SESSION_INDEX || '0',
+                          visitorData: d.VISITOR_DATA || '',
+                          clientVersion: d.INNERTUBE_CLIENT_VERSION || ''
+                        });
+                      } catch(e) { return ''; }
+                    })();
+                """.trimIndent()
+                runCatching {
+                    view.evaluateJavascript(probeJs) { rawResult ->
+                        if (captured) return@evaluateJavascript
+                        captured = true
+                        runCatching {
+                            val cleanJson = rawResult
+                                ?.removeSurrounding("\"")
+                                ?.replace("\\\"", "\"")
+                                ?.replace("\\\\", "\\")
+                                .orEmpty()
+                            if (cleanJson.startsWith("{")) {
+                                val obj = org.json.JSONObject(cleanJson)
+                                val pageId = obj.optString("pageId").takeIf { it.isNotBlank() }
+                                val ds = pageId ?: normalizeDataSyncId(obj.optString("dataSyncId"))
+                                val authUser = obj.optString("sessionIndex").takeIf { it.isNotBlank() }
+                                val vd = obj.optString("visitorData").takeIf { it.isNotBlank() }
+                                val cver = obj.optString("clientVersion").takeIf { it.isNotBlank() }
+                                BitChordInnertube.adoptSessionScope(ds, pageId, authUser, vd, cver)
+                            }
+                        }
+                        onSessionCaptured(merged)
+                    }
+                    return
+                }
+            }
             captured = true
             onSessionCaptured(merged)
         } else if (forceFeedback) {

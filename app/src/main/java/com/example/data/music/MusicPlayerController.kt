@@ -13,11 +13,14 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.data.music.bitchord.BitChordPlaybackTracker
+import com.example.data.music.bitchord.BitChordStreamResolver
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -104,6 +107,10 @@ class MusicPlayerController private constructor(
             _state.update { it.copy(isPlaying = isPlaying) }
             syncServiceNotification()
             if (isPlaying) {
+                val vid = _state.value.currentTrack?.sourceVideoId.orEmpty()
+                if (vid.isNotBlank() && exoPlayer.playbackState == Player.STATE_READY) {
+                    BitChordPlaybackTracker.onPlaying(vid)
+                }
                 startPositionTicker()
             } else {
                 stopPositionTicker()
@@ -125,12 +132,17 @@ class MusicPlayerController private constructor(
                     _state.update { it.copy(isBuffering = false, durationMs = dur, errorMessage = null) }
                     _state.value.currentTrack?.let { tr ->
                         onTrackPlayedCallback?.invoke(tr.id, dur)
+                        if (exoPlayer.isPlaying && tr.sourceVideoId.isNotBlank()) {
+                            BitChordPlaybackTracker.onPlaying(tr.sourceVideoId)
+                        }
                     }
                     initOrApplyEqualizer(exoPlayer.audioSessionId, _state.value.equalizerPreset)
                     syncServiceNotification()
                     schedulePersistState(immediate = false)
                 }
                 Player.STATE_ENDED -> {
+                    val endSec = (exoPlayer.currentPosition.coerceAtLeast(0L) / 1000L)
+                    BitChordPlaybackTracker.onPlaybackFinished(endSec)
                     _state.update { it.copy(isBuffering = false) }
                     handleTrackEnded()
                 }
@@ -141,10 +153,26 @@ class MusicPlayerController private constructor(
         override fun onPlayerError(error: PlaybackException) {
             val track = _state.value.currentTrack
             val isLocalFile = track?.filePath?.isNotBlank() == true && File(track.filePath).exists()
+            val permanentMsg = track?.sourceVideoId?.takeIf { it.isNotBlank() }?.let {
+                BitChordStreamResolver.isPermanentUnplayable(it)
+            }
+            if (permanentMsg != null) {
+                _state.update {
+                    it.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        audioCodecLabel = "",
+                        errorMessage = permanentMsg
+                    )
+                }
+                syncServiceNotification()
+                return
+            }
             if (track != null && !isLocalFile && track.sourceVideoId.isNotBlank() && !retriedCurrentTrackOnError) {
                 retriedCurrentTrackOnError = true
                 val resumeAt = exoPlayer.currentPosition.coerceAtLeast(0L)
                 MusicStreamRegistry.forget(track.sourceVideoId)
+                BitChordStreamResolver.forgetTrack(track.sourceVideoId)
                 _state.update {
                     it.copy(
                         isPlaying = false,
@@ -220,6 +248,12 @@ class MusicPlayerController private constructor(
     fun playTracks(tracks: List<MusicTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
         val prev = _state.value.currentTrack
+        val prevPosSec = if (prev != null && exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.currentPosition.coerceAtLeast(0L) / 1000L
+        } else 0L
+        if (prev != null) {
+            BitChordPlaybackTracker.onTrackChanged(prevPosSec)
+        }
         val ordered = if (shuffle) {
             val selected = tracks.getOrNull(startIndex)
             val rest = tracks.filterIndexed { i, _ -> i != startIndex }.shuffled()
@@ -277,6 +311,12 @@ class MusicPlayerController private constructor(
         val cur = _state.value
         if (index !in cur.queue.indices) return
         val prev = cur.currentTrack
+        val prevPosSec = if (prev != null && exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.currentPosition.coerceAtLeast(0L) / 1000L
+        } else 0L
+        if (prev != null) {
+            BitChordPlaybackTracker.onTrackChanged(prevPosSec)
+        }
         val nextTrack = cur.queue[index]
         pendingSeekPositionMs = 0L
         retriedCurrentTrackOnError = false
@@ -497,6 +537,10 @@ class MusicPlayerController private constructor(
     }
 
     fun stopPlayback() {
+        val endPosSec = if (exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.currentPosition.coerceAtLeast(0L) / 1000L
+        } else 0L
+        BitChordPlaybackTracker.onPlaybackFinished(endPosSec)
         streamLoadJob?.cancel()
         autoPlayJob?.cancel()
         sleepTimerJob?.cancel()
@@ -579,6 +623,12 @@ class MusicPlayerController private constructor(
             .setMediaId(track.id)
             .setUri(uri)
             .setMediaMetadata(meta)
+            .apply {
+                val urlStr = uri.toString()
+                if (BitChordStreamResolver.isLiveUrl(urlStr) || urlStr.contains(".m3u8", ignoreCase = true)) {
+                    setMimeType(MimeTypes.APPLICATION_M3U8)
+                }
+            }
             .build()
     }
 
@@ -614,16 +664,16 @@ class MusicPlayerController private constructor(
             }
             if (forceFreshResolve) {
                 MusicStreamRegistry.forget(track.sourceVideoId)
+                BitChordStreamResolver.forgetTrack(track.sourceVideoId)
             }
 
             val resolved: ResolvedMusicStream? = runCatching {
                 streamResolver?.invoke(track) ?: streamUrlResolver?.invoke(track)?.let { (u, codec) ->
-                    val client = MusicPlayerClient.forStreamUrl(u)
                     ResolvedMusicStream(
                         url = u,
                         codecLabel = codec,
-                        clientName = client.clientName,
-                        headers = client.mediaHeaders()
+                        clientName = "",
+                        headers = BitChordStreamResolver.mediaHeadersFor(u)
                     )
                 }
             }.getOrNull()
@@ -632,12 +682,14 @@ class MusicPlayerController private constructor(
             if (_state.value.currentTrack?.id != track.id) return@launch
 
             if (resolved == null || resolved.url.isBlank()) {
+                val reason = BitChordStreamResolver.isPermanentUnplayable(track.sourceVideoId)
+                    ?: "No se pudo obtener la transmisión de audio."
                 _state.update {
                     it.copy(
                         isBuffering = false,
                         isPlaying = false,
                         audioCodecLabel = "",
-                        errorMessage = "No se pudo obtener la transmisión de audio."
+                        errorMessage = reason
                     )
                 }
                 return@launch
@@ -689,6 +741,10 @@ class MusicPlayerController private constructor(
                 val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                     ?: _state.value.durationMs
                 _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                val vid = _state.value.currentTrack?.sourceVideoId.orEmpty()
+                if (vid.isNotBlank() && exoPlayer.isPlaying) {
+                    BitChordPlaybackTracker.onProgress(vid, pos / 1000L)
+                }
                 if (tickCount % 25 == 0) {
                     schedulePersistState(immediate = false)
                 }

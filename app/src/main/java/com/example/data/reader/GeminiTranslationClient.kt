@@ -71,10 +71,16 @@ object GeminiTranslationClient {
     )
 
     private val httpClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 16
+        }
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(12, 2, TimeUnit.MINUTES))
+            .dispatcher(dispatcher)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(75, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -198,24 +204,17 @@ object GeminiTranslationClient {
                 JSONObject().apply {
                     put("id", block.id)
                     put("region", block.regionType)
-                    if (!block.detectedSourceLang.isNullOrBlank()) {
-                        put("detectedLang", block.detectedSourceLang)
-                    }
                     put("text", block.text)
                 }
             )
         }
 
         val systemInstruction = """
-            Eres un traductor profesional de manga, webtoons y cómics al idioma destino: $targetLabel.
-            El idioma de origen es: $sourceLabel.
-            Reglas estrictas:
-            1. Traduce ÚNICAMENTE el texto de cada elemento manteniendo exactamente su campo "id".
-            2. NUNCA fusiones, combines ni reordenes textos entre distintos "id": cada "id" corresponde a una burbuja o región independiente de un personaje o narración.
-            3. NUNCA inventes coordenadas ni añadas explicaciones o notas fuera del texto traducido.
-            4. Adapta diálogos de forma natural y concisa para que encajen bien en burbujas de cómic/manga. Si "region" es "SFX_ONOMATOPOEIA", traduce o adapta brevemente la onomatopeya al idioma destino.
-            5. Devuelve EXCLUSIVAMENTE JSON válido con el formato:
-               {"translations":[{"id":"<id exacto>","translatedText":"<traducción>"}]}
+            Traductor de manga/cómics de $sourceLabel a $targetLabel.
+            Reglas:
+            1. Devuelve cada "id" intacto sin fusionar ni reordenar burbujas.
+            2. Diálogos naturales y concisos; adapta brevemente "SFX_ONOMATOPOEIA".
+            3. Solo JSON válido: {"translations":[{"id":"<id>","translatedText":"<texto>"}]}
         """.trimIndent()
 
         val userPayload = JSONObject().apply {
@@ -300,53 +299,74 @@ object GeminiTranslationClient {
         userPrompt: String,
         expectedIds: Set<String>
     ): Result<Map<String, String>> {
-        val url = "$BASE_URL/models/${modelId.removePrefix("models/")}:generateContent"
-        val requestJson = JSONObject().apply {
-            put(
-                "systemInstruction",
-                JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
-                }
-            )
-            put(
-                "contents",
-                JSONArray().put(
+        val cleanModel = modelId.removePrefix("models/")
+        val normModel = cleanModel.lowercase(Locale.ROOT)
+        var thinkingBudget: Int? = when {
+            normModel.startsWith("gemini-2.5-flash") || normModel.startsWith("gemini-3") || normModel.contains("flash") -> 0
+            normModel.startsWith("gemini-2.5-pro") -> 128
+            else -> null
+        }
+        val url = "$BASE_URL/models/$cleanModel:generateContent"
+
+        fun buildRequestBody(budget: Int?): String {
+            return JSONObject().apply {
+                put(
+                    "systemInstruction",
                     JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                        put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
                     }
                 )
-            )
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("temperature", 0.15)
-                    put("responseMimeType", "application/json")
-                }
-            )
-        }.toString()
-
-        val req = Request.Builder()
-            .url(url)
-            .header("x-goog-api-key", apiKey)
-            .post(requestJson.toRequestBody(JSON_MEDIA))
-            .build()
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("role", "user")
+                            put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                        }
+                    )
+                )
+                put(
+                    "generationConfig",
+                    JSONObject().apply {
+                        put("temperature", 0.15)
+                        put("responseMimeType", "application/json")
+                        if (budget != null) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", budget))
+                        }
+                    }
+                )
+            }.toString()
+        }
 
         return try {
-            httpClient.newCall(req).execute().use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val errMsg = parseGeminiErrorMessage(rawBody, resp.code)
-                    return Result.failure(IOException(errMsg))
+            for (attempt in 0..1) {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", apiKey)
+                    .post(buildRequestBody(thinkingBudget).toRequestBody(JSON_MEDIA))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val rawBody = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        if (attempt == 0 && resp.code == 400 && thinkingBudget != null &&
+                            rawBody.contains("thinking", ignoreCase = true)
+                        ) {
+                            thinkingBudget = null
+                            return@use
+                        }
+                        val errMsg = parseGeminiErrorMessage(rawBody, resp.code)
+                        return Result.failure(IOException(errMsg))
+                    }
+                    val candidateText = extractCandidateText(rawBody)
+                        ?: return Result.failure(IllegalStateException("Gemini no devolvió texto traducido."))
+                    val parsed = parseTranslationJsonResponse(candidateText, expectedIds)
+                    if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
+                        return Result.failure(IllegalStateException("La respuesta de Gemini no incluyó traducciones válidas."))
+                    }
+                    return Result.success(parsed)
                 }
-                val candidateText = extractCandidateText(rawBody)
-                    ?: return Result.failure(IllegalStateException("Gemini no devolvió texto traducido."))
-                val parsed = parseTranslationJsonResponse(candidateText, expectedIds)
-                if (parsed.isEmpty() && expectedIds.isNotEmpty()) {
-                    return Result.failure(IllegalStateException("La respuesta de Gemini no incluyó traducciones válidas."))
-                }
-                Result.success(parsed)
             }
+            Result.failure(IOException("Error de comunicación con Gemini."))
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             Result.failure(t)

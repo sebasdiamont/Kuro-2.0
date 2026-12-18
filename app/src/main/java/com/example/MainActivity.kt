@@ -921,6 +921,7 @@ fun KuroLibraryApp(
                                             NavTab.MULTIMEDIA -> {
                                                 val ytmSession by viewModel.ytmAccountSession.collectAsStateWithLifecycle()
                                                 val ytmLibrary by viewModel.ytmLibraryState.collectAsStateWithLifecycle()
+                                                val ytmChannels by viewModel.ytmChannels.collectAsStateWithLifecycle()
                                                 val musicArtists = remember(musicTracks) { viewModel.getMusicArtists() }
                                                 val musicAlbums = remember(musicTracks) { viewModel.getMusicAlbums() }
                                                 val totalMusicBytes = remember(musicTracks) { viewModel.totalMusicLibraryBytes() }
@@ -1011,6 +1012,8 @@ fun KuroLibraryApp(
                                                     onExportVideoToDevice = viewModel::exportVideoToDevice,
                                                     ytmSession = ytmSession,
                                                     ytmLibrary = ytmLibrary,
+                                                    ytmChannels = ytmChannels,
+                                                    onSelectYtmChannel = viewModel::selectYtmChannel,
                                                     onCompleteYtmSignIn = viewModel::completeYtmSignIn,
                                                     onSignOutYtm = viewModel::signOutYtmAccount,
                                                     onRefreshYtmLibrary = { viewModel.loadYtmLibrary(force = true) },

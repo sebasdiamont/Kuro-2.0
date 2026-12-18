@@ -154,7 +154,12 @@ object ExternalMusicLinkResolver {
             // 1. Direct audio file probe
             if (isLikelyDirectAudioUrl(lower)) {
                 val probe = runCatching {
-                    HighSpeedDownloadEngine.probeRemoteResource(expandedUrl, userAgent = DESKTOP_UA)
+                    HighSpeedDownloadEngine.probeRemoteResource(
+                        urlStr = expandedUrl,
+                        userAgent = DESKTOP_UA,
+                        connectTimeoutMs = 3_500,
+                        readTimeoutMs = 4_500
+                    )
                 }.getOrNull()
                 val rawName = expandedUrl.substringAfterLast('/').substringBefore('?')
                     .let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
@@ -369,8 +374,8 @@ object ExternalMusicLinkResolver {
                 val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     requestMethod = "GET"
-                    connectTimeout = 8_000
-                    readTimeout = 8_000
+                    connectTimeout = 4_500
+                    readTimeout = 5_000
                     setRequestProperty("User-Agent", DESKTOP_UA)
                 }
                 try {
@@ -395,8 +400,8 @@ object ExternalMusicLinkResolver {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 12_000
+            connectTimeout = 5_000
+            readTimeout = 7_000
             setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
             setRequestProperty("Accept-Language", "es-419,es;q=0.9,en;q=0.8")
@@ -629,7 +634,7 @@ object ExternalMusicLinkResolver {
         canonicalUrl: String,
         kind: String,
         spotifyId: String
-    ): ExternalMusicCollectionResult? = withTimeoutOrNull(14_000L) {
+    ): ExternalMusicCollectionResult? = withTimeoutOrNull(10_000L) {
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val attached = runCatching {
@@ -714,7 +719,7 @@ object ExternalMusicLinkResolver {
                                 }.getOrNull()
                                 finish(parsed)
                             }
-                        }, 1_600L)
+                        }, 900L)
                     }
                 }
                 attached.webView.loadUrl(embedUrl)
@@ -940,24 +945,71 @@ object ExternalMusicLinkResolver {
         }
 
         if (!videoId.isNullOrBlank()) {
-            val ytdlpSingle = resolveWithYtdlpCollection(context, "https://music.youtube.com/watch?v=$videoId")
-            if (ytdlpSingle != null && ytdlpSingle.tracks.isNotEmpty()) {
-                return ytdlpSingle
+            val oembedRaw = httpGetText(
+                "https://www.youtube.com/oembed?url=${URLEncoder.encode("https://www.youtube.com/watch?v=$videoId", "UTF-8")}&format=json"
+            )
+            val oembedObj = oembedRaw?.let { runCatching { json.parseToJsonElement(it).asObj() }.getOrNull() }
+            val oembedTitle = oembedObj.str("title").trim()
+            val oembedAuthor = oembedObj.str("author_name").removeSuffix(" - Topic").trim()
+            val oembedThumb = oembedObj.str("thumbnail_url").ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
+            if (oembedTitle.isNotBlank()) {
+                return ExternalMusicCollectionResult(
+                    sourceUrl = cleanUrl,
+                    platformLabel = "YouTube Music",
+                    title = oembedTitle,
+                    subtitle = oembedAuthor,
+                    coverUrl = oembedThumb,
+                    isCollection = false,
+                    tracks = listOf(
+                        ExternalMusicTrackItem(
+                            id = "yt_$videoId",
+                            title = oembedTitle,
+                            artist = oembedAuthor.ifBlank { "YouTube Music" },
+                            thumbnailUrl = oembedThumb,
+                            youtubeWatchUrl = "https://music.youtube.com/watch?v=$videoId",
+                            youtubeVideoId = videoId,
+                            platformSource = "YouTube Music"
+                        )
+                    )
+                )
             }
             val watchRes = YoutubeHybridExtractor.resolveWatchPageOnly(context, videoId)
-            val title = watchRes?.title?.takeIf { it.isNotBlank() } ?: "Audio de YouTube ($videoId)"
+            if (watchRes != null && watchRes.title.isNotBlank()) {
+                return ExternalMusicCollectionResult(
+                    sourceUrl = cleanUrl,
+                    platformLabel = "YouTube Music",
+                    title = watchRes.title,
+                    coverUrl = watchRes.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                    isCollection = false,
+                    tracks = listOf(
+                        ExternalMusicTrackItem(
+                            id = "yt_$videoId",
+                            title = watchRes.title,
+                            artist = "YouTube Music",
+                            thumbnailUrl = watchRes.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                            youtubeWatchUrl = "https://music.youtube.com/watch?v=$videoId",
+                            youtubeVideoId = videoId,
+                            platformSource = "YouTube Music"
+                        )
+                    )
+                )
+            }
+            resolveWithYtdlpCollection(context, "https://music.youtube.com/watch?v=$videoId")?.let {
+                if (it.tracks.isNotEmpty()) return it
+            }
+            val title = "Audio de YouTube ($videoId)"
             return ExternalMusicCollectionResult(
                 sourceUrl = cleanUrl,
                 platformLabel = "YouTube Music",
                 title = title,
-                coverUrl = watchRes?.thumbnailUrl.orEmpty().ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                coverUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                 isCollection = false,
                 tracks = listOf(
                     ExternalMusicTrackItem(
                         id = "yt_$videoId",
                         title = title,
                         artist = "YouTube Music",
-                        thumbnailUrl = watchRes?.thumbnailUrl.orEmpty().ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                        thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
                         youtubeWatchUrl = "https://music.youtube.com/watch?v=$videoId",
                         youtubeVideoId = videoId,
                         platformSource = "YouTube Music"
@@ -977,17 +1029,19 @@ object ExternalMusicLinkResolver {
         cleanUrl: String
     ): ExternalMusicCollectionResult? = withContext(Dispatchers.IO) {
         if (!YoutubeHybridExtractor.ensureYtdlpInitialized(context)) return@withContext null
-        val resp = runCatching {
-            val req = YoutubeDLRequest(cleanUrl).apply {
-                addOption("--flat-playlist")
-                addOption("--dump-single-json")
-                addOption("--no-warnings")
-                addOption("--no-update")
-                addOption("--force-ipv4")
-                addOption("--socket-timeout", "15")
-            }
-            YoutubeDL.getInstance().execute(req) { _, _, _ -> }
-        }.getOrNull() ?: return@withContext null
+        val resp = withTimeoutOrNull(22_000L) {
+            runCatching {
+                val req = YoutubeDLRequest(cleanUrl).apply {
+                    addOption("--flat-playlist")
+                    addOption("--dump-single-json")
+                    addOption("--no-warnings")
+                    addOption("--no-update")
+                    addOption("--force-ipv4")
+                    addOption("--socket-timeout", "10")
+                }
+                YoutubeDL.getInstance().execute(req) { _, _, _ -> }
+            }.getOrNull()
+        } ?: return@withContext null
 
         val outText = resp.out?.trim().orEmpty()
         if (outText.isBlank()) return@withContext null

@@ -244,7 +244,9 @@ object HighSpeedDownloadEngine {
         initialCookies: String = "",
         userAgent: String = "",
         referer: String = "",
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = 5_000,
+        readTimeoutMs: Int = 6_000
     ): RemoteResourceProbe = withContext(Dispatchers.IO) {
         configureUnlimitedNetworking()
         val jar = LinkedHashMap<String, String>()
@@ -252,6 +254,7 @@ object HighSpeedDownloadEngine {
         val ua = userAgent.ifBlank { DEFAULT_UA }
         var currentUrl = urlStr.trim()
         var currentReferer = referer
+        var shouldSkipHeadFallback = false
 
         // 1. Probe via single-pass GET Range: bytes=0-0 (avoids HEAD rejections/stalls on CDNs like googlevideo.com)
         var hop = 0
@@ -261,8 +264,8 @@ object HighSpeedDownloadEngine {
             val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
             val conn = (parsed.openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 10_000
-                readTimeout = 12_000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 requestMethod = "GET"
                 applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
                 setRequestProperty("Range", "bytes=0-0")
@@ -306,57 +309,62 @@ object HighSpeedDownloadEngine {
                         resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
                     )
                 }
+                if (code in 401..404 || code == 410 || code == 429 || code == 451) {
+                    shouldSkipHeadFallback = true
+                }
                 break
             } finally {
                 runCatching { conn.disconnect() }
             }
         }
 
-        // 2. Fallback to HEAD if Range GET was rejected (e.g. HTTP 416/405)
-        hop = 0
-        currentUrl = urlStr.trim()
-        currentReferer = referer
-        while (hop < 8) {
-            hop++
-            val parsed = URL(currentUrl)
-            val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
-            val conn = (parsed.openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 10_000
-                readTimeout = 12_000
-                requestMethod = "HEAD"
-                applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
-            }
-            try {
-                val code = conn.responseCode
-                conn.headerFields?.forEach { (k, vals) ->
-                    if (k.equals("Set-Cookie", ignoreCase = true)) {
-                        vals.forEach { sc -> absorbCookieHeader(jar, sc.substringBefore(';')) }
+        // 2. Fallback to HEAD only if Range GET was rejected due to method/range (e.g. HTTP 416/405/400)
+        if (!shouldSkipHeadFallback) {
+            hop = 0
+            currentUrl = urlStr.trim()
+            currentReferer = referer
+            while (hop < 8) {
+                hop++
+                val parsed = URL(currentUrl)
+                val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
+                val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = connectTimeoutMs
+                    readTimeout = readTimeoutMs
+                    requestMethod = "HEAD"
+                    applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
+                }
+                try {
+                    val code = conn.responseCode
+                    conn.headerFields?.forEach { (k, vals) ->
+                        if (k.equals("Set-Cookie", ignoreCase = true)) {
+                            vals.forEach { sc -> absorbCookieHeader(jar, sc.substringBefore(';')) }
+                        }
                     }
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: break
+                        currentReferer = currentUrl
+                        currentUrl = URL(parsed, loc).toString()
+                        continue
+                    }
+                    if (code in 200..299) {
+                        val len = conn.contentLengthLong
+                        val acceptRanges = conn.getHeaderField("Accept-Ranges")?.lowercase(Locale.ROOT).orEmpty()
+                        val mime = conn.contentType?.substringBefore(';')?.trim()
+                        val disp = conn.getHeaderField("Content-Disposition")
+                        return@withContext RemoteResourceProbe(
+                            finalUrl = currentUrl,
+                            contentLength = len,
+                            supportsRanges = len > 0L && acceptRanges.contains("bytes"),
+                            mimeType = mime,
+                            contentDisposition = disp,
+                            resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
+                        )
+                    }
+                    break
+                } finally {
+                    runCatching { conn.disconnect() }
                 }
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: break
-                    currentReferer = currentUrl
-                    currentUrl = URL(parsed, loc).toString()
-                    continue
-                }
-                if (code in 200..299) {
-                    val len = conn.contentLengthLong
-                    val acceptRanges = conn.getHeaderField("Accept-Ranges")?.lowercase(Locale.ROOT).orEmpty()
-                    val mime = conn.contentType?.substringBefore(';')?.trim()
-                    val disp = conn.getHeaderField("Content-Disposition")
-                    return@withContext RemoteResourceProbe(
-                        finalUrl = currentUrl,
-                        contentLength = len,
-                        supportsRanges = len > 0L && acceptRanges.contains("bytes"),
-                        mimeType = mime,
-                        contentDisposition = disp,
-                        resolvedCookies = resolveCookiesForUrl(currentUrl, jar)
-                    )
-                }
-                break
-            } finally {
-                runCatching { conn.disconnect() }
             }
         }
 
@@ -1155,7 +1163,9 @@ object HighSpeedDownloadEngine {
         referer: String = "",
         userAgent: String = "",
         cookies: String = "",
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = 6_000,
+        readTimeoutMs: Int = 9_000
     ): String? {
         val bytes = fetchBytesFast(
             urlStr = urlStr,
@@ -1163,7 +1173,9 @@ object HighSpeedDownloadEngine {
             userAgent = userAgent,
             cookies = cookies,
             extraHeaders = extraHeaders,
-            maxBytes = 8 * 1024 * 1024
+            maxBytes = 8 * 1024 * 1024,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs
         ) ?: return null
         return runCatching { bytes.toString(Charsets.UTF_8) }.getOrNull()
     }
@@ -1174,7 +1186,9 @@ object HighSpeedDownloadEngine {
         userAgent: String = "",
         cookies: String = "",
         extraHeaders: Map<String, String> = emptyMap(),
-        maxBytes: Int = -1
+        maxBytes: Int = -1,
+        connectTimeoutMs: Int = 7_500,
+        readTimeoutMs: Int = 12_000
     ): ByteArray? = runCatching {
         configureUnlimitedNetworking()
         var currentUrl = urlStr.trim()
@@ -1195,8 +1209,8 @@ object HighSpeedDownloadEngine {
             val cookieHeader = resolveCookiesForUrl(currentUrl, jar)
             val conn = (parsed.openConnection() as? HttpURLConnection ?: return@runCatching null).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 15_000
-                readTimeout = 30_000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 requestMethod = "GET"
                 applyHeaders(this, ua, currentReferer, cookieHeader, extraHeaders)
                 setRequestProperty("Accept-Encoding", "gzip, deflate")

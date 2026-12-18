@@ -2,6 +2,9 @@ package com.example.data.music
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import com.example.data.music.bitchord.BitChordHttp
+import com.example.data.music.bitchord.BitChordInnertube
+import com.example.data.music.bitchord.BitChordStreamResolver
 import com.example.data.web.FastDownloadResult
 import com.example.data.web.HighSpeedDownloadEngine
 import com.example.data.web.OnlineVideoDownloaderService
@@ -13,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -162,13 +166,38 @@ class MusicDownloaderService(
             if (tracks.isNotEmpty()) return tracks
         }
         if (!videoId.isNullOrBlank()) {
-            val (resolved, _) = YoutubeHybridExtractor.resolveYoutubeHybridWithDiagnostic(
-                context = appContext,
-                cleanUrl = cleanUrl,
-                videoId = videoId,
-                hasReachableMediaOption = { it.videos.any { v -> v.options.isNotEmpty() } },
-                onStatus = {}
-            )
+            // Fast Innertube / webNext metadata lookup first
+            val metaFromNext = runCatching {
+                val nextObj = BitChordInnertube.webNext(videoId)
+                val nextText = nextObj.toString()
+                val title = Regex("\"title\"\\s*:\\s*\\{\"runs\"\\s*:\\s*\\[\\{\"text\"\\s*:\\s*\"([^\"]+)\"").find(nextText)?.groupValues?.getOrNull(1)
+                    ?: Regex("\"simpleText\"\\s*:\\s*\"([^\"]+)\"").find(nextText)?.groupValues?.getOrNull(1)
+                    ?: ""
+                val owner = Regex("\"ownerText\".*?\"text\"\\s*:\\s*\"([^\"]+)\"").find(nextText)?.groupValues?.getOrNull(1).orEmpty()
+                if (title.isNotBlank()) title to owner else null
+            }.getOrNull()
+            if (metaFromNext != null) {
+                return listOf(
+                    MusicSearchResult(
+                        id = videoId,
+                        title = metaFromNext.first,
+                        artist = metaFromNext.second.ifBlank { "YouTube Music" },
+                        album = "YouTube",
+                        thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+                        sourceUrl = "https://music.youtube.com/watch?v=$videoId",
+                        type = MusicSearchResultType.TRACK
+                    )
+                )
+            }
+            val (resolved, _) = withTimeoutOrNull(8_000L) {
+                YoutubeHybridExtractor.resolveYoutubeHybridWithDiagnostic(
+                    context = appContext,
+                    cleanUrl = cleanUrl,
+                    videoId = videoId,
+                    hasReachableMediaOption = { it.videos.any { v -> v.options.isNotEmpty() } },
+                    onStatus = {}
+                )
+            } ?: (null to "")
             val vid = resolved?.videos?.firstOrNull()
             if (vid != null) {
                 return listOf(
@@ -180,7 +209,7 @@ class MusicDownloaderService(
                         durationSec = parseDurationSec(vid.durationText),
                         durationText = vid.durationText,
                         thumbnailUrl = vid.thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
-                        sourceUrl = "https://www.youtube.com/watch?v=$videoId",
+                        sourceUrl = "https://music.youtube.com/watch?v=$videoId",
                         type = MusicSearchResultType.TRACK
                     )
                 )
@@ -192,7 +221,7 @@ class MusicDownloaderService(
                     artist = "YouTube",
                     album = "YouTube",
                     thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
-                    sourceUrl = "https://www.youtube.com/watch?v=$videoId",
+                    sourceUrl = "https://music.youtube.com/watch?v=$videoId",
                     type = MusicSearchResultType.TRACK
                 )
             )
@@ -200,7 +229,7 @@ class MusicDownloaderService(
         return emptyList()
     }
 
-    private fun searchYouTubeMusicInnertube(
+    private suspend fun searchYouTubeMusicInnertube(
         query: String,
         filterType: MusicSearchResultType?
     ): List<MusicSearchResult> {
@@ -208,25 +237,13 @@ class MusicDownloaderService(
             MusicSearchResultType.TRACK -> "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
             MusicSearchResultType.ALBUM -> "EgWKAQIYAWoMEAMQBBAJEAoQBRAV"
             MusicSearchResultType.PLAYLIST -> "EgWKAQIoAWoMEAMQBBAJEAoQBRAV"
-            MusicSearchResultType.ARTIST -> "EgWKAQIQAWoMEAMQBBAJEAoQBRAV"
+            MusicSearchResultType.ARTIST -> "EgWKAQIgAWoMEAMQBBAJEAoQBRAV"
             null -> null
         }
-        val body = buildJsonObject {
-            put("query", query)
-            if (!params.isNullOrBlank()) put("params", params)
-            put("context", buildJsonObject {
-                put("client", buildJsonObject {
-                    put("clientName", "WEB_REMIX")
-                    put("clientVersion", YTM_WEB_REMIX_VERSION)
-                    put("hl", "es")
-                    put("gl", "US")
-                })
-            })
-        }.toString()
-
-        val resp = httpPostJson("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body, "https://music.youtube.com/")
-            ?: return emptyList()
-        val root = runCatching { json.parseToJsonElement(resp).asObj() }.getOrNull() ?: return emptyList()
+        val root = runCatching {
+            BitChordInnertube.ensureVisitorData()
+            BitChordInnertube.search(query, params = params, anonymous = BitChordInnertube.cookie.isNullOrBlank())
+        }.getOrNull() ?: return emptyList()
         val out = ArrayList<MusicSearchResult>()
         val seenIds = HashSet<String>()
         collectMusicShelfItems(root, out, seenIds, filterType)
@@ -438,35 +455,24 @@ class MusicDownloaderService(
         runCatching {
             val browseId = collection.browseId.ifBlank { collection.id }
             if (browseId.isNotBlank()) {
-                val body = buildJsonObject {
-                    put("browseId", browseId)
-                    put("context", buildJsonObject {
-                        put("client", buildJsonObject {
-                            put("clientName", "WEB_REMIX")
-                            put("clientVersion", YTM_WEB_REMIX_VERSION)
-                            put("hl", "es")
-                            put("gl", "US")
-                        })
-                    })
-                }.toString()
-                val resp = httpPostJson("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, "https://music.youtube.com/")
-                if (!resp.isNullOrBlank()) {
-                    val root = runCatching { json.parseToJsonElement(resp).asObj() }.getOrNull()
-                    if (root != null) {
-                        val rawItems = ArrayList<MusicSearchResult>()
-                        val seen = HashSet<String>()
-                        collectMusicShelfItems(root, rawItems, seen, MusicSearchResultType.TRACK)
-                        val enriched = rawItems.map { item ->
-                            item.copy(
-                                album = item.album.ifBlank {
-                                    if (collection.type == MusicSearchResultType.ALBUM) collection.title else item.album
-                                },
-                                artist = if (item.artist == "YouTube Music" && collection.artist.isNotBlank()) collection.artist else item.artist,
-                                thumbnailUrl = item.thumbnailUrl.ifBlank { collection.thumbnailUrl }
-                            )
-                        }
-                        if (enriched.isNotEmpty()) return@runCatching enriched
+                val root = runCatching {
+                    BitChordInnertube.ensureVisitorData()
+                    BitChordInnertube.browse(browseId)
+                }.getOrNull()
+                if (root != null) {
+                    val rawItems = ArrayList<MusicSearchResult>()
+                    val seen = HashSet<String>()
+                    collectMusicShelfItems(root, rawItems, seen, MusicSearchResultType.TRACK)
+                    val enriched = rawItems.map { item ->
+                        item.copy(
+                            album = item.album.ifBlank {
+                                if (collection.type == MusicSearchResultType.ALBUM) collection.title else item.album
+                            },
+                            artist = if (item.artist == "YouTube Music" && collection.artist.isNotBlank()) collection.artist else item.artist,
+                            thumbnailUrl = item.thumbnailUrl.ifBlank { collection.thumbnailUrl }
+                        )
                     }
+                    if (enriched.isNotEmpty()) return@runCatching enriched
                 }
             }
 
@@ -648,91 +654,78 @@ class MusicDownloaderService(
             var resolvedThumb = task.thumbnailUrl
             var dlResult: FastDownloadResult? = null
 
-            // Tier 1: Direct high-speed Innertube audio stream download
+            // Tier 1: BitChord InnerTubeX / PoToken / NewPipe resolved download stream
             if (videoId.isNotBlank()) {
-                val (resolved, _) = YoutubeHybridExtractor.resolveYoutubeHybridWithDiagnostic(
-                    context = appContext,
-                    cleanUrl = task.sourceUrl,
-                    videoId = videoId,
-                    hasReachableMediaOption = { src ->
-                        src.videos.firstOrNull()?.options?.any { it.isAudioOnly } == true
-                    },
-                    onStatus = {}
-                )
-                val vidItem = resolved?.videos?.firstOrNull()
-                if (vidItem != null) {
-                    if (resolvedTitle.startsWith("Audio de YouTube") && vidItem.title.isNotBlank()) {
-                        resolvedTitle = vidItem.title
-                    }
-                    if (resolvedThumb.isBlank() && vidItem.thumbnailUrl.isNotBlank()) {
-                        resolvedThumb = vidItem.thumbnailUrl
-                    }
-                    val audioOpt = vidItem.options
-                        .filter { it.isAudioOnly && it.downloadUrl.startsWith("http") }
-                        .sortedByDescending { if (it.ext.equals("m4a", true)) 1 else 0 }
-                        .firstOrNull()
+                val resolvedStream = runCatching {
+                    BitChordStreamResolver.resolveForDownload(videoId = videoId, requireM4a = true)
+                }.getOrNull()
 
-                    if (audioOpt != null && !audioOpt.preferYtdlpDownload) {
-                        val extStage = File(libraryManager.stagingDir, "stage_${task.id}.${audioOpt.ext.ifBlank { "m4a" }}")
-                        val attemptRes = runCatching {
-                            HighSpeedDownloadEngine.downloadToFileFast(
-                                urlStr = audioOpt.downloadUrl,
-                                destFile = extStage,
-                                initialCookies = audioOpt.cookies,
-                                userAgent = audioOpt.userAgent,
-                                referer = audioOpt.referer,
-                                extraHeaders = audioOpt.headers,
-                                maxParallelSegments = 3,
-                                isCancelled = { cancelledIds.contains(task.id) },
-                                allowResumeFromPart = false,
-                                validateMediaPayload = false,
-                                onProgress = { snap ->
-                                    val pct = if (snap.totalBytes > 0L) {
-                                        ((snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()) * 100f).coerceIn(0f, 100f)
-                                    } else null
-                                    updateTask { cur ->
-                                        cur.copy(
-                                            progressPercent = pct,
-                                            downloadedBytes = snap.downloadedBytes,
-                                            totalBytes = snap.totalBytes,
-                                            speedBytesPerSec = snap.speedBytesPerSec,
-                                            statusMessage = if (snap.downloadedBytes > 0L) "Descargando audio…" else "Conectando…"
-                                        )
-                                    }
+                if (resolvedStream != null && resolvedStream.url.startsWith("http")) {
+                    val streamHeaders = BitChordStreamResolver.mediaHeadersFor(resolvedStream.url)
+                    val ext = resolvedStream.downloadExtension
+                    val extStage = File(libraryManager.stagingDir, "stage_${task.id}.$ext")
+                    val ua = streamHeaders["User-Agent"]
+                    val ref = streamHeaders["Referer"]
+                    val attemptRes = runCatching {
+                        HighSpeedDownloadEngine.downloadToFileFast(
+                            urlStr = resolvedStream.url,
+                            destFile = extStage,
+                            userAgent = ua,
+                            referer = ref,
+                            extraHeaders = streamHeaders,
+                            maxParallelSegments = 3,
+                            isCancelled = { cancelledIds.contains(task.id) },
+                            allowResumeFromPart = false,
+                            validateMediaPayload = true,
+                            onProgress = { snap ->
+                                val pct = if (snap.totalBytes > 0L) {
+                                    ((snap.downloadedBytes.toFloat() / snap.totalBytes.toFloat()) * 100f).coerceIn(0f, 100f)
+                                } else null
+                                updateTask { cur ->
+                                    cur.copy(
+                                        progressPercent = pct,
+                                        downloadedBytes = snap.downloadedBytes,
+                                        totalBytes = snap.totalBytes,
+                                        speedBytesPerSec = snap.speedBytesPerSec,
+                                        statusMessage = if (snap.downloadedBytes > 0L) "Descargando audio…" else "Conectando…"
+                                    )
                                 }
-                            )
-                        }
-                        dlResult = attemptRes.getOrNull()
-                        if (dlResult == null) {
-                            HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(extStage)
-                            runCatching { extStage.delete() }
-                        }
+                            }
+                        )
+                    }
+                    dlResult = attemptRes.getOrNull()
+                    if (dlResult == null) {
+                        BitChordStreamResolver.forgetTrack(videoId)
+                        HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(extStage)
+                        runCatching { extStage.delete() }
                     }
                 }
             }
 
-            // Tier 2: yt-dlp bestaudio fallback
+            // Tier 2: Bounded yt-dlp bestaudio fallback
             if (dlResult == null) {
                 if (cancelledIds.contains(task.id)) throw CancellationException("Cancelada")
-                dlResult = YoutubeHybridExtractor.downloadWithYtdlp(
-                    context = appContext,
-                    videoUrl = task.sourceUrl,
-                    formatSelector = "bestaudio[ext=m4a]/bestaudio/best",
-                    destFile = stageFile,
-                    isAudioOnly = true,
-                    isCancelled = { cancelledIds.contains(task.id) },
-                    onProgress = { upd ->
-                        updateTask { cur ->
-                            cur.copy(
-                                progressPercent = upd.percent,
-                                downloadedBytes = if (upd.downloadedBytes > 0L) upd.downloadedBytes else cur.downloadedBytes,
-                                totalBytes = if (upd.totalBytes > 0L) upd.totalBytes else cur.totalBytes,
-                                speedBytesPerSec = if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else cur.speedBytesPerSec,
-                                statusMessage = upd.stageText.ifBlank { "Descargando audio…" }
-                            )
+                dlResult = withTimeoutOrNull(60_000L) {
+                    YoutubeHybridExtractor.downloadWithYtdlp(
+                        context = appContext,
+                        videoUrl = task.sourceUrl,
+                        formatSelector = "bestaudio[ext=m4a]/bestaudio/best",
+                        destFile = stageFile,
+                        isAudioOnly = true,
+                        isCancelled = { cancelledIds.contains(task.id) },
+                        onProgress = { upd ->
+                            updateTask { cur ->
+                                cur.copy(
+                                    progressPercent = upd.percent,
+                                    downloadedBytes = if (upd.downloadedBytes > 0L) upd.downloadedBytes else cur.downloadedBytes,
+                                    totalBytes = if (upd.totalBytes > 0L) upd.totalBytes else cur.totalBytes,
+                                    speedBytesPerSec = if (upd.speedBytesPerSec > 0L) upd.speedBytesPerSec else cur.speedBytesPerSec,
+                                    statusMessage = upd.stageText.ifBlank { "Descargando audio…" }
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                } ?: throw IOException("Tiempo de espera agotado al descargar el audio.")
             }
 
             if (cancelledIds.contains(task.id)) throw CancellationException("Cancelada")

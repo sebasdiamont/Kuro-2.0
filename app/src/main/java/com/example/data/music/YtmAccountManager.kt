@@ -5,6 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.webkit.CookieManager
+import com.example.data.music.bitchord.BitChordInnertube
+import com.example.data.music.bitchord.BitChordStreamResolver
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,6 +82,11 @@ class YtmAccountManager private constructor(context: Context) {
                 .apply()
             cachedCookies = clean
         }
+        val changed = BitChordInnertube.cookie != clean
+        BitChordInnertube.cookie = clean
+        if (changed) {
+            BitChordStreamResolver.onSessionChanged()
+        }
         _session.value = YtmAccountSession(
             isSignedIn = true,
             accountName = accountName.trim().ifBlank { _session.value.accountName },
@@ -126,6 +133,8 @@ class YtmAccountManager private constructor(context: Context) {
             prefs.edit().clear().apply()
             cachedCookies = ""
         }
+        BitChordInnertube.cookie = null
+        BitChordStreamResolver.onSessionChanged()
         _session.value = YtmAccountSession()
         if (clearWebCookies) {
             expireYoutubeAuthWebCookies()

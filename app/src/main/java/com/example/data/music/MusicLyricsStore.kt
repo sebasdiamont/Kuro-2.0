@@ -178,16 +178,18 @@ class MusicLyricsStore(context: Context) {
             }
 
             if (!videoId.isNullOrBlank() && innertubeService != null) {
-                val ytmPlain = innertubeService.fetchYtMusicLyrics(videoId)
-                if (!ytmPlain.isNullOrBlank()) {
+                val (ytmSynced, ytmPlain) = innertubeService.fetchSyncedYtMusicLyrics(videoId)
+                val effectivePlain = ytmPlain?.takeIf { it.isNotBlank() }
+                    ?: ytmSynced?.let { stripLrcTimestamps(it) }.orEmpty()
+                if (!ytmSynced.isNullOrBlank() || effectivePlain.isNotBlank()) {
                     collected["ytm|$videoId"] = MusicLyricsSearchCandidate(
                         id = "ytm_$videoId",
                         trackName = trackTitle,
                         artistName = artistName,
                         albumName = "YouTube Music",
                         durationSec = 0,
-                        plainLyrics = ytmPlain,
-                        syncedLyrics = "",
+                        plainLyrics = effectivePlain,
+                        syncedLyrics = ytmSynced.orEmpty(),
                         instrumental = false,
                         sourceTag = "YouTube Music"
                     )

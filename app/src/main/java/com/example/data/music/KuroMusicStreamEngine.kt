@@ -16,8 +16,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
+import com.example.data.music.bitchord.BitChordHttp
+import com.example.data.music.bitchord.BitChordStreamResolver
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -217,24 +217,11 @@ object MusicStreamRegistry {
     private val clientByUrl = ConcurrentHashMap<String, String>()
     private val excludedClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
 
-    val sharedStreamClient: OkHttpClient by lazy {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
-        }
-        OkHttpClient.Builder()
-            .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .build()
-    }
+    val sharedStreamClient: OkHttpClient
+        get() = BitChordHttp.client
 
     val probeClient: OkHttpClient by lazy {
-        sharedStreamClient.newBuilder()
+        BitChordHttp.client.newBuilder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(4, TimeUnit.SECONDS)
             .callTimeout(4, TimeUnit.SECONDS)
@@ -242,11 +229,15 @@ object MusicStreamRegistry {
     }
 
     val fastPlayerClient: OkHttpClient by lazy {
-        sharedStreamClient.newBuilder()
+        BitChordHttp.client.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .callTimeout(7, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun evictConnections() {
+        BitChordHttp.evictConnections()
     }
 
     fun getCached(videoId: String): ResolvedMusicStream? {
@@ -283,6 +274,8 @@ object MusicStreamRegistry {
 
     fun headersForUrl(url: String): Map<String, String> {
         headersByUrl[url]?.takeIf { it.isNotEmpty() }?.let { return it }
+        val resolvedHeaders = BitChordStreamResolver.mediaHeadersFor(url)
+        if (resolvedHeaders.isNotEmpty()) return resolvedHeaders
         return MusicPlayerClient.forStreamUrl(url).mediaHeaders()
     }
 
@@ -304,12 +297,14 @@ object MusicStreamRegistry {
 
     fun onPlaybackRefused(url: String, responseCode: Int) {
         if (responseCode !in REFUSAL_CODES) return
+        BitChordStreamResolver.onPlaybackRefused(url, responseCode)
         val host = url.toHttpUrlOrNull()?.host.orEmpty()
         val videoId = videoIdByUrl[url]
             ?: cachedByVideoId.entries.firstOrNull { it.value.url == url }?.key
         val client = clientByUrl[url] ?: url.toHttpUrlOrNull()?.queryParameter("c")
         if (videoId != null) {
             cachedByVideoId.remove(videoId)
+            BitChordStreamResolver.forgetTrack(videoId)
             if (host.endsWith("googlevideo.com", ignoreCase = true) && !client.isNullOrBlank()) {
                 excludeClient(videoId, client)
             }

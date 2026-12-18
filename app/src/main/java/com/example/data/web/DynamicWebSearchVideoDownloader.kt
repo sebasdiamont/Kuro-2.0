@@ -260,34 +260,47 @@ object DynamicWebSearchVideoDownloader {
         )
         if (discoveredSites.isEmpty()) return null
 
-        val maxCandidates = discoveredSites.take(6)
+        val maxCandidates = discoveredSites.take(4)
         var unverifiedFallback: ResolvedVideoSource? = null
 
-        for ((index, site) in maxCandidates.withIndex()) {
-            onStatus("Probando servicio encontrado (${index + 1}/${maxCandidates.size}): ${site.host}…")
-            val candidate = runCatching {
-                automateDownloaderSite(
-                    context = context,
-                    site = site,
-                    targetVideoUrl = videoUrl,
-                    platformLabel = platformInfo.label,
-                    adGuardEnabled = adGuardEnabled
-                )
-            }.getOrNull() ?: continue
+        val result = withTimeoutOrNull(26_000L) {
+            for (batchStart in maxCandidates.indices step 2) {
+                val batch = maxCandidates.subList(batchStart, minOf(batchStart + 2, maxCandidates.size))
+                val batchLabel = batch.joinToString(" · ") { it.host }
+                onStatus("Probando servicios (${batchStart + 1}-${batchStart + batch.size}/${maxCandidates.size}): $batchLabel…")
+                val batchResults = coroutineScope {
+                    batch.map { site ->
+                        async(Dispatchers.IO) {
+                            val candidate = runCatching {
+                                automateDownloaderSite(
+                                    context = context,
+                                    site = site,
+                                    targetVideoUrl = videoUrl,
+                                    platformLabel = platformInfo.label,
+                                    adGuardEnabled = adGuardEnabled,
+                                    timeoutMs = 13_500L
+                                )
+                            }.getOrNull() ?: return@async null
 
-            val expanded = runCatching {
-                WebPageVideoScanner.expandHlsVariants(candidate.videos, site.url, MOBILE_UA)
-            }.getOrDefault(candidate.videos)
-
-            val updated = candidate.copy(videos = expanded)
-            if (verifyAnyOptionReachable(updated)) {
-                return updated
-            } else if (unverifiedFallback == null && updated.videos.any { it.options.isNotEmpty() }) {
-                unverifiedFallback = updated
+                            val expanded = runCatching {
+                                WebPageVideoScanner.expandHlsVariants(candidate.videos, site.url, MOBILE_UA)
+                            }.getOrDefault(candidate.videos)
+                            val updated = candidate.copy(videos = expanded)
+                            updated to verifyAnyOptionReachable(updated)
+                        }
+                    }.awaitAll()
+                }
+                for (pair in batchResults) {
+                    val (updated, reachable) = pair ?: continue
+                    if (reachable) return@withTimeoutOrNull updated
+                    if (unverifiedFallback == null && updated.videos.any { it.options.isNotEmpty() }) {
+                        unverifiedFallback = updated
+                    }
+                }
             }
+            unverifiedFallback
         }
-
-        return unverifiedFallback
+        return result ?: unverifiedFallback
     }
 
     fun extractDomainNameForSearch(rawVideoUrl: String): String {
@@ -384,9 +397,11 @@ object DynamicWebSearchVideoDownloader {
             listOf(
                 async(Dispatchers.IO) {
                     val html = HighSpeedDownloadEngine.fetchTextFast(
-                        "https://html.duckduckgo.com/html/?q=$enc",
+                        urlStr = "https://html.duckduckgo.com/html/?q=$enc",
                         referer = "https://html.duckduckgo.com/",
-                        userAgent = DESKTOP_UA
+                        userAgent = DESKTOP_UA,
+                        connectTimeoutMs = 4_500,
+                        readTimeoutMs = 5_500
                     )
                     if (!html.isNullOrBlank()) {
                         rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "ddg_html"))
@@ -394,9 +409,11 @@ object DynamicWebSearchVideoDownloader {
                 },
                 async(Dispatchers.IO) {
                     val html = HighSpeedDownloadEngine.fetchTextFast(
-                        "https://lite.duckduckgo.com/lite/?q=$enc",
+                        urlStr = "https://lite.duckduckgo.com/lite/?q=$enc",
                         referer = "https://lite.duckduckgo.com/",
-                        userAgent = MOBILE_UA
+                        userAgent = MOBILE_UA,
+                        connectTimeoutMs = 4_500,
+                        readTimeoutMs = 5_500
                     )
                     if (!html.isNullOrBlank()) {
                         rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "ddg_lite"))
@@ -404,10 +421,12 @@ object DynamicWebSearchVideoDownloader {
                 },
                 async(Dispatchers.IO) {
                     val html = HighSpeedDownloadEngine.fetchTextFast(
-                        "https://www.bing.com/search?q=$enc&count=15&setlang=es",
+                        urlStr = "https://www.bing.com/search?q=$enc&count=15&setlang=es",
                         referer = "https://www.bing.com/",
                         userAgent = DESKTOP_UA,
-                        extraHeaders = mapOf("Accept-Language" to "es-ES,es;q=0.9,en;q=0.8")
+                        extraHeaders = mapOf("Accept-Language" to "es-ES,es;q=0.9,en;q=0.8"),
+                        connectTimeoutMs = 4_500,
+                        readTimeoutMs = 5_500
                     )
                     if (!html.isNullOrBlank()) {
                         rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "bing"))
@@ -415,9 +434,11 @@ object DynamicWebSearchVideoDownloader {
                 },
                 async(Dispatchers.IO) {
                     val html = HighSpeedDownloadEngine.fetchTextFast(
-                        "https://search.yahoo.com/search?p=$enc",
+                        urlStr = "https://search.yahoo.com/search?p=$enc",
                         referer = "https://search.yahoo.com/",
-                        userAgent = DESKTOP_UA
+                        userAgent = DESKTOP_UA,
+                        connectTimeoutMs = 4_500,
+                        readTimeoutMs = 5_500
                     )
                     if (!html.isNullOrBlank()) {
                         rawResults.addAll(parseSearchResultsFromHtml(html, platformInfo, engineHint = "yahoo"))
@@ -425,33 +446,32 @@ object DynamicWebSearchVideoDownloader {
                 }
             )
         }
-        runCatching { withTimeoutOrNull(9_000L) { httpJobs.awaitAll() } }
+        runCatching { withTimeoutOrNull(6_000L) { httpJobs.awaitAll() } }
 
         val rankedHttp = rankAndDeduplicateSites(rawResults, platformInfo)
         val hasStrongHttp = rankedHttp.count { it.score >= 220 } >= 2
 
-        // 2. Always query Google/Bing/DDG via offscreen WebView if HTTP search didn't return strong top organic tools
+        // 2. Always query Google/DDG via offscreen WebView if HTTP search didn't return strong top organic tools
         if (rankedHttp.size < 3 || !hasStrongHttp) {
             val primaryQuery = queries.firstOrNull().orEmpty()
             val enc = runCatching { URLEncoder.encode(primaryQuery, "UTF-8") }.getOrDefault(primaryQuery)
             val webViewUrls = listOf(
                 "https://www.google.com/search?q=$enc&hl=es",
-                "https://duckduckgo.com/?q=$enc",
-                "https://www.bing.com/search?q=$enc&setlang=es"
+                "https://duckduckgo.com/?q=$enc"
             )
-            for (searchUrl in webViewUrls) {
-                val found = runCatching {
-                    searchViaOffscreenWebView(context, searchUrl, platformInfo, adGuardEnabled)
-                }.getOrDefault(emptyList())
-                if (found.isNotEmpty()) {
-                    // Google organic WebView results get a slight priority boost so real top search results win
-                    val boosted = if (searchUrl.contains("google.com")) {
-                        found.map { it.copy(score = it.score + 40) }
-                    } else found
-                    rawResults.addAll(boosted)
-                    if (rankAndDeduplicateSites(rawResults, platformInfo).size >= 4) break
+            val wvBatches = runCatching {
+                withTimeoutOrNull(11_000L) {
+                    webViewUrls.map { searchUrl ->
+                        async(Dispatchers.IO) {
+                            val found = searchViaOffscreenWebView(context, searchUrl, platformInfo, adGuardEnabled)
+                            if (searchUrl.contains("google.com")) {
+                                found.map { it.copy(score = it.score + 40) }
+                            } else found
+                        }
+                    }.awaitAll()
                 }
-            }
+            }.getOrNull().orEmpty()
+            wvBatches.forEach { rawResults.addAll(it) }
         }
 
         rankAndDeduplicateSites(rawResults, platformInfo)
@@ -706,7 +726,7 @@ object DynamicWebSearchVideoDownloader {
         adGuardEnabled: Boolean
     ): List<DiscoveredDownloaderSite> {
         val rawJson = runCatching {
-            withTimeoutOrNull(14_000L) {
+            withTimeoutOrNull(10_000L) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<String?> { cont ->
                         val handler = Handler(Looper.getMainLooper())
@@ -867,7 +887,7 @@ object DynamicWebSearchVideoDownloader {
         targetVideoUrl: String,
         platformLabel: String,
         adGuardEnabled: Boolean,
-        timeoutMs: Long = 18_000L
+        timeoutMs: Long = 14_000L
     ): ResolvedVideoSource? {
         val outcome = runCatching {
             withTimeoutOrNull(timeoutMs) {
@@ -880,7 +900,7 @@ object DynamicWebSearchVideoDownloader {
                         val capturedDownloads = Collections.synchronizedList(mutableListOf<VideoQualityOption>())
 
                         val attached = runCatching {
-                            HiddenWebViewHost.createAndAttachWebView(context, allowImages = true)
+                            HiddenWebViewHost.createAndAttachWebView(context, allowImages = false)
                         }.getOrNull()
                         if (attached == null) {
                             if (cont.isActive) cont.resume(null)
@@ -1024,13 +1044,13 @@ object DynamicWebSearchVideoDownloader {
                                             runCatching {
                                                 webView.evaluateJavascript(buildAutoFillAndSubmitJs(targetVideoUrl), null)
                                             }
-                                        }, 800L)
+                                        }, 450L)
 
                                         // 2. Poll DOM for extracted download links / quality buttons
-                                        scheduleResultScan(listOf(2_800L, 5_000L, 7_600L, 10_500L, 13_500L))
+                                        scheduleResultScan(listOf(1_600L, 3_200L, 5_200L, 7_600L, 10_200L))
                                     } else {
                                         // Post-submit navigation/redirect completed: re-scan the new result page immediately
-                                        scheduleResultScan(listOf(900L, 2_600L, 5_200L))
+                                        scheduleResultScan(listOf(700L, 2_000L, 4_200L))
                                     }
                                 }
 
@@ -1378,7 +1398,7 @@ object DynamicWebSearchVideoDownloader {
                 hop++
                 val conn = (URL(curUrl).openConnection() as? HttpURLConnection ?: return false).apply {
                     instanceFollowRedirects = false
-                    connectTimeout = 4_500
+                    connectTimeout = 3_500
                     readTimeout = 4_500
                     requestMethod = method
                     setRequestProperty("User-Agent", ua)
@@ -1409,8 +1429,7 @@ object DynamicWebSearchVideoDownloader {
             false
         }.getOrDefault(false)
 
-        if (firstOpt.isHls) return probeWithMethod("GET")
-        return probeWithMethod("HEAD") || probeWithMethod("GET")
+        return probeWithMethod("GET")
     }
 
     private fun unwrapEvaluateJsString(raw: String?): String? {

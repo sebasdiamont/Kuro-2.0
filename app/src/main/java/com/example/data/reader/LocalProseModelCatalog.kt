@@ -133,9 +133,9 @@ object LocalProseModelCatalog {
             contextTokens = 2048,
             minRamMb = 3500L,
             recommendedRamMb = 5500L,
-            recommendedChunkMaxChars = 1350,
-            recommendedSegmentsPerChunk = 7,
-            maxContextExcerptChars = 280,
+            recommendedChunkMaxChars = 1750,
+            recommendedSegmentsPerChunk = 11,
+            maxContextExcerptChars = 260,
             speedTier = LocalProseSpeedTier.MUY_RAPIDO,
             qualityTier = LocalProseQualityTier.BASICA_MEJORADA,
             supportsCjk = true,
@@ -158,9 +158,9 @@ object LocalProseModelCatalog {
             contextTokens = 2048,
             minRamMb = 4000L,
             recommendedRamMb = 6000L,
-            recommendedChunkMaxChars = 1250,
-            recommendedSegmentsPerChunk = 6,
-            maxContextExcerptChars = 340,
+            recommendedChunkMaxChars = 1650,
+            recommendedSegmentsPerChunk = 10,
+            maxContextExcerptChars = 320,
             speedTier = LocalProseSpeedTier.RAPIDO,
             qualityTier = LocalProseQualityTier.BUENA,
             supportsCjk = true,
@@ -184,9 +184,9 @@ object LocalProseModelCatalog {
             contextTokens = 2048,
             minRamMb = 5500L,
             recommendedRamMb = 8000L,
-            recommendedChunkMaxChars = 1200,
-            recommendedSegmentsPerChunk = 6,
-            maxContextExcerptChars = 340,
+            recommendedChunkMaxChars = 1700,
+            recommendedSegmentsPerChunk = 10,
+            maxContextExcerptChars = 320,
             speedTier = LocalProseSpeedTier.EQUILIBRADO,
             qualityTier = LocalProseQualityTier.BUENA,
             supportsCjk = true,
@@ -209,9 +209,9 @@ object LocalProseModelCatalog {
             contextTokens = 2048,
             minRamMb = 6000L,
             recommendedRamMb = 8000L,
-            recommendedChunkMaxChars = 1050,
-            recommendedSegmentsPerChunk = 5,
-            maxContextExcerptChars = 360,
+            recommendedChunkMaxChars = 1450,
+            recommendedSegmentsPerChunk = 8,
+            maxContextExcerptChars = 320,
             speedTier = LocalProseSpeedTier.EQUILIBRADO,
             qualityTier = LocalProseQualityTier.MUY_BUENA,
             supportsCjk = false,
@@ -235,9 +235,9 @@ object LocalProseModelCatalog {
             contextTokens = 2048,
             minRamMb = 7600L,
             recommendedRamMb = 11500L,
-            recommendedChunkMaxChars = 950,
-            recommendedSegmentsPerChunk = 5,
-            maxContextExcerptChars = 360,
+            recommendedChunkMaxChars = 1350,
+            recommendedSegmentsPerChunk = 8,
+            maxContextExcerptChars = 320,
             speedTier = LocalProseSpeedTier.MODERADO,
             qualityTier = LocalProseQualityTier.ALTA,
             supportsCjk = true,
@@ -372,9 +372,9 @@ object LocalProseModelCatalog {
 
     fun recommendedMangaBlocksPerChunk(spec: LocalProseModelSpec): Int {
         return if (spec.contextTokens >= 2048) {
-            (spec.recommendedSegmentsPerChunk * 2).coerceIn(12, 18)
+            (spec.recommendedSegmentsPerChunk * 2).coerceIn(14, 24)
         } else {
-            10
+            12
         }
     }
 
@@ -444,36 +444,26 @@ object LocalProsePromptCodec {
             sourceLangLabel.equals("Detección automática", ignoreCase = true)
         val medium = if (isMangaMode) "manga and comic dialogue blocks" else "literary book passage"
         val langDirective = if (isAutoSource) {
-            "Translate the $medium into natural, idiomatic $targetLangLabel (detect the source language automatically)."
+            "Translate $medium into natural $targetLangLabel (detect language automatically)."
         } else {
-            "Translate the $medium from $sourceLangLabel into natural, idiomatic $targetLangLabel."
+            "Translate $medium from $sourceLangLabel into natural $targetLangLabel."
         }
 
         val system = buildString {
             if (prependNoThinkInSystem) append("/no_think\n")
+            append(langDirective)
             if (isMangaMode) {
-                append("You are an expert manga, webtoon, and comic translator. ")
-                append(langDirective)
-                append("\nRules:\n")
-                append("- Read ALL numbered blocks together first as one continuous scene/dialogue.\n")
-                append("- Adjacent or linked blocks may be two halves of one split speech bubble or sentence; keep their grammar, pronouns, gender, tense, and tone coherent.\n")
-                append("- Keep translations natural, expressive, and concise so they fit speech bubbles. Briefly adapt short sound effects.\n")
-                append("- Do not merge or skip block markers. Do not add notes or explanations.\n")
+                append("\nKeep tone/gender coherent across blocks, concise comic phrasing, adapt SFX; never merge/skip markers or add notes.")
             } else {
-                append("You are an expert literary translator. ")
-                append(langDirective)
-                append("\nRules:\n")
-                append("- Preserve narrative tone, emotion, dialogue style, character gender, and proper names.\n")
-                append("- Write smooth, natural prose; avoid stiff word-for-word translation.\n")
-                append("- Do not summarize, omit, censor, or invent sentences. Do not add notes or explanations.\n")
+                append("\nPreserve tone, dialogue style, names, no omissions or notes.")
             }
             if (hasInlineMarkers) {
-                append("- Keep inline formatting tags like [[i]], [[/i]], [[b]], [[/b]], [[br]] verbatim around the matching words.\n")
+                append(" Keep inline tags like [[i]]...[[/i]] and [[br]] verbatim.")
             }
             if (segments.size == 1) {
-                append("- Output ONLY the translated text prefixed with <<<1>>>.")
+                append(" Output ONLY <<<1>>> followed by the translation.")
             } else {
-                append("- Output ONLY the translated blocks in exact order, each starting with its marker <<<1>>>, <<<2>>>, ... matching the input markers.")
+                append(" Output ONLY <<<1>>>, <<<2>>>, ... in exact order.")
             }
         }
 
@@ -481,14 +471,14 @@ object LocalProsePromptCodec {
             val ctx = contextWindow
             if (ctx != null && !ctx.isEmpty) {
                 if (ctx.glossary.isNotEmpty()) {
-                    append("Glossary (keep consistent, DO NOT translate this section):\n")
-                    ctx.glossary.entries.take(12).forEach { (k, v) ->
-                        append("- ").append(k.trim()).append(" => ").append(v.trim()).append('\n')
+                    append("Glossary (do not translate):\n")
+                    ctx.glossary.entries.take(10).forEach { (k, v) ->
+                        append(k.trim()).append("=>").append(v.trim()).append('\n')
                     }
                 }
-                val excerpt = ctx.previousContextExcerpt.trim().takeLast(maxContextExcerptChars.coerceIn(120, 600))
+                val excerpt = ctx.previousContextExcerpt.trim().takeLast(maxContextExcerptChars.coerceIn(100, 420))
                 if (excerpt.isNotEmpty()) {
-                    append("Previous context (reference only, DO NOT repeat or translate):\n")
+                    append("Context (do not translate):\n")
                     append(excerpt).append("\n\n")
                 }
             }
@@ -497,12 +487,11 @@ object LocalProsePromptCodec {
                     curr in 1..segments.size && prev in 1..segments.size && curr != prev
                 }.take(10)
                 if (validPairs.isNotEmpty()) {
-                    append("Linked split-bubble pairs (same sentence/thought): ")
+                    append("Links: ")
                     append(validPairs.joinToString(", ") { (curr, prev) -> "<<<$curr>>> continues <<<$prev>>>" })
                     append(".\n\n")
                 }
             }
-            append("Translate the following:\n")
             segments.forEachIndexed { idx, (_, text) ->
                 if (idx > 0) append('\n')
                 append("<<<").append(idx + 1).append(">>>\n")

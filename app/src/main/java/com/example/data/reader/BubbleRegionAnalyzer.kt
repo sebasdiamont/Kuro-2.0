@@ -45,19 +45,30 @@ class FastPageLuminanceGrid private constructor(
             val gw = ((w + stride - 1) / stride).coerceAtLeast(1)
             val gh = ((h + stride - 1) / stride).coerceAtLeast(1)
             val out = ByteArray(gw * gh)
-            val rowPixels = IntArray(w)
+
+            val stripRows = 64
+            val stripPixels = IntArray(w * stripRows)
+            var stripStartY = -1
+            var stripLoadedRows = 0
 
             for (gy in 0 until gh) {
                 val py = (gy * stride).coerceIn(0, h - 1)
-                runCatching { bitmap.getPixels(rowPixels, 0, w, 0, py, w, 1) }
+                if (stripStartY < 0 || py >= stripStartY + stripLoadedRows) {
+                    stripStartY = py
+                    stripLoadedRows = min(stripRows, h - py).coerceAtLeast(1)
+                    runCatching { bitmap.getPixels(stripPixels, 0, w, 0, stripStartY, w, stripLoadedRows) }
+                }
+                val inStripOffset = (py - stripStartY) * w
                 val rowOffset = gy * gw
+                var pxX = 0
                 for (gx in 0 until gw) {
-                    val px = rowPixels[(gx * stride).coerceIn(0, w - 1)]
+                    val safeX = if (pxX < w) pxX else w - 1
+                    val px = stripPixels[inStripOffset + safeX]
                     val r = (px ushr 16) and 0xFF
                     val g = (px ushr 8) and 0xFF
                     val b = px and 0xFF
-                    val lum = ((77 * r + 150 * g + 29 * b) ushr 8).coerceIn(0, 255)
-                    out[rowOffset + gx] = lum.toByte()
+                    out[rowOffset + gx] = ((77 * r + 150 * g + 29 * b) ushr 8).toByte()
+                    pxX += stride
                 }
             }
             return FastPageLuminanceGrid(w, h, stride, gw, gh, out)

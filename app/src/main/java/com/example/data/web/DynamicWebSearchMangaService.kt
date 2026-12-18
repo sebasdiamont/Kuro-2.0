@@ -193,7 +193,7 @@ object DynamicWebSearchMangaService {
         adGuardEnabled: Boolean
     ): WebSeriesCrawlDraft? {
         val rawJson = runCatching {
-            withTimeoutOrNull(22_000L) {
+            withTimeoutOrNull(15_000L) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<String?> { cont ->
                         val handler = Handler(Looper.getMainLooper())
@@ -240,9 +240,9 @@ object DynamicWebSearchMangaService {
                                             runCatching {
                                                 webView.evaluateJavascript(buildFillMangaUrlJs(sourceMangaUrl), null)
                                             }
-                                        }, 900L)
+                                        }, 450L)
 
-                                        val pollDelays = listOf(3_500L, 6_500L, 10_000L, 14_000L)
+                                        val pollDelays = listOf(2_000L, 4_200L, 6_800L, 9_500L)
                                         pollDelays.forEachIndexed { idx, delayMs ->
                                             val isLast = idx == pollDelays.lastIndex
                                             handler.postDelayed({

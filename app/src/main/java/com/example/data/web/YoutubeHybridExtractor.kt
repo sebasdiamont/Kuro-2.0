@@ -11,6 +11,9 @@ import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -229,29 +232,38 @@ object YoutubeHybridExtractor {
             )
         )
 
-        for (spec in clients) {
-            val clientCookies = if (spec.isNativeAppClient) "" else ytCookies
-            val clientReferer = if (spec.isNativeAppClient) "" else "https://www.youtube.com/watch?v=$videoId"
-            val payload = buildInnertubePayload(videoId, spec)
-            val resp = withContext(Dispatchers.IO) {
-                httpPostJson(
-                    targetUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
-                    jsonBody = payload,
-                    userAgent = spec.ua,
-                    referer = clientReferer,
-                    cookies = clientCookies
-                )
-            } ?: continue
+        // 1. Tier 1A: Fast concurrent Innertube clients (native app clients stay cookie-free to avoid SABR/403)
+        val clientResults = withTimeoutOrNull(7_500L) {
+            coroutineScope {
+                clients.mapIndexed { idx, spec ->
+                    async(Dispatchers.IO) {
+                        val clientCookies = if (spec.isNativeAppClient) "" else ytCookies
+                        val clientReferer = if (spec.isNativeAppClient) "" else "https://www.youtube.com/watch?v=$videoId"
+                        val payload = buildInnertubePayload(videoId, spec)
+                        val resp = httpPostJson(
+                            targetUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                            jsonBody = payload,
+                            userAgent = spec.ua,
+                            referer = clientReferer,
+                            cookies = clientCookies
+                        ) ?: return@async Triple(idx, null as ResolvedVideoSource?, null as String?)
 
-            val (resolved, reason) = parsePlayerJsonWithOptionalDecipher(
-                context = context,
-                playerJson = resp,
-                watchHtml = null,
-                sourceUrl = cleanUrl,
-                streamReferer = clientReferer,
-                userAgent = spec.ua,
-                cookies = clientCookies
-            )
+                        val (resolved, reason) = parsePlayerJsonWithOptionalDecipher(
+                            context = context,
+                            playerJson = resp,
+                            watchHtml = null,
+                            sourceUrl = cleanUrl,
+                            streamReferer = clientReferer,
+                            userAgent = spec.ua,
+                            cookies = clientCookies
+                        )
+                        Triple(idx, resolved, reason)
+                    }
+                }.awaitAll()
+            }
+        }.orEmpty().sortedBy { it.first }
+
+        for ((_, resolved, reason) in clientResults) {
             if (resolved != null && hasReachableMediaOption(resolved)) {
                 return resolved to null
             }
@@ -266,7 +278,9 @@ object YoutubeHybridExtractor {
                 HighSpeedDownloadEngine.fetchTextFast(
                     urlStr = "https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1",
                     userAgent = DESKTOP_UA,
-                    cookies = ytCookies
+                    cookies = ytCookies,
+                    connectTimeoutMs = 5_000,
+                    readTimeoutMs = 6_500
                 )
             }.getOrNull()
         }
@@ -317,7 +331,9 @@ object YoutubeHybridExtractor {
                     HighSpeedDownloadEngine.fetchTextFast(
                         urlStr = "https://www.youtube.com/watch?v=$videoId&bpctr=9999999999&has_verified=1",
                         userAgent = DESKTOP_UA,
-                        cookies = ytCookies
+                        cookies = ytCookies,
+                        connectTimeoutMs = 4_500,
+                        readTimeoutMs = 5_500
                     )
                 }.getOrNull()
             }
@@ -344,7 +360,7 @@ object YoutubeHybridExtractor {
         if (!ensureYtdlpInitialized(context)) return null
         val attempts = listOf(
             Triple("android_vr,tv", false, false),
-            Triple("tv,web_safari,android_vr", true, true)
+            Triple("tv,web_safari,android_vr", true, false)
         )
         for ((playerClients, useCookies, tryUpdateFirst) in attempts) {
             if (tryUpdateFirst) {
@@ -352,24 +368,28 @@ object YoutubeHybridExtractor {
             }
             val cookieFile = if (useCookies) writeNetscapeCookiesTempFile(context, ytCookies, ".youtube.com") else null
             try {
-                val info: VideoInfo = withContext(Dispatchers.IO) {
-                    val req = YoutubeDLRequest(cleanUrl).apply {
-                        addOption("--no-playlist")
-                        addOption("--no-warnings")
-                        addOption("--no-update")
-                        addOption("--force-ipv4")
-                        addOption("--socket-timeout", "12")
-                        addOption("--extractor-args", "youtube:player_client=$playerClients")
-                        if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
+                val info: VideoInfo? = withTimeoutOrNull(22_000L) {
+                    withContext(Dispatchers.IO) {
+                        val req = YoutubeDLRequest(cleanUrl).apply {
+                            addOption("--no-playlist")
+                            addOption("--no-warnings")
+                            addOption("--no-update")
+                            addOption("--force-ipv4")
+                            addOption("--socket-timeout", "10")
+                            addOption("--extractor-args", "youtube:player_client=$playerClients")
+                            if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
+                        }
+                        YoutubeDL.getInstance().getInfo(req)
                     }
-                    YoutubeDL.getInstance().getInfo(req)
                 }
-                val mapped = mapYtdlpVideoInfoToResolved(
-                    info = info,
-                    sourceUrl = cleanUrl,
-                    cookies = if (useCookies) ytCookies else ""
-                )
-                if (mapped != null) return mapped
+                if (info != null) {
+                    val mapped = mapYtdlpVideoInfoToResolved(
+                        info = info,
+                        sourceUrl = cleanUrl,
+                        cookies = if (useCookies) ytCookies else ""
+                    )
+                    if (mapped != null) return mapped
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -1242,8 +1262,8 @@ object YoutubeHybridExtractor {
     ): String? = runCatching {
         val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 7_000
-            readTimeout = 10_000
+            connectTimeout = 4_500
+            readTimeout = 6_000
             doOutput = true
             setRequestProperty("User-Agent", userAgent)
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")

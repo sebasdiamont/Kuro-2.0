@@ -10,9 +10,17 @@ navigationCompose = "2.9.0"
 room = "2.7.1"
 datastore = "1.1.7"
 documentfile = "1.1.0"
-kotlinxSerializationJson = "1.8.1"
+kotlinxSerializationJson = "1.11.0"
 coil = "2.7.0"
-okhttp = "4.12.0"
+okhttp = "5.3.2"
+ktor = "3.5.2"
+innertubex = "v0.14.0"
+jsoup = "1.22.2"
+rhino = "1.8.1"
+nanojson = "e9d656ddb49a412a5a0a5d5ef20ca7ef09549996"
+jsr305 = "3.0.2"
+protobufJavalite = "4.35.0"
+quickjsAndroid = "1.0.14"
 media3 = "1.11.1"
 workRuntimeKtx = "2.10.1"
 junit = "4.13.2"
@@ -49,7 +57,22 @@ androidx-documentfile = { group = "androidx.documentfile", name = "documentfile"
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+ktor-client-core = { group = "io.ktor", name = "ktor-client-core", version.ref = "ktor" }
+ktor-client-okhttp = { group = "io.ktor", name = "ktor-client-okhttp", version.ref = "ktor" }
+ktor-client-content-negotiation = { group = "io.ktor", name = "ktor-client-content-negotiation", version.ref = "ktor" }
+ktor-serialization-kotlinx-json = { group = "io.ktor", name = "ktor-serialization-kotlinx-json", version.ref = "ktor" }
+innertubex-android = { group = "com.github.MetrolistGroup.innertubex", name = "innertubex-android", version.ref = "innertubex" }
+jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
+rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
+rhino-engine = { group = "org.mozilla", name = "rhino-engine", version.ref = "rhino" }
+newpipe-nanojson = { group = "com.github.TeamNewPipe", name = "nanojson", version.ref = "nanojson" }
+jsr305 = { group = "com.google.code.findbugs", name = "jsr305", version.ref = "jsr305" }
+protobuf-javalite = { group = "com.google.protobuf", name = "protobuf-javalite", version.ref = "protobufJavalite" }
+quickjs-kt-android = { group = "io.github.dokar3", name = "quickjs-kt-android", version.ref = "quickjsAndroid" }
 androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+androidx-media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exoplayer-hls", version.ref = "media3" }
+androidx-media3-exoplayer-dash = { group = "androidx.media3", name = "media3-exoplayer-dash", version.ref = "media3" }
+androidx-media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 androidx-media3-session = { group = "androidx.media3", name = "media3-session", version.ref = "media3" }
 androidx-media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }

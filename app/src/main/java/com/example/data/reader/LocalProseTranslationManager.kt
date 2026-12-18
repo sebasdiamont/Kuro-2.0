@@ -594,9 +594,8 @@ object LocalProseTranslationManager {
             linkedContinuationPairs = linkedContinuationPairs
         )
 
-        // Gentle thermal cooldown if the phone reports severe throttling to avoid sudden slowdown/kills
         if (isThermalThrottled(appCtx)) {
-            delay(800L)
+            delay(300L)
         }
 
         return@withContext try {
@@ -739,13 +738,13 @@ object LocalProseTranslationManager {
         }
         val convConfig = ConversationConfig(
             systemInstruction = Contents.of(built.systemPrompt),
-            samplerConfig = SamplerConfig(topK = 24, topP = 0.85, temperature = 0.15),
+            samplerConfig = SamplerConfig(topK = 16, topP = 0.85, temperature = 0.10),
             automaticToolCalling = false,
             extraContext = extraCtx,
             maxOutputToken = built.maxOutputTokens,
             thinkingConfig = thinkingCfg
         )
-        val repPenalty = RepetitionPenaltyConfig(repetitionPenalty = 1.06f, windowSize = 64)
+        val repPenalty = RepetitionPenaltyConfig(repetitionPenalty = 1.06f, windowSize = 32)
 
         return engine.createConversation(convConfig).use { conversation ->
             suspendCancellableCoroutine { cont ->

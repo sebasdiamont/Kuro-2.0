@@ -9,6 +9,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -93,47 +96,54 @@ object OnlineVideoDownloaderService {
             }
             val platform = detectPlatformLabel(cleanUrl)
 
-            // 1. Direct video file / HLS stream probe
+            // 1. Direct video file / HLS stream probe (only when URL looks like direct media or generic web link)
             val looksDirect = WebPageVideoScanner.isLikelyVideoStreamUrl(cleanUrl)
             onStatus("Analizando enlace ($platform)…")
-            val directProbe = runCatching {
-                HighSpeedDownloadEngine.probeRemoteResource(cleanUrl, userAgent = BROWSER_UA)
-            }.getOrNull()
-            val mimeLower = directProbe?.mimeType?.lowercase(Locale.ROOT).orEmpty()
-            if (looksDirect || mimeLower.startsWith("video/") || mimeLower.contains("mpegurl")) {
-                val isHls = cleanUrl.contains(".m3u8", ignoreCase = true) || mimeLower.contains("mpegurl")
-                val (ext, mime) = WebPageVideoScanner.inferExtAndMime(cleanUrl, mimeLower)
-                val baseItem = DetectedWebVideoItem(
-                    id = "direct_0",
-                    title = cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Vídeo directo" },
-                    sourcePageUrl = cleanUrl,
-                    options = listOf(
-                        VideoQualityOption(
-                            id = "direct_opt_0",
-                            label = if (isHls) "HLS Adaptativo · MP4" else "Original · ${ext.uppercase(Locale.ROOT)}",
-                            qualityLabel = if (isHls) "HLS Adaptativo" else "Original",
-                            ext = ext,
-                            mimeType = mime,
-                            downloadUrl = directProbe?.finalUrl?.ifBlank { cleanUrl } ?: cleanUrl,
-                            fileSizeBytes = directProbe?.contentLength ?: -1L,
-                            isHls = isHls
+            if (looksDirect || platform == "Web") {
+                val directProbe = runCatching {
+                    HighSpeedDownloadEngine.probeRemoteResource(
+                        urlStr = cleanUrl,
+                        userAgent = BROWSER_UA,
+                        connectTimeoutMs = 3_500,
+                        readTimeoutMs = 4_500
+                    )
+                }.getOrNull()
+                val mimeLower = directProbe?.mimeType?.lowercase(Locale.ROOT).orEmpty()
+                if (looksDirect || mimeLower.startsWith("video/") || mimeLower.contains("mpegurl")) {
+                    val isHls = cleanUrl.contains(".m3u8", ignoreCase = true) || mimeLower.contains("mpegurl")
+                    val (ext, mime) = WebPageVideoScanner.inferExtAndMime(cleanUrl, mimeLower)
+                    val baseItem = DetectedWebVideoItem(
+                        id = "direct_0",
+                        title = cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Vídeo directo" },
+                        sourcePageUrl = cleanUrl,
+                        options = listOf(
+                            VideoQualityOption(
+                                id = "direct_opt_0",
+                                label = if (isHls) "HLS Adaptativo · MP4" else "Original · ${ext.uppercase(Locale.ROOT)}",
+                                qualityLabel = if (isHls) "HLS Adaptativo" else "Original",
+                                ext = ext,
+                                mimeType = mime,
+                                downloadUrl = directProbe?.finalUrl?.ifBlank { cleanUrl } ?: cleanUrl,
+                                fileSizeBytes = directProbe?.contentLength ?: -1L,
+                                isHls = isHls
+                            )
                         )
                     )
-                )
-                val expanded = if (isHls) WebPageVideoScanner.expandHlsVariants(listOf(baseItem), cleanUrl, BROWSER_UA) else listOf(baseItem)
-                return@withContext Result.success(
-                    ResolvedVideoSource(
-                        pageUrl = cleanUrl,
-                        title = expanded.first().title,
-                        platform = platform,
-                        videos = expanded,
-                        serviceUsed = "Descarga directa"
+                    val expanded = if (isHls) WebPageVideoScanner.expandHlsVariants(listOf(baseItem), cleanUrl, BROWSER_UA) else listOf(baseItem)
+                    return@withContext Result.success(
+                        ResolvedVideoSource(
+                            pageUrl = cleanUrl,
+                            title = expanded.first().title,
+                            platform = platform,
+                            videos = expanded,
+                            serviceUsed = "Descarga directa"
+                        )
                     )
-                )
+                }
             }
 
             // 2. Direct platform endpoints & HTML/JSON metadata extractors (fast, no third-party needed)
-            onStatus("Extrayendo vídeo directamente ($platform)…")
+            onStatus("Extrayendo vídeo ($platform)…")
             var platformDiagnostic: String? = null
             if (platform == "YouTube") {
                 val ytId = extractYoutubeVideoId(cleanUrl)
@@ -166,40 +176,40 @@ object OnlineVideoDownloaderService {
                         return@withContext Result.success(resolved.copy(videos = expanded))
                     }
                 }
-            }
-
-            try {
-                resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { (resolved, softDiagnostic) ->
-                    if (softDiagnostic != null && platformDiagnostic == null) {
-                        platformDiagnostic = softDiagnostic
-                    }
-                    if (resolved != null) {
-                        val expanded = runCatching {
-                            WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, DESKTOP_UA)
-                        }.getOrDefault(resolved.videos)
-                        val verified = filterPlayableMediaItems(expanded)
-                        if (verified.isNotEmpty()) {
-                            return@withContext Result.success(resolved.copy(videos = verified))
+            } else {
+                try {
+                    resolveDirectPlatformOrHtml(cleanUrl, platform)?.let { (resolved, softDiagnostic) ->
+                        if (softDiagnostic != null && platformDiagnostic == null) {
+                            platformDiagnostic = softDiagnostic
+                        }
+                        if (resolved != null) {
+                            val expanded = runCatching {
+                                WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, DESKTOP_UA)
+                            }.getOrDefault(resolved.videos)
+                            val verified = filterPlayableMediaItems(expanded)
+                            if (verified.isNotEmpty()) {
+                                return@withContext Result.success(resolved.copy(videos = verified))
+                            }
                         }
                     }
+                } catch (diag: PlatformDiagnosticException) {
+                    platformDiagnostic = diag.message
                 }
-            } catch (diag: PlatformDiagnosticException) {
-                platformDiagnostic = diag.message
+
+                // 3. Offscreen WebView capture directly on the source video URL (catches JS players & XHR streams)
+                onStatus("Capturando stream en el enlace ($platform)…")
+                resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
+                    val expanded = runCatching {
+                        WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
+                    }.getOrDefault(resolved.videos)
+                    val verified = filterPlayableMediaItems(expanded)
+                    if (verified.isNotEmpty()) {
+                        return@withContext Result.success(resolved.copy(videos = verified))
+                    }
+                }
             }
 
-            // 3. Offscreen WebView capture directly on the source video URL (catches JS players & XHR streams)
-            onStatus("Capturando stream en el enlace ($platform)…")
-            resolveViaOffscreenWebView(context, cleanUrl, platform, adGuardEnabled)?.let { resolved ->
-                val expanded = runCatching {
-                    WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
-                }.getOrDefault(resolved.videos)
-                val verified = filterPlayableMediaItems(expanded)
-                if (verified.isNotEmpty()) {
-                    return@withContext Result.success(resolved.copy(videos = verified))
-                }
-            }
-
-            // 4. Fallback: dynamic live web search for online video downloader services (non-YouTube)
+            // 4. Fallback: dynamic live web search for online downloader services
             DynamicWebSearchVideoDownloader.resolveViaLiveWebSearch(
                 context = context,
                 videoUrl = cleanUrl,
@@ -212,57 +222,20 @@ object OnlineVideoDownloaderService {
                 }
             }
 
-            val fallbackItem = DetectedWebVideoItem(
-                id = "fallback_0",
-                title = "Vídeo $platform",
-                sourcePageUrl = cleanUrl,
-                options = listOf(
-                    VideoQualityOption(
-                        id = "fallback_opt_0",
-                        label = "Alta calidad · MP4",
-                        qualityLabel = "HD",
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = cleanUrl,
-                        fileSizeBytes = -1L
-                    )
-                )
-            )
-            return@withContext Result.success(
-                ResolvedVideoSource(
-                    pageUrl = cleanUrl,
-                    title = "Vídeo de $platform",
-                    platform = platform,
-                    videos = listOf(fallbackItem),
-                    serviceUsed = "Fuente directa"
+            return@withContext Result.failure(
+                IllegalStateException(
+                    platformDiagnostic?.takeIf { it.isNotBlank() }
+                        ?: "No se encontró un flujo de vídeo descargable en este enlace de $platform. " +
+                            "Prueba pegar una página descargadora manual o ábrelo en el Navegador Web de Kuro."
                 )
             )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            val fallbackItem = DetectedWebVideoItem(
-                id = "fallback_err",
-                title = "Vídeo Enlace",
-                sourcePageUrl = rawInputUrl,
-                options = listOf(
-                    VideoQualityOption(
-                        id = "fallback_opt_err",
-                        label = "Descarga directa · MP4",
-                        qualityLabel = "HD",
-                        ext = "mp4",
-                        mimeType = "video/mp4",
-                        downloadUrl = normalizeInputUrl(rawInputUrl).ifBlank { rawInputUrl },
-                        fileSizeBytes = -1L
-                    )
-                )
-            )
-            Result.success(
-                ResolvedVideoSource(
-                    pageUrl = rawInputUrl,
-                    title = "Vídeo descargable",
-                    platform = "Web",
-                    videos = listOf(fallbackItem),
-                    serviceUsed = "Acceso directo"
+            Result.failure(
+                IllegalStateException(
+                    t.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo analizar el enlace de vídeo."
                 )
             )
         }
@@ -1324,8 +1297,10 @@ object OnlineVideoDownloaderService {
         // 1. Primary: FxTwitter public API (returns clean MP4 bitrate variants, dimensions, author, text)
         runCatching {
             val fxJson = HighSpeedDownloadEngine.fetchTextFast(
-                "https://api.fxtwitter.com/status/$tweetId",
-                userAgent = DESKTOP_UA
+                urlStr = "https://api.fxtwitter.com/status/$tweetId",
+                userAgent = DESKTOP_UA,
+                connectTimeoutMs = 4_500,
+                readTimeoutMs = 5_500
             )
             if (!fxJson.isNullOrBlank()) {
                 parseFxTwitterJson(fxJson, url)?.let { if (hasReachableMediaOption(it)) return it }
@@ -1335,8 +1310,10 @@ object OnlineVideoDownloaderService {
         // 2. Secondary: VxTwitter public API
         runCatching {
             val vxJson = HighSpeedDownloadEngine.fetchTextFast(
-                "https://api.vxtwitter.com/Twitter/status/$tweetId",
-                userAgent = DESKTOP_UA
+                urlStr = "https://api.vxtwitter.com/Twitter/status/$tweetId",
+                userAgent = DESKTOP_UA,
+                connectTimeoutMs = 4_500,
+                readTimeoutMs = 5_500
             )
             if (!vxJson.isNullOrBlank()) {
                 parseVxTwitterJson(vxJson, url)?.let { if (hasReachableMediaOption(it)) return it }
@@ -1345,7 +1322,14 @@ object OnlineVideoDownloaderService {
 
         // 3. Tertiary: Twitter syndication widget endpoint
         val syndicationUrl = "https://cdn.syndication.twimg.com/tweet-result?id=$tweetId&token=x"
-        val json = runCatching { HighSpeedDownloadEngine.fetchTextFast(syndicationUrl, userAgent = DESKTOP_UA) }.getOrNull()
+        val json = runCatching {
+            HighSpeedDownloadEngine.fetchTextFast(
+                urlStr = syndicationUrl,
+                userAgent = DESKTOP_UA,
+                connectTimeoutMs = 4_500,
+                readTimeoutMs = 5_500
+            )
+        }.getOrNull()
         if (!json.isNullOrBlank()) {
             parseTwitterSyndicationJson(json, url)?.let { if (hasReachableMediaOption(it)) return it }
         }
@@ -1871,12 +1855,16 @@ object OnlineVideoDownloaderService {
     private fun resolveViaHtmlMetadata(url: String, platform: String): ResolvedVideoSource? {
         val uas = listOf(
             DESKTOP_UA,
-            BROWSER_UA,
             "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
         )
         for (ua in uas) {
             val parsed = runCatching {
-                val html = HighSpeedDownloadEngine.fetchTextFast(url, userAgent = ua) ?: return@runCatching null
+                val html = HighSpeedDownloadEngine.fetchTextFast(
+                    urlStr = url,
+                    userAgent = ua,
+                    connectTimeoutMs = 4_500,
+                    readTimeoutMs = 6_000
+                ) ?: return@runCatching null
                 if (html.length < 100) return@runCatching null
 
                 val title = Regex("""<meta[^>]+(?:property|name)=["']og:title["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -1959,7 +1947,7 @@ object OnlineVideoDownloaderService {
         adGuardEnabled: Boolean
     ): ResolvedVideoSource? {
         val scanResult = runCatching {
-            withTimeoutOrNull(22_000L) {
+            withTimeoutOrNull(14_000L) {
                 withContext(Dispatchers.Main) {
                     suspendCancellableCoroutine<Pair<String?, List<SniffedVideoStream>>> { cont ->
                         val handler = Handler(Looper.getMainLooper())
@@ -1968,7 +1956,7 @@ object OnlineVideoDownloaderService {
                         val sniffed = Collections.synchronizedList(mutableListOf<SniffedVideoStream>())
 
                         val attached = runCatching {
-                            HiddenWebViewHost.createAndAttachWebView(context, allowImages = true)
+                            HiddenWebViewHost.createAndAttachWebView(context, allowImages = false)
                         }.getOrNull()
                         if (attached == null) {
                             if (cont.isActive) cont.resume(null to emptyList())
@@ -2047,8 +2035,8 @@ object OnlineVideoDownloaderService {
                                                 null
                                             )
                                         }
-                                    }, 1_100L)
-                                    scheduleMultiPoll(0, longArrayOf(2_000L, 2_500L, 3_000L, 3_500L))
+                                    }, 650L)
+                                    scheduleMultiPoll(0, longArrayOf(1_200L, 1_800L, 2_400L, 3_000L))
                                 }
 
                                 override fun onReceivedError(
@@ -2263,8 +2251,8 @@ object OnlineVideoDownloaderService {
         repeat(6) {
             val conn = (URL(curUrl).openConnection() as? HttpURLConnection ?: return@runCatching false).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 5_000
-                readTimeout = 6_000
+                connectTimeout = 3_500
+                readTimeout = 4_500
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", ua)
                 setRequestProperty("Accept", "*/*")
@@ -2309,13 +2297,13 @@ object OnlineVideoDownloaderService {
 
     private fun hasReachableMediaOption(source: ResolvedVideoSource): Boolean {
         val opts = source.videos.firstOrNull()?.options ?: return false
-        return opts.take(3).any { verifyOptionReachableAsMedia(it) }
+        return opts.take(2).any { verifyOptionReachableAsMedia(it) }
     }
 
     private fun filterPlayableMediaItems(items: List<DetectedWebVideoItem>): List<DetectedWebVideoItem> {
         return items.mapNotNull { item ->
             val checkedOpts = item.options.filterIndexed { idx, opt ->
-                if (idx < 3) verifyOptionReachableAsMedia(opt) else !HighSpeedDownloadEngine.isRejectedNonMediaMime(opt.mimeType)
+                if (idx < 2) verifyOptionReachableAsMedia(opt) else !HighSpeedDownloadEngine.isRejectedNonMediaMime(opt.mimeType)
             }
             val finalOpts = checkedOpts.ifEmpty { emptyList() }
             if (finalOpts.isEmpty()) null else item.copy(options = finalOpts)

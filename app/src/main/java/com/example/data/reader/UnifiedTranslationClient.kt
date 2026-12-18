@@ -250,13 +250,13 @@ object UnifiedTranslationClient {
 
     private val baseHttpClient: OkHttpClient by lazy {
         val dispatcher = okhttp3.Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
+            maxRequests = 48
+            maxRequestsPerHost = 20
         }
         OkHttpClient.Builder()
             .connectionPool(okhttp3.ConnectionPool(16, 2, TimeUnit.MINUTES))
             .dispatcher(dispatcher)
-            .connectTimeout(14, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -385,6 +385,35 @@ object UnifiedTranslationClient {
             TranslationApiFormat.OPENAI_COMPATIBLE,
             TranslationApiFormat.GEMINI_API -> if (isLowRamDevice) 2 else 3
             TranslationApiFormat.CUSTOM_REST_JSON -> if (isLowRamDevice) 1 else 2
+        }
+    }
+
+    /**
+     * Higher-throughput worker concurrency tailored for multi-page manga translation:
+     * pipelines OCR + bubble segmentation ahead of LLM/ML Kit inference and lets cloud APIs run 3-5 pages concurrently.
+     */
+    fun recommendedMangaWorkerConcurrency(
+        profile: TranslationProviderProfile,
+        isLowRamDevice: Boolean,
+        modelOverride: String = ""
+    ): Int {
+        if (profile.format == TranslationApiFormat.MLKIT_OFFLINE) {
+            val isLocalLlm = LocalProseTranslationManager.activeSpecOrNull(modelOverride) != null
+            return if (isLocalLlm) {
+                if (isLowRamDevice) 1 else 2
+            } else {
+                if (isLowRamDevice) 2 else 4
+            }
+        }
+        if (profile.maxConcurrency > 0) {
+            return profile.maxConcurrency.coerceIn(1, 8)
+        }
+        return when (profile.format) {
+            TranslationApiFormat.FREE_BUILTIN -> if (isLowRamDevice) 4 else 6
+            TranslationApiFormat.MLKIT_OFFLINE -> if (isLowRamDevice) 2 else 4
+            TranslationApiFormat.OPENAI_COMPATIBLE,
+            TranslationApiFormat.GEMINI_API -> if (isLowRamDevice) 3 else 5
+            TranslationApiFormat.CUSTOM_REST_JSON -> if (isLowRamDevice) 2 else 3
         }
     }
 
@@ -1497,7 +1526,16 @@ object UnifiedTranslationClient {
 
     internal fun shouldDisableGeminiThinking(modelId: String): Boolean {
         val norm = modelId.trim().removePrefix("models/").lowercase(Locale.ROOT)
-        return norm.startsWith("gemini-2.5-flash")
+        return norm.startsWith("gemini-2.5-flash") || norm.startsWith("gemini-3")
+    }
+
+    internal fun geminiThinkingBudget(modelId: String): Int? {
+        val norm = modelId.trim().removePrefix("models/").lowercase(Locale.ROOT)
+        return when {
+            shouldDisableGeminiThinking(norm) -> 0
+            norm.startsWith("gemini-2.5-pro") -> 128
+            else -> null
+        }
     }
 
     internal fun validateParsedCompleteness(
@@ -1593,7 +1631,7 @@ object UnifiedTranslationClient {
             contextWindow = contextWindow
         )
 
-        var useThinkingDisable = shouldDisableGeminiThinking(model)
+        var thinkingBudget: Int? = geminiThinkingBudget(model)
         var useResponseSchema = true
 
         fun buildBody(): String {
@@ -1616,8 +1654,8 @@ object UnifiedTranslationClient {
                     JSONObject().apply {
                         put("temperature", profile.temperature.toDouble().coerceIn(0.0, 1.5))
                         put("responseMimeType", "application/json")
-                        if (useThinkingDisable) {
-                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        if (thinkingBudget != null) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", thinkingBudget))
                         }
                         if (useResponseSchema) {
                             val itemSchema = JSONObject().apply {
@@ -1678,8 +1716,8 @@ object UnifiedTranslationClient {
                     val rawBody = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         if (code == 400 && compatFallbacks < 2) {
-                            if (useThinkingDisable && rawBody.contains("thinking", ignoreCase = true)) {
-                                useThinkingDisable = false
+                            if (thinkingBudget != null && rawBody.contains("thinking", ignoreCase = true)) {
+                                thinkingBudget = null
                                 compatFallbacks++
                                 continue
                             }
@@ -1891,21 +1929,18 @@ object UnifiedTranslationClient {
     ): String {
         val hasContext = contextWindow != null && !contextWindow.isEmpty
         return buildString {
-            appendLine("Eres un traductor literario profesional de novelas y libros al idioma destino: $targetLabel (idioma origen: $sourceLabel).")
+            appendLine("Traductor literario experto de $sourceLabel a $targetLabel.")
             if (!chapterTitle.isNullOrBlank()) {
-                appendLine("Capítulo actual: \"$chapterTitle\".")
+                appendLine("Capítulo: \"$chapterTitle\".")
             }
-            appendLine("Reglas obligatorias de calidad y fidelidad:")
-            appendLine("1. Comprende el contexto de la escena y traduce con prosa natural, fluida y literaria en $targetLabel. Evita traducciones literales palabra por palabra o frases artificiales.")
-            appendLine("2. Mantén consistentes los nombres propios, apellidos, lugares, títulos, objetos y términos recurrentes.")
-            appendLine("3. Respeta el género, la personalidad, el registro (tú/usted, formal/coloquial) y la forma de hablar de cada personaje.")
-            appendLine("4. Conserva el tono narrativo, las emociones, los matices y el estilo de diálogos (por ejemplo, raya de diálogo o comillas naturales en $targetLabel).")
-            appendLine("5. Traduce TODOS los elementos de \"segments\" conservando EXACTAMENTE su \"id\" y su orden. NO resumas, NO omitas, NO fusiones ni inventes contenido.")
-            appendLine("6. Conserva intactos todos los marcadores de formato en línea [[i]], [[/i]], [[b]], [[/b]], [[em]], [[/em]], [[strong]], [[/strong]] y [[br]] exactamente donde correspondan.")
+            appendLine("Reglas:")
+            appendLine("1. Prosa natural, fluida y fiel al tono, diálogos, género y nombres propios.")
+            appendLine("2. Traduce TODOS los \"segments\" manteniendo su \"id\" y orden exactos, sin omitir ni resumir.")
+            appendLine("3. Conserva intactos los marcadores [[i]], [[/i]], [[b]], [[/b]], [[em]], [[/em]], [[strong]], [[/strong]] y [[br]].")
             if (hasContext) {
-                appendLine("7. Los campos \"previousContext\" y \"glossary\" son SOLO referencia de continuidad. NO los vuelvas a traducir ni los incluyas dentro de \"translations\".")
+                appendLine("4. \"previousContext\" y \"glossary\" son SOLO referencia; no los traduzcas ni incluyas.")
             }
-            append("Devuelve ÚNICAMENTE JSON válido con esta estructura exacta: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<texto traducido>\"}]}")
+            append("Devuelve SOLO JSON válido: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<texto>\"}]}")
         }
     }
 
@@ -1924,13 +1959,20 @@ object UnifiedTranslationClient {
             MangaTranslationCatalog.labelForCode(sourceLang)
         }
 
+        val distinctDetectedLangs = if (isMangaMode) {
+            entries.mapNotNull { it.detectedSourceLang?.takeIf { s -> s.isNotBlank() } }.distinct()
+        } else {
+            emptyList()
+        }
+        val includePerItemLang = distinctDetectedLangs.size > 1
+
         val itemsArray = JSONArray().apply {
             for (e in entries) {
                 put(
                     JSONObject().apply {
                         put("id", e.id)
                         put(if (isMangaMode) "region" else "tag", e.tag)
-                        if (!e.detectedSourceLang.isNullOrBlank()) {
+                        if (includePerItemLang && !e.detectedSourceLang.isNullOrBlank()) {
                             put("detectedLang", e.detectedSourceLang)
                         }
                         if (isMangaMode && !e.continuesFromId.isNullOrBlank()) {
@@ -1948,17 +1990,16 @@ object UnifiedTranslationClient {
         val hasMangaContext = isMangaMode && contextWindow != null && !contextWindow.isEmpty
         val sysPrompt = if (isMangaMode) {
             buildString {
-                appendLine("Eres un traductor profesional de manga, webtoons y cómics al idioma destino: $targetLabel (idioma origen: $sourceLabel).")
-                appendLine("Reglas estrictas:")
-                appendLine("1. Lee primero TODOS los elementos de \"items\" en conjunto como una sola escena o diálogo continuo antes de traducir.")
-                appendLine("2. Elementos consecutivos o con el campo \"continuesFrom\" / mismo \"bubbleGroup\" pueden ser dos mitades de una misma burbuja o frase dividida por el OCR: tradúcelos de forma coherente entre sí (misma gramática, pronombres, género, tiempo verbal y tono).")
-                appendLine("3. Conserva EXACTAMENTE el \"id\" y el orden de cada elemento. NUNCA fusiones, omitas ni reordenes diálogos de distintos \"id\".")
-                appendLine("4. NO inventes coordenadas ni añadas explicaciones fuera del texto traducido.")
-                appendLine("5. Adapta diálogos de forma natural, expresiva y concisa; si \"region\" es \"SFX_ONOMATOPOEIA\", traduce o adapta brevemente la onomatopeya.")
+                appendLine("Traductor profesional de manga y cómics de $sourceLabel a $targetLabel.")
+                appendLine("Reglas:")
+                appendLine("1. Lee todos los \"items\" en conjunto para mantener coherencia en diálogos, tono y género.")
+                appendLine("2. Elementos con \"continuesFrom\" o igual \"bubbleGroup\" continúan una misma frase/burbuja; mantén coherencia gramatical.")
+                appendLine("3. Conserva cada \"id\" y su orden sin fusionar, omitir ni añadir notas.")
+                appendLine("4. Diálogos naturales y concisos; si \"region\" es \"SFX_ONOMATOPOEIA\", adapta brevemente la onomatopeya.")
                 if (hasMangaContext) {
-                    appendLine("6. El campo \"previousContext\" es SOLO referencia de continuidad de burbujas/páginas previas. NO lo traduzcas ni lo incluyas en \"translations\".")
+                    appendLine("5. \"previousContext\" es SOLO referencia; no lo incluyas en \"translations\".")
                 }
-                append("Devuelve EXCLUSIVAMENTE JSON válido con esta estructura exacta: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<traducción>\"}]}")
+                append("Devuelve SOLO JSON válido: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<traducción>\"}]}")
             }
         } else {
             buildBookSystemPrompt(sourceLabel, targetLabel, chapterTitle, contextWindow)

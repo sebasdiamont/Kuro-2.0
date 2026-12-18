@@ -3,6 +3,8 @@
  */
 package com.example.data.music
 
+import com.example.data.music.bitchord.BitChordHttp
+import com.example.data.music.bitchord.BitChordStreamResolver
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -12,19 +14,20 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
-import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 class KuroNewPipeAudioResolver : Downloader() {
 
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient by lazy {
+        BitChordHttp.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     @Throws(IOException::class)
     override fun execute(request: Request): Response {
@@ -74,11 +77,14 @@ class KuroNewPipeAudioResolver : Downloader() {
 
         fun init() {
             if (!initialized) {
-                try {
-                    NewPipe.init(KuroNewPipeAudioResolver())
+                runCatching {
+                    NewPipe.init(BitChordStreamResolver.getExtractorDownloader())
                     initialized = true
-                } catch (e: Exception) {
-                    e.printStackTrace()
+                }.onFailure {
+                    runCatching {
+                        NewPipe.init(KuroNewPipeAudioResolver())
+                        initialized = true
+                    }
                 }
             }
         }

@@ -9,6 +9,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.example.data.music.bitchord.BitChordStreamResolver
 import com.example.data.web.HiddenWebViewHost
 import kotlinx.coroutines.Dispatchers
 import okhttp3.ConnectionPool
@@ -18,6 +19,11 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 class KuroApplication : Application(), ImageLoaderFactory {
+
+    override fun onCreate() {
+        super.onCreate()
+        BitChordStreamResolver.installEarly(this)
+    }
 
     private fun mergeCookieHeaders(explicitCookie: String, liveCookie: String): String {
         if (explicitCookie.isBlank()) return liveCookie

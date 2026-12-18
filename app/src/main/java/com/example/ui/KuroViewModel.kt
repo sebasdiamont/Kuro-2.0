@@ -114,6 +114,7 @@ import com.example.data.music.MusicSearchResultType
 import com.example.data.music.MusicTrack
 import com.example.data.music.YtmAccountLibraryState
 import com.example.data.music.YtmAccountSession
+import com.example.data.music.YtmChannelOption
 import com.example.data.model.isProtectedDefaultBookmark
 import com.example.data.web.BackgroundBookTask
 import com.example.data.web.BackgroundTaskManager
@@ -354,6 +355,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _ytmLibraryState = MutableStateFlow(YtmAccountLibraryState())
     val ytmLibraryState: StateFlow<YtmAccountLibraryState> = _ytmLibraryState.asStateFlow()
+
+    private val _ytmChannels = MutableStateFlow<List<YtmChannelOption>>(emptyList())
+    val ytmChannels: StateFlow<List<YtmChannelOption>> = _ytmChannels.asStateFlow()
 
     data class MusicSearchUiState(
         val query: String = "",
@@ -8635,9 +8639,21 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             kuroMusicInnertube.fetchAccountProfile()
+            kuroMusicInnertube.fetchAvailableChannels().onSuccess { ch -> _ytmChannels.value = ch }
             showSnackbar("Cuenta de YouTube Music conectada")
             refreshMusicHome()
             loadYtmLibrary(force = true)
+        }
+    }
+
+    fun selectYtmChannel(channel: YtmChannelOption) {
+        kuroMusicInnertube.selectChannel(channel)
+        _ytmChannels.update { list -> list.map { it.copy(isSelected = it.pageId == channel.pageId && it.name == channel.name) } }
+        viewModelScope.launch {
+            kuroMusicInnertube.fetchAccountProfile()
+            refreshMusicHome()
+            loadYtmLibrary(force = true)
+            showSnackbar("Canal cambiado a ${channel.name}")
         }
     }
 
@@ -8645,6 +8661,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         ytmLibraryJob?.cancel()
         kuroMusicInnertube.accountManager.signOut(clearWebCookies = true)
         _ytmLibraryState.value = YtmAccountLibraryState()
+        _ytmChannels.value = emptyList()
         showSnackbar("Sesión de YouTube Music cerrada")
         refreshMusicHome()
     }
@@ -8662,6 +8679,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
     fun loadYtmLibrary(force: Boolean = true) {
         if (!ytmAccountSession.value.isSignedIn) {
             _ytmLibraryState.value = YtmAccountLibraryState()
+            _ytmChannels.value = emptyList()
             return
         }
         if (!force && _ytmLibraryState.value.isLoading) return
@@ -8670,6 +8688,9 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
         ytmLibraryJob = viewModelScope.launch {
             if (ytmAccountSession.value.accountName.isBlank()) {
                 kuroMusicInnertube.fetchAccountProfile()
+            }
+            if (_ytmChannels.value.isEmpty()) {
+                kuroMusicInnertube.fetchAvailableChannels().onSuccess { ch -> _ytmChannels.value = ch }
             }
             val res = kuroMusicInnertube.fetchUserYtmLibrary()
             res.onSuccess { lib ->
