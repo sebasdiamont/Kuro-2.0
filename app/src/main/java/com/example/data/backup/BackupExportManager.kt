@@ -38,6 +38,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -47,6 +48,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -91,6 +94,26 @@ object BackupExportManager {
             .ifBlank { fallback }
     }
 
+    private val precompressedZipExts = hashSetOf(
+        "jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "heif", "jxl"
+    )
+
+    private fun putStoredOrDeflatedBytes(zos: ZipOutputStream, entryPath: String, bytes: ByteArray) {
+        val entry = ZipEntry(entryPath)
+        val ext = entryPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (ext in precompressedZipExts && bytes.isNotEmpty()) {
+            entry.method = ZipEntry.STORED
+            entry.size = bytes.size.toLong()
+            entry.compressedSize = bytes.size.toLong()
+            entry.crc = CRC32().apply { update(bytes) }.value
+        } else {
+            entry.method = ZipEntry.DEFLATED
+        }
+        zos.putNextEntry(entry)
+        zos.write(bytes)
+        zos.closeEntry()
+    }
+
     suspend fun exportKuroBackupToUri(
         context: Context,
         destUri: Uri,
@@ -113,7 +136,8 @@ object BackupExportManager {
         val fileEntries = mutableListOf<BackupFileEntry>()
 
         context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
-            ZipOutputStream(rawOut).use { zos ->
+            ZipOutputStream(BufferedOutputStream(rawOut, 2 * 1024 * 1024)).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
                 selectedMangas.forEachIndexed { idx, manga ->
                     onProgress("Respaldando (${idx + 1}/${selectedMangas.size}): ${manga.title}")
 
@@ -220,7 +244,8 @@ object BackupExportManager {
         if (selectedMangas.isEmpty()) throw IllegalArgumentException("Selecciona al menos un título para exportar.")
 
         context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
-            ZipOutputStream(rawOut).use { zos ->
+            ZipOutputStream(BufferedOutputStream(rawOut, 2 * 1024 * 1024)).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
                 selectedMangas.forEachIndexed { idx, manga ->
                     onProgress("Exportando ZIP (${idx + 1}/${selectedMangas.size}): ${manga.title}")
                     val rootDir = sanitizeFileName(manga.title, "Kuro_${idx + 1}")
@@ -296,9 +321,7 @@ object BackupExportManager {
                     val folderName = sanitizeFileName(page.chapterFolderLabel, "Capítulo 1")
                     val entryPath = "$rootDir/$folderName/${String.format("%04d.%s", page.pageInChapter, page.ext)}"
                     page.readBytes()?.let { bytes ->
-                        zos.putNextEntry(ZipEntry(entryPath))
-                        zos.write(bytes)
-                        zos.closeEntry()
+                        putStoredOrDeflatedBytes(zos, entryPath, bytes)
                     }
                 }
             }
@@ -859,7 +882,8 @@ object BackupExportManager {
                     var globalPage = 0
                     var firstImgBytes: ByteArray? = null
 
-                    ZipOutputStream(FileOutputStream(outCbz)).use { outZos ->
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(outCbz), 2 * 1024 * 1024)).use { outZos ->
+                        outZos.setLevel(Deflater.BEST_SPEED)
                         byChapter.entries.forEachIndexed { chIdx, (chFolder, chPaths) ->
                             val sortedPaths = chPaths.sortedWith(FileParserService::naturalCompare)
                             val chStart = globalPage + 1
@@ -877,9 +901,7 @@ object BackupExportManager {
                                 } else {
                                     String.format("%04d.%s", chCount, ext)
                                 }
-                                outZos.putNextEntry(ZipEntry(targetEntry))
-                                outZos.write(bytes)
-                                outZos.closeEntry()
+                                putStoredOrDeflatedBytes(outZos, targetEntry, bytes)
                             }
 
                             if (chCount > 0) {

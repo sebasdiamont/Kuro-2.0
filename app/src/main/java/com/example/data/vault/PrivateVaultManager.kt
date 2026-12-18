@@ -34,6 +34,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -551,10 +552,11 @@ class PrivateVaultManager(private val context: Context) {
     }
 
     internal fun packageDirectoryToCbz(rootDir: File, orderedFiles: List<File>, destZip: File) {
-        val buf = ByteArray(64 * 1024)
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip))).use { zos ->
+        val precompressedExts = hashSetOf("jpg", "jpeg", "png", "webp", "gif", "avif", "heic", "heif", "jxl")
+        val buf = ByteArray(256 * 1024)
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 2 * 1024 * 1024)).use { zos ->
             zos.setLevel(Deflater.BEST_SPEED)
-            val usedEntries = HashSet<String>()
+            val usedEntries = HashSet<String>(orderedFiles.size * 2)
             orderedFiles.forEachIndexed { idx, imgFile ->
                 val rel = runCatching {
                     imgFile.relativeTo(rootDir).path.replace('\\', '/').trimStart('/')
@@ -566,12 +568,43 @@ class PrivateVaultManager(private val context: Context) {
                     entryName = String.format(Locale.US, "%04d_%s", idx + 1, imgFile.name)
                     usedEntries.add(entryName)
                 }
-                zos.putNextEntry(ZipEntry(entryName))
-                BufferedInputStream(FileInputStream(imgFile), 64 * 1024).use { bis ->
-                    var n = bis.read(buf)
+                val ext = imgFile.extension.lowercase(Locale.ROOT)
+                val fileSize = imgFile.length()
+                val entry = ZipEntry(entryName)
+                if (ext in precompressedExts && fileSize > 0L) {
+                    if (fileSize <= 2L * 1024L * 1024L) {
+                        val bytes = FileInputStream(imgFile).use { it.readBytes() }
+                        val crc = CRC32().apply { update(bytes) }.value
+                        entry.method = ZipEntry.STORED
+                        entry.size = bytes.size.toLong()
+                        entry.compressedSize = bytes.size.toLong()
+                        entry.crc = crc
+                        zos.putNextEntry(entry)
+                        zos.write(bytes)
+                        zos.closeEntry()
+                        return@forEachIndexed
+                    }
+                    val crc = CRC32()
+                    FileInputStream(imgFile).use { fis ->
+                        var n = fis.read(buf)
+                        while (n >= 0) {
+                            if (n > 0) crc.update(buf, 0, n)
+                            n = fis.read(buf)
+                        }
+                    }
+                    entry.method = ZipEntry.STORED
+                    entry.size = fileSize
+                    entry.compressedSize = fileSize
+                    entry.crc = crc.value
+                } else {
+                    entry.method = ZipEntry.DEFLATED
+                }
+                zos.putNextEntry(entry)
+                FileInputStream(imgFile).use { fis ->
+                    var n = fis.read(buf)
                     while (n >= 0) {
                         if (n > 0) zos.write(buf, 0, n)
-                        n = bis.read(buf)
+                        n = fis.read(buf)
                     }
                 }
                 zos.closeEntry()

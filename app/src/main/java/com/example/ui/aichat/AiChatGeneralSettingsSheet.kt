@@ -36,12 +36,15 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
@@ -50,6 +53,8 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +84,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.aichat.AI_CHAT_MAX_PERSONAS
 import com.example.data.aichat.AI_CHAT_PROVIDER_ON_DEVICE_ID
 import com.example.data.aichat.AiChatLocalModel
 import com.example.data.aichat.AiChatLocalModelValidator
@@ -88,6 +94,7 @@ import com.example.data.aichat.AiChatProxyConfig
 import com.example.data.aichat.AiChatRepoDownloadStatus
 import com.example.data.aichat.AiChatUncensoredCatalog
 import com.example.data.aichat.AiChatUrlValidator
+import com.example.data.aichat.AiChatUserPersona
 import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationAuthMode
 import com.example.data.model.TranslationProviderProfile
@@ -127,6 +134,8 @@ fun AiChatGeneralSettingsSheet(
     var creatingProvider by remember { mutableStateOf(false) }
     var editingLocalModel by remember { mutableStateOf<AiChatLocalModel?>(null) }
     var deletingLocalModel by remember { mutableStateOf<AiChatLocalModel?>(null) }
+    var creatingPersona by remember { mutableStateOf(false) }
+    var editingPersona by remember { mutableStateOf<AiChatUserPersona?>(null) }
     var confirmClearAllChats by remember { mutableStateOf(false) }
 
     val globalBgPicker = rememberLauncherForActivityResult(
@@ -293,8 +302,8 @@ fun AiChatGeneralSettingsSheet(
 
                         AiChatSettingsMenuRow(
                             icon = Icons.Default.Person,
-                            title = "Tu nombre, estilo y respuestas",
-                            subtitle = "Tú: ${global.userDisplayName} · Temp ${global.defaultGenerationParams.temperature} · ${global.defaultGenerationParams.maxOutputTokens} tokens",
+                            title = "Tu nombre, Personas y estilo",
+                            subtitle = "Tú: ${global.userDisplayName} · ${global.personas.size}/$AI_CHAT_MAX_PERSONAS personas · Temp ${global.defaultGenerationParams.temperature}",
                             onClick = { section = 3 }
                         )
 
@@ -1122,12 +1131,12 @@ fun AiChatGeneralSettingsSheet(
 
                         AiChatSectionCard(
                             title = "Identidad del usuario",
-                            subtitle = "Se sustituye automáticamente en {{user}} dentro de los mensajes y fichas."
+                            subtitle = "Se sustituye en {{user}} cuando no hay una persona activa."
                         ) {
                             OutlinedTextField(
                                 value = userNameDraft,
                                 onValueChange = { raw ->
-                                    userNameDraft = raw.take(60)
+                                    userNameDraft = raw
                                     aiChatViewModel.updateGlobalConfig {
                                         it.copy(userDisplayName = raw.trim().ifEmpty { "Usuario" })
                                     }
@@ -1137,6 +1146,135 @@ fun AiChatGeneralSettingsSheet(
                                 colors = kuroTextFieldColors(kuro),
                                 modifier = Modifier.fillMaxWidth()
                             )
+                        }
+
+                        val defaultPersonaObj = global.defaultPersonaId?.let { defId ->
+                            global.personas.firstOrNull { it.id == defId }
+                        }
+                        AiChatSectionCard(
+                            title = "Personas (${global.personas.size} / $AI_CHAT_MAX_PERSONAS)",
+                            subtitle = if (defaultPersonaObj != null) {
+                                "Por defecto: «${defaultPersonaObj.name}». Puedes cambiarla en cada chat desde el selector del compositor."
+                            } else {
+                                "Crea perfiles de usuario detallados (hasta $AI_CHAT_MAX_PERSONAS) y elige uno por defecto o por mensaje sin gastar tokens extra."
+                            }
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = { creatingPersona = true },
+                                    enabled = global.personas.size < AI_CHAT_MAX_PERSONAS,
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (global.personas.size >= AI_CHAT_MAX_PERSONAS) {
+                                            "Límite de $AI_CHAT_MAX_PERSONAS alcanzado"
+                                        } else {
+                                            "Nueva persona"
+                                        }
+                                    )
+                                }
+                                if (defaultPersonaObj != null) {
+                                    OutlinedButton(
+                                        onClick = { aiChatViewModel.setDefaultPersona(null) }
+                                    ) {
+                                        Text("Quitar por defecto")
+                                    }
+                                }
+                            }
+
+                            if (global.personas.isEmpty()) {
+                                Text(
+                                    text = "Aún no has creado ninguna persona. Añade una para describir tu apariencia, rol o trasfondo.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textMuted
+                                )
+                            } else {
+                                global.personas.forEach { persona ->
+                                    val isDefault = global.defaultPersonaId == persona.id
+                                    Surface(
+                                        color = if (isDefault) kuro.accentSubtle else kuro.bgElevated,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(
+                                                1.dp,
+                                                if (isDefault) kuro.accent else kuro.border,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    aiChatViewModel.setDefaultPersona(if (isDefault) null else persona.id)
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isDefault) Icons.Default.Star else Icons.Default.StarBorder,
+                                                    contentDescription = if (isDefault) "Quitar persona por defecto" else "Usar por defecto",
+                                                    tint = if (isDefault) kuro.accentSecondary else kuro.textMuted,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = persona.name,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = kuro.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (isDefault) {
+                                                        Text(
+                                                            text = "Por defecto",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = kuro.accentSecondary,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                    }
+                                                }
+                                                if (persona.description.isNotBlank()) {
+                                                    Text(
+                                                        text = persona.description,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = kuro.textSecondary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = { editingPersona = persona },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Editar persona", tint = kuro.textSecondary, modifier = Modifier.size(16.dp))
+                                            }
+                                            IconButton(
+                                                onClick = { aiChatViewModel.deleteUserPersona(persona.id) },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Eliminar persona", tint = kuro.danger.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         AiChatGenerationParamsEditorContent(
@@ -1155,7 +1293,7 @@ fun AiChatGeneralSettingsSheet(
                                 onValueChange = { raw ->
                                     sysDraft = raw
                                     aiChatViewModel.updateGlobalConfig {
-                                        it.copy(defaultExtraInstructions = it.defaultExtraInstructions.copy(systemInstructions = raw.take(4000)))
+                                        it.copy(defaultExtraInstructions = it.defaultExtraInstructions.copy(systemInstructions = raw))
                                     }
                                 },
                                 label = { Text("Instrucciones del sistema (todas las charlas)") },
@@ -1169,7 +1307,7 @@ fun AiChatGeneralSettingsSheet(
                                 onValueChange = { raw ->
                                     styleDraft = raw
                                     aiChatViewModel.updateGlobalConfig {
-                                        it.copy(defaultExtraInstructions = it.defaultExtraInstructions.copy(personalityAndStyle = raw.take(4000)))
+                                        it.copy(defaultExtraInstructions = it.defaultExtraInstructions.copy(personalityAndStyle = raw))
                                     }
                                 },
                                 label = { Text("Estilo general de respuesta") },
@@ -1345,10 +1483,41 @@ fun AiChatGeneralSettingsSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = kuro.textSecondary
                             )
+                            var linkDraft by remember { mutableStateOf("") }
                             OutlinedButton(onClick = onImportCharacter, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Importar personaje desde JSON")
+                                Text("Importar personaje desde JSON / PNG")
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = linkDraft,
+                                    onValueChange = { linkDraft = it },
+                                    label = { Text("Enlace público (JanitorAI, Chub, JSON)") },
+                                    placeholder = { Text("https://janitorai.com/characters/...") },
+                                    singleLine = true,
+                                    colors = kuroTextFieldColors(kuro),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = {
+                                        val url = linkDraft
+                                        linkDraft = ""
+                                        aiChatViewModel.importCharacterFromUrl(url)
+                                    },
+                                    enabled = !state.isImportingFromLink && linkDraft.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+                                ) {
+                                    if (state.isImportingFromLink) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                    } else {
+                                        Icon(Icons.Default.Link, contentDescription = "Importar desde enlace", modifier = Modifier.size(18.dp))
+                                    }
+                                }
                             }
                             Text(
                                 text = "Para exportar un personaje, abre «Editar personaje» desde el menú lateral. Las exportaciones jamás incluyen claves API.",
@@ -1457,6 +1626,111 @@ fun AiChatGeneralSettingsSheet(
             }
         )
     }
+
+    if (creatingPersona || editingPersona != null) {
+        AiChatPersonaEditorDialog(
+            initial = editingPersona,
+            isCurrentlyDefault = editingPersona != null && global.defaultPersonaId == editingPersona?.id,
+            onDismiss = {
+                creatingPersona = false
+                editingPersona = null
+            },
+            onSave = { pName, pDesc, setAsDefault ->
+                aiChatViewModel.saveUserPersona(
+                    personaId = editingPersona?.id,
+                    name = pName,
+                    description = pDesc,
+                    setAsDefault = setAsDefault
+                )
+                creatingPersona = false
+                editingPersona = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun AiChatPersonaEditorDialog(
+    initial: AiChatUserPersona?,
+    isCurrentlyDefault: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (name: String, description: String, setAsDefault: Boolean) -> Unit
+) {
+    val kuro = LocalKuroColors.current
+    var pName by remember(initial?.id) { mutableStateOf(initial?.name.orEmpty()) }
+    var pDesc by remember(initial?.id) { mutableStateOf(initial?.description.orEmpty()) }
+    var makeDefault by remember(initial?.id) { mutableStateOf(isCurrentlyDefault) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = kuro.bgElevated,
+        title = {
+            Text(
+                text = if (initial == null) "Nueva persona" else "Editar persona",
+                color = kuro.textPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = pName,
+                    onValueChange = { pName = it },
+                    label = { Text("Nombre de la persona *") },
+                    placeholder = { Text("Ej.: Alex, Viajero, Detective…") },
+                    singleLine = true,
+                    colors = kuroTextFieldColors(kuro),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = pDesc,
+                    onValueChange = { pDesc = it },
+                    label = { Text("Descripción del usuario") },
+                    placeholder = { Text("Apariencia, personalidad, rol, relación con el personaje…") },
+                    minLines = 3,
+                    maxLines = 10,
+                    colors = kuroTextFieldColors(kuro),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { makeDefault = !makeDefault }
+                ) {
+                    Checkbox(
+                        checked = makeDefault,
+                        onCheckedChange = { makeDefault = it },
+                        colors = CheckboxDefaults.colors(checkedColor = kuro.accent, uncheckedColor = kuro.textMuted)
+                    )
+                    Text(
+                        text = "Establecer como persona por defecto",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = kuro.textPrimary
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(pName, pDesc, makeDefault) },
+                enabled = pName.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent)
+            ) {
+                Text(if (initial == null) "Crear" else "Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = kuro.textSecondary)
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

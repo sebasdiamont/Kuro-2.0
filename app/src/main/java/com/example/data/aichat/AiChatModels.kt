@@ -36,6 +36,7 @@ const val AI_CHAT_DEFAULT_USER_NAME = "Usuario"
 const val AI_CHAT_MAX_IMPORT_BYTES = 8 * 1024 * 1024 // 8 MB
 const val AI_CHAT_MAX_MEDIA_BYTES = 12 * 1024 * 1024 // 12 MB
 const val AI_CHAT_EXPORT_SCHEMA_VERSION = 1
+const val AI_CHAT_MAX_PERSONAS = 100
 
 data class AiChatProviderCapabilities(
     val supportsTemperature: Boolean = true,
@@ -552,6 +553,15 @@ data class AiChatCharacterOverrides(
 }
 
 @Serializable
+data class AiChatUserPersona(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val createdAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
 data class AiChatCharacter(
     val id: String,
     val name: String,
@@ -561,12 +571,16 @@ data class AiChatCharacter(
     val behaviorInstructions: String = "",
     val scenario: String = "",
     val firstMessage: String = "",
+    val alternateGreetings: List<String> = emptyList(),
     val exampleDialogues: String = "",
     val extraModelInstructions: String = "",
     val overrides: AiChatCharacterOverrides = AiChatCharacterOverrides(),
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L
-)
+) {
+    fun allGreetings(): List<String> =
+        (listOf(firstMessage) + alternateGreetings).filter { it.isNotBlank() }
+}
 
 /**
  * Portable JSON card for exporting/importing characters.
@@ -581,30 +595,33 @@ data class AiChatCharacterExport(
     val behaviorInstructions: String = "",
     val scenario: String = "",
     val firstMessage: String = "",
+    val alternateGreetings: List<String> = emptyList(),
     val exampleDialogues: String = "",
     val extraModelInstructions: String = "",
     val extraInstructions: AiChatExtraInstructions = AiChatExtraInstructions.EMPTY
 ) {
     fun toCharacter(newId: String, nowMs: Long, fallbackName: String = ""): AiChatCharacter {
-        val resolvedName = name.trim().ifEmpty { fallbackName.trim() }.take(80).ifEmpty { "Personaje importado" }
+        val resolvedName = name.trim().ifEmpty { fallbackName.trim() }.ifEmpty { "Personaje importado" }
+        val cleanAlternates = alternateGreetings.filter { it.isNotBlank() && it != firstMessage }
         return AiChatCharacter(
             id = newId,
             name = resolvedName,
             avatarPath = null, // Never import arbitrary local filesystem paths
-            description = description.take(6000),
-            personality = personality.take(6000),
-            behaviorInstructions = behaviorInstructions.take(6000),
-            scenario = scenario.take(6000),
-            firstMessage = firstMessage.take(8000),
-            exampleDialogues = exampleDialogues.take(8000),
-            extraModelInstructions = extraModelInstructions.take(6000),
+            description = description,
+            personality = personality,
+            behaviorInstructions = behaviorInstructions,
+            scenario = scenario,
+            firstMessage = firstMessage,
+            alternateGreetings = cleanAlternates,
+            exampleDialogues = exampleDialogues,
+            extraModelInstructions = extraModelInstructions,
             overrides = AiChatCharacterOverrides(
                 extraInstructions = if (extraInstructions.isBlank) null else AiChatExtraInstructions(
-                    characterInstructions = extraInstructions.characterInstructions.take(4000),
-                    systemInstructions = extraInstructions.systemInstructions.take(4000),
-                    personalityAndStyle = extraInstructions.personalityAndStyle.take(4000),
-                    messageFormat = extraInstructions.messageFormat.take(3000),
-                    additionalContext = extraInstructions.additionalContext.take(4000)
+                    characterInstructions = extraInstructions.characterInstructions,
+                    systemInstructions = extraInstructions.systemInstructions,
+                    personalityAndStyle = extraInstructions.personalityAndStyle,
+                    messageFormat = extraInstructions.messageFormat,
+                    additionalContext = extraInstructions.additionalContext
                 )
             ),
             createdAtMs = nowMs,
@@ -621,6 +638,7 @@ fun AiChatCharacter.toExportCard(): AiChatCharacterExport = AiChatCharacterExpor
     behaviorInstructions = behaviorInstructions,
     scenario = scenario,
     firstMessage = firstMessage,
+    alternateGreetings = alternateGreetings,
     exampleDialogues = exampleDialogues,
     extraModelInstructions = extraModelInstructions,
     extraInstructions = overrides.extraInstructions ?: AiChatExtraInstructions.EMPTY
@@ -736,13 +754,19 @@ object AiChatCharacterImportParser {
         val scenario = firstText(
             "scenario", "world_scenario", "context", "setting", "escenario", "contexto"
         )
-        val firstMessage = firstText(
+        val rawAlternateGreetings = (
+            extractAllArrayStrings(findKeyCaseInsensitive(primary, "alternate_greetings")) +
+                extractAllArrayStrings(findKeyCaseInsensitive(primary, "alternateGreetings")) +
+                extractAllArrayStrings(findKeyCaseInsensitive(primary, "greetings")) +
+                extractAllArrayStrings(findKeyCaseInsensitive(outer, "alternate_greetings")) +
+                extractAllArrayStrings(findKeyCaseInsensitive(outer, "alternateGreetings"))
+            ).distinct()
+        val rawFirstMessage = firstText(
             "firstMessage", "first_message", "first_mes", "char_greeting",
             "greeting", "welcome", "intro", "primer_mensaje", "saludo"
-        ).ifBlank {
-            extractFirstArrayString(findKeyCaseInsensitive(primary, "alternate_greetings"))
-                .ifBlank { extractFirstArrayString(findKeyCaseInsensitive(outer, "alternate_greetings")) }
-        }
+        )
+        val firstMessage = rawFirstMessage.ifBlank { rawAlternateGreetings.firstOrNull().orEmpty() }
+        val alternateGreetings = rawAlternateGreetings.filter { it.isNotBlank() && it != firstMessage }
         val exampleDialogues = firstText(
             "exampleDialogues", "example_dialogues", "mes_example",
             "example_dialogue", "examples", "dialogues", "ejemplos"
@@ -781,6 +805,7 @@ object AiChatCharacterImportParser {
             behaviorInstructions.isBlank() &&
             scenario.isBlank() &&
             firstMessage.isBlank() &&
+            alternateGreetings.isEmpty() &&
             exampleDialogues.isBlank() &&
             extraModelInstructions.isBlank() &&
             extraInstructions.isBlank
@@ -808,6 +833,7 @@ object AiChatCharacterImportParser {
             behaviorInstructions = behaviorInstructions,
             scenario = scenario,
             firstMessage = firstMessage,
+            alternateGreetings = alternateGreetings,
             exampleDialogues = exampleDialogues,
             extraModelInstructions = extraModelInstructions,
             extraInstructions = extraInstructions
@@ -838,12 +864,15 @@ object AiChatCharacterImportParser {
         }
     }
 
-    private fun extractFirstArrayString(el: JsonElement?): String {
-        val arr = el as? JsonArray ?: return ""
-        return arr.firstNotNullOfOrNull { item ->
+    private fun extractAllArrayStrings(el: JsonElement?): List<String> {
+        val arr = el as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
             (item as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() && it != "null" }?.trim()
-        }.orEmpty()
+        }
     }
+
+    private fun extractFirstArrayString(el: JsonElement?): String =
+        extractAllArrayStrings(el).firstOrNull().orEmpty()
 
     private fun extractCharacterBookSummary(bookEl: JsonElement?): String {
         val book = bookEl as? JsonObject ?: return ""
@@ -880,8 +909,17 @@ data class AiChatMessage(
     val content: String,
     val createdAtMs: Long = 0L,
     val editedAtMs: Long? = null,
-    val isError: Boolean = false
-)
+    val isError: Boolean = false,
+    val swipes: List<String> = emptyList(),
+    val activeSwipeIndex: Int = 0,
+    val isGreeting: Boolean = false
+) {
+    val resolvedSwipes: List<String>
+        get() = if (swipes.isNotEmpty()) swipes else listOf(content)
+
+    val resolvedSwipeIndex: Int
+        get() = activeSwipeIndex.coerceIn(0, resolvedSwipes.lastIndex.coerceAtLeast(0))
+}
 
 @Serializable
 data class AiChatConversation(
@@ -891,7 +929,8 @@ data class AiChatConversation(
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     val memory: AiChatConversationMemory = AiChatConversationMemory(),
-    val messages: List<AiChatMessage> = emptyList()
+    val messages: List<AiChatMessage> = emptyList(),
+    val activePersonaId: String? = null
 )
 
 @Serializable
@@ -948,6 +987,8 @@ data class AiChatGlobalConfig(
     val translationProviderId: String? = null,
     val translationModelId: String? = null,
     val userDisplayName: String = AI_CHAT_DEFAULT_USER_NAME,
+    val personas: List<AiChatUserPersona> = emptyList(),
+    val defaultPersonaId: String? = null,
     val proxy: AiChatProxyConfig = AiChatProxyConfig(),
     val defaultGenerationParams: AiChatGenerationParams = AiChatGenerationParams.DEFAULT,
     val defaultAppearance: AiChatAppearance = AiChatAppearance.DEFAULT,
@@ -962,6 +1003,21 @@ data class AiChatGlobalConfig(
         if (base.any { it.format == AiChatProviderFormat.LOCAL_PRIVATE_MODEL }) return base
         val onDevice = DEFAULT_AI_CHAT_PROVIDERS.first { it.id == AI_CHAT_PROVIDER_ON_DEVICE_ID }
         return base + onDevice
+    }
+
+    fun resolvePersonaFor(conversation: AiChatConversation?): AiChatUserPersona? {
+        return when (val overrideId = conversation?.activePersonaId) {
+            "" -> null // Explicitly using base userDisplayName without persona
+            null -> defaultPersonaId?.let { defId -> personas.firstOrNull { it.id == defId } }
+            else -> personas.firstOrNull { it.id == overrideId }
+                ?: defaultPersonaId?.let { defId -> personas.firstOrNull { it.id == defId } }
+        }
+    }
+
+    fun resolveEffectiveUserName(conversation: AiChatConversation?): String {
+        val personaName = resolvePersonaFor(conversation)?.name?.trim().orEmpty()
+        if (personaName.isNotEmpty()) return personaName
+        return userDisplayName.trim().ifEmpty { AI_CHAT_DEFAULT_USER_NAME }
     }
 }
 
@@ -1084,13 +1140,15 @@ object AiChatPromptBuilder {
         character: AiChatCharacter,
         effective: AiChatEffectiveConfig,
         memory: AiChatConversationMemory,
-        userName: String
+        userName: String,
+        activePersona: AiChatUserPersona? = null
     ): String {
+        val effectiveUserName = activePersona?.name?.trim()?.ifEmpty { null } ?: userName
         val sections = mutableListOf<String>()
         val seen = linkedSetOf<String>()
 
         fun addSection(header: String, rawBody: String) {
-            val cleaned = replacePlaceholders(rawBody.trim(), character.name, userName)
+            val cleaned = replacePlaceholders(rawBody.trim(), character.name, effectiveUserName)
             if (cleaned.isEmpty()) return
             val key = "$header::${cleaned.lowercase()}"
             if (seen.add(key)) {
@@ -1105,6 +1163,16 @@ object AiChatPromptBuilder {
         addSection("Escenario y contexto", character.scenario)
         addSection("Diálogos de ejemplo", character.exampleDialogues)
         addSection("Instrucciones adicionales del personaje", character.extraModelInstructions)
+
+        if (activePersona != null) {
+            val pName = activePersona.name.trim()
+            val pDesc = activePersona.description.trim()
+            if (pDesc.isNotEmpty()) {
+                addSection("Usuario ($pName)", pDesc)
+            } else if (pName.isNotEmpty()) {
+                addSection("Usuario", pName)
+            }
+        }
 
         // Combine global & per-character instructions cleanly without duplicates.
         val g = effective.globalInstructions
@@ -1141,9 +1209,11 @@ object AiChatPromptBuilder {
         character: AiChatCharacter,
         conversation: AiChatConversation,
         effective: AiChatEffectiveConfig,
-        userName: String
+        userName: String,
+        activePersona: AiChatUserPersona? = null
     ): AiChatBuiltPrompt {
-        val systemPrompt = buildSystemPrompt(character, effective, conversation.memory, userName)
+        val effectiveUserName = activePersona?.name?.trim()?.ifEmpty { null } ?: userName
+        val systemPrompt = buildSystemPrompt(character, effective, conversation.memory, effectiveUserName, activePersona)
         val validMessages = conversation.messages
             .filter { !it.isError && it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
 
@@ -1154,7 +1224,7 @@ object AiChatPromptBuilder {
         val mapped = windowed.map { msg ->
             AiChatPromptMessage(
                 role = msg.role,
-                content = replacePlaceholders(msg.content, character.name, userName)
+                content = replacePlaceholders(msg.content, character.name, effectiveUserName)
             )
         }
         return AiChatBuiltPrompt(

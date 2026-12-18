@@ -1259,6 +1259,7 @@ fun KuroLibraryApp(
                         }
 
                         if (musicPlayerState.currentTrack != null &&
+                            !musicPlayerState.isMiniPlayerDismissed &&
                             !uiState.showMusicPlayerSheet &&
                             uiState.activeVideo == null &&
                             (activeReader == null || uiState.isReaderMinimized)
@@ -1270,7 +1271,8 @@ fun KuroLibraryApp(
                                 onNext = viewModel.musicPlayerController::playNext,
                                 onToggleFavorite = viewModel::toggleMusicFavorite,
                                 onStop = viewModel.musicPlayerController::stopPlayback,
-                                onPrevious = viewModel.musicPlayerController::playPrevious
+                                onPrevious = viewModel.musicPlayerController::playPrevious,
+                                onDismiss = viewModel.musicPlayerController::dismissMiniPlayer
                             )
                         }
                     }

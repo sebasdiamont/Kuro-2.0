@@ -167,7 +167,8 @@ data class MusicPlayerUiState(
     val sleepTimerEndElapsedMs: Long? = null,
     val equalizerPreset: KuroMusicEqualizerPreset = KuroMusicEqualizerPreset.FLAT,
     val audioCodecLabel: String = "",
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isMiniPlayerDismissed: Boolean = false
 )
 
 @Serializable

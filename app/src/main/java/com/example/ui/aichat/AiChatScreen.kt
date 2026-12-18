@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +48,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -58,8 +62,10 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -71,6 +77,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -452,6 +460,7 @@ fun AiChatScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = kuro.textSecondary
                         )
+                        var emptyLinkUrl by remember { mutableStateOf("") }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Button(
                                 onClick = { creatingCharacter = true },
@@ -462,11 +471,45 @@ fun AiChatScreen(
                                 Text("Crear personaje")
                             }
                             OutlinedButton(
-                                onClick = { importCharacterLauncher.launch(arrayOf("application/json", "*/*")) }
+                                onClick = { importCharacterLauncher.launch(arrayOf("application/json", "image/png", "*/*")) }
                             ) {
                                 Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Importar JSON")
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp)
+                                .padding(top = 4.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = emptyLinkUrl,
+                                onValueChange = { emptyLinkUrl = it },
+                                placeholder = { Text("Enlace público (JanitorAI, Chub, JSON…)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = kuroTextFieldColors(kuro),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val target = emptyLinkUrl
+                                    emptyLinkUrl = ""
+                                    aiChatViewModel.importCharacterFromUrl(target)
+                                },
+                                enabled = !state.isImportingFromLink && emptyLinkUrl.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = kuro.accent),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)
+                            ) {
+                                if (state.isImportingFromLink) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Default.Link, contentDescription = "Crear desde enlace", modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -474,8 +517,12 @@ fun AiChatScreen(
             } else {
                 val messages = activeConversation?.messages.orEmpty()
                 val lastAssistantId = remember(messages) {
-                    messages.lastOrNull { it.role == "assistant" }?.id
+                    messages.lastOrNull { it.role == "assistant" && !it.isGreeting && !it.isError }?.id
                 }
+                val characterGreetings = remember(activeCharacter.id, activeCharacter.firstMessage, activeCharacter.alternateGreetings) {
+                    activeCharacter.allGreetings()
+                }
+                val hasUserMessage = remember(messages) { messages.any { it.role == "user" } }
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
@@ -485,15 +532,27 @@ fun AiChatScreen(
                         .fillMaxWidth()
                 ) {
                     val currentTxModelKey = "${effective.translationProvider.id}:${effective.translationModelId}"
-                    items(messages, key = { it.id }) { msg ->
+                    itemsIndexed(messages, key = { _, m -> m.id }) { index, msg ->
                         val isSelected = selectedMessageId == msg.id
+                        val isGreetingMsg = msg.isGreeting ||
+                            (index == 0 && msg.role == "assistant" && !msg.isError && msg.editedAtMs == null && !hasUserMessage && characterGreetings.size > 1)
+                        val effectiveSwipes = if (isGreetingMsg && msg.swipes.isEmpty() && characterGreetings.isNotEmpty()) {
+                            characterGreetings
+                        } else {
+                            msg.resolvedSwipes
+                        }
+                        val effectiveSwipeIndex = msg.activeSwipeIndex.coerceIn(0, effectiveSwipes.lastIndex.coerceAtLeast(0))
                         AiChatMessageBubble(
                             message = msg,
                             character = activeCharacter,
-                            userName = state.globalConfig.userDisplayName,
+                            userName = state.effectiveUserName,
                             appearance = appearance,
                             showActions = isSelected || msg.isError,
-                            canRegenerate = !isGenerating && msg.role == "assistant" && msg.id == lastAssistantId,
+                            isGenerating = isGenerating,
+                            isGreetingMessage = isGreetingMsg,
+                            swipeList = effectiveSwipes,
+                            swipeIndex = effectiveSwipeIndex,
+                            canRegenerate = !isGenerating && msg.role == "assistant" && !isGreetingMsg && msg.id == lastAssistantId,
                             translation = state.translationsByMessageId[msg.id],
                             currentTxModelKey = currentTxModelKey,
                             onToggleActions = {
@@ -507,7 +566,21 @@ fun AiChatScreen(
                             onToggleTranslationVisible = { aiChatViewModel.toggleMessageTranslationVisibility(msg.id) },
                             onDismissTranslation = { aiChatViewModel.dismissMessageTranslation(msg.id) },
                             onEdit = { editingMessage = msg },
-                            onRegenerate = { aiChatViewModel.regenerateLastAssistantMessage() },
+                            onRegenerate = { aiChatViewModel.regenerateLastAssistantMessage(msg.id) },
+                            onSwipePrev = {
+                                aiChatViewModel.switchMessageSwipe(
+                                    messageId = msg.id,
+                                    delta = -1,
+                                    syncSwipes = if (isGreetingMsg) effectiveSwipes else null
+                                )
+                            },
+                            onSwipeNext = {
+                                aiChatViewModel.switchMessageSwipe(
+                                    messageId = msg.id,
+                                    delta = +1,
+                                    syncSwipes = if (isGreetingMsg) effectiveSwipes else null
+                                )
+                            },
                             onDelete = { aiChatViewModel.deleteMessage(msg.id) }
                         )
                     }
@@ -528,12 +601,174 @@ fun AiChatScreen(
             Surface(color = kuro.bgSurface.copy(alpha = 0.96f), modifier = Modifier.fillMaxWidth()) {
                 Column {
                     HorizontalDivider(color = kuro.border)
+                    if (activeCharacter != null) {
+                        var personaMenuExpanded by remember { mutableStateOf(false) }
+                        val activePersona = state.activePersona
+                        val defaultPersona = state.globalConfig.defaultPersonaId?.let { defId ->
+                            state.globalConfig.personas.firstOrNull { it.id == defId }
+                        }
+                        val activePersonaDisplay = when {
+                            activePersona != null -> activePersona.name
+                            else -> "Solo nombre (${state.globalConfig.userDisplayName})"
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, top = 6.dp)
+                        ) {
+                            Box {
+                                Surface(
+                                    color = if (activePersona != null) kuro.accentSubtle else kuro.bgElevated,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .border(
+                                            1.dp,
+                                            if (activePersona != null) kuro.accent.copy(alpha = 0.55f) else kuro.border,
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { personaMenuExpanded = true }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Person,
+                                            contentDescription = "Seleccionar persona",
+                                            tint = if (activePersona != null) kuro.accentSecondary else kuro.textSecondary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Persona: $activePersonaDisplay",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = kuro.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 220.dp)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ExpandMore,
+                                            contentDescription = null,
+                                            tint = kuro.textMuted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = personaMenuExpanded,
+                                    onDismissRequest = { personaMenuExpanded = false },
+                                    containerColor = kuro.bgElevated,
+                                    modifier = Modifier.heightIn(max = 320.dp)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Solo nombre (${state.globalConfig.userDisplayName})",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = kuro.textPrimary
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            if (activePersona == null) {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                            }
+                                        },
+                                        onClick = {
+                                            personaMenuExpanded = false
+                                            aiChatViewModel.selectConversationPersona("")
+                                        }
+                                    )
+                                    if (defaultPersona != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "Por defecto (${defaultPersona.name})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = kuro.accentSecondary,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                if (activeConversation?.activePersonaId == null) {
+                                                    Icon(Icons.Default.Check, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                                }
+                                            },
+                                            onClick = {
+                                                personaMenuExpanded = false
+                                                aiChatViewModel.selectConversationPersona(null)
+                                            }
+                                        )
+                                    }
+                                    if (state.globalConfig.personas.isNotEmpty()) {
+                                        HorizontalDivider(color = kuro.border)
+                                    }
+                                    state.globalConfig.personas.forEach { persona ->
+                                        val isChosen = activePersona?.id == persona.id
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = persona.name,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium,
+                                                        color = kuro.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (persona.description.isNotBlank()) {
+                                                        Text(
+                                                            text = persona.description,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = kuro.textMuted,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                if (isChosen) {
+                                                    Icon(Icons.Default.Check, contentDescription = null, tint = kuro.accentSecondary, modifier = Modifier.size(16.dp))
+                                                }
+                                            },
+                                            onClick = {
+                                                personaMenuExpanded = false
+                                                aiChatViewModel.selectConversationPersona(persona.id)
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider(color = kuro.border)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Gestionar personas (${state.globalConfig.personas.size}/100)…",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = kuro.accentSecondary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        },
+                                        onClick = {
+                                            personaMenuExpanded = false
+                                            generalSettingsInitialTab = 3
+                                            showGeneralSettings = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         OutlinedTextField(
                             value = composerText,
@@ -628,7 +863,10 @@ fun AiChatScreen(
             },
             onImportCharacter = {
                 drawerOpen = false
-                importCharacterLauncher.launch(arrayOf("application/json", "*/*"))
+                importCharacterLauncher.launch(arrayOf("application/json", "image/png", "*/*"))
+            },
+            onImportCharacterFromUrl = { url ->
+                aiChatViewModel.importCharacterFromUrl(url)
             },
             onNewConversation = { charId ->
                 aiChatViewModel.startNewConversation(charId)
@@ -799,6 +1037,10 @@ private fun AiChatMessageBubble(
     userName: String,
     appearance: AiChatAppearance,
     showActions: Boolean,
+    isGenerating: Boolean,
+    isGreetingMessage: Boolean,
+    swipeList: List<String>,
+    swipeIndex: Int,
     canRegenerate: Boolean,
     translation: AiChatMessageTranslation?,
     currentTxModelKey: String,
@@ -810,6 +1052,8 @@ private fun AiChatMessageBubble(
     onDismissTranslation: () -> Unit,
     onEdit: () -> Unit,
     onRegenerate: () -> Unit,
+    onSwipePrev: () -> Unit,
+    onSwipeNext: () -> Unit,
     onDelete: () -> Unit
 ) {
     val kuro = LocalKuroColors.current
@@ -818,8 +1062,9 @@ private fun AiChatMessageBubble(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
 
-    val renderedText = remember(message.content, character.name, userName) {
-        AiChatPromptBuilder.replacePlaceholders(message.content, character.name, userName)
+    val activeRawText = swipeList.getOrNull(swipeIndex) ?: message.content
+    val renderedText = remember(activeRawText, character.name, userName) {
+        AiChatPromptBuilder.replacePlaceholders(activeRawText, character.name, userName)
     }
 
     val bubbleColor = when {
@@ -1003,6 +1248,99 @@ private fun AiChatMessageBubble(
                                     )
                                 }
                             }
+                            if (isGreetingMessage && swipeList.size > 1) {
+                                HorizontalDivider(
+                                    color = kuro.border.copy(alpha = 0.45f),
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = onSwipePrev,
+                                        enabled = !isGenerating && swipeIndex > 0,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                            contentDescription = "Saludo anterior",
+                                            tint = if (swipeIndex > 0) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${swipeIndex + 1} / ${swipeList.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = kuro.textMuted
+                                    )
+                                    IconButton(
+                                        onClick = onSwipeNext,
+                                        enabled = !isGenerating && swipeIndex < swipeList.lastIndex,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "Siguiente saludo",
+                                            tint = if (swipeIndex < swipeList.lastIndex) kuro.textPrimary else kuro.textMuted.copy(alpha = 0.35f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Regeneration version switcher arrows below normal assistant messages
+                if (!isUser && !message.isError && !isGreetingMessage && (canRegenerate || swipeList.size > 1)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onSwipePrev,
+                            enabled = !isGenerating && swipeIndex > 0,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Versión anterior",
+                                tint = if (!isGenerating && swipeIndex > 0) kuro.textSecondary else kuro.textMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = "${swipeIndex + 1} / ${swipeList.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = kuro.textMuted
+                        )
+                        val canGoRight = !isGenerating && (swipeIndex < swipeList.lastIndex || canRegenerate)
+                        IconButton(
+                            onClick = {
+                                if (swipeIndex < swipeList.lastIndex) {
+                                    onSwipeNext()
+                                } else if (canRegenerate) {
+                                    onRegenerate()
+                                }
+                            },
+                            enabled = canGoRight,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = if (swipeIndex < swipeList.lastIndex) "Siguiente versión" else "Regenerar nueva versión",
+                                tint = if (canGoRight) {
+                                    if (swipeIndex < swipeList.lastIndex) kuro.textSecondary else kuro.accentSecondary
+                                } else {
+                                    kuro.textMuted.copy(alpha = 0.35f)
+                                },
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -1021,44 +1359,25 @@ private fun AiChatMessageBubble(
                         modifier = Modifier.padding(top = 4.dp)
                     ) {
                         if (!message.isError) {
-                            Surface(
-                                color = kuro.bgElevated,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .border(1.dp, kuro.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable(enabled = translation?.isLoading != true) {
-                                        if (matchesCurrentTxModel) onToggleTranslationVisible() else onTranslate()
-                                    }
+                            IconButton(
+                                onClick = {
+                                    if (matchesCurrentTxModel) onToggleTranslationVisible() else onTranslate()
+                                },
+                                enabled = translation?.isLoading != true,
+                                modifier = Modifier.size(32.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                ) {
-                                    if (translation?.isLoading == true) {
-                                        CircularProgressIndicator(
-                                            strokeWidth = 1.8.dp,
-                                            color = kuro.accent,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Default.Translate,
-                                            contentDescription = "Traducir mensaje",
-                                            tint = kuro.accentSecondary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = when {
-                                            translation?.isLoading == true -> "Traduciendo…"
-                                            matchesCurrentTxModel && isShowingTranslation -> "Ver original"
-                                            matchesCurrentTxModel -> "Ver traducción"
-                                            else -> "Traducir mensaje"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.textPrimary
+                                if (translation?.isLoading == true) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 1.8.dp,
+                                        color = kuro.accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = "Traducir",
+                                        tint = if (isShowingTranslation) kuro.accentSecondary else kuro.textMuted,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
@@ -1181,6 +1500,7 @@ private fun AiChatCharactersDrawerOverlay(
     onCreateCharacter: () -> Unit,
     onEditCharacter: (AiChatCharacter) -> Unit,
     onImportCharacter: () -> Unit,
+    onImportCharacterFromUrl: (String) -> Unit,
     onNewConversation: (String) -> Unit,
     onSelectConversation: (String, String) -> Unit,
     onRenameConversation: (AiChatConversationSummary) -> Unit,
@@ -1198,6 +1518,7 @@ private fun AiChatCharactersDrawerOverlay(
     if (progress <= 0.005f && !isOpen) return
 
     var searchQuery by remember { mutableStateOf("") }
+    var importLinkDraft by remember { mutableStateOf("") }
     var expandedCharIds by remember(state.activeCharacterId) {
         mutableStateOf(setOfNotNull(state.activeCharacterId))
     }
@@ -1276,6 +1597,53 @@ private fun AiChatCharactersDrawerOverlay(
                         }
                         IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar panel", tint = kuro.textSecondary, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                }
+
+                // Import character from link (alongside JSON import)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    OutlinedTextField(
+                        value = importLinkDraft,
+                        onValueChange = { importLinkDraft = it },
+                        placeholder = { Text("Enlace (JanitorAI, Chub…)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, tint = kuro.textMuted, modifier = Modifier.size(16.dp)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = kuroTextFieldColors(kuro),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        color = if (importLinkDraft.isNotBlank() && !state.isImportingFromLink) kuro.accent else kuro.bgElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, kuro.border, RoundedCornerShape(12.dp))
+                            .clickable(enabled = importLinkDraft.isNotBlank() && !state.isImportingFromLink) {
+                                val target = importLinkDraft
+                                importLinkDraft = ""
+                                onImportCharacterFromUrl(target)
+                                onDismiss()
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (state.isImportingFromLink) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = kuro.accentSecondary)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Crear personaje desde enlace",
+                                    tint = if (importLinkDraft.isNotBlank()) Color.White else kuro.textMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

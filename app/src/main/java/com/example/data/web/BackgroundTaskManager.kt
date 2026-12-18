@@ -2848,7 +2848,16 @@ class BackgroundTaskManager(
                                             android.graphics.BitmapFactory.decodeFile(diskFile.absolutePath, opts)
                                             if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
                                         }.getOrNull() ?: runCatching {
-                                            WebMangaCreator.parseRasterHeaderDimensions(diskFile.readBytes())
+                                            val headerBuf = ByteArray(minOf(diskFile.length(), 32_768L).toInt())
+                                            diskFile.inputStream().use { inp ->
+                                                var off = 0
+                                                while (off < headerBuf.size) {
+                                                    val r = inp.read(headerBuf, off, headerBuf.size - off)
+                                                    if (r <= 0) break
+                                                    off += r
+                                                }
+                                                WebMangaCreator.parseRasterHeaderDimensions(if (off == headerBuf.size) headerBuf else headerBuf.copyOf(off))
+                                            }
                                         }.getOrNull()
                                         val finalW = measuredBounds?.first ?: img.width
                                         val finalH = measuredBounds?.second ?: img.height

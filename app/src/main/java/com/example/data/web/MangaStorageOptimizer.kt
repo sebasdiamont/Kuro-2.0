@@ -642,7 +642,10 @@ object MangaStorageOptimizer {
                                 } else {
                                     work.entryName
                                 }
-                                val alreadyCompressed = opt.ext.lowercase(Locale.ROOT) in setOf("webp", "jpg", "jpeg", "avif", "heic", "heif")
+                                val extLower = opt.ext.lowercase(Locale.ROOT)
+                                val alreadyCompressed = extLower == "webp" || extLower == "jpg" || extLower == "jpeg" ||
+                                    extLower == "png" || extLower == "gif" || extLower == "avif" ||
+                                    extLower == "heic" || extLower == "heif" || extLower == "jxl"
                                 val crcValue = if (alreadyCompressed) CRC32().apply { update(opt.bytes) }.value else 0L
                                 encodedChannel.send(
                                     EncodedZipWork(
@@ -666,7 +669,7 @@ object MangaStorageOptimizer {
                     }
 
                     withContext(Dispatchers.IO) {
-                        ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 512 * 1024)).use { zos ->
+                        ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 2 * 1024 * 1024)).use { zos ->
                             zos.setLevel(1)
                             val pending = TreeMap<Int, EncodedZipWork>()
                             var nextWriteIdx = 0
@@ -722,11 +725,9 @@ object MangaStorageOptimizer {
                 }
             }
 
-            // Validate output zip integrity before committing
+            // Validate output zip integrity before committing (O(1) central directory size check)
             val validatedCount = runCatching {
-                ZipFile(tempOutFile).use { outZip ->
-                    outZip.entries().asSequence().count { !it.isDirectory && UniversalFormatHelper.isSupportedImageFilename(it.name) }
-                }
+                ZipFile(tempOutFile).use { outZip -> outZip.size() }
             }.getOrDefault(0)
 
             if (validatedCount < totalImagePages) {
@@ -851,7 +852,10 @@ object MangaStorageOptimizer {
                             val opt = optimizeImageBytes(origBytes, origExt, preset)
                             withContext(Dispatchers.IO) { runCatching { imgFile.delete() } }
                             val entryName = String.format(Locale.US, "%04d.%s", idx + 1, opt.ext)
-                            val alreadyCompressed = opt.ext.lowercase(Locale.ROOT) in setOf("webp", "jpg", "jpeg", "avif", "heic", "heif")
+                            val extLower = opt.ext.lowercase(Locale.ROOT)
+                            val alreadyCompressed = extLower == "webp" || extLower == "jpg" || extLower == "jpeg" ||
+                                extLower == "png" || extLower == "gif" || extLower == "avif" ||
+                                extLower == "heic" || extLower == "heif" || extLower == "jxl"
                             val crcVal = if (alreadyCompressed) CRC32().apply { update(opt.bytes) }.value else 0L
                             encodedChannel.send(
                                 EncodedZipWork(
@@ -872,7 +876,7 @@ object MangaStorageOptimizer {
                     encodedChannel.close()
                 }
                 withContext(Dispatchers.IO) {
-                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 512 * 1024)).use { zos ->
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOutFile), 2 * 1024 * 1024)).use { zos ->
                         zos.setLevel(1)
                         val pending = TreeMap<Int, EncodedZipWork>()
                         var nextWriteIdx = 0
@@ -914,9 +918,7 @@ object MangaStorageOptimizer {
             }
 
             val validatedCount = runCatching {
-                ZipFile(tempOutFile).use { outZip ->
-                    outZip.entries().asSequence().count { !it.isDirectory && UniversalFormatHelper.isSupportedImageFilename(it.name) }
-                }
+                ZipFile(tempOutFile).use { outZip -> outZip.size() }
             }.getOrDefault(0)
             if (validatedCount < extracted.size) {
                 throw IOException("El CBZ optimizado quedó incompleto ($validatedCount/${extracted.size}).")

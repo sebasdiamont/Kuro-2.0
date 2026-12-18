@@ -253,12 +253,42 @@ class AiChatStore(context: Context) {
         if (rawBytes.size > AI_CHAT_MAX_IMPORT_BYTES) {
             return Result.failure(IllegalArgumentException("El archivo supera el límite de ${AI_CHAT_MAX_IMPORT_BYTES / (1024 * 1024)} MB."))
         }
-        val text = rawBytes.toString(Charsets.UTF_8)
+        val embeddedPngJson = AiChatLinkImporter.extractPngCharacterCardJson(rawBytes)
+        val text = embeddedPngJson ?: rawBytes.toString(Charsets.UTF_8)
         return AiChatCharacterImportParser.parseCharacters(
             rawText = text,
             fallbackName = fallbackName,
             nowMs = System.currentTimeMillis()
         )
+    }
+
+    suspend fun saveImportedAvatarBytes(
+        bytes: ByteArray,
+        mimeType: String?,
+        prefix: String = "avatar"
+    ): String? = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty() || bytes.size > AI_CHAT_MAX_MEDIA_BYTES) return@withContext null
+        runCatching {
+            val mime = mimeType.orEmpty().lowercase()
+            val ext = when {
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                mime.contains("gif") -> "gif"
+                bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() -> "png"
+                bytes.size >= 12 && String(bytes, 0, 4) == "RIFF" && String(bytes, 8, 4) == "WEBP" -> "webp"
+                else -> "jpg"
+            }
+            mediaDir.mkdirs()
+            val safePrefix = AiChatUrlValidator.sanitizeId(prefix).take(12)
+            val fileName = "${safePrefix}_${UUID.randomUUID().toString().replace("-", "").take(16)}.$ext"
+            val dest = File(mediaDir, fileName)
+            val canonicalRoot = mediaDir.canonicalPath + File.separator
+            if (!dest.canonicalPath.startsWith(canonicalRoot)) {
+                return@withContext null
+            }
+            dest.writeBytes(bytes)
+            dest.canonicalPath
+        }.getOrNull()
     }
 
     fun queryDisplayName(uri: Uri): String = queryDisplayNameAndSize(uri).first

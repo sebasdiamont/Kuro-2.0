@@ -104,7 +104,12 @@ class MusicPlayerController private constructor(
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _state.update { it.copy(isPlaying = isPlaying) }
+            _state.update { cur ->
+                cur.copy(
+                    isPlaying = isPlaying,
+                    isMiniPlayerDismissed = if (isPlaying) false else cur.isMiniPlayerDismissed
+                )
+            }
             syncServiceNotification()
             if (isPlaying) {
                 val vid = _state.value.currentTrack?.sourceVideoId.orEmpty()
@@ -277,7 +282,8 @@ class MusicPlayerController private constructor(
                 shuffleEnabled = shuffle,
                 positionMs = 0L,
                 durationMs = nextTrack.durationMs,
-                errorMessage = null
+                errorMessage = null,
+                isMiniPlayerDismissed = false
             )
         }
         schedulePersistState(immediate = false)
@@ -330,7 +336,8 @@ class MusicPlayerController private constructor(
                 currentTrack = nextTrack,
                 positionMs = 0L,
                 durationMs = nextTrack.durationMs,
-                errorMessage = null
+                errorMessage = null,
+                isMiniPlayerDismissed = false
             )
         }
         schedulePersistState(immediate = false)
@@ -385,6 +392,7 @@ class MusicPlayerController private constructor(
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         } else {
+            _state.update { it.copy(isMiniPlayerDismissed = false) }
             if (exoPlayer.playbackState == Player.STATE_ENDED) {
                 exoPlayer.seekTo(0L)
             } else if (exoPlayer.playbackState == Player.STATE_IDLE) {
@@ -394,6 +402,10 @@ class MusicPlayerController private constructor(
             }
             exoPlayer.play()
         }
+    }
+
+    fun dismissMiniPlayer() {
+        _state.update { it.copy(isMiniPlayerDismissed = true) }
     }
 
     fun playNext() {

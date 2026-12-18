@@ -42,11 +42,13 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -68,12 +70,16 @@ object WebMangaCreator {
     private const val MAX_DIAGNOSTICS_IN_MEMORY = 1000
     private const val RESUME_ROOT_DIR_NAME = "kuro_build_resume"
     private const val STALE_RESUME_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
-    private const val MAX_PARSED_VISUAL_HASH_FULL_PACK = 2500
+    private const val MAX_PARSED_VISUAL_HASH_FULL_PACK = 250
     private const val MAX_CHAPTER_VISUAL_WINDOW = 160
-    private const val PREFETCH_BUFFER_FILE_LIMIT = 1024 * 1024
+    private const val PREFETCH_BUFFER_FILE_LIMIT = 2 * 1024 * 1024
+
+    private val PRECOMPRESSED_ZIP_EXTS = hashSetOf(
+        "jpg", "jpeg", "png", "webp", "avif", "gif", "heic", "heif", "jxl"
+    )
 
     private val bgCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val readChunkBufferLocal = ThreadLocal.withInitial { ByteArray(64 * 1024) }
+    private val readChunkBufferLocal = ThreadLocal.withInitial { ByteArray(256 * 1024) }
 
     private val httpDispatcher = Dispatcher().apply {
         maxRequests = 128
@@ -153,17 +159,75 @@ object WebMangaCreator {
 
     private fun computeFileCrc32(file: File): Long {
         val crc = CRC32()
-        val buf = ByteArray(64 * 1024)
-        runCatching {
-            FileInputStream(file).buffered(64 * 1024).use { inp ->
+        val buf = readChunkBufferLocal.get() ?: ByteArray(256 * 1024)
+        val ok = runCatching {
+            FileInputStream(file).use { inp ->
                 var read = inp.read(buf)
                 while (read >= 0) {
                     if (read > 0) crc.update(buf, 0, read)
                     read = inp.read(buf)
                 }
             }
+        }.isSuccess
+        return if (ok) crc.value else -1L
+    }
+
+    private fun appendZeroPadded(sb: StringBuilder, value: Int, width: Int) {
+        val s = value.toString()
+        for (i in s.length until width) sb.append('0')
+        sb.append(s)
+    }
+
+    private fun formatChapterPageEntryName(folderPrefix: String?, pageNum: Int, ext: String): String {
+        val sb = StringBuilder(64)
+        if (!folderPrefix.isNullOrEmpty()) {
+            sb.append(folderPrefix).append('/')
         }
-        return crc.value
+        appendZeroPadded(sb, pageNum, 4)
+        sb.append('.').append(ext)
+        return sb.toString()
+    }
+
+    private fun verifyZipHasCentralDirectory(file: File): Boolean {
+        if (!file.exists()) return false
+        val len = file.length()
+        if (len < 22L) return false
+        val fastCheck = runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val tailLen = minOf(len, 65_557L).toInt()
+                val tailStart = len - tailLen
+                val tail = ByteArray(tailLen)
+                raf.seek(tailStart)
+                raf.readFully(tail)
+                var eocdIdx = -1
+                var i = tailLen - 22
+                while (i >= 0) {
+                    if (tail[i] == 0x50.toByte() &&
+                        tail[i + 1] == 0x4B.toByte() &&
+                        tail[i + 2] == 0x05.toByte() &&
+                        tail[i + 3] == 0x06.toByte()
+                    ) {
+                        val commentLen = (tail[i + 20].toInt() and 0xFF) or ((tail[i + 21].toInt() and 0xFF) shl 8)
+                        if (i + 22 + commentLen == tailLen) {
+                            eocdIdx = i
+                            break
+                        }
+                    }
+                    i--
+                }
+                if (eocdIdx < 0) return@use null
+                val totalEntries = (tail[eocdIdx + 10].toInt() and 0xFF) or ((tail[eocdIdx + 11].toInt() and 0xFF) shl 8)
+                val cdOffset = ((tail[eocdIdx + 16].toLong() and 0xFFL)) or
+                    ((tail[eocdIdx + 17].toLong() and 0xFFL) shl 8) or
+                    ((tail[eocdIdx + 18].toLong() and 0xFFL) shl 16) or
+                    ((tail[eocdIdx + 19].toLong() and 0xFFL) shl 24)
+                if (totalEntries == 0xFFFF) null else (totalEntries > 0 && cdOffset in 0L until len)
+            }
+        }.getOrNull()
+        if (fastCheck != null) return fastCheck
+        return runCatching {
+            ZipFile(file).use { zip -> zip.size() > 0 }
+        }.getOrDefault(false)
     }
 
     internal fun sanitizeCbzFolderName(chapterTitle: String, chapterNum: Int): String {
@@ -359,9 +423,8 @@ object WebMangaCreator {
         precomputedCrc: Long = -1L
     ) {
         val entry = ZipEntry(entryName)
-        val ext = entryName.substringAfterLast('.').lowercase()
-        val isCompressedFormat = ext in listOf("jpg", "jpeg", "png", "webp", "avif", "gif")
-        if (isCompressedFormat && bytes.isNotEmpty()) {
+        val ext = entryName.substringAfterLast('.', "").lowercase()
+        if (ext in PRECOMPRESSED_ZIP_EXTS && bytes.isNotEmpty()) {
             val crc = if (precomputedCrc >= 0L) precomputedCrc else computeCrc32(bytes)
             entry.method = ZipEntry.STORED
             entry.size = bytes.size.toLong()
@@ -384,11 +447,10 @@ object WebMangaCreator {
         fileSize: Long = -1L
     ) {
         val entry = ZipEntry(entryName)
-        val ext = entryName.substringAfterLast('.').lowercase()
-        val isCompressedFormat = ext in listOf("jpg", "jpeg", "png", "webp", "avif", "gif")
+        val ext = entryName.substringAfterLast('.', "").lowercase()
         val sz = if (fileSize > 0L) fileSize else file.length()
-        if (isCompressedFormat && sz > 0L) {
-            val crc = if (precomputedCrc >= 0L) precomputedCrc else runCatching { computeFileCrc32(file) }.getOrDefault(-1L)
+        if (ext in PRECOMPRESSED_ZIP_EXTS && sz > 0L) {
+            val crc = if (precomputedCrc >= 0L) precomputedCrc else computeFileCrc32(file)
             if (crc >= 0L) {
                 entry.method = ZipEntry.STORED
                 entry.size = sz
@@ -927,12 +989,14 @@ object WebMangaCreator {
                                         targetImgIdx: Int,
                                         payload: VerifiedImagePayload
                                     ): StagedPageFileMeta {
-                                        val fp = payload.visualFingerprint ?: ImageVisualHash.computeFromBytes(
-                                            bytes = payload.bytes,
-                                            crc32Hint = payload.crc32,
-                                            knownWidth = payload.width,
-                                            knownHeight = payload.height
-                                        )
+                                        val fp = payload.visualFingerprint ?: if (totalToDownload <= MAX_PARSED_VISUAL_HASH_FULL_PACK) {
+                                            ImageVisualHash.computeFromBytes(
+                                                bytes = payload.bytes,
+                                                crc32Hint = payload.crc32,
+                                                knownWidth = payload.width,
+                                                knownHeight = payload.height
+                                            )
+                                        } else null
                                         val dHash = fp?.dHash ?: 0L
                                         val spread = fp?.luminanceSpread ?: 0
                                         val optResult = optimizePreset?.let { preset ->
@@ -1134,13 +1198,14 @@ object WebMangaCreator {
             )
 
             val prefetchWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
-            val maxInFlightPrefetch = if (resourceProfile.isLowRamDevice) 16 else 28
+            val maxInFlightPrefetch = if (resourceProfile.isLowRamDevice) 16 else 40
             val prefetchSlotSem = Semaphore(maxInFlightPrefetch)
             val workChannel = Channel<StagedZipSlot>(Channel.UNLIMITED)
             val orderedChannel = Channel<StagedZipSlot>(Channel.UNLIMITED)
 
-            val ioBuffer = ByteArray(256 * 1024)
-            ZipOutputStream(FileOutputStream(tempStagingCbz).buffered(1024 * 1024)).use { zos ->
+            val ioBuffer = ByteArray(512 * 1024)
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 2 * 1024 * 1024)).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
                 coroutineScope {
                     val parentJob = coroutineContext[Job]
                     val producerJob = launch(Dispatchers.IO) {
@@ -1342,7 +1407,7 @@ object WebMangaCreator {
                                 )
                             }
 
-                            val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", currentFolderName, currentChPageCount, meta.ext)
+                            val entryName = formatChapterPageEntryName(currentFolderName, currentChPageCount, meta.ext)
                             putCompressedZipEntryFromPrefetched(
                                 zos = zos,
                                 entryName = entryName,
@@ -1375,9 +1440,7 @@ object WebMangaCreator {
                 )
             }
 
-            val isValidZip = runCatching {
-                ZipFile(tempStagingCbz).use { zip -> zip.entries().hasMoreElements() }
-            }.getOrDefault(false)
+            val isValidZip = verifyZipHasCentralDirectory(tempStagingCbz)
             if (!isValidZip || !tempStagingCbz.renameTo(cbzFile)) {
                 throw IOException("El archivo CBZ generado no superó la verificación final.")
             }
@@ -1609,28 +1672,51 @@ object WebMangaCreator {
 
         val tempOut = File(cbzFile.parentFile, "${cbzFile.nameWithoutExtension}_tmp_${System.currentTimeMillis()}.cbz")
         val existingCount = existingManga.pageCount
-        val copyBuf = ByteArray(128 * 1024)
+        val copyBuf = ByteArray(512 * 1024)
         ZipFile(cbzFile).use { zf ->
-            ZipOutputStream(FileOutputStream(tempOut).buffered(512 * 1024)).use { zos ->
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOut), 2 * 1024 * 1024)).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
                 val entries = zf.entries()
                 while (entries.hasMoreElements()) {
                     val entry = entries.nextElement()
                     if (entry.isDirectory) continue
-                    zos.putNextEntry(ZipEntry(entry.name))
-                    zf.getInputStream(entry).use { inp ->
-                        var n = inp.read(copyBuf)
-                        while (n >= 0) {
-                            if (n > 0) zos.write(copyBuf, 0, n)
-                            n = inp.read(copyBuf)
+                    val outEntry = ZipEntry(entry.name)
+                    val ext = entry.name.substringAfterLast('.', "").lowercase()
+                    if (entry.method == ZipEntry.STORED && entry.crc >= 0L && entry.size >= 0L) {
+                        outEntry.method = ZipEntry.STORED
+                        outEntry.size = entry.size
+                        outEntry.compressedSize = entry.size
+                        outEntry.crc = entry.crc
+                        zos.putNextEntry(outEntry)
+                        zf.getInputStream(entry).use { inp ->
+                            var n = inp.read(copyBuf)
+                            while (n >= 0) {
+                                if (n > 0) zos.write(copyBuf, 0, n)
+                                n = inp.read(copyBuf)
+                            }
                         }
+                        zos.closeEntry()
+                    } else if (ext in PRECOMPRESSED_ZIP_EXTS) {
+                        val entryBytes = zf.getInputStream(entry).use { it.readBytes() }
+                        putCompressedZipEntry(zos, entry.name, entryBytes)
+                    } else {
+                        outEntry.method = ZipEntry.DEFLATED
+                        zos.putNextEntry(outEntry)
+                        zf.getInputStream(entry).use { inp ->
+                            var n = inp.read(copyBuf)
+                            while (n >= 0) {
+                                if (n > 0) zos.write(copyBuf, 0, n)
+                                n = inp.read(copyBuf)
+                            }
+                        }
+                        zos.closeEntry()
                     }
-                    zos.closeEntry()
                 }
                 recovered.forEachIndexed { idx, item ->
                     val entryNum = existingCount + idx + 1
                     putCompressedZipEntry(
                         zos,
-                        String.format("z_recovered/%04d.%s", entryNum, item.ext),
+                        formatChapterPageEntryName("z_recovered", entryNum, item.ext),
                         item.bytes
                     )
                 }
@@ -1728,10 +1814,15 @@ object WebMangaCreator {
         var totalSaved = 0
         val processed = AtomicInteger(0)
         val heapBytesBudget = AtomicLong(0L)
-        val maxLocalHeapBytes = 20L * 1024L * 1024L
+        val maxLocalHeapBytes = 28L * 1024L * 1024L
         var firstImageBytes: ByteArray? = null
         val builtChapters = mutableListOf<MangaChapter>()
         val ioWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 12).coerceAtMost(allLocalTasks.size.coerceAtLeast(1))
+        val progressEmitStep = when {
+            totalImages >= 1000 -> 25
+            totalImages >= 200 -> 8
+            else -> 1
+        }
 
         try {
             val slots = Array(allLocalTasks.size) { CompletableDeferred<LocalResult>() }
@@ -1755,7 +1846,10 @@ object WebMangaCreator {
                                     url = task.uriStr
                                 )
                             }
-                            onProgress(processed.incrementAndGet(), totalImages)
+                            val doneNow = processed.incrementAndGet()
+                            if (doneNow % progressEmitStep == 0 || doneNow == totalImages) {
+                                onProgress(doneNow, totalImages)
+                            }
                             if (validated != null) {
                                 val optRes = optimizePreset?.let { preset ->
                                     MangaStorageOptimizer.optimizeImageBytes(validated.first, validated.second, preset)
@@ -1790,8 +1884,9 @@ object WebMangaCreator {
                 }
 
                 val writer = launch(Dispatchers.IO) {
-                    val ioBuf = ByteArray(128 * 1024)
-                    ZipOutputStream(FileOutputStream(cbzFile).buffered(512 * 1024)).use { zos ->
+                    val ioBuf = ByteArray(256 * 1024)
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(cbzFile), 2 * 1024 * 1024)).use { zos ->
+                        zos.setLevel(Deflater.BEST_SPEED)
                         var curChIdx = 0
                         var chStartPage = 1
                         var chPageCount = 0
@@ -1832,17 +1927,27 @@ object WebMangaCreator {
                                 if (firstImageBytes == null) {
                                     firstImageBytes = mem ?: sf?.let { runCatching { it.readBytes() }.getOrNull() }
                                 }
-                                val chNum = res.chIdx + 1
                                 val entryName = if (validChapters.size > 1) {
-                                    String.format("ch_%03d/%04d.%s", chNum, chPageCount, res.ext)
+                                    val prefix = StringBuilder(8).apply {
+                                        append("ch_")
+                                        appendZeroPadded(this, res.chIdx + 1, 3)
+                                    }.toString()
+                                    formatChapterPageEntryName(prefix, chPageCount, res.ext)
                                 } else {
-                                    String.format("%04d.%s", chPageCount, res.ext)
+                                    formatChapterPageEntryName(null, chPageCount, res.ext)
                                 }
                                 if (mem != null) {
-                                    putCompressedZipEntry(zos, entryName, mem)
+                                    putCompressedZipEntry(zos, entryName, mem, precomputedCrc = res.crc32)
                                     heapBytesBudget.addAndGet(-mem.size.toLong())
                                 } else if (sf != null) {
-                                    putCompressedZipEntryFromFile(zos, entryName, sf, ioBuf)
+                                    putCompressedZipEntryFromFile(
+                                        zos = zos,
+                                        entryName = entryName,
+                                        file = sf,
+                                        ioBuffer = ioBuf,
+                                        precomputedCrc = res.crc32,
+                                        fileSize = res.byteSize
+                                    )
                                     runCatching { sf.delete() }
                                 }
                             }
@@ -2064,7 +2169,7 @@ object WebMangaCreator {
         }
         val resourceProfile = AdaptiveResourceManager.recommendProfile(context)
         val prefetchWorkerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
-        val maxInFlightPrefetch = if (resourceProfile.isLowRamDevice) 16 else 28
+        val maxInFlightPrefetch = if (resourceProfile.isLowRamDevice) 16 else 40
 
         data class DiskPrefetchSlot(
             val chIdx: Int,
@@ -2073,7 +2178,8 @@ object WebMangaCreator {
         )
 
         try {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 1024 * 1024)).use { zos ->
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempStagingCbz), 2 * 1024 * 1024)).use { zos ->
+                zos.setLevel(Deflater.BEST_SPEED)
                 coroutineScope {
                     val prefetchSlotSem = Semaphore(maxInFlightPrefetch)
                     val workChannel = Channel<DiskPrefetchSlot>(Channel.UNLIMITED)
@@ -2237,7 +2343,7 @@ object WebMangaCreator {
                                 )
                             }
 
-                            val entryName = String.format(java.util.Locale.US, "%s/%04d.%s", currentFolderPrefix, currentChPageCount, page.ext)
+                            val entryName = formatChapterPageEntryName(currentFolderPrefix, currentChPageCount, page.ext)
                             putCompressedZipEntryFromPrefetched(
                                 zos = zos,
                                 entryName = entryName,
@@ -2269,9 +2375,7 @@ object WebMangaCreator {
                 )
             }
 
-            val isValidZip = runCatching {
-                ZipFile(tempStagingCbz).use { zip -> zip.entries().hasMoreElements() }
-            }.getOrDefault(false)
+            val isValidZip = verifyZipHasCentralDirectory(tempStagingCbz)
             if (!isValidZip || !tempStagingCbz.renameTo(cbzFile)) {
                 throw IOException("El archivo CBZ generado no superó la verificación final.")
             }

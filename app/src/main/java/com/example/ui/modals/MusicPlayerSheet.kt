@@ -155,6 +155,7 @@ fun MusicMiniPlayerBar(
     onToggleFavorite: (String) -> Unit,
     onStop: () -> Unit,
     onPrevious: () -> Unit = {},
+    onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val track = playerState.currentTrack ?: return
@@ -290,6 +291,35 @@ fun MusicMiniPlayerBar(
                     tint = bc.onBackground,
                     modifier = Modifier.size(26.dp)
                 )
+            }
+            AnimatedVisibility(
+                visible = !playerState.isPlaying && !playerState.isBuffering,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(bc.onBackground.copy(alpha = 0.08f))
+                            .border(0.5.dp, rimColor, CircleShape)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onDismiss() }
+                            .testTag("music_mini_player_dismiss"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Ocultar mini reproductor",
+                            tint = bc.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
         }
     }

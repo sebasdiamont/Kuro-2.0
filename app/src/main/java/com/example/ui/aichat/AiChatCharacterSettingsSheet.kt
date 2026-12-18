@@ -746,7 +746,7 @@ fun AiChatCharacterSettingsSheet(
                         ) {
                             OutlinedTextField(
                                 value = summaryDraft,
-                                onValueChange = { summaryDraft = it.take(8000) },
+                                onValueChange = { summaryDraft = it },
                                 label = { Text("Resumen editable de la conversación") },
                                 placeholder = { Text("Hechos importantes, eventos ocurridos, decisiones…") },
                                 minLines = 4,
@@ -756,7 +756,7 @@ fun AiChatCharacterSettingsSheet(
                             )
                             OutlinedTextField(
                                 value = notesDraft,
-                                onValueChange = { notesDraft = it.take(8000) },
+                                onValueChange = { notesDraft = it },
                                 label = { Text("Notas persistentes del personaje o contexto") },
                                 placeholder = { Text("Relaciones, datos fijos del usuario, objetos clave…") },
                                 minLines = 3,
@@ -843,11 +843,11 @@ fun AiChatCharacterSettingsSheet(
                             ac: String = extraCtx
                         ) {
                             val next = AiChatExtraInstructions(
-                                characterInstructions = ci.take(4000),
-                                systemInstructions = si.take(4000),
-                                personalityAndStyle = st.take(4000),
-                                messageFormat = fm.take(3000),
-                                additionalContext = ac.take(4000)
+                                characterInstructions = ci,
+                                systemInstructions = si,
+                                personalityAndStyle = st,
+                                messageFormat = fm,
+                                additionalContext = ac
                             )
                             aiChatViewModel.updateActiveCharacterOverrides { ov ->
                                 ov.copy(extraInstructions = if (next.isBlank) null else next)

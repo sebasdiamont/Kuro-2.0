@@ -1386,14 +1386,22 @@ class KuroRepository(
         val fileEntries = mutableListOf<BackupFileEntry>()
 
         context.contentResolver.openOutputStream(uri)?.use { rawOut ->
-            ZipOutputStream(rawOut).use { zos ->
+            ZipOutputStream(java.io.BufferedOutputStream(rawOut, 2 * 1024 * 1024)).use { zos ->
+                zos.setLevel(java.util.zip.Deflater.BEST_SPEED)
+                val copyBuf = ByteArray(256 * 1024)
                 internalMangas.forEachIndexed { idx, m ->
                     val file = File(m.internalFilePath!!)
                     if (file.exists() && file.isFile) {
                         onProgress("Empaquetando tomo ${idx + 1}/${internalMangas.size}: ${m.title}")
                         val safeName = "${m.id}_${m.originalFilename.replace(Regex("[^a-zA-Z0-9._-]"), "_")}"
                         zos.putNextEntry(ZipEntry("manga_files/$safeName"))
-                        file.inputStream().use { it.copyTo(zos) }
+                        file.inputStream().use { inp ->
+                            var n = inp.read(copyBuf)
+                            while (n >= 0) {
+                                if (n > 0) zos.write(copyBuf, 0, n)
+                                n = inp.read(copyBuf)
+                            }
+                        }
                         zos.closeEntry()
                         fileEntries.add(BackupFileEntry(m.id, safeName, file.length()))
                     }

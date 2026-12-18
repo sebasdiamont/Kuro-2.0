@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.aichat.AI_CHAT_MAX_PERSONAS
 import com.example.data.aichat.AI_CHAT_PROVIDER_ON_DEVICE_ID
 import com.example.data.aichat.AiChatApiClient
 import com.example.data.aichat.AiChatAppearance
@@ -19,6 +20,7 @@ import com.example.data.aichat.AiChatEffectiveConfig
 import com.example.data.aichat.AiChatExtraInstructions
 import com.example.data.aichat.AiChatGenerationParams
 import com.example.data.aichat.AiChatGlobalConfig
+import com.example.data.aichat.AiChatLinkImporter
 import com.example.data.aichat.AiChatLocalModel
 import com.example.data.aichat.AiChatLocalModelEngine
 import com.example.data.aichat.AiChatLocalModelValidator
@@ -34,6 +36,7 @@ import com.example.data.aichat.AiChatRepoDownloadStatus
 import com.example.data.aichat.AiChatStore
 import com.example.data.aichat.AiChatUncensoredRepoModel
 import com.example.data.aichat.AiChatUrlValidator
+import com.example.data.aichat.AiChatUserPersona
 import com.example.data.aichat.DEFAULT_AI_CHAT_PROVIDERS
 import com.example.data.model.TranslationApiFormat
 import com.example.data.model.TranslationProviderProfile
@@ -83,6 +86,7 @@ data class AiChatUiState(
     val translationsByMessageId: Map<String, AiChatMessageTranslation> = emptyMap(),
     val isSummarizing: Boolean = false,
     val isTestingConnection: Boolean = false,
+    val isImportingFromLink: Boolean = false,
     val modelImportState: AiChatModelImportState? = null,
     val repoDownloads: Map<String, AiChatRepoDownloadState> = emptyMap(),
     val loadedLocalModelId: String? = null,
@@ -96,6 +100,12 @@ data class AiChatUiState(
 ) {
     val activeCharacter: AiChatCharacter?
         get() = characters.firstOrNull { it.id == activeCharacterId }
+
+    val activePersona: AiChatUserPersona?
+        get() = globalConfig.resolvePersonaFor(activeConversation)
+
+    val effectiveUserName: String
+        get() = globalConfig.resolveEffectiveUserName(activeConversation)
 
     val effectiveConfig: AiChatEffectiveConfig
         get() = AiChatPromptBuilder.resolveEffectiveConfig(globalConfig, activeCharacter)
@@ -208,7 +218,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             activeConv = savedConvId?.let { store.loadConversation(it) }
                 ?: summaries.firstOrNull { it.characterId == activeChar.id }?.let { store.loadConversation(it.id) }
             if (activeConv == null) {
-                val created = buildNewConversation(activeChar, config.userDisplayName)
+                val created = buildNewConversation(activeChar, config.resolveEffectiveUserName(null))
                 summaries = store.saveConversation(created)
                 activeConv = created
             }
@@ -294,7 +304,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveCharacter(character: AiChatCharacter, pendingAvatarUri: Uri? = null, removeAvatar: Boolean = false) {
-        val trimmedName = character.name.trim().take(80)
+        val trimmedName = character.name.trim()
         if (trimmedName.isEmpty()) {
             showError("El personaje necesita un nombre.")
             return
@@ -315,17 +325,19 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     }
             }
 
+            val cleanAlts = character.alternateGreetings.filter { it.isNotBlank() && it != character.firstMessage }
             val finalChar = character.copy(
                 id = if (isNew) newId("char") else character.id,
                 name = trimmedName,
                 avatarPath = avatarPath,
-                description = character.description.take(6000),
-                personality = character.personality.take(6000),
-                behaviorInstructions = character.behaviorInstructions.take(6000),
-                scenario = character.scenario.take(6000),
-                firstMessage = character.firstMessage.take(8000),
-                exampleDialogues = character.exampleDialogues.take(8000),
-                extraModelInstructions = character.extraModelInstructions.take(6000),
+                description = character.description,
+                personality = character.personality,
+                behaviorInstructions = character.behaviorInstructions,
+                scenario = character.scenario,
+                firstMessage = character.firstMessage,
+                alternateGreetings = cleanAlts,
+                exampleDialogues = character.exampleDialogues,
+                extraModelInstructions = character.extraModelInstructions,
                 createdAtMs = existing?.createdAtMs ?: now,
                 updatedAtMs = now
             )
@@ -343,7 +355,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             var newConfig = state.globalConfig
 
             if (isNew) {
-                val createdConv = buildNewConversation(finalChar, state.globalConfig.userDisplayName)
+                val createdConv = buildNewConversation(finalChar, state.globalConfig.resolveEffectiveUserName(null))
                 summaries = store.saveConversation(createdConv)
                 activeConv = createdConv
                 activeCharId = finalChar.id
@@ -352,6 +364,25 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     activeConversationByCharacter = newConfig.activeConversationByCharacter + (finalChar.id to createdConv.id)
                 )
                 store.saveConfig(newConfig)
+            } else if (activeConv != null && activeConv.characterId == finalChar.id) {
+                val greetings = finalChar.allGreetings()
+                val firstMsg = activeConv.messages.firstOrNull()
+                if (firstMsg != null && greetings.isNotEmpty() &&
+                    (firstMsg.isGreeting || (firstMsg.role == "assistant" && firstMsg.editedAtMs == null && activeConv.messages.none { it.role == "user" }))
+                ) {
+                    val idx = firstMsg.activeSwipeIndex.coerceIn(0, greetings.lastIndex)
+                    val syncedFirst = firstMsg.copy(
+                        content = greetings[idx],
+                        swipes = greetings,
+                        activeSwipeIndex = idx,
+                        isGreeting = true
+                    )
+                    val syncedConv = activeConv.copy(
+                        messages = listOf(syncedFirst) + activeConv.messages.drop(1)
+                    )
+                    summaries = store.saveConversation(syncedConv)
+                    activeConv = syncedConv
+                }
             }
 
             if (existing?.avatarPath != null && existing.avatarPath != finalChar.avatarPath) {
@@ -453,47 +484,93 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     showError(it.message ?: "El archivo JSON no es válido.")
                     return@launch
                 }
-            val state = _uiState.value
-            val updatedChars = state.characters + parsedList
-            store.saveCharacters(updatedChars)
+            val savedAvatar = if (bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte()) {
+                store.saveImportedAvatarBytes(bytes, "image/png", "avatar")
+            } else null
+            val finalImported = if (savedAvatar != null) {
+                parsedList.mapIndexed { idx, ch -> if (idx == 0) ch.copy(avatarPath = savedAvatar) else ch }
+            } else parsedList
+            applyImportedCharacters(finalImported)
+        }
+    }
 
-            var summaries = state.conversationSummaries
-            var selectedChar = parsedList.first()
-            var selectedConv = state.activeConversation
-            var convMap = state.globalConfig.activeConversationByCharacter
-
-            parsedList.forEachIndexed { index, importedChar ->
-                val conv = buildNewConversation(importedChar, state.globalConfig.userDisplayName)
-                summaries = store.saveConversation(conv)
-                convMap = convMap + (importedChar.id to conv.id)
-                if (index == 0) {
-                    selectedChar = importedChar
-                    selectedConv = conv
+    fun importCharacterFromUrl(rawUrl: String) {
+        if (_uiState.value.isImportingFromLink) return
+        val cleanInput = rawUrl.trim()
+        if (cleanInput.isEmpty()) {
+            showError("Introduce el enlace de un personaje para importar.")
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingFromLink = true, errorMessage = null, statusMessage = null) }
+            val result = AiChatLinkImporter.importFromUrl(getApplication(), cleanInput)
+            result.onSuccess { imported ->
+                val avatarPath = imported.avatarBytes?.let { bytes ->
+                    store.saveImportedAvatarBytes(bytes, imported.avatarMimeType, "avatar")
+                }
+                val finalChars = if (avatarPath != null) {
+                    imported.characters.mapIndexed { idx, ch -> if (idx == 0) ch.copy(avatarPath = avatarPath) else ch }
+                } else {
+                    imported.characters
+                }
+                _uiState.update { it.copy(isImportingFromLink = false) }
+                applyImportedCharacters(finalChars)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isImportingFromLink = false,
+                        errorMessage = err.message ?: "No se pudo importar el personaje desde ese enlace."
+                    )
                 }
             }
+        }
+    }
 
-            val newConfig = state.globalConfig.copy(
+    private suspend fun applyImportedCharacters(parsedList: List<AiChatCharacter>) {
+        if (parsedList.isEmpty()) {
+            showError("No se encontraron personajes válidos para importar.")
+            return
+        }
+        val state = _uiState.value
+        val updatedChars = state.characters + parsedList
+        store.saveCharacters(updatedChars)
+
+        var summaries = state.conversationSummaries
+        var selectedChar = parsedList.first()
+        var selectedConv = state.activeConversation
+        var convMap = state.globalConfig.activeConversationByCharacter
+
+        parsedList.forEachIndexed { index, importedChar ->
+            val conv = buildNewConversation(importedChar, state.globalConfig.resolveEffectiveUserName(null))
+            summaries = store.saveConversation(conv)
+            convMap = convMap + (importedChar.id to conv.id)
+            if (index == 0) {
+                selectedChar = importedChar
+                selectedConv = conv
+            }
+        }
+
+        val newConfig = state.globalConfig.copy(
+            activeCharacterId = selectedChar.id,
+            activeConversationByCharacter = convMap
+        )
+        store.saveConfig(newConfig)
+        val statusText = if (parsedList.size == 1) {
+            "Personaje «${selectedChar.name}» importado."
+        } else {
+            "${parsedList.size} personajes importados («${selectedChar.name}» activo)."
+        }
+        _uiState.update {
+            it.copy(
+                characters = updatedChars,
+                conversationSummaries = summaries,
                 activeCharacterId = selectedChar.id,
-                activeConversationByCharacter = convMap
+                activeConversation = selectedConv,
+                globalConfig = newConfig,
+                storageBytes = store.estimateStorageBytes(),
+                statusMessage = statusText,
+                errorMessage = null
             )
-            store.saveConfig(newConfig)
-            val statusText = if (parsedList.size == 1) {
-                "Personaje «${selectedChar.name}» importado."
-            } else {
-                "${parsedList.size} personajes importados («${selectedChar.name}» activo)."
-            }
-            _uiState.update {
-                it.copy(
-                    characters = updatedChars,
-                    conversationSummaries = summaries,
-                    activeCharacterId = selectedChar.id,
-                    activeConversation = selectedConv,
-                    globalConfig = newConfig,
-                    storageBytes = store.estimateStorageBytes(),
-                    statusMessage = statusText,
-                    errorMessage = null
-                )
-            }
         }
     }
 
@@ -679,36 +756,69 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun regenerateLastAssistantMessage() {
+    fun switchMessageSwipe(messageId: String, delta: Int, syncSwipes: List<String>? = null) {
+        val state = _uiState.value
+        val conversation = state.activeConversation ?: return
+        if (state.streamingByConversation.containsKey(conversation.id)) return
+        val idx = conversation.messages.indexOfFirst { it.id == messageId }
+        if (idx < 0) return
+        val msg = conversation.messages[idx]
+        val swipes = if (!syncSwipes.isNullOrEmpty()) syncSwipes else msg.resolvedSwipes
+        if (swipes.isEmpty()) return
+        val currentSwipeIdx = msg.activeSwipeIndex.coerceIn(0, swipes.lastIndex)
+        val targetSwipeIdx = (currentSwipeIdx + delta).coerceIn(0, swipes.lastIndex)
+        if (targetSwipeIdx == currentSwipeIdx && swipes == msg.swipes && msg.content == swipes[targetSwipeIdx]) return
+
+        val updatedMsg = msg.copy(
+            content = swipes[targetSwipeIdx],
+            swipes = swipes,
+            activeSwipeIndex = targetSwipeIdx,
+            isError = false
+        )
+        val updatedConv = conversation.copy(
+            updatedAtMs = System.currentTimeMillis(),
+            messages = conversation.messages.mapIndexed { i, m -> if (i == idx) updatedMsg else m }
+        )
+        viewModelScope.launch {
+            activeTranslationJobs.remove(messageId)?.cancel()
+            val summaries = store.saveConversation(updatedConv)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updatedConv.id) updatedConv else it.activeConversation,
+                    translationsByMessageId = it.translationsByMessageId - messageId
+                )
+            }
+        }
+    }
+
+    fun regenerateLastAssistantMessage(targetMessageId: String? = null) {
         val state = _uiState.value
         val character = state.activeCharacter ?: return
         val conversation = state.activeConversation ?: return
         if (state.streamingByConversation.containsKey(conversation.id)) return
 
         val msgs = conversation.messages
-        val lastIdx = msgs.indexOfLast { it.role == "assistant" }
-        if (lastIdx < 0) {
+        val targetIdx = if (targetMessageId != null) {
+            msgs.indexOfFirst { it.id == targetMessageId }
+        } else {
+            msgs.indexOfLast { it.role == "assistant" && !it.isGreeting && !it.isError }
+        }
+        if (targetIdx < 0) {
             if (msgs.any { it.role == "user" }) {
                 launchAssistantGeneration(character, conversation)
             }
             return
         }
-        val trimmed = msgs.dropLast(msgs.size - lastIdx)
-        val updatedConv = conversation.copy(
-            messages = trimmed,
-            updatedAtMs = System.currentTimeMillis()
+        val targetMsg = msgs[targetIdx]
+        val promptConversation = conversation.copy(
+            messages = msgs.subList(0, targetIdx)
         )
-        viewModelScope.launch {
-            val summaries = store.saveConversation(updatedConv)
-            _uiState.update {
-                it.copy(
-                    conversationSummaries = summaries,
-                    activeConversation = if (it.activeConversation?.id == updatedConv.id) updatedConv else it.activeConversation,
-                    errorMessage = null
-                )
-            }
-            launchAssistantGeneration(character, updatedConv)
-        }
+        launchAssistantGeneration(
+            character = character,
+            baseConversation = promptConversation,
+            targetSwipeMessageId = targetMsg.id
+        )
     }
 
     fun editMessage(messageId: String, newContent: String) {
@@ -722,7 +832,11 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             updatedAtMs = now,
             messages = conversation.messages.map { msg ->
                 if (msg.id == messageId) {
-                    msg.copy(content = clean, editedAtMs = now, isError = false)
+                    val updatedSwipes = msg.resolvedSwipes.toMutableList().also { list ->
+                        val sIdx = msg.resolvedSwipeIndex
+                        if (sIdx in list.indices) list[sIdx] = clean else list.add(clean)
+                    }
+                    msg.copy(content = clean, swipes = updatedSwipes, editedAtMs = now, isError = false)
                 } else {
                     msg
                 }
@@ -771,10 +885,11 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         val conversation = state.activeConversation ?: return
         val character = state.activeCharacter
         val message = conversation.messages.firstOrNull { it.id == messageId } ?: return
+        val effectiveUserName = state.globalConfig.resolveEffectiveUserName(conversation)
         val renderedSource = AiChatPromptBuilder.replacePlaceholders(
             message.content,
             character?.name ?: "Asistente",
-            state.globalConfig.userDisplayName
+            effectiveUserName
         ).trim()
         if (renderedSource.isEmpty()) return
 
@@ -844,7 +959,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         model = localModel,
                         prompt = txPrompt,
                         charName = character?.name ?: "Asistente",
-                        userName = global.userDisplayName,
+                        userName = global.resolveEffectiveUserName(conversation),
                         params = txParams,
                         stream = false,
                         onDelta = {}
@@ -930,16 +1045,23 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         activeJobs.remove(targetId)?.cancel()
     }
 
-    private fun launchAssistantGeneration(character: AiChatCharacter, baseConversation: AiChatConversation) {
+    private fun launchAssistantGeneration(
+        character: AiChatCharacter,
+        baseConversation: AiChatConversation,
+        targetSwipeMessageId: String? = null
+    ) {
         val convId = baseConversation.id
         val stateSnapshot = _uiState.value
         val global = stateSnapshot.globalConfig
+        val activePersona = global.resolvePersonaFor(baseConversation)
+        val effectiveUserName = global.resolveEffectiveUserName(baseConversation)
         val effective = AiChatPromptBuilder.resolveEffectiveConfig(global, character)
         val builtPrompt = AiChatPromptBuilder.buildRequest(
             character = character,
             conversation = baseConversation,
             effective = effective,
-            userName = global.userDisplayName
+            userName = effectiveUserName,
+            activePersona = activePersona
         )
         val apiKey = vault.getApiKey(effective.provider.id)
         val proxyPassword = vault.getProxyPassword()
@@ -965,7 +1087,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                         model = localModel,
                         prompt = builtPrompt,
                         charName = character.name,
-                        userName = global.userDisplayName,
+                        userName = effectiveUserName,
                         params = effective.generationParams,
                         stream = effective.appearance.streamingEnabled,
                         onDelta = { delta ->
@@ -1009,50 +1131,59 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
             val now = System.currentTimeMillis()
             val latestConv = store.loadConversation(convId) ?: baseConversation
 
-            when (result) {
-                is AiChatCompletionResult.Success -> {
+            suspend fun persistSwipeOrAppend(replyText: String, clearTranslation: Boolean = true): AiChatConversation {
+                val swipeIdx = if (targetSwipeMessageId != null) {
+                    latestConv.messages.indexOfFirst { it.id == targetSwipeMessageId }
+                } else -1
+
+                val nextMessages = if (swipeIdx >= 0) {
+                    val oldMsg = latestConv.messages[swipeIdx]
+                    val newSwipes = oldMsg.resolvedSwipes + replyText
+                    val updatedMsg = oldMsg.copy(
+                        content = replyText,
+                        swipes = newSwipes,
+                        activeSwipeIndex = newSwipes.lastIndex,
+                        isError = false
+                    )
+                    latestConv.messages.mapIndexed { i, m -> if (i == swipeIdx) updatedMsg else m }
+                } else {
                     val assistantMsg = AiChatMessage(
                         id = newId("msg"),
                         role = "assistant",
-                        content = result.text,
-                        createdAtMs = now
+                        content = replyText,
+                        createdAtMs = now,
+                        swipes = listOf(replyText),
+                        activeSwipeIndex = 0
                     )
-                    val savedConv = latestConv.copy(
-                        updatedAtMs = now,
-                        messages = latestConv.messages + assistantMsg
+                    latestConv.messages + assistantMsg
+                }
+                val savedConv = latestConv.copy(updatedAtMs = now, messages = nextMessages)
+                val summaries = store.saveConversation(savedConv)
+                _uiState.update { current ->
+                    current.copy(
+                        conversationSummaries = summaries,
+                        activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
+                        streamingByConversation = current.streamingByConversation - convId,
+                        translationsByMessageId = if (clearTranslation && targetSwipeMessageId != null) {
+                            current.translationsByMessageId - targetSwipeMessageId
+                        } else {
+                            current.translationsByMessageId
+                        }
                     )
-                    val summaries = store.saveConversation(savedConv)
-                    _uiState.update { current ->
-                        current.copy(
-                            conversationSummaries = summaries,
-                            activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
-                            streamingByConversation = current.streamingByConversation - convId
-                        )
-                    }
+                }
+                return savedConv
+            }
+
+            when (result) {
+                is AiChatCompletionResult.Success -> {
+                    val savedConv = persistSwipeOrAppend(result.text)
                     maybeAutoSummarize(character, savedConv, effective)
                 }
 
                 is AiChatCompletionResult.Cancelled -> {
                     val partial = result.partialText.trimEnd()
                     if (partial.isNotEmpty()) {
-                        val assistantMsg = AiChatMessage(
-                            id = newId("msg"),
-                            role = "assistant",
-                            content = partial,
-                            createdAtMs = now
-                        )
-                        val savedConv = latestConv.copy(
-                            updatedAtMs = now,
-                            messages = latestConv.messages + assistantMsg
-                        )
-                        val summaries = store.saveConversation(savedConv)
-                        _uiState.update { current ->
-                            current.copy(
-                                conversationSummaries = summaries,
-                                activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
-                                streamingByConversation = current.streamingByConversation - convId
-                            )
-                        }
+                        persistSwipeOrAppend(partial)
                     } else {
                         _uiState.update { it.copy(streamingByConversation = it.streamingByConversation - convId) }
                     }
@@ -1060,34 +1191,49 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
 
                 is AiChatCompletionResult.Failure -> {
                     val partial = result.partialText.trimEnd()
-                    val appended = mutableListOf<AiChatMessage>()
-                    if (partial.isNotEmpty()) {
+                    if (targetSwipeMessageId != null) {
+                        if (partial.isNotEmpty()) {
+                            persistSwipeOrAppend(partial)
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    streamingByConversation = it.streamingByConversation - convId,
+                                    errorMessage = result.message
+                                )
+                            }
+                        }
+                    } else {
+                        val appended = mutableListOf<AiChatMessage>()
+                        if (partial.isNotEmpty()) {
+                            appended += AiChatMessage(
+                                id = newId("msg"),
+                                role = "assistant",
+                                content = partial,
+                                createdAtMs = now,
+                                swipes = listOf(partial),
+                                activeSwipeIndex = 0
+                            )
+                        }
                         appended += AiChatMessage(
                             id = newId("msg"),
                             role = "assistant",
-                            content = partial,
-                            createdAtMs = now
+                            content = result.message,
+                            createdAtMs = now + 1,
+                            isError = true
                         )
-                    }
-                    appended += AiChatMessage(
-                        id = newId("msg"),
-                        role = "assistant",
-                        content = result.message,
-                        createdAtMs = now + 1,
-                        isError = true
-                    )
-                    val savedConv = latestConv.copy(
-                        updatedAtMs = now,
-                        messages = latestConv.messages + appended
-                    )
-                    val summaries = store.saveConversation(savedConv)
-                    _uiState.update { current ->
-                        current.copy(
-                            conversationSummaries = summaries,
-                            activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
-                            streamingByConversation = current.streamingByConversation - convId,
-                            errorMessage = result.message
+                        val savedConv = latestConv.copy(
+                            updatedAtMs = now,
+                            messages = latestConv.messages + appended
                         )
+                        val summaries = store.saveConversation(savedConv)
+                        _uiState.update { current ->
+                            current.copy(
+                                conversationSummaries = summaries,
+                                activeConversation = if (current.activeConversation?.id == convId) savedConv else current.activeConversation,
+                                streamingByConversation = current.streamingByConversation - convId,
+                                errorMessage = result.message
+                            )
+                        }
                     }
                 }
             }
@@ -1190,9 +1336,10 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
         silent: Boolean
     ) {
         val global = _uiState.value.globalConfig
+        val effectiveUserName = global.resolveEffectiveUserName(conversation)
         val (sys, user) = AiChatPromptBuilder.buildSummaryPrompt(
             characterName = character.name,
-            userName = global.userDisplayName,
+            userName = effectiveUserName,
             existingMemory = conversation.memory,
             messagesToSummarize = messagesToSummarize,
             config = effective.memoryConfig
@@ -1220,7 +1367,7 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
                     model = localModel,
                     prompt = prompt,
                     charName = "Resumen",
-                    userName = global.userDisplayName,
+                    userName = effectiveUserName,
                     params = summaryParams,
                     stream = false,
                     onDelta = {}
@@ -1897,18 +2044,109 @@ class AiChatViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // -------------------------------------------------------------------------
+    // User Personas (up to 100)
+    // -------------------------------------------------------------------------
+
+    fun saveUserPersona(
+        personaId: String?,
+        name: String,
+        description: String,
+        setAsDefault: Boolean = false
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            showError("La persona necesita un nombre.")
+            return
+        }
+        val state = _uiState.value
+        val now = System.currentTimeMillis()
+        val existing = personaId?.let { id -> state.globalConfig.personas.firstOrNull { it.id == id } }
+        if (existing == null && state.globalConfig.personas.size >= AI_CHAT_MAX_PERSONAS) {
+            showError("Has alcanzado el límite de $AI_CHAT_MAX_PERSONAS personas guardadas.")
+            return
+        }
+        val saved = if (existing == null) {
+            AiChatUserPersona(
+                id = newId("pers"),
+                name = cleanName,
+                description = description.trim(),
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+        } else {
+            existing.copy(
+                name = cleanName,
+                description = description.trim(),
+                updatedAtMs = now
+            )
+        }
+        val nextPersonas = if (existing == null) {
+            state.globalConfig.personas + saved
+        } else {
+            state.globalConfig.personas.map { if (it.id == saved.id) saved else it }
+        }
+        updateGlobalConfig { cfg ->
+            cfg.copy(
+                personas = nextPersonas,
+                defaultPersonaId = if (setAsDefault) saved.id else cfg.defaultPersonaId
+            )
+        }
+        showStatus(if (existing == null) "Persona «${saved.name}» creada." else "Persona «${saved.name}» actualizada.")
+    }
+
+    fun deleteUserPersona(personaId: String) {
+        val state = _uiState.value
+        val target = state.globalConfig.personas.firstOrNull { it.id == personaId } ?: return
+        val remaining = state.globalConfig.personas.filterNot { it.id == personaId }
+        val nextDefault = if (state.globalConfig.defaultPersonaId == personaId) null else state.globalConfig.defaultPersonaId
+        updateGlobalConfig { cfg ->
+            cfg.copy(personas = remaining, defaultPersonaId = nextDefault)
+        }
+        val activeConv = _uiState.value.activeConversation
+        if (activeConv != null && activeConv.activePersonaId == personaId) {
+            selectConversationPersona(null)
+        }
+        showStatus("Persona «${target.name}» eliminada.")
+    }
+
+    fun setDefaultPersona(personaId: String?) {
+        updateGlobalConfig { cfg ->
+            val validId = personaId?.takeIf { id -> cfg.personas.any { it.id == id } }
+            cfg.copy(defaultPersonaId = validId)
+        }
+    }
+
+    fun selectConversationPersona(personaId: String?) {
+        val conv = _uiState.value.activeConversation ?: return
+        viewModelScope.launch {
+            val updated = conv.copy(activePersonaId = personaId)
+            val summaries = store.saveConversation(updated)
+            _uiState.update {
+                it.copy(
+                    conversationSummaries = summaries,
+                    activeConversation = if (it.activeConversation?.id == updated.id) updated else it.activeConversation
+                )
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
     private fun buildNewConversation(character: AiChatCharacter, userName: String): AiChatConversation {
         val now = System.currentTimeMillis()
-        val initialMessages = if (character.firstMessage.isNotBlank()) {
+        val greetings = character.allGreetings()
+        val initialMessages = if (greetings.isNotEmpty()) {
             listOf(
                 AiChatMessage(
                     id = newId("msg"),
                     role = "assistant",
-                    content = AiChatPromptBuilder.replacePlaceholders(character.firstMessage, character.name, userName),
-                    createdAtMs = now
+                    content = greetings.first(),
+                    createdAtMs = now,
+                    swipes = greetings,
+                    activeSwipeIndex = 0,
+                    isGreeting = true
                 )
             )
         } else {

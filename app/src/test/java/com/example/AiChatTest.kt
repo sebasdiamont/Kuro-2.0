@@ -16,6 +16,7 @@ import com.example.data.aichat.AiChatExtraInstructions
 import com.example.data.aichat.AiChatGenerationParams
 import com.example.data.aichat.AiChatGlobalConfig
 import com.example.data.aichat.AiChatJson
+import com.example.data.aichat.AiChatLinkImporter
 import com.example.data.aichat.AiChatLocalModel
 import com.example.data.aichat.AiChatLocalModelValidator
 import com.example.data.aichat.AiChatMemoryConfig
@@ -29,6 +30,7 @@ import com.example.data.aichat.AiChatTextBlock
 import com.example.data.aichat.AiChatTextParser
 import com.example.data.aichat.AiChatTextSpanKind
 import com.example.data.aichat.AiChatUrlValidator
+import com.example.data.aichat.AiChatUserPersona
 import com.example.data.aichat.toExportCard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +38,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.util.Base64
 
 class AiChatTest {
 
@@ -403,5 +407,142 @@ class AiChatTest {
         assertEquals("Eres un oráculo antiguo.", arrChars[0].behaviorInstructions)
         assertEquals("Kael", arrChars[1].name)
         assertEquals("Mago errante", arrChars[1].description)
+    }
+
+    @Test
+    fun unlimitedCharacterFieldsAndAlternateGreetingsRoundTrip() {
+        val longPersonality = "Rasgo detallado. ".repeat(700) // > 11,000 chars
+        val export = AiChatCharacterExport(
+            name = "Lyra",
+            personality = longPersonality,
+            firstMessage = "Saludo principal para {{user}}.",
+            alternateGreetings = listOf("Saludo alternativo 1", "Saludo alternativo 2", "  ")
+        )
+        val character = export.toCharacter("c_long", 500L)
+        assertEquals(longPersonality.trim(), character.personality)
+        assertTrue(character.personality.length > 10_000)
+        assertEquals(listOf("Saludo alternativo 1", "Saludo alternativo 2"), character.alternateGreetings)
+        assertEquals(
+            listOf("Saludo principal para {{user}}.", "Saludo alternativo 1", "Saludo alternativo 2"),
+            character.allGreetings()
+        )
+
+        val v2WithAlts = """
+            {
+              "spec": "chara_card_v2",
+              "data": {
+                "name": "Nyx",
+                "first_mes": "Inicio A",
+                "alternate_greetings": ["Inicio B", "Inicio C"]
+              }
+            }
+        """.trimIndent()
+        val parsed = AiChatCharacterImportParser.parseSingleCharacter(v2WithAlts).getOrThrow()
+        assertEquals(listOf("Inicio A", "Inicio B", "Inicio C"), parsed.allGreetings())
+    }
+
+    @Test
+    fun messageSwipesAndPersonaResolutionAndCompactPrompt() {
+        val msg = AiChatMessage(
+            id = "m_hist",
+            role = "assistant",
+            content = "Versión 2",
+            swipes = listOf("Versión 1", "Versión 2", "Versión 3"),
+            activeSwipeIndex = 1
+        )
+        assertEquals(3, msg.resolvedSwipes().size)
+        assertEquals(1, msg.resolvedSwipeIndex())
+
+        val singleMsg = AiChatMessage(id = "m_single", role = "assistant", content = "Única")
+        assertEquals(listOf("Única"), singleMsg.resolvedSwipes())
+        assertEquals(0, singleMsg.resolvedSwipeIndex())
+
+        val personaDefault = AiChatUserPersona(id = "p1", name = "Kael", description = "Caballero cansado.")
+        val personaAlt = AiChatUserPersona(id = "p2", name = "Sora", description = "Maga novata.")
+        val config = AiChatGlobalConfig(
+            userDisplayName = "Sebas",
+            personas = listOf(personaDefault, personaAlt),
+            defaultPersonaId = "p1"
+        )
+
+        assertEquals(personaDefault, config.resolvePersonaFor(null))
+        assertEquals("Kael", config.resolveEffectiveUserName(null))
+        assertEquals(personaAlt, config.resolvePersonaFor("p2"))
+        assertEquals("Sora", config.resolveEffectiveUserName("p2"))
+        assertNull(config.resolvePersonaFor("")) // Explicit name-only opt-out
+        assertEquals("Sebas", config.resolveEffectiveUserName(""))
+
+        val char = AiChatCharacter(id = "c1", name = "Aoi", personality = "Calm")
+        val eff = AiChatPromptBuilder.resolveEffectiveConfig(config, char)
+        val built = AiChatPromptBuilder.buildRequest(
+            character = char,
+            conversation = AiChatConversation(id = "conv1", characterId = "c1", title = "T"),
+            effective = eff,
+            userName = config.resolveEffectiveUserName("p2"),
+            userPersona = config.resolvePersonaFor("p2")
+        )
+        assertTrue(built.systemPrompt.contains("[Usuario (Sora)]\nMaga novata."))
+    }
+
+    @Test
+    fun linkImporterExtractsNextDataDomSectionsAndPngMetadata() {
+        val nextDataHtml = """
+            <html>
+              <head><title>KuroBot | JanitorAI</title></head>
+              <body>
+                <script id="__NEXT_DATA__" type="application/json">
+                  {"props":{"pageProps":{"character":{"name":"Vesper","personality":"Enigmática","scenario":"Estación orbital","first_mes":"Las luces parpadean, {{user}}."}}}}
+                </script>
+              </body>
+            </html>
+        """.trimIndent()
+        val parsedNext = AiChatLinkImporter.parseHtmlToCharacter(nextDataHtml, "https://janitorai.com/characters/vesper")
+        assertNotNull(parsedNext)
+        assertEquals("Vesper", parsedNext!!.character.name)
+        assertEquals("Enigmática", parsedNext.character.personality)
+        assertEquals("Las luces parpadean, {{user}}.", parsedNext.character.firstMessage)
+
+        val domHtml = """
+            <html>
+              <head>
+                <meta property="og:title" content="Chat with Mira - JanitorAI" />
+                <meta property="og:image" content="https://example.com/mira.png" />
+              </head>
+              <body>
+                <h1>Mira</h1>
+                <h3>Personality</h3><p>Valiente y sarcástica</p>
+                <h3>Scenario</h3><p>Mercado nocturno</p>
+                <h3>First Message</h3><p>¿Te perdiste, {{user}}?</p>
+              </body>
+            </html>
+        """.trimIndent()
+        val parsedDom = AiChatLinkImporter.parseHtmlToCharacter(domHtml, "https://example.com/char/mira")
+        assertNotNull(parsedDom)
+        assertEquals("Mira", parsedDom!!.character.name)
+        assertEquals("Valiente y sarcástica", parsedDom.character.personality)
+        assertEquals("Mercado nocturno", parsedDom.character.scenario)
+        assertEquals("¿Te perdiste, {{user}}?", parsedDom.character.firstMessage)
+        assertEquals("https://example.com/mira.png", parsedDom.avatarUrl)
+
+        // Minimal synthetic PNG containing a `tEXt` chunk with key `chara`
+        val cardJson = """{"name":"CardChar","first_mes":"Hola desde PNG"}"""
+        val b64 = Base64.getEncoder().encodeToString(cardJson.toByteArray(Charsets.UTF_8))
+        val chunkPayload = ("chara\u0000" + b64).toByteArray(Charsets.ISO_8859_1)
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        fun writeChunk(type: String, data: ByteArray) {
+            val len = data.size
+            out.write((len ushr 24) and 0xFF)
+            out.write((len ushr 16) and 0xFF)
+            out.write((len ushr 8) and 0xFF)
+            out.write(len and 0xFF)
+            out.write(type.toByteArray(Charsets.ISO_8859_1))
+            out.write(data)
+            out.write(byteArrayOf(0, 0, 0, 0)) // dummy CRC
+        }
+        writeChunk("tEXt", chunkPayload)
+        writeChunk("IEND", ByteArray(0))
+        val extracted = AiChatLinkImporter.extractPngCharacterCardJson(out.toByteArray())
+        assertEquals(cardJson, extracted)
     }
 }

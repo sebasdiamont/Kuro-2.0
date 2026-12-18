@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
@@ -71,6 +72,7 @@ fun AiChatCharacterEditorSheet(
     var behavior by remember { mutableStateOf(initialCharacter?.behaviorInstructions.orEmpty()) }
     var scenario by remember { mutableStateOf(initialCharacter?.scenario.orEmpty()) }
     var firstMessage by remember { mutableStateOf(initialCharacter?.firstMessage.orEmpty()) }
+    var alternateGreetings by remember { mutableStateOf(initialCharacter?.alternateGreetings.orEmpty()) }
     var exampleDialogues by remember { mutableStateOf(initialCharacter?.exampleDialogues.orEmpty()) }
     var extraModelInstructions by remember { mutableStateOf(initialCharacter?.extraModelInstructions.orEmpty()) }
     var pendingAvatarUri by remember { mutableStateOf<Uri?>(null) }
@@ -192,7 +194,7 @@ fun AiChatCharacterEditorSheet(
 
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(80) },
+                    onValueChange = { name = it },
                     label = { Text("Nombre *") },
                     singleLine = true,
                     colors = kuroTextFieldColors(kuro),
@@ -201,77 +203,121 @@ fun AiChatCharacterEditorSheet(
 
                 OutlinedTextField(
                     value = description,
-                    onValueChange = { description = it.take(6000) },
+                    onValueChange = { description = it },
                     label = { Text("Descripción") },
                     placeholder = { Text("Apariencia, origen, ocupación o resumen breve.") },
                     minLines = 2,
-                    maxLines = 5,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = personality,
-                    onValueChange = { personality = it.take(6000) },
+                    onValueChange = { personality = it },
                     label = { Text("Personalidad") },
                     placeholder = { Text("Rasgos, temperamento, forma de hablar, gustos.") },
                     minLines = 2,
-                    maxLines = 5,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = behavior,
-                    onValueChange = { behavior = it.take(6000) },
+                    onValueChange = { behavior = it },
                     label = { Text("Instrucciones de comportamiento") },
                     placeholder = { Text("Cómo debe actuar, límites o pautas de rol.") },
                     minLines = 2,
-                    maxLines = 5,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = scenario,
-                    onValueChange = { scenario = it.take(6000) },
+                    onValueChange = { scenario = it },
                     label = { Text("Escenario o contexto") },
                     placeholder = { Text("Lugar, momento y situación inicial.") },
                     minLines = 2,
-                    maxLines = 5,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = firstMessage,
-                    onValueChange = { firstMessage = it.take(8000) },
-                    label = { Text("Mensaje inicial") },
+                    onValueChange = { firstMessage = it },
+                    label = { Text("Mensaje inicial #1") },
                     placeholder = { Text("Primer saludo del personaje. Puedes usar {{user}} y {{char}}.") },
                     minLines = 3,
-                    maxLines = 6,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                alternateGreetings.forEachIndexed { idx, altText ->
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = altText,
+                            onValueChange = { updatedText ->
+                                alternateGreetings = alternateGreetings.toMutableList().also { list ->
+                                    list[idx] = updatedText
+                                }
+                            },
+                            label = { Text("Mensaje inicial #${idx + 2}") },
+                            placeholder = { Text("Saludo alternativo (${idx + 2}). Admite {{user}} y {{char}}.") },
+                            minLines = 2,
+                            maxLines = 8,
+                            colors = kuroTextFieldColors(kuro),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                alternateGreetings = alternateGreetings.filterIndexed { i, _ -> i != idx }
+                            },
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Eliminar saludo alternativo",
+                                tint = kuro.danger
+                            )
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { alternateGreetings = alternateGreetings + "" },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Añadir otro mensaje inicial")
+                }
+
                 OutlinedTextField(
                     value = exampleDialogues,
-                    onValueChange = { exampleDialogues = it.take(8000) },
+                    onValueChange = { exampleDialogues = it },
                     label = { Text("Diálogos de ejemplo") },
                     placeholder = { Text("{{user}}: Hola\n{{char}}: *Sonríe.* \"¡Hola!\"") },
                     minLines = 3,
-                    maxLines = 6,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
                     value = extraModelInstructions,
-                    onValueChange = { extraModelInstructions = it.take(6000) },
+                    onValueChange = { extraModelInstructions = it },
                     label = { Text("Instrucciones adicionales para el modelo") },
                     placeholder = { Text("Idioma preferido, extensión o detalles técnicos extra.") },
                     minLines = 2,
-                    maxLines = 5,
+                    maxLines = 8,
                     colors = kuroTextFieldColors(kuro),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -292,6 +338,7 @@ fun AiChatCharacterEditorSheet(
                 Button(
                     onClick = {
                         val base = initialCharacter ?: AiChatCharacter(id = "", name = name)
+                        val cleanAlts = alternateGreetings.filter { it.isNotBlank() }
                         onSave(
                             base.copy(
                                 name = name,
@@ -300,6 +347,7 @@ fun AiChatCharacterEditorSheet(
                                 behaviorInstructions = behavior,
                                 scenario = scenario,
                                 firstMessage = firstMessage,
+                                alternateGreetings = cleanAlts,
                                 exampleDialogues = exampleDialogues,
                                 extraModelInstructions = extraModelInstructions
                             ),
