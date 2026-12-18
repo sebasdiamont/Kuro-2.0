@@ -99,7 +99,6 @@ import com.example.data.aichat.AiChatCharacter
 import com.example.data.aichat.AiChatConversationSummary
 import com.example.data.aichat.AiChatMessage
 import com.example.data.aichat.AiChatPromptBuilder
-import com.example.data.aichat.AiChatStreamingState
 import com.example.data.model.TranslationProviderProfile
 import com.example.ui.theme.LocalKuroColors
 import com.example.ui.theme.parseHexColor
@@ -245,7 +244,7 @@ fun AiChatScreen(
                                     val modelLabel = if (state.isUsingLocalPrivateModel) {
                                         state.activeLocalModel?.displayName ?: "Local privado"
                                     } else {
-                                        effective.modelId.ifBlank { effective.provider.shortLabelEs }
+                                        effective.modelId.ifBlank { effective.provider.format.shortLabelEs }
                                     }
                                     val statusSubtitle = when {
                                         isGenerating && state.isLoadingLocalModel && activeStreaming?.partialText.isNullOrEmpty() ->
