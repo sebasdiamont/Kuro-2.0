@@ -505,7 +505,8 @@ fun ReaderScreen(
                     readerSettings.mangaTranslationContextPages,
                     readerSettings.mangaTranslationBubbleMergeMode,
                     readerSettings.readingDirection,
-                    activeLocalProseModelId
+                    activeLocalProseModelId,
+                    readerSettings.mangaTranslationPresentation == "experimental"
                 ) {
                     val modelOverride = readerSettings.mangaTranslationModelOverride
                         .ifBlank { readerSettings.mangaTranslationGeminiModel }
@@ -536,7 +537,8 @@ fun ReaderScreen(
                             ReadingDirection.LTR -> false
                             ReadingDirection.WEBTOON -> null
                         },
-                        localProseModelId = activeLocalProseModelId
+                        localProseModelId = activeLocalProseModelId,
+                        experimentalMode = readerSettings.mangaTranslationPresentation == "experimental"
                     )
                 }
 

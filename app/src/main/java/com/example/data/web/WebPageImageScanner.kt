@@ -837,7 +837,7 @@ object WebPageImageScanner {
     """.trimIndent()
 
     private val THUMBNAIL_URL_REGEX = Regex(
-        """([/_-](?:thumbs?|thumbnails?|small|mini|preview|tiny|low|avatar|icon|badge)(?:[/_.-]|$)|/\d+t\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)|[/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(?:jpe?g|png|webp|avif|gif)|[?&](?:w|width|h|height|size|resize|sz|maxw|maxwidth)=(?:[1-5]\d\d)(?:&|%2c|x|,|$)|/(?:[sw]|w_|width_)(?:[1-5]\d\d)(?:-[^/]+)?/|=(?:s|w|h)(?:[1-5]\d\d)(?:-[^/?&#]+)?(?:$|[?&#])|/images/thumb/|/scale-to-width-down/|preview\.redd\.it/)""",
+        """([/_-](?:thumbs?|thumbnails?|small|mini|preview|samples?|tiny|low|avatar|icon|badge)(?:[/_.-]|$)|/\d+[tsm]\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)|/\d+_[tsm]\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)|[/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(?:jpe?g|png|webp|avif|gif)|[?&](?:w|width|h|height|size|resize|sz|maxw|maxwidth)=(?:[1-5]\d\d)(?:&|%2c|x|,|$)|/(?:[sw]|w_|width_)(?:[1-5]\d\d)(?:-[^/]+)?/|=(?:s|w|h)(?:[1-5]\d\d)(?:-[^/?&#]+)?(?:$|[?&#])|/images/thumb/|/scale-to-width-down/|preview\.redd\.it/)""",
         RegexOption.IGNORE_CASE
     )
     private val PROXY_RESIZE_WIDTH_REGEX = Regex(
@@ -849,6 +849,7 @@ object WebPageImageScanner {
         if (url.isBlank()) return false
         val low = url.lowercase()
         if (THUMBNAIL_URL_REGEX.containsMatchIn(low)) return true
+        if (OriginalQualityOracle.isThumbSubdomainUrl(low)) return true
         if (low.contains("/_next/image") || low.contains("/cdn-cgi/image/")) {
             val w = PROXY_RESIZE_WIDTH_REGEX.find(low)?.groupValues?.getOrNull(1)?.toIntOrNull()
             return w == null || w < 600

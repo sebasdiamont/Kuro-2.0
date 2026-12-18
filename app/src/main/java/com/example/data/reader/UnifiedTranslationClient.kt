@@ -2043,10 +2043,11 @@ object UnifiedTranslationClient {
         val includePerItemLang = distinctDetectedLangs.size > 1
 
         val itemsArray = JSONArray().apply {
-            for (e in entries) {
+            entries.forEachIndexed { idx, e ->
                 put(
                     JSONObject().apply {
                         put("id", e.id)
+                        if (isMangaMode) put("order", idx + 1)
                         put(if (isMangaMode) "region" else "tag", e.tag)
                         if (includePerItemLang && !e.detectedSourceLang.isNullOrBlank()) {
                             put("detectedLang", e.detectedSourceLang)
@@ -2068,12 +2069,12 @@ object UnifiedTranslationClient {
             buildString {
                 appendLine("Traductor profesional de manga y cómics de $sourceLabel a $targetLabel.")
                 appendLine("Reglas:")
-                appendLine("1. Lee todos los \"items\" en conjunto para mantener coherencia en diálogos, tono y género.")
-                appendLine("2. Elementos con \"continuesFrom\" o igual \"bubbleGroup\" continúan una misma frase/burbuja; mantén coherencia gramatical.")
+                appendLine("1. Lee TODOS los \"items\" en su \"order\" de lectura como una única escena continua para mantener coherencia total en diálogos, sujetos, género, trato (tú/usted) y nombres.")
+                appendLine("2. Elementos con \"continuesFrom\" o igual \"bubbleGroup\" son mitades de la MISMA frase; redacta cada parte para que al leerse seguidas fluyan con gramática natural.")
                 appendLine("3. Conserva cada \"id\" y su orden sin fusionar, omitir ni añadir notas.")
                 appendLine("4. Diálogos naturales y concisos; si \"region\" es \"SFX_ONOMATOPOEIA\", adapta brevemente la onomatopeya.")
                 if (hasMangaContext) {
-                    appendLine("5. \"previousContext\" es SOLO referencia; no lo incluyas en \"translations\".")
+                    appendLine("5. \"previousContext\" y \"glossary\" son SOLO referencia para coherencia entre páginas; no los incluyas en \"translations\".")
                 }
                 append("Devuelve SOLO JSON válido: {\"translations\":[{\"id\":\"<id exacto>\",\"translatedText\":\"<traducción>\"}]}")
             }

@@ -3,6 +3,7 @@ package com.example
 import com.example.data.model.CrawlTargetType
 import com.example.data.model.ExtractedWebImage
 import com.example.data.model.WebCaptureDraft
+import com.example.data.web.OriginalQualityOracle
 import com.example.data.web.WebInteractiveImageSelector
 import com.example.data.web.WebMangaCreator
 import com.example.data.web.WebPageImageScanner
@@ -679,6 +680,181 @@ class OriginalImageCaptureRegressionTest {
             assertEquals("$base/data/555/1.png", verified["img1"])
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun originalQualityOracle_learnsUnknownGalleryHostPathSuffixAndExtension() {
+        OriginalQualityOracle.clearLearnedRules()
+        try {
+            OriginalQualityOracle.recordVerifiedPair(
+                lowResUrl = "https://thumbs.unknown-manga.org/gal/10/1t.jpg",
+                highResUrl = "https://img.unknown-manga.org/gal/10/1.png"
+            )
+            val predicted = OriginalQualityOracle.predictCandidates(
+                "https://thumbs.unknown-manga.org/gal/10/2t.jpg"
+            )
+            assertTrue(
+                "Expected learned original PNG candidate, got: $predicted",
+                predicted.contains("https://img.unknown-manga.org/gal/10/2.png")
+            )
+            assertEquals(
+                "https://img.unknown-manga.org/gal/10/2.jpg",
+                predicted.firstOrNull()
+            )
+        } finally {
+            OriginalQualityOracle.clearLearnedRules()
+        }
+    }
+
+    @Test
+    fun originalQualityOracle_learnsDynamicDirectoryPrefixDiff() {
+        OriginalQualityOracle.clearLearnedRules()
+        try {
+            OriginalQualityOracle.recordVerifiedPair(
+                lowResUrl = "https://t.site.net/d123/1t.jpg",
+                highResUrl = "https://cdn.site.net/data123/1.webp"
+            )
+            val predicted = OriginalQualityOracle.predictCandidates(
+                "https://t.site.net/d999/5t.jpg"
+            )
+            assertTrue(
+                "Expected dynamic directory diff prediction, got: $predicted",
+                predicted.contains("https://cdn.site.net/data999/5.webp")
+            )
+        } finally {
+            OriginalQualityOracle.clearLearnedRules()
+        }
+    }
+
+    @Test
+    fun originalQualityOracle_learnsPrefixStripAcrossExtensionChange() {
+        OriginalQualityOracle.clearLearnedRules()
+        try {
+            OriginalQualityOracle.recordVerifiedPair(
+                lowResUrl = "https://cdn.example-gallery.com/pages/sample_10.jpg",
+                highResUrl = "https://cdn.example-gallery.com/pages/10.png"
+            )
+            val predicted = OriginalQualityOracle.predictCandidates(
+                "https://cdn.example-gallery.com/pages/sample_11.jpg"
+            )
+            assertTrue(
+                "Expected prefix-strip PNG candidate, got: $predicted",
+                predicted.contains("https://cdn.example-gallery.com/pages/11.png")
+            )
+        } finally {
+            OriginalQualityOracle.clearLearnedRules()
+        }
+    }
+
+    @Test
+    fun originalQualityOracle_chapterBaselineFlagsThumbMidSizeAndOvercompressedOutliers() {
+        val goodPeers = (1..5).map { idx ->
+            OriginalQualityOracle.PageQualityMetric(
+                id = "p$idx",
+                width = 1400,
+                height = 2000,
+                byteSize = 320_000L,
+                urlUsed = "https://cdn.example.com/data/100/$idx.jpg"
+            )
+        }
+        val tinyThumb = OriginalQualityOracle.PageQualityMetric(
+            id = "thumb",
+            width = 200,
+            height = 280,
+            byteSize = 9_000L,
+            urlUsed = "https://cdn.example.com/data/100/6t.jpg"
+        )
+        val midPreview = OriginalQualityOracle.PageQualityMetric(
+            id = "mid",
+            width = 600,
+            height = 850,
+            byteSize = 60_000L,
+            urlUsed = "https://cdn.example.com/data/100/7.jpg"
+        )
+        val overcompressed = OriginalQualityOracle.PageQualityMetric(
+            id = "blur",
+            width = 1400,
+            height = 2000,
+            byteSize = 20_000L,
+            urlUsed = "https://cdn.example.com/data/100/8.jpg"
+        )
+        val baseline = OriginalQualityOracle.computeChapterBaseline(
+            goodPeers + listOf(tinyThumb, midPreview, overcompressed)
+        )
+        assertTrue(baseline.hasHighResConsensus)
+        assertEquals(2000, baseline.medianLongSide)
+
+        assertTrue(OriginalQualityOracle.evaluatePageQuality(tinyThumb, baseline).needsRescue)
+        assertTrue(OriginalQualityOracle.evaluatePageQuality(midPreview, baseline).needsRescue)
+        assertTrue(OriginalQualityOracle.evaluatePageQuality(overcompressed, baseline).needsRescue)
+        assertFalse(OriginalQualityOracle.evaluatePageQuality(goodPeers.first(), baseline).needsRescue)
+    }
+
+    @Test
+    fun originalQualityOracle_strictlyBetterComparatorRejectsFakeUpgrades() {
+        val thumb = OriginalQualityOracle.PageQualityMetric("p", 300, 420, 18_000L, "https://t.site.com/1t.jpg")
+        val realFull = OriginalQualityOracle.PageQualityMetric("p", 1400, 2000, 260_000L, "https://i.site.com/1.jpg")
+        val richerSameRes = OriginalQualityOracle.PageQualityMetric("p", 1400, 2000, 390_000L, "https://i.site.com/1.png")
+        val fakeHeader = OriginalQualityOracle.PageQualityMetric("p", 1600, 2400, 2_000L, "https://i.site.com/fake.jpg")
+
+        assertTrue(OriginalQualityOracle.isStrictlyBetterCandidate(realFull, thumb))
+        assertTrue(OriginalQualityOracle.isStrictlyBetterCandidate(richerSameRes, realFull))
+        assertFalse(OriginalQualityOracle.isStrictlyBetterCandidate(thumb, realFull))
+        assertFalse(OriginalQualityOracle.isStrictlyBetterCandidate(fakeHeader, thumb))
+    }
+
+    @Test
+    fun originalQualityOracle_thumbSubdomainGuardAvoidsShardCdnFalsePositives() {
+        assertTrue(OriginalQualityOracle.isThumbSubdomainUrl("https://t.3hentai.net/d/1/1t.jpg"))
+        assertTrue(OriginalQualityOracle.isThumbSubdomainUrl("https://t3.nhentai.net/galleries/1/1t.jpg"))
+        assertTrue(OriginalQualityOracle.isThumbSubdomainUrl("https://thumbs.example.com/1.jpg"))
+        assertTrue(OriginalQualityOracle.isThumbSubdomainUrl("https://preview.site.org/1.jpg"))
+        assertFalse(OriginalQualityOracle.isThumbSubdomainUrl("https://s1.mangadex.org/data/1.png"))
+        assertFalse(OriginalQualityOracle.isThumbSubdomainUrl("https://s3.amazonaws.com/bucket/1.jpg"))
+        assertFalse(OriginalQualityOracle.isThumbSubdomainUrl("https://cdn.3hentai.net/d/1/1.jpg"))
+    }
+
+    @Test
+    fun parseSingleItem_includesLearnedOracleCandidatesAheadOfThumbnail() {
+        OriginalQualityOracle.clearLearnedRules()
+        try {
+            OriginalQualityOracle.recordVerifiedPair(
+                lowResUrl = "https://thumbs.mystery.org/ch/1/1t.jpg",
+                highResUrl = "https://img.mystery.org/ch/1/1.jpg"
+            )
+            val rawItemJson = """
+                {
+                  "id": "oracle_item_1",
+                  "url": "https://thumbs.mystery.org/ch/1/2t.jpg",
+                  "highResUrl": "",
+                  "viewerPageUrl": "",
+                  "w": 220,
+                  "h": 310,
+                  "alt": "Page 2",
+                  "isCanvas": false,
+                  "candidates": [
+                    "https://thumbs.mystery.org/ch/1/2t.jpg"
+                  ]
+                }
+            """.trimIndent()
+            val parsed = WebInteractiveImageSelector.parseSingleItem(
+                rawJson = rawItemJson,
+                pageUrl = "https://mystery.org/ch/1",
+                cookies = "",
+                userAgent = "KuroUA"
+            )
+            assertNotNull(parsed)
+            assertTrue(
+                "Expected learned oracle URL in candidateUrls, got: ${parsed!!.candidateUrls}",
+                parsed.candidateUrls.contains("https://img.mystery.org/ch/1/2.jpg")
+            )
+            assertTrue(
+                parsed.candidateUrls.indexOf("https://img.mystery.org/ch/1/2.jpg") <
+                    parsed.candidateUrls.indexOf("https://thumbs.mystery.org/ch/1/2t.jpg")
+            )
+        } finally {
+            OriginalQualityOracle.clearLearnedRules()
         }
     }
 

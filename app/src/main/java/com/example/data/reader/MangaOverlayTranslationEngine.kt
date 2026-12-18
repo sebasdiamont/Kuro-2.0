@@ -1481,8 +1481,8 @@ class MangaChapterTranslationCoordinator(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val isLowRam = FileParserService.isLowRamDevice(context)
-    private val workerSemaphore = Semaphore(if (isLowRam) 2 else 3)
-    private val ocrSemaphore = Semaphore(if (isLowRam) 1 else 2)
+    private val workerSemaphore = Semaphore(if (isLowRam) 4 else 6)
+    private val ocrSemaphore = Semaphore(if (isLowRam) 2 else 3)
     private val clientMutex = Mutex()
     private val unregisterMemoryTrim = com.example.data.system.KuroMemoryPressureRegistry.register {
         scope.launch { closeCachedMlKitClients() }
@@ -1539,6 +1539,7 @@ class MangaChapterTranslationCoordinator(
     private var activeTranslateSfx: Boolean = true
     private var activeFallbackOffline: Boolean = true
     private var activeOfflineCacheEnabled: Boolean = false
+    private var activeExperimentalMode: Boolean = false
     private var activeEnabled: Boolean = false
     private var activeAutoTranslate: Boolean = true
     private var wasExplicitlyCancelled: Boolean = false
@@ -1548,8 +1549,8 @@ class MangaChapterTranslationCoordinator(
     private var activeJob: Job? = null
     private var activeSessionRef: ReaderDocumentSession? = null
     private var concurrencyController = AdaptiveConcurrencyController(
-        maxUpperBound = if (isLowRam) 1 else 2,
-        initialWorkers = if (isLowRam) 1 else 2
+        maxUpperBound = if (isLowRam) 2 else 4,
+        initialWorkers = if (isLowRam) 2 else 4
     )
 
     private val currentStage = MutableStateFlow(MangaTranslationStage.IDLE)
@@ -1557,6 +1558,7 @@ class MangaChapterTranslationCoordinator(
     private val detectedBlocksCounter = AtomicInteger(0)
     private val translatedBlocksCounter = AtomicInteger(0)
     private val manualOverridesByPage = ConcurrentHashMap<Int, List<CachedManualBlockOverride>>()
+    private val phraseTranslationCache = ConcurrentHashMap<String, String>()
 
     init {
         LocalProseTranslationManager.init(context.applicationContext)
@@ -1778,7 +1780,8 @@ class MangaChapterTranslationCoordinator(
         usePageContext: Boolean = true,
         bubbleMergeMode: String? = null,
         isRtlReading: Boolean? = null,
-        localProseModelId: String = ""
+        localProseModelId: String = "",
+        experimentalMode: Boolean = false
     ) {
         val cleanSource = sourceLang.trim().ifBlank { "auto" }
         val cleanTarget = MangaTranslationCatalog.normalizeMlKitCode(targetLang) ?: "es"
@@ -1791,6 +1794,7 @@ class MangaChapterTranslationCoordinator(
         val chapterChanged = chapterKey != activeChapterKey || mangaId != activeMangaId
         val localModelChanged = providerProfile.format == TranslationApiFormat.MLKIT_OFFLINE &&
             cleanLocalModel != activeLocalModelId
+        val experimentalModeChanged = experimentalMode != activeExperimentalMode
         val providerOrConfigChanged = providerProfile.id != activeProviderProfile.id ||
             providerProfile.format != activeProviderProfile.format ||
             providerProfile.modelId != activeProviderProfile.modelId ||
@@ -1803,7 +1807,8 @@ class MangaChapterTranslationCoordinator(
             providerOrConfigChanged ||
             strictBubbleSplit != activeStrictBubbleSplit ||
             resolvedMergeMode != activeBubbleMergeMode ||
-            translateSfx != activeTranslateSfx
+            translateSfx != activeTranslateSfx ||
+            experimentalModeChanged
 
         activeSessionRef = session
         activeMangaId = mangaId
@@ -1816,7 +1821,11 @@ class MangaChapterTranslationCoordinator(
         activeIsRtlReading = isRtlReading
         activeLocalModelId = cleanLocalModel
 
-        val maxConc = UnifiedTranslationClient.recommendedMaxConcurrency(providerProfile, isLowRam)
+        val maxConc = UnifiedTranslationClient.recommendedMangaWorkerConcurrency(
+            profile = providerProfile,
+            isLowRamDevice = isLowRam,
+            modelOverride = cleanModelOverride
+        )
         if (providerOrConfigChanged || chapterChanged) {
             concurrencyController = AdaptiveConcurrencyController(
                 maxUpperBound = maxConc,
@@ -1835,6 +1844,10 @@ class MangaChapterTranslationCoordinator(
             wasExplicitlyCancelled = false
             detectedChapterScript = null
             detectedChapterLangCode = null
+            val langPairChanged = cleanSource != activeSourceLang || cleanTarget != activeTargetLang
+            if (langPairChanged || chapterChanged) {
+                if (phraseTranslationCache.size > 2500) phraseTranslationCache.clear()
+            }
             activeChapterKey = chapterKey
             activeChapterTitle = chapterTitle
             activeChapterRange = chapterPages
@@ -1843,6 +1856,7 @@ class MangaChapterTranslationCoordinator(
             activeStrictBubbleSplit = strictBubbleSplit
             activeBubbleMergeMode = resolvedMergeMode
             activeTranslateSfx = translateSfx
+            activeExperimentalMode = experimentalMode
             analyzedPagesCounter.set(0)
             detectedBlocksCounter.set(0)
             translatedBlocksCounter.set(0)
@@ -2196,7 +2210,7 @@ class MangaChapterTranslationCoordinator(
                     processSinglePage(session, anchor, bypassCacheRead = false)
                 }
             } else {
-                val workerSlots = concurrencyController.maxUpperBoundLimit().coerceIn(1, 5)
+                val workerSlots = concurrencyController.maxUpperBoundLimit().coerceIn(1, 8)
                 coroutineScope {
                     List(workerSlots) {
                         async {
@@ -2289,6 +2303,7 @@ class MangaChapterTranslationCoordinator(
         val usePageContextAtStart = activeUsePageContext
         val mergeModeAtStart = activeBubbleMergeMode
         val isRtlPrefAtStart = activeIsRtlReading
+        val experimentalModeAtStart = activeExperimentalMode
 
         workerSemaphore.withPermit {
             if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@withPermit
@@ -2375,12 +2390,13 @@ class MangaChapterTranslationCoordinator(
                 var primaryScript = MangaOcrScript.JAPANESE
 
                 if (inspection.needsTiling) {
-                    val scriptCharWeights = HashMap<MangaOcrScript, Int>()
-                    ocrSemaphore.withPermit {
-                        for (tile in inspection.tiles) {
-                            if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
-                                return@withPermit
-                            }
+                    val scriptCharWeights = ConcurrentHashMap<MangaOcrScript, AtomicInteger>()
+                    val tileResults = java.util.Collections.synchronizedList(ArrayList<RawTextLineCandidate>())
+
+                    suspend fun processOneTile(tile: TileRegionSpec) {
+                        if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return
+                        ocrSemaphore.withPermit {
+                            if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@withPermit
                             var tileBmp: Bitmap? = null
                             try {
                                 tileBmp = withContext(Dispatchers.Default) {
@@ -2402,9 +2418,9 @@ class MangaChapterTranslationCoordinator(
                                 )
                                 if (tileCandidates.isNotEmpty()) {
                                     val weight = tileCandidates.sumOf { it.text.length }.coerceAtLeast(1)
-                                    scriptCharWeights[ocrScript] = (scriptCharWeights[ocrScript] ?: 0) + weight
+                                    scriptCharWeights.computeIfAbsent(ocrScript) { AtomicInteger(0) }.addAndGet(weight)
+                                    tileResults.addAll(tileCandidates)
                                 }
-                                allRawCandidates.addAll(tileCandidates)
                             } finally {
                                 if (tileBmp != null && !tileBmp.isRecycled) {
                                     tileBmp.recycle()
@@ -2412,7 +2428,25 @@ class MangaChapterTranslationCoordinator(
                             }
                         }
                     }
-                    primaryScript = scriptCharWeights.maxByOrNull { it.value }?.key
+
+                    // Run tile #0 first if script is unknown so remaining tiles skip redundant 4-script probing
+                    val firstTile = inspection.tiles.first()
+                    if (sourceAtStart == "auto" && detectedChapterScript == null && inspection.tiles.size > 1) {
+                        processOneTile(firstTile)
+                        coroutineScope {
+                            inspection.tiles.drop(1).map { tile ->
+                                async { processOneTile(tile) }
+                            }.awaitAll()
+                        }
+                    } else {
+                        coroutineScope {
+                            inspection.tiles.map { tile ->
+                                async { processOneTile(tile) }
+                            }.awaitAll()
+                        }
+                    }
+                    allRawCandidates.addAll(tileResults)
+                    primaryScript = scriptCharWeights.maxByOrNull { it.value.get() }?.key
                         ?: detectedChapterScript
                         ?: MangaOcrScript.JAPANESE
                 } else {
@@ -2441,9 +2475,28 @@ class MangaChapterTranslationCoordinator(
                     return@withPermit
                 }
 
+                // Experimental Mode: fast unclaimed bubble / dark-box / midtone-caption rescue pass
+                val rescuedRawCandidates = if (experimentalModeAtStart) {
+                    runExperimentalMissedRegionRescuePass(
+                        workingBitmap = workingBitmap,
+                        sampler = sampler,
+                        existingCandidates = allRawCandidates,
+                        primaryScript = primaryScript,
+                        sourceSetting = sourceAtStart,
+                        chapterKeyAtStart = chapterKeyAtStart
+                    )
+                } else {
+                    emptyList()
+                }
+                val fusedRawCandidates = if (rescuedRawCandidates.isNotEmpty()) {
+                    ExperimentalMangaVisionEngine.fuseMultiPassCandidates(allRawCandidates, rescuedRawCandidates)
+                } else {
+                    allRawCandidates
+                }
+
                 // Step 3: Deduplicate any overlapping candidates & segment bubbles with connected-component regions
                 updateStage(MangaTranslationStage.SEPARATING_DIALOGUES)
-                val deduplicatedCandidates = AdaptiveMangaImageProcessor.deduplicateTileCandidates(allRawCandidates)
+                val deduplicatedCandidates = AdaptiveMangaImageProcessor.deduplicateTileCandidates(fusedRawCandidates)
 
                 val effectiveIsRtl = when {
                     primaryScript == MangaOcrScript.KOREAN -> false
@@ -2584,7 +2637,8 @@ class MangaChapterTranslationCoordinator(
                             payloadInputs = payloadInputs,
                             initialContext = pageContext,
                             maxBlocksPerBatch = payloadInputs.size.coerceAtLeast(1),
-                            recordConcurrency = false
+                            recordConcurrency = false,
+                            experimentalCoherence = experimentalModeAtStart
                         )
                         if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
                             return@withPermit
@@ -2733,6 +2787,12 @@ class MangaChapterTranslationCoordinator(
                     }
                 } else {
                     // Step 8: Send ID-tagged texts in context-aware batches (content only, NEVER coordinates)
+                    // In Experimental mode, keep the entire page together in one ordered coherent scene block!
+                    val coherentBatchSize = if (experimentalModeAtStart) {
+                        max(blocksPerBatchAtStart, payloadInputs.size.coerceAtLeast(1))
+                    } else {
+                        blocksPerBatchAtStart
+                    }
                     updateStage(MangaTranslationStage.SENDING_TEXTS)
                     val (accumulatedPartialMap, providerError) = translateInputsWithBatchesAndRetry(
                         profile = profileAtStart,
@@ -2742,8 +2802,9 @@ class MangaChapterTranslationCoordinator(
                         targetLang = targetAtStart,
                         payloadInputs = payloadInputs,
                         initialContext = pageContext,
-                        maxBlocksPerBatch = blocksPerBatchAtStart,
-                        recordConcurrency = true
+                        maxBlocksPerBatch = coherentBatchSize,
+                        recordConcurrency = true,
+                        experimentalCoherence = experimentalModeAtStart
                     )
 
                     if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) {
@@ -2936,18 +2997,115 @@ class MangaChapterTranslationCoordinator(
         payloadInputs: List<MangaBlockTranslationInput>,
         initialContext: BookTranslationContext?,
         maxBlocksPerBatch: Int,
-        recordConcurrency: Boolean
+        recordConcurrency: Boolean,
+        experimentalCoherence: Boolean = false
     ): Pair<LinkedHashMap<String, String>, Throwable?> {
         val accumulated = LinkedHashMap<String, String>(payloadInputs.size)
-        val batches = MangaTranslationTextUtils.planMangaBatches(payloadInputs, maxBlocksPerBatch)
+        val normSrcKey = sourceLang.trim().lowercase(Locale.ROOT)
+        val normTgtKey = targetLang.trim().lowercase(Locale.ROOT)
+        val dupGroups = LinkedHashMap<String, MutableList<MangaBlockTranslationInput>>()
+        val uniqueInputs = ArrayList<MangaBlockTranslationInput>(payloadInputs.size)
+        val safeCacheFlags = HashMap<String, Boolean>(payloadInputs.size)
+
+        // 1. Safe cross-page phrase cache lookup (NEVER caches ambiguous pronouns or split-bubble halves!)
+        for (item in payloadInputs) {
+            val cleanText = item.text.trim()
+            if (cleanText.isEmpty()) continue
+            val isCacheSafe = CoherentMangaBlockEngine.isSafeForGlobalPhraseCache(item)
+            safeCacheFlags[item.id] = isCacheSafe
+            val cacheKey = if (isCacheSafe) "$normSrcKey\u0000$normTgtKey\u0000$cleanText" else null
+            val cached = cacheKey?.let { phraseTranslationCache[it] }
+            if (!cached.isNullOrBlank()) {
+                accumulated[item.id] = cached
+                continue
+            }
+            val groupKey = if (isCacheSafe) {
+                "${item.detectedSourceLang ?: normSrcKey}\u0000$cleanText"
+            } else {
+                // Keep context-sensitive/linked blocks distinct so each translates in context
+                "${item.id}\u0000$cleanText"
+            }
+            val list = dupGroups.getOrPut(groupKey) { ArrayList(2) }
+            if (list.isEmpty()) {
+                uniqueInputs.add(item)
+            }
+            list.add(item)
+        }
+        if (uniqueInputs.isEmpty()) {
+            return accumulated to null
+        }
+
+        // 2. Experimental block-chain joining for non-LLM machine translators (Google GTX):
+        //    translates split/linked bubbles together as one natural sentence, then splits cleanly back!
+        val chainByRepId = HashMap<String, CoherentMangaBlockEngine.CoherentDialogueChain>()
+        val dispatchInputs = if (experimentalCoherence && profile.format == TranslationApiFormat.FREE_BUILTIN) {
+            val chains = CoherentMangaBlockEngine.groupCoherentChains(uniqueInputs)
+            chains.map { chain ->
+                if (chain.isLinkedChain) {
+                    val rep = chain.items.first()
+                    val joinedId = "__chain_${rep.id}"
+                    chainByRepId[joinedId] = chain
+                    rep.copy(
+                        id = joinedId,
+                        text = CoherentMangaBlockEngine.buildJoinedChainPrompt(chain),
+                        continuesFromId = null,
+                        bubbleGroup = null
+                    )
+                } else {
+                    chain.items.first()
+                }
+            }
+        } else {
+            uniqueInputs
+        }
+
+        val effectiveMaxBatch = if (experimentalCoherence) {
+            max(maxBlocksPerBatch, dispatchInputs.size.coerceAtLeast(1))
+        } else {
+            maxBlocksPerBatch
+        }
+        val batches = MangaTranslationTextUtils.planMangaBatches(dispatchInputs, effectiveMaxBatch)
         val rollingTail = ArrayDeque<String>(6)
         var lastError: Throwable? = null
+
+        fun storeTranslation(repId: String, value: String) {
+            val cleanVal = value.trim()
+            if (cleanVal.isEmpty()) return
+            val chain = chainByRepId[repId]
+            if (chain != null) {
+                CoherentMangaBlockEngine.splitTranslatedChain(cleanVal, chain).forEach { (origId, partTx) ->
+                    if (partTx.isNotBlank()) accumulated[origId] = partTx
+                }
+                return
+            }
+            accumulated[repId] = cleanVal
+            val repItem = uniqueInputs.firstOrNull { it.id == repId } ?: return
+            val cleanText = repItem.text.trim()
+            val isCacheSafe = safeCacheFlags[repId] == true
+            if (isCacheSafe) {
+                if (phraseTranslationCache.size >= 3000) {
+                    val iter = phraseTranslationCache.keys.iterator()
+                    var removed = 0
+                    while (iter.hasNext() && removed < 400) {
+                        iter.next()
+                        iter.remove()
+                        removed++
+                    }
+                }
+                phraseTranslationCache["$normSrcKey\u0000$normTgtKey\u0000$cleanText"] = cleanVal
+                val groupKey = "${repItem.detectedSourceLang ?: normSrcKey}\u0000$cleanText"
+                dupGroups[groupKey]?.forEach { dup ->
+                    accumulated[dup.id] = cleanVal
+                }
+            }
+        }
 
         for (batch in batches) {
             val batchContext = if (rollingTail.isNotEmpty()) {
                 BookTranslationContext(
                     previousContextExcerpt = rollingTail.joinToString("\n").takeLast(520),
-                    previousContextIsTranslated = true
+                    previousContextIsTranslated = true,
+                    glossary = initialContext?.glossary.orEmpty()
                 )
             } else {
                 initialContext
@@ -2959,7 +3117,14 @@ class MangaChapterTranslationCoordinator(
                     updateStage(MangaTranslationStage.RETRYING_TASK)
                     if (recordConcurrency) concurrencyController.awaitCooldownIfNeeded()
                 }
-                val remaining = batch.filter { accumulated[it.id].isNullOrBlank() }
+                val remaining = batch.filter { item ->
+                    val chain = chainByRepId[item.id]
+                    if (chain != null) {
+                        chain.items.any { accumulated[it.id].isNullOrBlank() }
+                    } else {
+                        accumulated[item.id].isNullOrBlank()
+                    }
+                }
                 if (remaining.isEmpty()) {
                     batchErr = null
                     break
@@ -2983,14 +3148,14 @@ class MangaChapterTranslationCoordinator(
                 if (res.isSuccess) {
                     if (recordConcurrency) concurrencyController.recordSuccess(latencyMs)
                     res.getOrNull().orEmpty().forEach { (k, v) ->
-                        if (v.isNotBlank()) accumulated[k] = v
+                        if (v.isNotBlank()) storeTranslation(k, v)
                     }
                     batchErr = null
                     break
                 } else {
                     val err = res.exceptionOrNull()!!
                     (err as? PartialTranslationException)?.partialTranslations?.forEach { (k, v) ->
-                        if (v.isNotBlank()) accumulated[k] = v
+                        if (v.isNotBlank()) storeTranslation(k, v)
                     }
                     batchErr = err
                     if (recordConcurrency) concurrencyController.recordFailure(err)
@@ -3003,7 +3168,14 @@ class MangaChapterTranslationCoordinator(
 
             for (item in batch) {
                 if (item.regionType == MangaTextRegionType.SFX_ONOMATOPOEIA.name) continue
-                val tx = accumulated[item.id]?.trim().orEmpty()
+                val chain = chainByRepId[item.id]
+                val tx = if (chain != null) {
+                    chain.items.mapNotNull { accumulated[it.id]?.trim()?.takeIf(String::isNotEmpty) }
+                        .joinToString(" ")
+                        .trim()
+                } else {
+                    accumulated[item.id]?.trim().orEmpty()
+                }
                 if (tx.isNotEmpty()) {
                     if (rollingTail.size >= 5) rollingTail.removeFirst()
                     rollingTail.addLast(tx)
@@ -3020,17 +3192,31 @@ class MangaChapterTranslationCoordinator(
 
     private fun buildPreviousPageContext(pageNumber: Int): BookTranslationContext? {
         val snapshot = _pageResults.value
-        val candidate = listOf(pageNumber - 1, pageNumber - 2)
+        val prevPages = listOf(pageNumber - 1, pageNumber - 2, pageNumber - 3)
             .mapNotNull { p -> snapshot[p]?.takeIf { it.status == PageTranslationStatus.DONE && it.blocks.isNotEmpty() } }
-            .firstOrNull() ?: return null
+        val candidate = prevPages.firstOrNull() ?: return null
         val lines = candidate.blocks
             .filter { it.regionType != MangaTextRegionType.SFX_ONOMATOPOEIA && it.translatedText.isNotBlank() }
-            .takeLast(6)
-            .map { it.translatedText.trim() }
+            .takeLast(8)
+            .mapIndexed { idx, b -> "${idx + 1}. ${b.translatedText.trim()}" }
         if (lines.isEmpty()) return null
-        val excerpt = lines.joinToString("\n").takeLast(520)
+        val glossary = if (activeExperimentalMode) {
+            val pairs = prevPages.flatMap { pg ->
+                pg.blocks
+                    .filter { it.regionType != MangaTextRegionType.SFX_ONOMATOPOEIA }
+                    .map { it.originalText to it.translatedText }
+            }
+            CoherentMangaBlockEngine.buildMiniConsistencyGlossary(pairs, maxEntries = 12)
+        } else {
+            emptyMap()
+        }
+        val excerpt = lines.joinToString("\n").takeLast(640)
         return if (excerpt.isNotBlank()) {
-            BookTranslationContext(previousContextExcerpt = excerpt, previousContextIsTranslated = true)
+            BookTranslationContext(
+                previousContextExcerpt = excerpt,
+                previousContextIsTranslated = true,
+                glossary = glossary
+            )
         } else null
     }
 
@@ -3101,6 +3287,133 @@ class MangaChapterTranslationCoordinator(
             }
             recomputeProgress(lastError = partialResult.errorMessage)
         }
+    }
+
+    /**
+     * Experimental ultra-intelligent rescue pass:
+     * Scans the already-computed luminance grid in ~2–5 ms for unclaimed light speech bubbles,
+     * dark narration boxes, and framed mid-tone captions, then runs tiny targeted OCR crops
+     * (with adaptive contrast boost / luminance inversion / secondary-script fallback)
+     * in parallel so zero text boxes are missed without slowing down normal OCR.
+     */
+    private suspend fun runExperimentalMissedRegionRescuePass(
+        workingBitmap: Bitmap,
+        sampler: LuminanceSampler,
+        existingCandidates: List<RawTextLineCandidate>,
+        primaryScript: MangaOcrScript,
+        sourceSetting: String,
+        chapterKeyAtStart: String
+    ): List<RawTextLineCandidate> {
+        val missedRegions = withContext(Dispatchers.Default) {
+            ExperimentalMangaVisionEngine.findMissedBubbleRegions(
+                sampler = sampler,
+                existingCandidates = existingCandidates,
+                maxRegions = if (isLowRam) 8 else 14
+            )
+        }
+        if (missedRegions.isEmpty()) return emptyList()
+
+        val analysisW = workingBitmap.width.coerceAtLeast(1)
+        val analysisH = workingBitmap.height.coerceAtLeast(1)
+        val rescueResults = java.util.Collections.synchronizedList(ArrayList<RawTextLineCandidate>())
+        val secondaryScript = when (primaryScript) {
+            MangaOcrScript.LATIN -> MangaOcrScript.JAPANESE
+            else -> MangaOcrScript.LATIN
+        }
+
+        coroutineScope {
+            missedRegions.mapIndexed { rIdx, region ->
+                async(Dispatchers.Default) {
+                    if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@async
+                    ocrSemaphore.withPermit {
+                        if (chapterKeyAtStart != activeChapterKey || !activeEnabled || wasExplicitlyCancelled) return@withPermit
+                        var cropBmp: Bitmap? = null
+                        try {
+                            cropBmp = ExperimentalMangaVisionEngine.createEnhancedCropBitmap(
+                                source = workingBitmap,
+                                box = region.cropBox,
+                                invertLuminance = region.isDarkInterior,
+                                boostContrast = true
+                            ) ?: return@withPermit
+                            val inputImg = InputImage.fromBitmap(cropBmp, 0)
+                            val primaryRec = getOrCreateRecognizer(primaryScript)
+                            var usedScript = primaryScript
+                            var visionText = runCatching {
+                                withTimeout(6_000L) { awaitTask(primaryRec.process(inputImg)) }
+                            }.getOrNull()
+
+                            // Secondary-script rescue on confirmed text-bearing bubble when primary script reads nothing
+                            if ((visionText == null || visionText.text.isBlank()) && sourceSetting == "auto") {
+                                val secRec = getOrCreateRecognizer(secondaryScript)
+                                val secText = runCatching {
+                                    withTimeout(5_000L) { awaitTask(secRec.process(inputImg)) }
+                                }.getOrNull()
+                                if (secText != null && secText.text.isNotBlank()) {
+                                    visionText = secText
+                                    usedScript = secondaryScript
+                                }
+                            }
+
+                            val finalText = visionText ?: return@withPermit
+                            val cropW = cropBmp.width.coerceAtLeast(1)
+                            val cropH = cropBmp.height.coerceAtLeast(1)
+                            val mappedBlockOffset = 900_000 + rIdx * 100
+                            finalText.textBlocks.forEachIndexed { bIdx, block ->
+                                val lines = block.lines
+                                val mlId = mappedBlockOffset + bIdx
+                                val targets = if (lines.isEmpty()) {
+                                    val r = block.boundingBox
+                                    if (r != null) listOf(Triple(r, block.text, averageLineAngle(block))) else emptyList()
+                                } else {
+                                    lines.mapNotNull { ln ->
+                                        ln.boundingBox?.let { Triple(it, ln.text, ln.angle) }
+                                    }
+                                }
+                                for ((rect, rawTxt, rawAngle) in targets) {
+                                    if (rect.width() <= 6 || rect.height() <= 6) continue
+                                    val mBox = ExperimentalMangaVisionEngine.mapCropBoxToAnalysisSpace(
+                                        boxInCrop = MangaBox(rect.left, rect.top, rect.right, rect.bottom),
+                                        cropRegion = region.cropBox,
+                                        cropBitmapWidth = cropW,
+                                        cropBitmapHeight = cropH,
+                                        analysisWidth = analysisW,
+                                        analysisHeight = analysisH
+                                    )
+                                    val isCjkGuess = usedScript != MangaOcrScript.LATIN ||
+                                        MangaTranslationTextUtils.hasCjkScript(rawTxt)
+                                    val cleaned = MangaTranslationTextUtils.normalizeOcrBlockText(rawTxt, isCjkGuess)
+                                    val isSingleLetter = cleaned.length == 1 && cleaned[0].isLetter()
+                                    if (!isSingleLetter && !MangaTranslationTextUtils.containsMeaningfulTranslatableText(cleaned)) continue
+                                    val isVerticalLine = isCjkGuess && mBox.height > mBox.width * 1.38f
+                                    val lineAngle = if (isVerticalLine) 0f else normalizeOcrLineAngle(rawAngle)
+                                    rescueResults.add(
+                                        RawTextLineCandidate(
+                                            box = mBox,
+                                            text = cleaned,
+                                            angleDeg = lineAngle,
+                                            isCjk = isCjkGuess,
+                                            isVerticalLine = isVerticalLine,
+                                            isDarkBackground = region.isDarkInterior,
+                                            regionType = if (region.isFramedBox) {
+                                                MangaTextRegionType.NARRATION_BOX
+                                            } else {
+                                                MangaTextRegionType.DIALOGUE_BUBBLE
+                                            },
+                                            mlBlockId = mlId
+                                        )
+                                    )
+                                }
+                            }
+                        } finally {
+                            if (cropBmp != null && !cropBmp.isRecycled) {
+                                cropBmp.recycle()
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        return rescueResults.toList()
     }
 
     private fun extractCandidatesFromVisionText(

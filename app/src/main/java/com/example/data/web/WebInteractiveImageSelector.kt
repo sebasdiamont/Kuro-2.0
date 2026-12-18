@@ -155,9 +155,15 @@ object WebInteractiveImageSelector {
         val derivedFromHigh = if (canDerive && !highRes.isNullOrBlank() && !highRes.equals(rawUrl, ignoreCase = true)) {
             WebMangaCreator.deriveFullResolutionCandidates(highRes, includeSpeculative = false)
         } else emptyList()
-        val allCands = (listOfNotNull(highRes) + derivedFromHigh + derivedFromRaw + cands + listOf(rawUrl))
+        val learnedFromRaw = if (canDerive) {
+            OriginalQualityOracle.predictCandidates(rawUrl)
+        } else emptyList()
+        val learnedFromHigh = if (canDerive && !highRes.isNullOrBlank() && !highRes.equals(rawUrl, ignoreCase = true)) {
+            OriginalQualityOracle.predictCandidates(highRes)
+        } else emptyList()
+        val allCands = (learnedFromHigh + learnedFromRaw + listOfNotNull(highRes) + derivedFromHigh + derivedFromRaw + cands + listOf(rawUrl))
             .distinct()
-            .take(14)
+            .take(18)
         val nonThumbHighRes = allCands.firstOrNull { !WebPageImageScanner.isLikelyThumbnailUrl(it) }
         val resolvedHighRes = nonThumbHighRes ?: highRes ?: allCands.firstOrNull() ?: rawUrl
         return InteractiveSelectedImageItem(
@@ -313,8 +319,10 @@ object WebInteractiveImageSelector {
           function isLikelyThumbToken(u) {
             if (!u) return false;
             var low = ('' + u).toLowerCase();
-            if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|tiny|low|sample)(\/|-|_|\.)/i.test(low)) return true;
-            if (/\/\d+t\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
+            if (/^https?:\/\/(?:t\d*|thumbs?\d*|preview\d*|small\d*|mini\d*)\./i.test(low)) return true;
+            if (/(\/|-|_)(thumb|thumbnails?|small|mini|preview|samples?|tiny|low)(\/|-|_|\.)/i.test(low)) return true;
+            if (/\/\d+[tsm]\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
+            if (/\/\d+_[tsm]\.(jpe?g|png|webp|avif|gif)(?:[?#]|$)/i.test(low)) return true;
             if (/[\/_-](?:[1-4]\d\d|5[0-5]\d)x\d{2,4}\.(jpe?g|png|webp|avif|gif)/i.test(low)) return true;
             if (/[?&](w|width|h|height|size|resize|sz|maxw|maxwidth)=([1-5]\d\d)(?:&|%2c|x|,|$)/i.test(low)) return true;
             if (/\/(?:[sw]|w_|width_)([1-5]\d\d)(?:-[^\/]+)?\//i.test(low)) return true;
@@ -609,12 +617,12 @@ object WebInteractiveImageSelector {
             var refW = Math.max(rw, attrW, nw);
 
             var hiAttrs = [
-              'data-full-url', 'data-full', 'data-fullsize', 'data-hires', 'data-hi-res',
+              'data-full-url', 'data-full-img', 'data-image-full', 'data-full', 'data-fullsize', 'data-hires', 'data-hi-res',
               'data-highres', 'data-high-res', 'data-orig-file', 'data-original-src',
               'data-original', 'data-orig', 'data-src-original', 'data-raw', 'data-raw-src',
-              'data-big', 'data-zoom-image', 'data-zoom', 'data-large-file', 'data-large',
+              'data-big', 'data-zoom-image', 'data-zoom-url', 'data-zoom', 'data-large-file', 'data-large',
               'data-hd', 'data-hd-src', 'data-src-hd', 'data-img-hd', 'data-max',
-              'data-max-src', 'data-download', 'data-real-src', 'data-unscaled', 'data-2x'
+              'data-max-src', 'data-download', 'data-real-src', 'data-file', 'data-unscaled', 'data-2x'
             ];
             var explicitHiRes = '';
             for (var i = 0; i < hiAttrs.length; i++) {
@@ -725,8 +733,9 @@ object WebInteractiveImageSelector {
             }
             if (!bestHighRes) bestHighRes = explicitHiRes || bestSrcset.url || orderedCands[0] || domDirect;
 
-            // Do not attach viewerPageUrl when image is already large non-thumbnail in the live DOM (prevents fetching "next page" wrapper links)
-            if (viewerUrl && (nw >= 520 || nh >= 520) && bestHighRes && !isLikelyThumbToken(bestHighRes)) {
+            // Only drop viewerPageUrl when image is genuinely full-size (>=1000px natural) and non-thumbnail.
+            // Mid-size previews (500-999px) MUST retain viewerPageUrl so the oracle can verify true originals.
+            if (viewerUrl && (nw >= 1000 || nh >= 1000) && bestHighRes && !isLikelyThumbToken(bestHighRes)) {
               viewerUrl = '';
             }
 
@@ -794,8 +803,9 @@ object WebInteractiveImageSelector {
                 highResUrl: primaryUrl,
                 viewerPageUrl: info.viewerPageUrl || '',
                 alt: (img.getAttribute('alt') || '').trim(),
-                width: Math.max(nw, attrW, Math.round(rect.width)),
-                height: Math.max(nh, attrH, Math.round(rect.height)),
+                // Report TRUE intrinsic dimensions when decoded so CSS-stretched thumbnails never masquerade as HD originals
+                width: (nw > 0 && nh > 0) ? nw : Math.max(attrW, Math.round(rect.width)),
+                height: (nw > 0 && nh > 0) ? nh : Math.max(attrH, Math.round(rect.height)),
                 isCanvas: false,
                 candidates: info.candidates,
                 docTop: rect.top + (window.scrollY || window.pageYOffset || 0),

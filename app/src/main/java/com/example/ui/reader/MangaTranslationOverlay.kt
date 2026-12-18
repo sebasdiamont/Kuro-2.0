@@ -144,6 +144,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class RenderedBitmapBounds(
@@ -546,6 +547,7 @@ fun MangaPageTranslationOverlay(
     }
 
     val isSolidBox = presentation == "solid_box" || presentation == "outline"
+    val isExperimental = presentation == "experimental"
     val effectiveBgAlpha = if (bgOpacity in 0f..1f) {
         bgOpacity
     } else {
@@ -557,6 +559,7 @@ fun MangaPageTranslationOverlay(
         sourceBitmap,
         bounds,
         isSolidBox,
+        isExperimental,
         colorMode,
         effectiveBgAlpha,
         density
@@ -564,8 +567,9 @@ fun MangaPageTranslationOverlay(
         if (isSolidBox || renderItems.isEmpty()) {
             emptyMap()
         } else {
-            val minFeather = with(density) { 4.dp.toPx() }
-            val maxFeather = with(density) { 12.dp.toPx() }
+            val minFeather = with(density) { (if (isExperimental) 6.dp else 4.dp).toPx() }
+            val maxFeather = with(density) { (if (isExperimental) 16.dp else 12.dp).toPx() }
+            val featherRatio = if (isExperimental) 0.32f else 0.24f
             val boundsRight = bounds.leftPx + bounds.widthPx
             val boundsBottom = bounds.topPx + bounds.heightPx
 
@@ -576,7 +580,7 @@ fun MangaPageTranslationOverlay(
                     val coreR = max(item.cleanRect.right, item.textRect.right)
                     val coreB = max(item.cleanRect.bottom, item.textRect.bottom)
                     val coreRect = OverlayLayoutRect(coreL, coreT, coreR, coreB)
-                    val featherPx = (min(coreRect.width, coreRect.height) * 0.24f)
+                    val featherPx = (min(coreRect.width, coreRect.height) * featherRatio)
                         .coerceIn(minFeather, maxFeather)
                     val patchRect = OverlayLayoutRect(
                         left = (coreL - featherPx).coerceAtLeast(bounds.leftPx),
@@ -584,16 +588,29 @@ fun MangaPageTranslationOverlay(
                         right = (coreR + featherPx).coerceAtMost(boundsRight),
                         bottom = (coreB + featherPx).coerceAtMost(boundsBottom)
                     )
-                    val patch = buildGoogleLensPatchData(
-                        sourceBitmap = sourceBitmap,
-                        bounds = bounds,
-                        patchRect = patchRect,
-                        coreRect = coreRect,
-                        isDarkHint = item.block.isDarkBackground,
-                        overrideBgColor = if (colorMode == "auto") null else item.baseBg,
-                        fallbackBgColor = item.baseBg,
-                        effectiveAlpha = effectiveBgAlpha
-                    )
+                    val patch = if (isExperimental) {
+                        buildExperimentalSeamlessPatchData(
+                            sourceBitmap = sourceBitmap,
+                            bounds = bounds,
+                            patchRect = patchRect,
+                            coreRect = coreRect,
+                            isDarkHint = item.block.isDarkBackground,
+                            overrideBgColor = if (colorMode == "auto") null else item.baseBg,
+                            fallbackBgColor = item.baseBg,
+                            effectiveAlpha = effectiveBgAlpha
+                        )
+                    } else {
+                        buildGoogleLensPatchData(
+                            sourceBitmap = sourceBitmap,
+                            bounds = bounds,
+                            patchRect = patchRect,
+                            coreRect = coreRect,
+                            isDarkHint = item.block.isDarkBackground,
+                            overrideBgColor = if (colorMode == "auto") null else item.baseBg,
+                            fallbackBgColor = item.baseBg,
+                            effectiveAlpha = effectiveBgAlpha
+                        )
+                    }
                     if (patch != null) {
                         put(item.block.id, patch)
                     }
@@ -713,9 +730,9 @@ fun MangaPageTranslationOverlay(
                         item.baseBg
                     }
                     Shadow(
-                        color = haloBase.copy(alpha = 0.72f),
+                        color = haloBase.copy(alpha = if (isExperimental) 0.85f else 0.72f),
                         offset = Offset.Zero,
-                        blurRadius = 4f
+                        blurRadius = if (isExperimental) 5.5f else 4f
                     )
                 } else null
 
@@ -1074,6 +1091,306 @@ private fun sampleCleanEdgeColor(
         ((samples.size - 1) * 0.72).roundToInt()
     }.coerceIn(0, samples.lastIndex)
     return samples[targetIdx].second
+}
+
+/**
+ * Experimental seamless inpainting & superellipse diffusion patch builder.
+ * Combines:
+ * 1. Trimmed-median outlier-rejected perimeter ring sampling (drops dark bubble borders & ink).
+ * 2. Coons-patch bilinear + inverse-distance harmonic reconstruction (zero cross-streak artifacts).
+ * 3. Two-pass separable Gaussian-like smooth (`1-2-1` x 2) for velvet-smooth gradients.
+ * 4. Superellipse (squircle) feather alpha using quintic smootherstep (`6t^5 - 15t^4 + 10t^3`)
+ *    so translated blocks dissolve invisibly into curved balloons and narration boxes alike.
+ * 5. Subtle deterministic luminance dithering (±1) to eliminate OLED gradient banding.
+ */
+private fun buildExperimentalSeamlessPatchData(
+    sourceBitmap: Bitmap?,
+    bounds: RenderedBitmapBounds,
+    patchRect: OverlayLayoutRect,
+    coreRect: OverlayLayoutRect,
+    isDarkHint: Boolean,
+    overrideBgColor: Color?,
+    fallbackBgColor: Color,
+    effectiveAlpha: Float
+): GoogleLensPatchData? {
+    val pw = (patchRect.width * 0.65f).roundToInt().coerceIn(28, 120)
+    val ph = (patchRect.height * 0.65f).roundToInt().coerceIn(22, 96)
+    if (pw < 10 || ph < 10 || bounds.widthPx <= 1f || bounds.heightPx <= 1f) return null
+
+    val coreLeftF = (((coreRect.left - patchRect.left) / patchRect.width) * (pw - 1)).coerceIn(0f, (pw - 2).toFloat())
+    val coreTopF = (((coreRect.top - patchRect.top) / patchRect.height) * (ph - 1)).coerceIn(0f, (ph - 2).toFloat())
+    val coreRightF = (((coreRect.right - patchRect.left) / patchRect.width) * (pw - 1)).coerceIn(coreLeftF + 1f, (pw - 1).toFloat())
+    val coreBottomF = (((coreRect.bottom - patchRect.top) / patchRect.height) * (ph - 1)).coerceIn(coreTopF + 1f, (ph - 1).toFloat())
+
+    val rgbPixels = IntArray(pw * ph)
+    val canSampleSource = sourceBitmap != null &&
+        !sourceBitmap.isRecycled &&
+        sourceBitmap.width > 2 &&
+        sourceBitmap.height > 2 &&
+        !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && sourceBitmap.config == Bitmap.Config.HARDWARE)
+
+    var centerLuminanceSum = 0.0
+    var centerCount = 0
+
+    if (overrideBgColor == null && canSampleSource && sourceBitmap != null) {
+        val rawPixels = IntArray(pw * ph)
+        var work: Bitmap? = null
+        val sampledOk = try {
+            if (sourceBitmap.isRecycled) false else {
+                work = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+                val scaleX = sourceBitmap.width / bounds.widthPx
+                val scaleY = sourceBitmap.height / bounds.heightPx
+                val srcL = ((patchRect.left - bounds.leftPx) * scaleX).roundToInt().coerceIn(0, sourceBitmap.width - 2)
+                val srcT = ((patchRect.top - bounds.topPx) * scaleY).roundToInt().coerceIn(0, sourceBitmap.height - 2)
+                val srcR = ((patchRect.right - bounds.leftPx) * scaleX).roundToInt().coerceIn(srcL + 2, sourceBitmap.width)
+                val srcB = ((patchRect.bottom - bounds.topPx) * scaleY).roundToInt().coerceIn(srcT + 2, sourceBitmap.height)
+
+                val canvas = AndroidCanvas(work)
+                val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(
+                    sourceBitmap,
+                    AndroidRect(srcL, srcT, srcR, srcB),
+                    AndroidRect(0, 0, pw, ph),
+                    paint
+                )
+                work.getPixels(rawPixels, 0, pw, 0, 0, pw, ph)
+                true
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { if (work != null && !work.isRecycled) work.recycle() }
+        }
+        if (!sampledOk) return null
+
+        val topStripEnd = coreTopF.roundToInt().coerceIn(2, max(2, ph / 3))
+        val bottomStripStart = coreBottomF.roundToInt().coerceIn(min(ph - 3, (ph * 2) / 3), ph - 2)
+        val leftStripEnd = coreLeftF.roundToInt().coerceIn(2, max(2, pw / 3))
+        val rightStripStart = coreRightF.roundToInt().coerceIn(min(pw - 3, (pw * 2) / 3), pw - 2)
+
+        val topEdge = IntArray(pw) { x -> sampleRobustPaperColor(rawPixels, pw, ph, x - 1, x + 1, 0, topStripEnd, isDarkHint) }
+        val botEdge = IntArray(pw) { x -> sampleRobustPaperColor(rawPixels, pw, ph, x - 1, x + 1, bottomStripStart, ph - 1, isDarkHint) }
+        val leftEdge = IntArray(ph) { y -> sampleRobustPaperColor(rawPixels, pw, ph, 0, leftStripEnd, y - 1, y + 1, isDarkHint) }
+        val rightEdge = IntArray(ph) { y -> sampleRobustPaperColor(rawPixels, pw, ph, rightStripStart, pw - 1, y - 1, y + 1, isDarkHint) }
+
+        val cTL = sampleRobustPaperColor(rawPixels, pw, ph, 0, leftStripEnd, 0, topStripEnd, isDarkHint)
+        val cTR = sampleRobustPaperColor(rawPixels, pw, ph, rightStripStart, pw - 1, 0, topStripEnd, isDarkHint)
+        val cBL = sampleRobustPaperColor(rawPixels, pw, ph, 0, leftStripEnd, bottomStripStart, ph - 1, isDarkHint)
+        val cBR = sampleRobustPaperColor(rawPixels, pw, ph, rightStripStart, pw - 1, bottomStripStart, ph - 1, isDarkHint)
+
+        val reconstructed = IntArray(pw * ph)
+        val invPm1 = 1f / (pw - 1).coerceAtLeast(1).toFloat()
+        val invHm1 = 1f / (ph - 1).coerceAtLeast(1).toFloat()
+        for (y in 0 until ph) {
+            val v = y * invHm1
+            val oneMinusV = 1f - v
+            val lCol = leftEdge[y]
+            val rCol = rightEdge[y]
+            val dyT = (y + 1.5f)
+            val dyB = (ph - y + 0.5f)
+            val rowOff = y * pw
+            for (x in 0 until pw) {
+                val u = x * invPm1
+                val oneMinusU = 1f - u
+                val tCol = topEdge[x]
+                val bCol = botEdge[x]
+
+                // Coons patch bilinear surface interpolation
+                val cR = (
+                    oneMinusV * ((tCol ushr 16) and 0xFF) + v * ((bCol ushr 16) and 0xFF) +
+                        oneMinusU * ((lCol ushr 16) and 0xFF) + u * ((rCol ushr 16) and 0xFF) -
+                        (oneMinusU * oneMinusV * ((cTL ushr 16) and 0xFF) + u * oneMinusV * ((cTR ushr 16) and 0xFF) +
+                            oneMinusU * v * ((cBL ushr 16) and 0xFF) + u * v * ((cBR ushr 16) and 0xFF))
+                    )
+                val cG = (
+                    oneMinusV * ((tCol ushr 8) and 0xFF) + v * ((bCol ushr 8) and 0xFF) +
+                        oneMinusU * ((lCol ushr 8) and 0xFF) + u * ((rCol ushr 8) and 0xFF) -
+                        (oneMinusU * oneMinusV * ((cTL ushr 8) and 0xFF) + u * oneMinusV * ((cTR ushr 8) and 0xFF) +
+                            oneMinusU * v * ((cBL ushr 8) and 0xFF) + u * v * ((cBR ushr 8) and 0xFF))
+                    )
+                val cB = (
+                    oneMinusV * (tCol and 0xFF) + v * (bCol and 0xFF) +
+                        oneMinusU * (lCol and 0xFF) + u * (rCol and 0xFF) -
+                        (oneMinusU * oneMinusV * (cTL and 0xFF) + u * oneMinusV * (cTR and 0xFF) +
+                            oneMinusU * v * (cBL and 0xFF) + u * v * (cBR and 0xFF))
+                    )
+
+                // Harmonic IDW blend (dampens corner overshoots on sharp curved balloons)
+                val dxL = x + 1.5f
+                val dxR = pw - x + 0.5f
+                val wT = 1f / (dyT * dyT)
+                val wB = 1f / (dyB * dyB)
+                val wL = 1f / (dxL * dxL)
+                val wR = 1f / (dxR * dxR)
+                val wSum = wT + wB + wL + wR
+                val hR = (((tCol ushr 16) and 0xFF) * wT + ((bCol ushr 16) and 0xFF) * wB +
+                    ((lCol ushr 16) and 0xFF) * wL + ((rCol ushr 16) and 0xFF) * wR) / wSum
+                val hG = (((tCol ushr 8) and 0xFF) * wT + ((bCol ushr 8) and 0xFF) * wB +
+                    ((lCol ushr 8) and 0xFF) * wL + ((rCol ushr 8) and 0xFF) * wR) / wSum
+                val hB = ((tCol and 0xFF) * wT + (bCol and 0xFF) * wB +
+                    (lCol and 0xFF) * wL + (rCol and 0xFF) * wR) / wSum
+
+                val r = (cR * 0.58f + hR * 0.42f).roundToInt().coerceIn(0, 255)
+                val g = (cG * 0.58f + hG * 0.42f).roundToInt().coerceIn(0, 255)
+                val b = (cB * 0.58f + hB * 0.42f).roundToInt().coerceIn(0, 255)
+                reconstructed[rowOff + x] = (r shl 16) or (g shl 8) or b
+            }
+        }
+
+        // Two-pass separable 1-2-1 Gaussian-like smoothing (eliminates any subtle edge streaks)
+        var srcBuf = reconstructed
+        var dstBuf = rgbPixels
+        repeat(2) {
+            val tmp = IntArray(pw * ph)
+            for (y in 0 until ph) {
+                val off = y * pw
+                for (x in 0 until pw) {
+                    val pL = srcBuf[off + (x - 1).coerceAtLeast(0)]
+                    val pC = srcBuf[off + x]
+                    val pR = srcBuf[off + (x + 1).coerceAtMost(pw - 1)]
+                    val r = (((pL ushr 16) and 0xFF) + (((pC ushr 16) and 0xFF) shl 1) + ((pR ushr 16) and 0xFF)) ushr 2
+                    val g = (((pL ushr 8) and 0xFF) + (((pC ushr 8) and 0xFF) shl 1) + ((pR ushr 8) and 0xFF)) ushr 2
+                    val b = ((pL and 0xFF) + ((pC and 0xFF) shl 1) + (pR and 0xFF)) ushr 2
+                    tmp[off + x] = (r shl 16) or (g shl 8) or b
+                }
+            }
+            for (y in 0 until ph) {
+                val yU = (y - 1).coerceAtLeast(0) * pw
+                val yC = y * pw
+                val yD = (y + 1).coerceAtMost(ph - 1) * pw
+                for (x in 0 until pw) {
+                    val pU = tmp[yU + x]
+                    val pC = tmp[yC + x]
+                    val pD = tmp[yD + x]
+                    val r = (((pU ushr 16) and 0xFF) + (((pC ushr 16) and 0xFF) shl 1) + ((pD ushr 16) and 0xFF)) ushr 2
+                    val g = (((pU ushr 8) and 0xFF) + (((pC ushr 8) and 0xFF) shl 1) + ((pD ushr 8) and 0xFF)) ushr 2
+                    val b = ((pU and 0xFF) + ((pC and 0xFF) shl 1) + (pD and 0xFF)) ushr 2
+                    dstBuf[yC + x] = (r shl 16) or (g shl 8) or b
+                }
+            }
+            if (it == 0) srcBuf = dstBuf
+        }
+
+        // Measure clean interior luminance for optimal text contrast
+        for (y in (ph / 4)..(ph * 3 / 4)) {
+            val off = y * pw
+            for (x in (pw / 4)..(pw * 3 / 4)) {
+                val c = rgbPixels[off + x]
+                centerLuminanceSum += 0.299 * ((c ushr 16) and 0xFF) +
+                    0.587 * ((c ushr 8) and 0xFF) +
+                    0.114 * (c and 0xFF)
+                centerCount++
+            }
+        }
+    } else {
+        val fillColor = overrideBgColor ?: fallbackBgColor
+        val rgb = fillColor.toArgb() and 0x00FFFFFF
+        rgbPixels.fill(rgb)
+        centerLuminanceSum = 0.299 * ((rgb ushr 16) and 0xFF) +
+            0.587 * ((rgb ushr 8) and 0xFF) +
+            0.114 * (rgb and 0xFF)
+        centerCount = 1
+    }
+
+    val clampedAlpha = effectiveAlpha.coerceIn(0f, 1f)
+    val leftSpan = coreLeftF.coerceAtLeast(1f)
+    val rightSpan = ((pw - 1f) - coreRightF).coerceAtLeast(1f)
+    val topSpan = coreTopF.coerceAtLeast(1f)
+    val bottomSpan = ((ph - 1f) - coreBottomF).coerceAtLeast(1f)
+
+    // Superellipse (p=2.6) quintic smootherstep feather + subtle anti-banding dither
+    for (y in 0 until ph) {
+        val ny = when {
+            y < coreTopF -> (coreTopF - y) / topSpan
+            y > coreBottomF -> (y - coreBottomF) / bottomSpan
+            else -> 0f
+        }
+        val rowOff = y * pw
+        for (x in 0 until pw) {
+            val nx = when {
+                x < coreLeftF -> (coreLeftF - x) / leftSpan
+                x > coreRightF -> (x - coreRightF) / rightSpan
+                else -> 0f
+            }
+            val t = if (nx == 0f && ny == 0f) {
+                0f
+            } else {
+                (nx.toDouble().pow(2.6) + ny.toDouble().pow(2.6))
+                    .pow(1.0 / 2.6)
+                    .toFloat().coerceIn(0f, 1f)
+            }
+            // Quintic smootherstep: zero first AND second derivative at both ends -> invisible seam!
+            val s = t * t * t * (t * (t * 6f - 15f) + 10f)
+            val featherMask = 1f - s
+            val a = (featherMask * clampedAlpha * 255f).roundToInt().coerceIn(0, 255)
+            val base = rgbPixels[rowOff + x]
+            // Subtle ±1 deterministic grain eliminates gradient banding on OLED screens
+            val dither = (((x * 37 + y * 17) and 3) - 1)
+            val r = (((base ushr 16) and 0xFF) + dither).coerceIn(0, 255)
+            val g = (((base ushr 8) and 0xFF) + dither).coerceIn(0, 255)
+            val b = ((base and 0xFF) + dither).coerceIn(0, 255)
+            rgbPixels[rowOff + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+
+    val patchBitmap = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
+    patchBitmap.setPixels(rgbPixels, 0, pw, 0, 0, pw, ph)
+    val avgLum = if (centerCount > 0) centerLuminanceSum / centerCount else 255.0
+    return GoogleLensPatchData(
+        patchRect = patchRect,
+        imageBitmap = patchBitmap.asImageBitmap(),
+        detectedIsDark = avgLum < 138.0
+    )
+}
+
+private fun sampleRobustPaperColor(
+    pixels: IntArray,
+    width: Int,
+    height: Int,
+    xStart: Int,
+    xEnd: Int,
+    yStart: Int,
+    yEnd: Int,
+    isDarkHint: Boolean
+): Int {
+    val x0 = xStart.coerceIn(0, width - 1)
+    val x1 = xEnd.coerceIn(x0, width - 1)
+    val y0 = yStart.coerceIn(0, height - 1)
+    val y1 = yEnd.coerceIn(y0, height - 1)
+    val samples = ArrayList<Pair<Int, Int>>((x1 - x0 + 1) * (y1 - y0 + 1))
+    for (y in y0..y1) {
+        val off = y * width
+        for (x in x0..x1) {
+            val c = pixels[off + x]
+            val lum = (77 * ((c ushr 16) and 0xFF) + 150 * ((c ushr 8) and 0xFF) + 29 * (c and 0xFF)) ushr 8
+            samples.add(lum to c)
+        }
+    }
+    if (samples.isEmpty()) return 0xFFFFFF
+    samples.sortBy { it.first }
+    // Pick the background-side trimmed mean (rejects both dark outlines and bright specular noise)
+    val loIdx: Int
+    val hiIdx: Int
+    if (isDarkHint) {
+        loIdx = ((samples.size - 1) * 0.12).roundToInt()
+        hiIdx = ((samples.size - 1) * 0.45).roundToInt()
+    } else {
+        loIdx = ((samples.size - 1) * 0.52).roundToInt()
+        hiIdx = ((samples.size - 1) * 0.88).roundToInt()
+    }
+    var rSum = 0
+    var gSum = 0
+    var bSum = 0
+    var cnt = 0
+    for (i in loIdx.coerceIn(0, samples.lastIndex)..hiIdx.coerceIn(loIdx.coerceIn(0, samples.lastIndex), samples.lastIndex)) {
+        val c = samples[i].second
+        rSum += (c ushr 16) and 0xFF
+        gSum += (c ushr 8) and 0xFF
+        bSum += c and 0xFF
+        cnt++
+    }
+    if (cnt == 0) return samples[samples.size / 2].second
+    return ((rSum / cnt) shl 16) or ((gSum / cnt) shl 8) or (bSum / cnt)
 }
 
 private fun parseSafeHexColor(hex: String?): Color? {
@@ -2757,7 +3074,8 @@ fun MangaTranslatorSettingsContent(
                     ) {
                         listOf(
                             "solid_box" to "Recuadro sólido",
-                            "blurred_bg" to "Texto difuminado"
+                            "blurred_bg" to "Texto difuminado",
+                            "experimental" to "Experimental"
                         ).forEach { (key, lbl) ->
                             val isSelected = settings.mangaTranslationPresentation == key ||
                                 (key == "solid_box" && settings.mangaTranslationPresentation == "outline") ||

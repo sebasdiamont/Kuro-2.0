@@ -1089,7 +1089,7 @@ fun WebBrowserScreen(
                             val useLiveRawUrl = live.url.startsWith("http", ignoreCase = true) && (
                                 item.url.isBlank() ||
                                     item.url.startsWith("data:image/svg", ignoreCase = true) ||
-                                    live.width > item.width
+                                    (live.width > 0 && (item.width <= 0 || live.width > item.width))
                                 )
                             val mergedUrl = if (useLiveRawUrl) live.url else item.url
                             val mergedHighRes = when {
@@ -1105,7 +1105,7 @@ fun WebBrowserScreen(
                                 ).filter { it.isNotBlank() }.distinct()
                             val keepLiveViewer = if (!mergedHighRes.isNullOrBlank() &&
                                 !WebPageImageScanner.isLikelyThumbnailUrl(mergedHighRes) &&
-                                maxOf(live.width, live.height) >= 520
+                                maxOf(live.width, live.height) >= 1000
                             ) {
                                 live.viewerPageUrl
                             } else {
@@ -1115,8 +1115,8 @@ fun WebBrowserScreen(
                                 url = mergedUrl,
                                 highResUrl = mergedHighRes,
                                 viewerPageUrl = keepLiveViewer,
-                                width = maxOf(item.width, live.width),
-                                height = maxOf(item.height, live.height),
+                                width = if (live.width > 0 && live.height > 0) live.width else item.width,
+                                height = if (live.width > 0 && live.height > 0) live.height else item.height,
                                 candidateUrls = mergedCandidates
                             )
                         }
@@ -1203,7 +1203,7 @@ fun WebBrowserScreen(
                     val needsInvisibleResolution = ch.images.any { img ->
                         !img.viewerPageUrl.isNullOrBlank() ||
                             WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl ?: img.url) ||
-                            maxOf(img.width, img.height) < 480
+                            maxOf(img.width, img.height) < 850
                     }
                     val resolvedCh = if (needsInvisibleResolution) {
                         val draft = WebCaptureDraft(
@@ -7173,7 +7173,7 @@ private suspend fun resolveDraftViewerLinksInvisibly(
             !img.qualityReason.contains("fuera del visor", ignoreCase = true) &&
             (img.highResUrl.isNullOrBlank() ||
                 WebPageImageScanner.isLikelyThumbnailUrl(img.highResUrl) ||
-                (img.highResUrl.equals(img.url, ignoreCase = true) && maxOf(img.width, img.height) < 480))
+                maxOf(img.width, img.height) < 850)
 
     // 0. Fast Direct-CDN HEAD/Range probe (skips HTML/HiddenWebView scraping completely on sites like 3hentai/nhentai)
     val directProbeItems = draft.images
@@ -7182,14 +7182,16 @@ private suspend fun resolveDraftViewerLinksInvisibly(
             val rawBase = img.url.trim()
             val hiBase = img.highResUrl?.trim().orEmpty()
             val probeCandidates = (
-                listOfNotNull(hiBase.takeIf { it.isNotBlank() && !it.equals(rawBase, ignoreCase = true) }) +
+                (if (hiBase.isNotBlank()) com.example.data.web.OriginalQualityOracle.predictCandidates(hiBase) else emptyList()) +
+                    (if (rawBase.isNotBlank()) com.example.data.web.OriginalQualityOracle.predictCandidates(rawBase) else emptyList()) +
+                    listOfNotNull(hiBase.takeIf { it.isNotBlank() && !it.equals(rawBase, ignoreCase = true) }) +
                     img.candidateUrls +
                     (if (hiBase.isNotBlank()) WebMangaCreator.deriveFullResolutionCandidates(hiBase, includeSpeculative = false) else emptyList()) +
                     (if (rawBase.isNotBlank()) WebMangaCreator.deriveFullResolutionCandidates(rawBase, includeSpeculative = false) else emptyList())
                 )
                 .filter { it.startsWith("http", ignoreCase = true) && !WebPageImageScanner.isLikelyThumbnailUrl(it) }
                 .distinct()
-                .take(10)
+                .take(12)
             if (probeCandidates.isEmpty()) null else img.id to probeCandidates
         }
 
@@ -7211,11 +7213,16 @@ private suspend fun resolveDraftViewerLinksInvisibly(
             workingDraft = workingDraft.copy(
                 images = workingDraft.images.map { img ->
                     val verifiedUrl = probedById[img.id] ?: return@map img
+                    // Teach the oracle immediately so remaining sibling pages upgrade in 0.01ms
+                    if (img.url.isNotBlank() && !img.url.equals(verifiedUrl, ignoreCase = true)) {
+                        com.example.data.web.OriginalQualityOracle.recordVerifiedPair(img.url, verifiedUrl)
+                    }
                     img.copy(
                         url = verifiedUrl,
                         highResUrl = verifiedUrl,
                         candidateUrls = (listOf(verifiedUrl) + img.candidateUrls).distinct(),
-                        viewerPageUrl = null,
+                        // Keep viewerPageUrl as a safety net so ChapterQualityGuard can still rescue if actual bytes are small
+                        viewerPageUrl = img.viewerPageUrl,
                         isLowQuality = false,
                         qualityReason = "Resolución original verificada"
                     )

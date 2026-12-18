@@ -164,9 +164,11 @@ object WebMangaCreator {
     ): Boolean {
         val maxDim = maxOf(w, h)
         val minDim = minOf(w, h)
-        if ((minDim < 120 && maxDim < 480) || maxDim < 180) return true
-        if (WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) && maxDim < 720) return true
-        if (domWidth >= 600 && w in 1 until ((domWidth * 0.62f).toInt())) return true
+        if (maxDim < 480 || (minDim < 180 && maxDim < 600)) return true
+        if ((WebPageImageScanner.isLikelyThumbnailUrl(usedUrl) || OriginalQualityOracle.isThumbSubdomainUrl(usedUrl)) && maxDim < 820) {
+            return true
+        }
+        if (domWidth >= 600 && w in 1 until ((domWidth * 0.72f).toInt())) return true
         return false
     }
 
@@ -716,6 +718,7 @@ object WebMangaCreator {
         }
 
         val savedPagesByChapter = Array(normalizedChapters.size) { ConcurrentHashMap<Int, StagedPageFileMeta>() }
+        val resolvedUrlByChapter = Array(normalizedChapters.size) { ConcurrentHashMap<Int, String>() }
         val failedSlots = Array(normalizedChapters.size) { ConcurrentHashMap<Int, ExtractedWebImage>() }
 
         var alreadyDoneCount = 0
@@ -1147,6 +1150,7 @@ object WebMangaCreator {
                                                     if (p != null && p.bytes.isNotEmpty()) {
                                                         val createdMeta = writePayloadAtomicallyToChapterDir(task.imgIdx, p)
                                                         savedMeta = createdMeta
+                                                        resolvedUrlByChapter[task.chIdx][task.imgIdx] = p.urlUsed
                                                         if (completedChapterUrlFiles.size > 256) {
                                                             completedChapterUrlFiles.clear()
                                                         }
@@ -1168,6 +1172,7 @@ object WebMangaCreator {
                                         val p = res.payload
                                         if (p != null && p.bytes.isNotEmpty()) {
                                             savedMeta = writePayloadAtomicallyToChapterDir(task.imgIdx, p)
+                                            resolvedUrlByChapter[task.chIdx][task.imgIdx] = p.urlUsed
                                         } else {
                                             lastErrMsg = res.error
                                         }
@@ -1176,6 +1181,10 @@ object WebMangaCreator {
                                     coroutineContext.ensureActive()
                                     if (savedMeta != null) {
                                         savedPagesByChapter[task.chIdx][task.imgIdx] = savedMeta
+                                        val effectiveBaseUrl = (task.img.highResUrl ?: task.img.url).trim()
+                                        if (effectiveBaseUrl.isNotBlank() && !resolvedUrlByChapter[task.chIdx].containsKey(task.imgIdx)) {
+                                            resolvedUrlByChapter[task.chIdx][task.imgIdx] = effectiveBaseUrl
+                                        }
                                         val sz = savedMeta.file.length()
                                         val totalNow = totalBytesCounter.addAndGet(sz)
                                         val nowMono = System.nanoTime() / 1_000_000L
@@ -1218,6 +1227,258 @@ object WebMangaCreator {
                 }
             }
             coroutineContext.ensureActive()
+
+            // ChapterQualityGuard: ZERO-COST peer-quality verification & parallel rescue pass.
+            // If ALL pages match or exceed the chapter median baseline, this loop finishes in <1 ms with zero network calls.
+            // Any statistical thumbnail/preview outlier is automatically rescued via learned transforms, full candidate scan,
+            // viewer HTML, and hidden WebView fallback — replaced ONLY when strictly superior.
+            run {
+                data class RescueTask(
+                    val chIdx: Int,
+                    val imgIdx: Int,
+                    val stagedCh: com.example.data.model.StagedWebChapter,
+                    val origImg: ExtractedWebImage,
+                    val currentMeta: StagedPageFileMeta,
+                    val currentMetric: OriginalQualityOracle.PageQualityMetric,
+                    val baseline: OriginalQualityOracle.ChapterBaseline,
+                    val reason: String
+                )
+
+                val rescueTasks = mutableListOf<RescueTask>()
+                for (chIdx in normalizedChapters.indices) {
+                    val stagedCh = normalizedChapters[chIdx]
+                    val chSaved = savedPagesByChapter[chIdx]
+                    if (chSaved.isEmpty()) continue
+                    val chMetrics = chSaved.entries.map { (imgIdx, meta) ->
+                        val urlUsed = resolvedUrlByChapter[chIdx][imgIdx]
+                            ?: stagedCh.images.getOrNull(imgIdx)?.let { it.highResUrl ?: it.url }.orEmpty()
+                        imgIdx to OriginalQualityOracle.PageQualityMetric(
+                            id = "${chIdx}_$imgIdx",
+                            width = meta.width,
+                            height = meta.height,
+                            byteSize = meta.file.length(),
+                            urlUsed = urlUsed,
+                            isThumbnailFlagged = meta.isThumbnailWarning
+                        )
+                    }
+                    val baseline = OriginalQualityOracle.computeChapterBaseline(chMetrics.map { it.second })
+                    for ((imgIdx, metric) in chMetrics) {
+                        val verdict = OriginalQualityOracle.evaluatePageQuality(metric, baseline)
+                        if (verdict.needsRescue) {
+                            val meta = chSaved[imgIdx] ?: continue
+                            val origImg = stagedCh.images.getOrNull(imgIdx) ?: continue
+                            if (origImg.isCanvasDataUri || origImg.url.startsWith("file:", ignoreCase = true) ||
+                                origImg.url.startsWith("data:image/", ignoreCase = true)
+                            ) continue
+                            rescueTasks.add(
+                                RescueTask(
+                                    chIdx = chIdx,
+                                    imgIdx = imgIdx,
+                                    stagedCh = stagedCh,
+                                    origImg = origImg,
+                                    currentMeta = meta,
+                                    currentMetric = metric,
+                                    baseline = baseline,
+                                    reason = verdict.reason
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (rescueTasks.isNotEmpty()) {
+                    val rescueCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+                    val rescueSem = Semaphore(16)
+                    coroutineScope {
+                        val rescueJob = coroutineContext[Job]
+                        val isRescueCancelled = { rescueJob?.isActive == false }
+                        val rescueCancelHandle = rescueJob?.invokeOnCompletion { cause ->
+                            if (cause != null) rescueCalls.toList().forEach { runCatching { it.cancel() } }
+                        }
+                        try {
+                            rescueTasks.map { rt ->
+                                async(Dispatchers.IO) {
+                                    rescueSem.withPermit {
+                                        if (isRescueCancelled()) return@withPermit
+                                        runCatching {
+                                            val chDir = File(stageDir, String.format(java.util.Locale.US, "ch_%04d", rt.chIdx))
+                                            val cleanUa = HiddenWebViewHost.stripWebViewToken(rt.stagedCh.userAgent)
+                                            val chapterReferer = rt.stagedCh.pageUrl.trim()
+                                            val predictedFromCurrent = OriginalQualityOracle.predictCandidates(rt.currentMetric.urlUsed)
+                                            val predictedFromOrig = OriginalQualityOracle.predictCandidates(rt.origImg.url)
+                                            val derivedSpeculative = deriveFullResolutionCandidates(rt.origImg.url, includeSpeculative = true) +
+                                                (rt.origImg.highResUrl?.let { deriveFullResolutionCandidates(it, includeSpeculative = true) } ?: emptyList())
+                                            val enrichedImg = rt.origImg.copy(
+                                                candidateUrls = (predictedFromCurrent + predictedFromOrig + rt.origImg.candidateUrls + derivedSpeculative)
+                                                    .distinct()
+                                            )
+                                            val targetLong = maxOf(1000, (rt.baseline.medianLongSide * 0.85f).toInt())
+                                            var rescueOut = fetchBestImageBytes(
+                                                image = enrichedImg,
+                                                referer = chapterReferer,
+                                                userAgent = cleanUa,
+                                                cookies = rt.stagedCh.cookies,
+                                                context = context,
+                                                isCancelledOrPaused = isRescueCancelled,
+                                                activeCalls = rescueCalls,
+                                                forceCheckAllCandidates = true,
+                                                targetMinLongestSide = targetLong
+                                            )
+
+                                            // If still not meeting chapter baseline and viewerPageUrl exists, try hidden WebView viewer resolution
+                                            val firstPayload = rescueOut.payload
+                                            val firstMetric = firstPayload?.let {
+                                                OriginalQualityOracle.PageQualityMetric(
+                                                    id = rt.currentMetric.id,
+                                                    width = it.width,
+                                                    height = it.height,
+                                                    byteSize = it.bytes.size.toLong(),
+                                                    urlUsed = it.urlUsed,
+                                                    isThumbnailFlagged = it.isThumbnailWarning
+                                                )
+                                            }
+                                            val stillWeak = firstMetric == null ||
+                                                OriginalQualityOracle.evaluatePageQuality(firstMetric, rt.baseline).needsRescue
+                                            val vUrl = rt.origImg.viewerPageUrl?.trim().orEmpty()
+                                            if (stillWeak && vUrl.isNotBlank() && !isRescueCancelled()) {
+                                                val hiddenRes = runCatching {
+                                                    WebSeriesCrawler.resolveViewerPageViaHiddenWebViewCoalesced(
+                                                        context = context,
+                                                        viewerUrl = vUrl,
+                                                        pageReferer = chapterReferer,
+                                                        adGuardEnabled = true,
+                                                        skipHttpBatch = false
+                                                    )
+                                                }.getOrNull()
+                                                if (hiddenRes != null && hiddenRes.imageUrl.isNotBlank()) {
+                                                    val viewerUpgraded = enrichedImg.copy(
+                                                        url = hiddenRes.imageUrl,
+                                                        highResUrl = hiddenRes.imageUrl,
+                                                        candidateUrls = (listOf(hiddenRes.imageUrl) + hiddenRes.candidates + enrichedImg.candidateUrls).distinct(),
+                                                        viewerPageUrl = null
+                                                    )
+                                                    val vOut = fetchBestImageBytes(
+                                                        image = viewerUpgraded,
+                                                        referer = vUrl,
+                                                        userAgent = cleanUa,
+                                                        cookies = hiddenRes.cookies.ifBlank { rt.stagedCh.cookies },
+                                                        context = context,
+                                                        isCancelledOrPaused = isRescueCancelled,
+                                                        activeCalls = rescueCalls,
+                                                        forceCheckAllCandidates = true,
+                                                        targetMinLongestSide = targetLong
+                                                    )
+                                                    val vPayload = vOut.payload
+                                                    if (vPayload != null && (firstMetric == null ||
+                                                            OriginalQualityOracle.isStrictlyBetterCandidate(
+                                                                OriginalQualityOracle.PageQualityMetric(
+                                                                    id = rt.currentMetric.id,
+                                                                    width = vPayload.width,
+                                                                    height = vPayload.height,
+                                                                    byteSize = vPayload.bytes.size.toLong(),
+                                                                    urlUsed = vPayload.urlUsed,
+                                                                    isThumbnailFlagged = vPayload.isThumbnailWarning
+                                                                ),
+                                                                firstMetric
+                                                            ))
+                                                    ) {
+                                                        rescueOut = vOut
+                                                    }
+                                                }
+                                            }
+
+                                            val candidate = rescueOut.payload ?: return@runCatching
+                                            val candidateMetric = OriginalQualityOracle.PageQualityMetric(
+                                                id = rt.currentMetric.id,
+                                                width = candidate.width,
+                                                height = candidate.height,
+                                                byteSize = candidate.bytes.size.toLong(),
+                                                urlUsed = candidate.urlUsed,
+                                                isThumbnailFlagged = candidate.isThumbnailWarning
+                                            )
+                                            if (OriginalQualityOracle.isStrictlyBetterCandidate(candidateMetric, rt.currentMetric)) {
+                                                // Teach the oracle this winning upgrade pattern!
+                                                OriginalQualityOracle.recordVerifiedPair(rt.currentMetric.urlUsed, candidate.urlUsed)
+                                                OriginalQualityOracle.recordVerifiedPair(rt.origImg.url, candidate.urlUsed)
+
+                                                val optRes = optimizePreset?.let { preset ->
+                                                    MangaStorageOptimizer.optimizeImageBytes(
+                                                        origBytes = candidate.bytes,
+                                                        origExt = candidate.ext,
+                                                        preset = preset,
+                                                        heavyPagesOnly = true
+                                                    )
+                                                }
+                                                val bytesToWrite = optRes?.bytes ?: candidate.bytes
+                                                val extToWrite = optRes?.ext ?: candidate.ext
+                                                val crcToWrite = if (optRes != null && optRes.wasOptimized) {
+                                                    computeCrc32(bytesToWrite)
+                                                } else {
+                                                    candidate.crc32
+                                                }
+                                                val fp = if (totalToDownload <= MAX_PARSED_VISUAL_HASH_FULL_PACK) {
+                                                    ImageVisualHash.computeFromBytes(
+                                                        bytes = bytesToWrite,
+                                                        crc32Hint = crcToWrite,
+                                                        knownWidth = candidate.width,
+                                                        knownHeight = candidate.height
+                                                    )
+                                                } else null
+                                                val stillThumb = isLowResThumbnailDims(candidate.width, candidate.height, candidate.urlUsed, rt.origImg.width)
+                                                val newFileName = buildStagedPageFileName(
+                                                    imgIdx = rt.imgIdx,
+                                                    width = candidate.width,
+                                                    height = candidate.height,
+                                                    isThumbnailWarning = stillThumb,
+                                                    crc32 = crcToWrite,
+                                                    candidatesTested = candidate.candidatesTested + rt.currentMeta.candidatesTested,
+                                                    dHash = fp?.dHash ?: 0L,
+                                                    luminanceSpread = fp?.luminanceSpread ?: 0,
+                                                    ext = extToWrite
+                                                )
+                                                val destFile = File(chDir, newFileName)
+                                                val tmpFile = File(chDir, "${newFileName}.${System.nanoTime()}.tmp")
+                                                FileOutputStream(tmpFile).use { it.write(bytesToWrite) }
+                                                if (destFile.exists()) destFile.delete()
+                                                if (!tmpFile.renameTo(destFile)) {
+                                                    tmpFile.copyTo(destFile, overwrite = true)
+                                                    tmpFile.delete()
+                                                }
+                                                val oldBytesLen = rt.currentMeta.file.length()
+                                                if (rt.currentMeta.file.absolutePath != destFile.absolutePath) {
+                                                    runCatching { rt.currentMeta.file.delete() }
+                                                }
+                                                savedPagesByChapter[rt.chIdx][rt.imgIdx] = StagedPageFileMeta(
+                                                    file = destFile,
+                                                    imgIdx = rt.imgIdx,
+                                                    width = candidate.width,
+                                                    height = candidate.height,
+                                                    isThumbnailWarning = stillThumb,
+                                                    crc32 = crcToWrite,
+                                                    candidatesTested = candidate.candidatesTested + rt.currentMeta.candidatesTested,
+                                                    dHash = fp?.dHash ?: 0L,
+                                                    luminanceSpread = fp?.luminanceSpread ?: 0,
+                                                    ext = extToWrite
+                                                )
+                                                resolvedUrlByChapter[rt.chIdx][rt.imgIdx] = candidate.urlUsed
+                                                totalBytesCounter.addAndGet(bytesToWrite.size.toLong() - oldBytesLen)
+                                                KuroDiagnostics.record(
+                                                    operation = "quality_oracle",
+                                                    stage = "RESCUE_UPGRADED",
+                                                    message = "Cap.${rt.chIdx + 1} Pág.${rt.imgIdx + 1}: ${rt.currentMeta.width}x${rt.currentMeta.height} -> ${candidate.width}x${candidate.height} (${rt.reason})"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }.awaitAll()
+                        } finally {
+                            rescueCancelHandle?.dispose()
+                        }
+                    }
+                }
+            }
+
             onBytesProgress(totalBytesCounter.get())
 
             // Empaquetado paralelo (prefetch IO multi-hilo con RAM acotada + escritura secuencial STORED en ZIP)
@@ -2505,7 +2766,9 @@ object WebMangaCreator {
         cookies: String,
         context: Context? = null,
         isCancelledOrPaused: () -> Boolean = { false },
-        activeCalls: MutableSet<okhttp3.Call>? = null
+        activeCalls: MutableSet<okhttp3.Call>? = null,
+        forceCheckAllCandidates: Boolean = false,
+        targetMinLongestSide: Int = 950
     ): FetchAttemptResult {
         val baseImageUrl = normalizeFetchUrl(image.url, referer)
         val baseHighResUrl = image.highResUrl?.let { normalizeFetchUrl(it, referer) }?.takeIf { it.isNotBlank() }
@@ -2513,13 +2776,14 @@ object WebMangaCreator {
 
         val hostKey = runCatching { URL(baseImageUrl).host?.lowercase().orEmpty() }.getOrDefault("")
         val isPredictableGalleryHost = hostKey.contains("3hentai.net") || hostKey.contains("nhentai.net")
-        val skipSpeculativeForHost = !isPredictableGalleryHost &&
+        val skipSpeculativeForHost = !forceCheckAllCandidates &&
+            !isPredictableGalleryHost &&
             hostKey.isNotBlank() &&
             (hostTransformMissCounts[hostKey]?.get() ?: 0) >= 8
         val isExplicitProxy = isExplicitResizeProxyOrParam(baseImageUrl)
-        val isBaseThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseImageUrl)
-        val derivedBaseCandidates = if (!skipSpeculativeForHost || isExplicitProxy || isBaseThumb) {
-            deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = false)
+        val isBaseThumb = WebPageImageScanner.isLikelyThumbnailUrl(baseImageUrl) || OriginalQualityOracle.isThumbSubdomainUrl(baseImageUrl)
+        val derivedBaseCandidates = if (!skipSpeculativeForHost || isExplicitProxy || isBaseThumb || forceCheckAllCandidates) {
+            deriveFullResolutionCandidates(baseImageUrl, includeSpeculative = forceCheckAllCandidates)
         } else emptyList()
 
         val nonSpeculativeSpecs = mutableListOf<CandidateSpec>()
@@ -2542,12 +2806,24 @@ object WebMangaCreator {
             addSpec(baseImageUrl, referer, isUpgrade = true)
         }
 
+        // 0b. Learned cross-page transforms from OriginalQualityOracle (highest priority for unknown sites!)
+        if (!baseImageUrl.startsWith("file:", true) && !baseImageUrl.startsWith("data:", true)) {
+            if (!baseHighResUrl.isNullOrBlank()) {
+                OriginalQualityOracle.predictCandidates(baseHighResUrl).forEach { learned ->
+                    addSpec(learned, referer, isUpgrade = true, isSpeculative = false)
+                }
+            }
+            OriginalQualityOracle.predictCandidates(baseImageUrl).forEach { learned ->
+                addSpec(learned, referer, isUpgrade = true, isSpeculative = false)
+            }
+        }
+
         // 1. Explicit high-res URL from DOM (data-full, data-original, srcset max, <a href="...jpg">)
         if (!baseHighResUrl.isNullOrBlank()) {
             addSpec(baseHighResUrl, referer, isUpgrade = true)
-            if (!skipSpeculativeForHost || WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) || isPredictableGalleryHost) {
-                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = false).forEach {
-                    addSpec(it, referer, isUpgrade = true, isSpeculative = true)
+            if (!skipSpeculativeForHost || WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) || isPredictableGalleryHost || forceCheckAllCandidates) {
+                deriveFullResolutionCandidates(baseHighResUrl, includeSpeculative = forceCheckAllCandidates).forEach {
+                    addSpec(it, referer, isUpgrade = true, isSpeculative = !forceCheckAllCandidates)
                 }
             }
         }
@@ -2559,7 +2835,7 @@ object WebMangaCreator {
 
         // 3. Deterministic CDN unwrap candidates directly from the base image URL
         derivedBaseCandidates.forEach { derived ->
-            addSpec(derived, referer, isUpgrade = true, isSpeculative = !(isExplicitProxy || isPredictableGalleryHost))
+            addSpec(derived, referer, isUpgrade = true, isSpeculative = !(isExplicitProxy || isPredictableGalleryHost || forceCheckAllCandidates))
         }
 
         // 4. Explicit DOM/srcset/picture/container candidates (non-thumbnails before thumbnails)
@@ -2591,8 +2867,9 @@ object WebMangaCreator {
         addSpec(baseImageUrl, referer, isUpgrade = false)
 
         val combinedSpecs = (nonSpeculativeSpecs + speculativeSpecs).distinctBy { it.url }
-        val candidatesToTest = if (combinedSpecs.size > 14) {
-            (combinedSpecs.take(13) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
+        val maxCap = if (forceCheckAllCandidates) 22 else 18
+        val candidatesToTest = if (combinedSpecs.size > maxCap) {
+            (combinedSpecs.take(maxCap - 1) + CandidateSpec(baseImageUrl, referer, isUpgrade = false)).distinctBy { it.url }
         } else {
             combinedSpecs
         }
@@ -2698,35 +2975,41 @@ object WebMangaCreator {
             }
             val currentBest = bestPayload
             val currentMaxDim = currentBest?.let { maxOf(it.width, it.height) } ?: 0
-            val minPreferredLongestSide = if (baseViewerUrl != null || isBaseThumb || isExplicitProxy) 900 else 750
+            val minPreferredLongestSide = if (baseViewerUrl != null || isBaseThumb || isExplicitProxy) {
+                maxOf(1000, targetMinLongestSide)
+            } else {
+                maxOf(850, targetMinLongestSide)
+            }
             val currentIsVerifiedOriginal = currentBest != null &&
                 !currentBest.isThumbnailWarning &&
                 !WebPageImageScanner.isLikelyThumbnailUrl(currentBest.urlUsed) &&
+                !OriginalQualityOracle.isThumbSubdomainUrl(currentBest.urlUsed) &&
                 currentMaxDim >= minPreferredLongestSide
             val remainingNonSpeculativeUpgrades = (i + 1 until candidatesToTest.size).any { idx ->
                 val rem = candidatesToTest[idx]
                 rem.isUpgrade && !rem.isSpeculativeDerived && rem.url !in cacheEvaluatedUrls
             }
-            val remainingHighPotentialUpgrades = (isBaseThumb || isExplicitProxy || currentMaxDim < 600) &&
+            val remainingHighPotentialUpgrades = (isBaseThumb || isExplicitProxy || currentMaxDim < minPreferredLongestSide) &&
                 (i + 1 until candidatesToTest.size).any { idx ->
                     val rem = candidatesToTest[idx]
                     rem.isUpgrade && rem.url !in cacheEvaluatedUrls
                 }
-            if (isFullQualityHit && currentIsVerifiedOriginal && !remainingNonSpeculativeUpgrades && !remainingHighPotentialUpgrades) {
+            if (!forceCheckAllCandidates && isFullQualityHit && currentIsVerifiedOriginal && !remainingNonSpeculativeUpgrades && !remainingHighPotentialUpgrades) {
                 break
             }
         }
 
-        // Phase 2: Resolve viewer HTML page when direct candidates failed, only returned a thumbnail, or only yielded small (<600px) previews
+        // Phase 2: Resolve viewer HTML page when direct candidates failed, only returned a thumbnail, or only yielded small/mid-size previews
         val bestMaxDim = bestPayload?.let { maxOf(it.width, it.height) } ?: 0
         val highResAlreadyVerified = !baseHighResUrl.isNullOrBlank() &&
             !WebPageImageScanner.isLikelyThumbnailUrl(baseHighResUrl) &&
+            !OriginalQualityOracle.isThumbSubdomainUrl(baseHighResUrl) &&
             bestPayload?.urlUsed == baseHighResUrl &&
-            bestMaxDim >= 600
-        if (!baseViewerUrl.isNullOrBlank() && !highResAlreadyVerified && (bestPayload == null || bestPayload!!.isThumbnailWarning || bestMaxDim < 600) && !isCancelledOrPaused()) {
+            bestMaxDim >= maxOf(850, targetMinLongestSide)
+        if (!baseViewerUrl.isNullOrBlank() && !highResAlreadyVerified && (bestPayload == null || bestPayload!!.isThumbnailWarning || bestMaxDim < targetMinLongestSide || forceCheckAllCandidates) && !isCancelledOrPaused()) {
             val nowMs = (System.nanoTime() / 1_000_000L)
             val recentlyFailed = viewerFailCache[baseViewerUrl]?.let { nowMs - it < 20_000L } == true
-            val resolvedFromViewer = if (!recentlyFailed) {
+            val resolvedFromViewer = if (!recentlyFailed || forceCheckAllCandidates) {
                 runCatching {
                     resolveViewerPageImageUrl(baseViewerUrl, referer, userAgent, cookies, isCancelledOrPaused, activeCalls)
                 }.getOrNull().also { res ->
@@ -2736,7 +3019,7 @@ object WebMangaCreator {
 
             if (!resolvedFromViewer.isNullOrBlank()) {
                 val normViewerImg = normalizeFetchUrl(resolvedFromViewer, baseViewerUrl)
-                val viewerSpecs = (listOf(normViewerImg) + deriveFullResolutionCandidates(normViewerImg, includeSpeculative = false))
+                val viewerSpecs = (listOf(normViewerImg) + OriginalQualityOracle.predictCandidates(normViewerImg) + deriveFullResolutionCandidates(normViewerImg, includeSpeculative = forceCheckAllCandidates))
                     .distinct()
                     .filter { seenUrls.add(it) }
                 for ((vIdx, vUrl) in viewerSpecs.withIndex()) {
@@ -2749,13 +3032,21 @@ object WebMangaCreator {
                     } catch (_: InterruptedException) {
                         return FetchAttemptResult(error = "Pausado")
                     }
-                    if (hit) break
+                    if (hit && !forceCheckAllCandidates) break
                 }
             }
         }
 
         val finalBest = bestPayload
         return if (finalBest != null) {
+            // Teach OriginalQualityOracle whenever we upgraded from a lower-res base URL to a verified winner
+            if (!finalBest.isThumbnailWarning &&
+                !finalBest.urlUsed.equals(baseImageUrl, ignoreCase = true) &&
+                !WebPageImageScanner.isLikelyThumbnailUrl(finalBest.urlUsed) &&
+                !OriginalQualityOracle.isThumbSubdomainUrl(finalBest.urlUsed)
+            ) {
+                OriginalQualityOracle.recordVerifiedPair(baseImageUrl, finalBest.urlUsed)
+            }
             if (finalBest.isThumbnailWarning) {
                 KuroDiagnostics.record(
                     operation = "image_capture_dims",
@@ -3128,7 +3419,7 @@ object WebMangaCreator {
             if (useHead) {
                 reqBuilder.head()
             } else {
-                reqBuilder.get().header("Range", "bytes=0-63")
+                reqBuilder.get().header("Range", "bytes=0-1023")
             }
             val hostCookies = getCachedHostCookies(urlStr)
             val mergedCookies = when {
@@ -3142,7 +3433,7 @@ object WebMangaCreator {
             return reqBuilder.build()
         }
 
-        fun checkResponseValid(resp: okhttp3.Response): Pair<Boolean, String?> {
+        fun checkResponseValid(resp: okhttp3.Response, isRangeProbe: Boolean): Pair<Boolean, String?> {
             val code = resp.code
             if (code == 429 || code == 503) return false to "RATE_LIMIT"
             if (code !in 200..299) return false to "HTTP_$code"
@@ -3153,6 +3444,25 @@ object WebMangaCreator {
                 ?: resp.header("Content-Length")?.toLongOrNull()
                 ?: -1L
             if (totalLen in 0L until 4096L) return false to null
+            if (isRangeProbe) {
+                val headBytes = runCatching {
+                    val inp = resp.body?.byteStream() ?: return@runCatching ByteArray(0)
+                    val buf = ByteArray(1024)
+                    var off = 0
+                    while (off < buf.size) {
+                        val n = inp.read(buf, off, buf.size - off)
+                        if (n <= 0) break
+                        off += n
+                    }
+                    buf.copyOf(off)
+                }.getOrDefault(ByteArray(0))
+                if (headBytes.size >= 16) {
+                    val dims = parseRasterHeaderDimensions(headBytes)
+                    if (dims != null && maxOf(dims.first, dims.second) < 500) {
+                        return false to null // Reject verified thumbnail headers immediately
+                    }
+                }
+            }
             return true to resp.request.url.toString()
         }
 
@@ -3174,7 +3484,7 @@ object WebMangaCreator {
                                             buildProbeRequest(candUrl, useHead = true),
                                             isCancelled,
                                             activeCalls
-                                        ).use { checkResponseValid(it) }
+                                        ).use { checkResponseValid(it, isRangeProbe = false) }
                                         if (okHead && headInfo != null) {
                                             resolved = headInfo
                                             break
@@ -3189,7 +3499,7 @@ object WebMangaCreator {
                                                 buildProbeRequest(candUrl, useHead = false),
                                                 isCancelled,
                                                 activeCalls
-                                            ).use { checkResponseValid(it) }
+                                            ).use { checkResponseValid(it, isRangeProbe = true) }
                                             if (okRange && rangeInfo != null) {
                                                 resolved = rangeInfo
                                             }
