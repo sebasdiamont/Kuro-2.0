@@ -173,7 +173,9 @@ object OnlineVideoDownloaderService {
                         WebPageVideoScanner.expandHlsVariants(resolved.videos, cleanUrl, BROWSER_UA)
                     }.getOrDefault(resolved.videos)
                     if (expanded.any { it.options.isNotEmpty() }) {
-                        return@withContext Result.success(resolved.copy(videos = expanded))
+                        return@withContext Result.success(
+                            attachYtdlpFallbackSource(resolved.copy(videos = expanded), cleanUrl)
+                        )
                     }
                 }
             } else {
@@ -1924,8 +1926,8 @@ object OnlineVideoDownloaderService {
                     Regex("""<meta[^>]+(?:property|name)=["']og:video(?::secure_url|:url)?["'][^>]+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
                     Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:video(?::secure_url|:url)?["']""", RegexOption.IGNORE_CASE),
                     Regex("""<(?:video|source)[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE),
-                    Regex("\"(?:playAddr|downloadAddr|video_url|playable_url_quality_hd|playable_url|contentUrl|hd_src|sd_src|browser_native_hd_url|browser_native_sd_url|fallback_url|hls_url)\"\\s*:\\s*\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE),
-                    Regex("""https?:\\?/\\?/[^"'\s<>\\]+\.(?:mp4|m3u8|webm)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
+                    Regex("\"(?:playAddr|downloadAddr|video_url|playable_url_quality_hd|playable_url|contentUrl|hd_src|sd_src|browser_native_hd_url|browser_native_sd_url|fallback_url|hls_url|hlsUrl|manifest_url|stream_url)\"\\s*:\\s*\"(https?:[^\"]+)\"", RegexOption.IGNORE_CASE),
+                    Regex("""https?:\\?/\\?/[^"'\s<>\\]+\.(?:mp4|m3u8|webm|mpd)(?:\?[^"'\s<>\\]*)?""", RegexOption.IGNORE_CASE)
                 )
                 ogVidPatterns.forEach { re ->
                     re.findAll(html).take(16).forEach { m ->
@@ -2055,7 +2057,14 @@ object OnlineVideoDownloaderService {
                                         if (adGuardEnabled && host.isNotBlank() && AdGuardDnsBlocker.isHostBlocked(host, true, false)) {
                                             return@runCatching WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                                         }
-                                        if (WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl)) {
+                                        val acceptHdr = request?.requestHeaders?.entries
+                                            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+                                            ?.value.orEmpty().lowercase(Locale.ROOT)
+                                        val looksMediaReq = WebPageVideoScanner.isLikelyVideoStreamUrl(reqUrl) ||
+                                            acceptHdr.contains("video/") ||
+                                            acceptHdr.contains("mpegurl") ||
+                                            reqUrl.contains(".mpd", ignoreCase = true)
+                                        if (looksMediaReq && reqUrl.startsWith("http")) {
                                             sniffed.add(
                                                 SniffedVideoStream(
                                                     url = reqUrl,
@@ -2068,15 +2077,64 @@ object OnlineVideoDownloaderService {
                                     }.getOrNull()
                                 }
 
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    if (finished.get()) return
+                                    runCatching {
+                                        view?.evaluateJavascript(
+                                            """
+                                            (function(){
+                                              if(window.__kuroNetHook) return;
+                                              window.__kuroNetHook = true;
+                                              window.__kuroCapturedUrls = [];
+                                              function rec(u){
+                                                if(typeof u==='string' && /^https?:\/\//i.test(u) && /\.(m3u8|mp4|webm|mpd)(\?|$)/i.test(u)){
+                                                  if(window.__kuroCapturedUrls.indexOf(u)<0 && window.__kuroCapturedUrls.length<30){
+                                                    window.__kuroCapturedUrls.push(u);
+                                                  }
+                                                }
+                                              }
+                                              if(window.fetch){
+                                                var origFetch = window.fetch;
+                                                window.fetch = function(inp){
+                                                  try{ rec(typeof inp==='string'?inp:(inp&&inp.url)); }catch(e){}
+                                                  return origFetch.apply(this, arguments);
+                                                };
+                                              }
+                                              if(window.XMLHttpRequest){
+                                                var origOpen = XMLHttpRequest.prototype.open;
+                                                XMLHttpRequest.prototype.open = function(m, u){
+                                                  try{ rec(u); }catch(e){}
+                                                  return origOpen.apply(this, arguments);
+                                                };
+                                              }
+                                            })();
+                                            """.trimIndent(),
+                                            null
+                                        )
+                                    }
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     if (finished.get() || !scheduledScan.compareAndSet(false, true)) return
                                     handler.postDelayed({
                                         if (finished.get()) return@postDelayed
                                         runCatching {
                                             webView.evaluateJavascript(
-                                                "(function(){var v=document.querySelector('video');if(v){try{v.muted=true;v.play();}catch(e){}}var b=document.querySelector('[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],.ytp-large-play-button');if(b){try{b.click();}catch(e){}}})();",
-                                                null
-                                            )
+                                                "(function(){var v=document.querySelector('video');if(v){try{v.muted=true;v.play();}catch(e){}}var b=document.querySelector('[aria-label*=\"Play\"],[aria-label*=\"Reproducir\"],.ytp-large-play-button,.vjs-big-play-button,.plyr__control--overlaid');if(b){try{b.click();}catch(e){}}var cap=window.__kuroCapturedUrls||[];return JSON.stringify(cap);})();"
+                                            ) { rawCap ->
+                                                runCatching {
+                                                    val trimmed = rawCap?.trim().orEmpty()
+                                                    val decoded = if (trimmed.startsWith("\"")) {
+                                                        lenientJson.parseToJsonElement(trimmed).jsonPrimitive.content
+                                                    } else trimmed
+                                                    lenientJson.parseToJsonElement(decoded).asArr()?.forEach { el ->
+                                                        val u = el.jsonPrimitive.contentOrNull.orEmpty()
+                                                        if (u.startsWith("http")) {
+                                                            sniffed.add(SniffedVideoStream(url = u, referer = targetUrl, userAgent = BROWSER_UA))
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }, 650L)
                                     scheduleMultiPoll(0, longArrayOf(1_200L, 1_800L, 2_400L, 3_000L))

@@ -6826,14 +6826,15 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                         isPauseSupported = false,
                         ytdlpPercent = null,
                         speedBytesPerSec = 0L,
-                        activeConnections = 4,
+                        activeConnections = 1,
                         downloadStatusText = statusLabel
                     )
                 }
                 var bestSeenPct = 0f
+                val effectiveYtdlpUrl = targetOption.ytdlpSourceUrl.ifBlank { video.sourcePageUrl }
                 return YoutubeHybridExtractor.downloadWithYtdlp(
                     context = app,
-                    videoUrl = targetOption.ytdlpSourceUrl,
+                    videoUrl = effectiveYtdlpUrl,
                     formatSelector = targetOption.ytdlpFormatSelector,
                     destFile = stageFile,
                     isAudioOnly = targetOption.isAudioOnly,
@@ -6913,7 +6914,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 downloadedBytes = notifDone,
                                 totalBytes = notifTotal,
                                 speedBps = upd.speedBytesPerSec,
-                                connections = 4
+                                connections = 1
                             )
                         }
                     }
@@ -7171,8 +7172,32 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
 
             val result = try {
                 runCatching {
-                    val dlRes = if (option.preferYtdlpDownload && option.ytdlpSourceUrl.isNotBlank()) {
-                        runYtdlpDownload("Descargando con motor avanzado (yt-dlp)…", option)
+                    val effectivePrimaryYtdlpUrl = option.ytdlpSourceUrl.ifBlank { video.sourcePageUrl }
+                    val dlRes = if (option.preferYtdlpDownload && effectivePrimaryYtdlpUrl.startsWith("http")) {
+                        try {
+                            runYtdlpDownload("Descargando con motor avanzado (yt-dlp)…", option)
+                        } catch (ytdlpErr: Throwable) {
+                            if (ytdlpErr is DownloadPausedException || videoDownloadPaused ||
+                                ytdlpErr is CancellationException || videoDownloadCancelled
+                            ) {
+                                throw ytdlpErr
+                            }
+                            if (option.downloadUrl.startsWith("http")) {
+                                HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
+                                runCatching { stageFile.delete() }
+                                _videoDownloaderState.update { st ->
+                                    st.copy(
+                                        downloadedBytes = 0L,
+                                        speedBytesPerSec = 0L,
+                                        ytdlpPercent = null,
+                                        downloadStatusText = "Reintentando descarga directa alternativa…"
+                                    )
+                                }
+                                executeOptionAttempt(option)
+                            } else {
+                                throw ytdlpErr
+                            }
+                        }
                     } else {
                         try {
                             executeOptionAttempt(option)
@@ -7222,7 +7247,7 @@ class KuroViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
 
-                            recoveredResult ?: if (option.ytdlpSourceUrl.isNotBlank()) {
+                            recoveredResult ?: if (effectivePrimaryYtdlpUrl.startsWith("http")) {
                                 HighSpeedDownloadEngine.cleanupPartialDownloadArtifacts(stageFile)
                                 runCatching { stageFile.delete() }
                                 runYtdlpDownload("Reintentando con motor avanzado (yt-dlp)…", option)

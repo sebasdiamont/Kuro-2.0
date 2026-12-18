@@ -473,37 +473,9 @@ object HighSpeedDownloadEngine {
             singlePartFile.length() > 0L &&
             !multiMetaFile.exists()
 
-        // YouTube CDN (googlevideo.com): avoid parallel HTTP Range storms and 9 MB keep-alive cutoffs.
-        // Use sequential 4 MB fresh-connection chunks with incrementing &rn= and fast stall escalation.
+        // YouTube CDN (googlevideo.com): use ONE continuous GET from byte 0 (no parallel Range sockets,
+        // no forced chunk #2 &range= requests that trigger PO-token HTTP 403 cutoffs at 4-9 MB).
         if (isYtCdn) {
-            val lowerTarget = targetUrl.lowercase(Locale.ROOT)
-            val alreadyHasRangeQuery = lowerTarget.contains("?range=") || lowerTarget.contains("&range=")
-            if (lowerTarget.contains("googlevideo.com") && totalBytes > 0L && !alreadyHasRangeQuery) {
-                val ytChunkRes = runCatching {
-                    downloadYouTubeChunkedSequential(
-                        urlStr = targetUrl,
-                        totalBytes = totalBytes,
-                        destFile = destFile,
-                        initialCookies = effectiveCookies,
-                        userAgent = effectiveUa,
-                        referer = referer,
-                        extraHeaders = extraHeaders,
-                        hintMime = probe?.mimeType,
-                        hintDisposition = probe?.contentDisposition,
-                        isCancelled = isCancelled,
-                        isPaused = isPaused,
-                        allowResumeFromPart = allowResumeFromPart,
-                        validateMediaPayload = validateMediaPayload,
-                        onProgress = onProgress
-                    )
-                }
-                val ok = ytChunkRes.getOrNull()
-                if (ok != null) return@withContext ok
-                val err = ytChunkRes.exceptionOrNull()
-                if (err is DownloadPausedException || err is CancellationException || err is PermanentHttpStatusException) {
-                    throw err
-                }
-            }
             return@withContext downloadSingleStreamToFile(
                 urlStr = targetUrl,
                 destFile = destFile,
@@ -1218,6 +1190,7 @@ object HighSpeedDownloadEngine {
 
         val isYtStream = isYouTubeCdnUrl(currentUrl)
         val firstByteTimeoutMs = if (isYtStream) 8_500L else 14_000L
+        val midStreamIdleTimeoutMs = if (isYtStream) 14_000L else 22_000L
         coroutineScope {
             val watchdog = launch(Dispatchers.IO) {
                 while (true) {
@@ -1228,7 +1201,7 @@ object HighSpeedDownloadEngine {
                     }
                     val idleMs = monoMs() - lastActivityMono.get()
                     val stalled = (!firstPayloadRead.get() && idleMs > firstByteTimeoutMs) ||
-                        (firstPayloadRead.get() && idleMs > 22_000L)
+                        (firstPayloadRead.get() && idleMs > midStreamIdleTimeoutMs)
                     if (stalled) {
                         stalledTimedOut.set(true)
                         abortActiveSockets()

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -39,6 +40,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.ContentCopy
@@ -67,6 +71,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TextFields
@@ -194,66 +199,88 @@ private enum class SettingsCategory(
     val shortLabel: String,
     val title: String,
     val subtitle: String,
+    val keywords: String,
+    val group: Int,
     val icon: ImageVector
 ) {
     APARIENCIA(
         shortLabel = "Apariencia",
-        title = "Apariencia",
-        subtitle = "Tema oscuro, color de acento, paletas e idioma",
+        title = "Apariencia e idioma",
+        subtitle = "Tema oscuro o claro, colores y lengua de la app",
+        keywords = "tema oscuro claro amoled color paleta acento idioma español english",
+        group = 0,
         icon = Icons.Default.Palette
     ),
     LECTURA(
         shortLabel = "Lectura",
-        title = "Lectura",
-        subtitle = "Dirección, escala, fuentes EPUB y voz TTS",
+        title = "Lectura y voz",
+        subtitle = "Cómo pasar páginas, tamaño de letra y audio",
+        keywords = "lector pagina direccion escala fuente epub novela pdf tts voz audiolibro",
+        group = 0,
         icon = Icons.Default.MenuBook
     ),
     BIBLIOTECA(
         shortLabel = "Biblioteca",
-        title = "Biblioteca",
-        subtitle = "Estrategia de importación y secciones organizativas",
+        title = "Biblioteca y series",
+        subtitle = "Cómo guardar archivos y ordenar tus colecciones",
+        keywords = "importar libros mangas series colecciones docx epub estanteria historial",
+        group = 0,
         icon = Icons.AutoMirrored.Filled.LibraryBooks
     ),
     NAVEGADOR(
         shortLabel = "Navegador",
-        title = "Navegador",
-        subtitle = "Buscador, página inicial, captura web y sesión",
+        title = "Navegador web",
+        subtitle = "Buscador, página inicial y cookies",
+        keywords = "web navegador buscador google inicio sesion cookies pagina captura",
+        group = 1,
         icon = Icons.Default.Public
     ),
     DESCARGAS(
         shortLabel = "Descargas",
         title = "Descargas",
-        subtitle = "Cola en segundo plano y extractores simultáneos",
+        subtitle = "Cola en segundo plano y ahorro de espacio",
+        keywords = "descargas cola video manga compresion ahorrar espacio optimizar",
+        group = 1,
         icon = Icons.Default.CloudDownload
-    ),
-    INTELIGENCIA_ARTIFICIAL(
-        shortLabel = "IA",
-        title = "Inteligencia artificial",
-        subtitle = "Límite de RAM y modelos locales de mejora HD",
-        icon = Icons.Default.AutoAwesome
     ),
     TRADUCCION(
         shortLabel = "Traducción",
         title = "Traducción",
-        subtitle = "Motor invisible de documentos e idioma de destino",
+        subtitle = "Idioma y motor para traducir libros y mangas",
+        keywords = "traducir traduccion idioma motor offline api libros manga documentos",
+        group = 2,
         icon = Icons.Default.Translate
+    ),
+    INTELIGENCIA_ARTIFICIAL(
+        shortLabel = "IA",
+        title = "Mejora con IA",
+        subtitle = "Modelos para mejorar calidad de imágenes",
+        keywords = "ia inteligencia artificial onnx ram memoria modelo hd super resolucion",
+        group = 2,
+        icon = Icons.Default.AutoAwesome
     ),
     PRIVACIDAD(
         shortLabel = "Privacidad",
-        title = "Privacidad",
-        subtitle = "Escudo AdGuard DNS y Bóveda Privada AES-256",
+        title = "Privacidad y seguridad",
+        subtitle = "Bloquear anuncios y proteger tu bóveda con clave",
+        keywords = "privacidad anuncios adguard dns ventanas emergentes boveda clave pin contraseña",
+        group = 3,
         icon = Icons.Default.Shield
     ),
     ALMACENAMIENTO(
         shortLabel = "Almacenamiento",
-        title = "Almacenamiento",
-        subtitle = "Uso de espacio, diagnósticos, copias y restauración",
+        title = "Espacio y copias",
+        subtitle = "Ver cuánto ocupa todo, limpiar y respaldar",
+        keywords = "espacio almacenamiento limpiar basura copia seguridad respaldo backup zip json exportar restaurar",
+        group = 3,
         icon = Icons.Default.Storage
     ),
     SISTEMA(
         shortLabel = "Sistema",
-        title = "Sistema e información",
-        subtitle = "Versión, perfil adaptativo, logs y restablecimiento",
+        title = "Acerca de y sistema",
+        subtitle = "Versión, diagnóstico, tutorial y restablecer",
+        keywords = "sistema version diagnostico logs errores tutorial inicio restablecer borrar todo",
+        group = 3,
         icon = Icons.Default.Memory
     )
 }
@@ -315,7 +342,8 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeCategoryIndex by remember { mutableIntStateOf(0) }
+    var activeCategoryIndex by remember { mutableStateOf<Int?>(null) }
+    var settingsSearchQuery by remember { mutableStateOf("") }
     var showFreeModal by remember { mutableStateOf(false) }
     var showCustomBackupModal by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -376,135 +404,405 @@ fun SettingsScreen(
     LaunchedEffect(Unit) { onRefreshStorage() }
 
     val categories = SettingsCategory.entries
-    val activeCategory = categories[activeCategoryIndex.coerceIn(0, categories.lastIndex)]
+    val activeCategory = activeCategoryIndex?.let { categories[it.coerceIn(0, categories.lastIndex)] }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        // 10-category selector rail
-        Surface(
-            color = kuro.bgSurface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                ) {
-                    categories.forEachIndexed { idx, cat ->
-                        val selected = activeCategoryIndex == idx
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (selected) kuro.accentSubtle else kuro.bgCard)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) kuro.accent.copy(alpha = 0.7f) else kuro.border,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable { activeCategoryIndex = idx }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                .testTag("settings_subtab_$idx")
-                        ) {
-                            Icon(
-                                imageVector = cat.icon,
-                                contentDescription = null,
-                                tint = if (selected) kuro.accent else kuro.textMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = cat.shortLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) kuro.accent else kuro.textSecondary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(kuro.border)
-                )
-            }
-        }
+    BackHandler(enabled = activeCategory != null) {
+        activeCategoryIndex = null
+    }
 
+    Column(modifier = modifier.fillMaxSize().background(kuro.bgBase)) {
         AnimatedContent(
             targetState = activeCategory,
             transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
             label = "settings_category_anim",
             modifier = Modifier.fillMaxSize()
         ) { category ->
-            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier
-                        .widthIn(max = 760.dp)
-                        .fillMaxSize()
-                ) {
-                    // Active category summary banner
-                    item {
-                        KuroSurfaceCard(
-                            cornerRadius = 18.dp,
-                            contentPadding = 14.dp,
-                            highlighted = true,
-                            accentColor = kuro.accent
-                        ) {
+            if (category == null) {
+                val query = settingsSearchQuery.trim().lowercase(Locale.ROOT)
+                val filteredCategories = if (query.isBlank()) {
+                    categories
+                } else {
+                    categories.filter { cat ->
+                        cat.title.lowercase(Locale.ROOT).contains(query) ||
+                            cat.shortLabel.lowercase(Locale.ROOT).contains(query) ||
+                            cat.subtitle.lowercase(Locale.ROOT).contains(query) ||
+                            cat.keywords.contains(query)
+                    }
+                }
+                val groupTitles = listOf(
+                    "Personalizar",
+                    "Web y descargas",
+                    "Funciones inteligentes",
+                    "Seguridad y sistema"
+                )
+                val quickThemeNext = when (settings.theme) {
+                    AppThemeMode.AMOLED -> AppThemeMode.DARK
+                    AppThemeMode.DARK -> AppThemeMode.LIGHT
+                    AppThemeMode.LIGHT -> AppThemeMode.SYSTEM
+                    AppThemeMode.SYSTEM -> AppThemeMode.AMOLED
+                }
+                Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        modifier = Modifier
+                            .widthIn(max = 720.dp)
+                            .fillMaxSize()
+                    ) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = if (s.isEnglish) "Settings" else "Ajustes",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = kuro.textPrimary
+                                )
+                                Text(
+                                    text = if (s.isEnglish) {
+                                        "Everything organized simply in one place"
+                                    } else {
+                                        "Todo organizado de forma simple para encontrarlo rápido"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = kuro.textSecondary
+                                )
+                            }
+                        }
+
+                        item {
+                            OutlinedTextField(
+                                value = settingsSearchQuery,
+                                onValueChange = { settingsSearchQuery = it },
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        text = if (s.isEnglish) "Search theme, backups, voice…" else "Buscar tema, idioma, copias, descargas…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = kuro.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = kuro.textMuted, modifier = Modifier.size(20.dp))
+                                },
+                                trailingIcon = {
+                                    if (settingsSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { settingsSearchQuery = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Limpiar", tint = kuro.textMuted, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        if (query.isBlank()) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = if (s.isEnglish) "Quick controls" else "Lo más usado",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = kuro.textSecondary,
+                                        modifier = Modifier.padding(start = 4.dp)
+                                    )
+                                    KuroSurfaceCard(cornerRadius = 20.dp, contentPadding = 12.dp) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    onUpdateSettings {
+                                                        it.copy(useCustomColors = false, theme = quickThemeNext)
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(kuro.accentSubtle)
+                                            ) {
+                                                Icon(Icons.Default.Palette, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (s.isEnglish) "Theme" else "Tema de la app",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = kuro.textPrimary
+                                                )
+                                                Text(
+                                                    text = if (settings.useCustomColors) "Personalizado" else settings.theme.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textSecondary
+                                                )
+                                            }
+                                            Text(
+                                                text = if (s.isEnglish) "Change" else "Cambiar",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.accent
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                .height(1.dp)
+                                                .background(kuro.border.copy(alpha = 0.6f))
+                                        )
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    val nextLang = when (settings.language.lowercase(Locale.ROOT)) {
+                                                        "es" -> "en"
+                                                        "en" -> "system"
+                                                        else -> "es"
+                                                    }
+                                                    onUpdateSettings { it.copy(language = nextLang) }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(kuro.infoAccent.copy(alpha = 0.14f))
+                                            ) {
+                                                Icon(Icons.Default.Language, null, tint = kuro.infoAccent, modifier = Modifier.size(18.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (s.isEnglish) "Language" else "Idioma",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = kuro.textPrimary
+                                                )
+                                                Text(
+                                                    text = when (settings.language.lowercase(Locale.ROOT)) {
+                                                        "es" -> "Español"
+                                                        "en" -> "English"
+                                                        else -> s.languageAuto
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textSecondary
+                                                )
+                                            }
+                                            Text(
+                                                text = if (s.isEnglish) "Change" else "Cambiar",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = kuro.accent
+                                            )
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                                .height(1.dp)
+                                                .background(kuro.border.copy(alpha = 0.6f))
+                                        )
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 52.dp)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .background(kuro.success.copy(alpha = 0.14f))
+                                            ) {
+                                                Icon(Icons.Default.Shield, null, tint = kuro.success, modifier = Modifier.size(18.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (s.isEnglish) "Ad blocker" else "Bloquear anuncios",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = kuro.textPrimary
+                                                )
+                                                Text(
+                                                    text = if (s.isEnglish) "Cleaner web browsing" else "Navega sin publicidad molesta",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = kuro.textSecondary
+                                                )
+                                            }
+                                            Switch(
+                                                checked = settings.adGuardDnsEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    onUpdateSettings { it.copy(adGuardDnsEnabled = enabled) }
+                                                },
+                                                colors = SwitchDefaults.colors(checkedTrackColor = kuro.accent)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (query.isNotBlank()) {
+                            item {
+                                if (filteredCategories.isEmpty()) {
+                                    Text(
+                                        text = "No encontramos ningún ajuste para \"$settingsSearchQuery\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = kuro.textMuted,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 20.dp)
+                                    )
+                                } else {
+                                    KuroSurfaceCard(cornerRadius = 20.dp, contentPadding = 8.dp) {
+                                        filteredCategories.forEachIndexed { rowIdx, cat ->
+                                            val originalIdx = categories.indexOf(cat)
+                                            SettingsHubRow(
+                                                icon = cat.icon,
+                                                title = cat.title,
+                                                subtitle = cat.subtitle,
+                                                onClick = { activeCategoryIndex = originalIdx },
+                                                testTag = "settings_subtab_$originalIdx"
+                                            )
+                                            if (rowIdx < filteredCategories.lastIndex) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 58.dp, end = 12.dp)
+                                                        .height(1.dp)
+                                                        .background(kuro.border.copy(alpha = 0.55f))
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            groupTitles.forEachIndexed { groupIdx, groupTitle ->
+                                val groupItems = categories.filter { it.group == groupIdx }
+                                item {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = groupTitle,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = kuro.textSecondary,
+                                            modifier = Modifier.padding(start = 4.dp)
+                                        )
+                                        KuroSurfaceCard(cornerRadius = 20.dp, contentPadding = 8.dp) {
+                                            groupItems.forEachIndexed { rowIdx, cat ->
+                                                val originalIdx = categories.indexOf(cat)
+                                                SettingsHubRow(
+                                                    icon = cat.icon,
+                                                    title = cat.title,
+                                                    subtitle = cat.subtitle,
+                                                    onClick = { activeCategoryIndex = originalIdx },
+                                                    testTag = "settings_subtab_$originalIdx"
+                                                )
+                                                if (rowIdx < groupItems.lastIndex) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(start = 58.dp, end = 12.dp)
+                                                            .height(1.dp)
+                                                            .background(kuro.border.copy(alpha = 0.55f))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item { Spacer(Modifier.height(24.dp)) }
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Surface(color = kuro.bgSurface, modifier = Modifier.fillMaxWidth()) {
+                        Column {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
                             ) {
+                                IconButton(
+                                    onClick = { activeCategoryIndex = null },
+                                    modifier = Modifier.testTag("settings_back_to_hub")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Volver a Ajustes",
+                                        tint = kuro.textPrimary
+                                    )
+                                }
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(kuro.accentSubtle)
                                 ) {
-                                    Icon(category.icon, null, tint = kuro.accent, modifier = Modifier.size(21.dp))
+                                    Icon(category.icon, null, tint = kuro.accent, modifier = Modifier.size(18.dp))
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = category.title,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = kuro.textPrimary
+                                        color = kuro.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = category.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = kuro.textSecondary,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(kuro.bgElevated)
-                                        .border(1.dp, kuro.border, RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(
-                                        text = "${category.ordinal + 1}/10",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = kuro.accent
-                                    )
-                                }
                             }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(kuro.border)
+                            )
                         }
                     }
 
-                    when (category) {
+                    Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier
+                                .widthIn(max = 760.dp)
+                                .fillMaxSize()
+                        ) {
+                            when (category) {
                         SettingsCategory.APARIENCIA -> {
                             item {
                                 SettingsSectionCard(title = "Tema visual base", icon = Icons.Default.Palette) {
@@ -2323,6 +2621,8 @@ fun SettingsScreen(
                     }
 
                     item { Spacer(Modifier.height(20.dp)) }
+                        }
+                    }
                 }
             }
         }
@@ -2769,6 +3069,61 @@ fun SettingsScreen(
                 pendingIncompleteWarnings = emptyList()
                 pendingIncompleteExportAction = null
             }
+        )
+    }
+}
+
+@Composable
+private fun SettingsHubRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val kuro = LocalKuroColors.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag(testTag)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(kuro.accentSubtle)
+        ) {
+            Icon(icon, contentDescription = null, tint = kuro.accent, modifier = Modifier.size(19.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = kuro.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = kuro.textMuted,
+            modifier = Modifier.size(20.dp)
         )
     }
 }

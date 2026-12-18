@@ -182,7 +182,31 @@ object YoutubeHybridExtractor {
         val ytCookies = HiddenWebViewHost.getCookiesForUrl("https://www.youtube.com/")
 
         // 1. Tier 1A: Fast Innertube clients (native app clients MUST stay cookie-free to avoid SABR/403)
+        // Race clients that pass a real 10 MB mid-stream probe so PO-token 403-cutoff streams never win.
         val clients = listOf(
+            InnertubeClientSpec(
+                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                version = "2.0",
+                clientHeaderId = "85",
+                ua = TV_UA,
+                isThirdPartyEmbed = true,
+                isNativeAppClient = false
+            ),
+            InnertubeClientSpec(
+                name = "ANDROID",
+                version = "20.10.38",
+                clientHeaderId = "3",
+                ua = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                extraClientFields = mapOf("androidSdkVersion" to 34),
+                isNativeAppClient = true
+            ),
+            InnertubeClientSpec(
+                name = "IOS",
+                version = "20.10.4",
+                clientHeaderId = "5",
+                ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                isNativeAppClient = true
+            ),
             InnertubeClientSpec(
                 name = "ANDROID_VR",
                 version = "1.65.10",
@@ -196,47 +220,11 @@ object YoutubeHybridExtractor {
                     "androidSdkVersion" to 32
                 ),
                 isNativeAppClient = true
-            ),
-            InnertubeClientSpec(
-                name = "ANDROID_VR",
-                version = "1.60.19",
-                clientHeaderId = "28",
-                ua = VR_UA_ALT,
-                extraClientFields = mapOf(
-                    "deviceMake" to "Oculus",
-                    "deviceModel" to "Quest 3",
-                    "osName" to "Android",
-                    "osVersion" to "12L",
-                    "androidSdkVersion" to 32
-                ),
-                isNativeAppClient = true
-            ),
-            InnertubeClientSpec(
-                name = "IOS",
-                version = "20.10.4",
-                clientHeaderId = "5",
-                ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                isNativeAppClient = true
-            ),
-            InnertubeClientSpec(
-                name = "ANDROID",
-                version = "20.10.38",
-                clientHeaderId = "3",
-                ua = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
-                extraClientFields = mapOf("androidSdkVersion" to 34),
-                isNativeAppClient = true
-            ),
-            InnertubeClientSpec(
-                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-                version = "2.0",
-                clientHeaderId = "85",
-                ua = TV_UA,
-                isThirdPartyEmbed = true,
-                isNativeAppClient = false
             )
         )
 
-        // Race Innertube clients + NewPipeExtractor in parallel — return the FIRST valid reachable winner immediately
+        // Race Innertube clients + NewPipeExtractor in parallel — return the FIRST valid reachable winner
+        // that is NOT blocked at the 10 MB PO-token boundary.
         val capturedDiag = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val raceTasks = buildList<suspend () -> ResolvedVideoSource?> {
             clients.forEach { spec ->
@@ -264,13 +252,17 @@ object YoutubeHybridExtractor {
                         cookies = clientCookies
                     )
                     if (reason != null) capturedDiag.compareAndSet(null, reason)
-                    if (resolved != null && hasReachableMediaOption(resolved)) resolved else null
+                    if (resolved != null && hasReachableMediaOption(resolved) && passesYoutubeMidStreamCheck(resolved)) {
+                        resolved
+                    } else null
                 }
             }
             // Tier 1B: Pure-JVM NewPipeExtractor races right alongside Innertube!
             add {
                 val npResolved = UniversalVideoExtractorEngine.resolveYoutubeWithNewPipe(cleanUrl, timeoutMs = 9_000L)
-                if (npResolved != null && hasReachableMediaOption(npResolved)) npResolved else null
+                if (npResolved != null && hasReachableMediaOption(npResolved) && passesYoutubeMidStreamCheck(npResolved)) {
+                    npResolved
+                } else null
             }
         }
         val racedWinner = UniversalVideoExtractorEngine.firstNonNullFromRace(
@@ -330,6 +322,50 @@ object YoutubeHybridExtractor {
         return null to diagnosticReason
     }
 
+    /**
+     * Probes 1 byte past the 10 MB mark on large googlevideo.com video streams so PO-token-gated
+     * clients (which serve bytes 0..4-9 MB then return HTTP 403) are rejected immediately during
+     * extraction instead of stalling mid-download.
+     */
+    private fun passesYoutubeMidStreamCheck(source: ResolvedVideoSource): Boolean {
+        val topOpt = source.videos.firstOrNull()?.options?.firstOrNull { !it.isAudioOnly && !it.isHls }
+            ?: return true
+        val url = topOpt.downloadUrl.trim()
+        if (!url.contains("googlevideo.com", ignoreCase = true)) return true
+        val estVideoSize = if (topOpt.fileSizeBytes > 0L && topOpt.auxiliaryAudioSizeBytes > 0L) {
+            (topOpt.fileSizeBytes - topOpt.auxiliaryAudioSizeBytes).coerceAtLeast(0L)
+        } else {
+            topOpt.fileSizeBytes
+        }
+        val probeOffset = when {
+            estVideoSize > 14L * 1024L * 1024L -> 10L * 1024L * 1024L
+            estVideoSize > 6L * 1024L * 1024L -> 5L * 1024L * 1024L
+            else -> return true
+        }
+        return runCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 2_500
+                readTimeout = 2_500
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", topOpt.userAgent.ifBlank { DESKTOP_UA })
+                if (topOpt.referer.isNotBlank()) setRequestProperty("Referer", topOpt.referer)
+                if (topOpt.cookies.isNotBlank()) setRequestProperty("Cookie", topOpt.cookies)
+                topOpt.headers.forEach { (k, v) ->
+                    if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v)
+                }
+                setRequestProperty("Range", "bytes=$probeOffset-$probeOffset")
+            }
+            try {
+                val code = conn.responseCode
+                // Reject strictly on 401/403/429 (PO-token cutoff); allow 200/206/timeouts gracefully
+                !(code == 401 || code == 403 || code == 429)
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }.getOrDefault(true)
+    }
+
     internal suspend fun resolveWatchPageOnly(
         context: Context,
         videoId: String
@@ -371,10 +407,11 @@ object YoutubeHybridExtractor {
     ): ResolvedVideoSource? {
         if (!ensureYtdlpInitialized(context)) return null
         val attempts = buildList {
-            add(Triple("android_vr,tv", false, false))
-            add(Triple("tv,web_safari,android_vr", false, true))
+            add(Triple("tv,web_safari,mweb", false, false))
+            add(Triple("web_embedded,mweb,tv", false, false))
+            add(Triple("", false, true))
             if (ytCookies.isNotBlank()) {
-                add(Triple("tv_simply,web_safari,mweb", true, false))
+                add(Triple("tv_simply,web_safari,web", true, false))
             }
         }
         for ((playerClients, useCookies, tryUpdateFirst) in attempts) {
@@ -392,7 +429,9 @@ object YoutubeHybridExtractor {
                             addOption("--no-update")
                             addOption("--force-ipv4")
                             addOption("--socket-timeout", "10")
-                            addOption("--extractor-args", "youtube:player_client=$playerClients")
+                            if (playerClients.isNotBlank()) {
+                                addOption("--extractor-args", "youtube:player_client=$playerClients")
+                            }
                             if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
                         }
                         YoutubeDL.getInstance().getInfo(req)
@@ -712,9 +751,13 @@ object YoutubeHybridExtractor {
             }
             val fpsSuffix = if (chosenVideo.fps >= 50) " ${chosenVideo.fps}fps" else ""
             val resText = if (chosenVideo.width > 0) "${chosenVideo.width}x$height" else ""
-            val fmtSelector = if (chosenVideo.formatId.isNotBlank() && pairedAudio.formatId.isNotBlank()) {
-                "${chosenVideo.formatId}+${pairedAudio.formatId}/best"
-            } else ""
+            val fmtSelector = when {
+                height > 0 ->
+                    "bestvideo[height<=${height}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${height}]+bestaudio/best[height<=${height}]/best"
+                chosenVideo.formatId.isNotBlank() && pairedAudio.formatId.isNotBlank() ->
+                    "${chosenVideo.formatId}+${pairedAudio.formatId}/best"
+                else -> ""
+            }
 
             scored.add(
                 (5000 + height * 10 + if (chosenVideo.mimeType.contains("mp4", true)) 5 else 0) to VideoQualityOption(
@@ -849,13 +892,16 @@ object YoutubeHybridExtractor {
             else -> formatSelector
         }
 
+        val universalFinalFormat = if (isAudioOnly) relaxedFormat else "best[ext=mp4]/best"
         val attempts = if (isYoutube) {
             buildList {
-                // android_vr first (avoids ios PO-token 403 cutoff around 6-10 MB)
-                add(YtdlpAttempt("android_vr", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
-                // web_embedded/web_safari/mweb without chunk-size override avoids chunk-2 403 disconnects
-                add(YtdlpAttempt("web_embedded,web_safari,mweb", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
-                add(YtdlpAttempt("tv,web,android_vr", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
+                // Prioritize non-PO-token clients streaming continuously (no --http-chunk-size cutoff at 4-9 MB)
+                add(YtdlpAttempt("tv,web_safari,mweb", useCookies = false, primaryFormat, clearCache = false, tryNightlyUpdateFirst = false))
+                add(YtdlpAttempt("web_embedded,mweb,tv", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
+                // Empty playerClients lets updated nightly yt-dlp choose its own best default client
+                add(YtdlpAttempt("", useCookies = false, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
+                // Last-resort progressive / ios+mweb rescue so even restricted videos still download
+                add(YtdlpAttempt("ios,mweb", useCookies = false, universalFinalFormat, clearCache = true, tryNightlyUpdateFirst = false))
                 if (siteCookies.isNotBlank()) {
                     add(YtdlpAttempt("tv_simply,web_safari,web", useCookies = true, relaxedFormat, clearCache = true, tryNightlyUpdateFirst = false))
                 }
@@ -866,7 +912,8 @@ object YoutubeHybridExtractor {
                 if (siteCookies.isNotBlank()) {
                     add(YtdlpAttempt("", useCookies = false, relaxedFormat, clearCache = false, tryNightlyUpdateFirst = false))
                 }
-                add(YtdlpAttempt("", useCookies = siteCookies.isNotBlank(), relaxedFormat, clearCache = true, tryNightlyUpdateFirst = true))
+                add(YtdlpAttempt("", useCookies = siteCookies.isNotBlank(), universalFinalFormat, clearCache = true, tryNightlyUpdateFirst = true))
+                add(YtdlpAttempt("", useCookies = false, "best", clearCache = true, tryNightlyUpdateFirst = false))
             }
         }
 
@@ -904,7 +951,7 @@ object YoutubeHybridExtractor {
                     val lastProgressMono = AtomicLong(System.nanoTime())
                     val sawRealProgress = AtomicBoolean(false)
                     val stalledReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                    val initialNoProgressTimeoutMs = if (isYoutube) 16_000L else 24_000L
+                    val initialNoProgressTimeoutMs = if (isYoutube) 20_000L else 24_000L
                     val midDownloadStallTimeoutMs = if (isYoutube) 18_000L else 40_000L
                     withContext(Dispatchers.IO) {
                         val req = YoutubeDLRequest(videoUrl).apply {
@@ -918,16 +965,8 @@ object YoutubeHybridExtractor {
                             addOption("--newline")
                             addOption("--force-ipv4")
                             addOption("--socket-timeout", "10")
-                            if (isYoutube) {
-                                // Only chunk on first attempt with smaller 4M blocks; fallback attempts stream continuously
-                                // so servers that cut off range chunk #2 at ~6-10 MB can complete uninterrupted.
-                                if (idx == 0) {
-                                    addOption("--http-chunk-size", "4M")
-                                }
-                                addOption("--concurrent-fragments", "1")
-                            } else {
-                                addOption("--concurrent-fragments", if (idx == 0) "2" else "1")
-                            }
+                            // Stream continuously for YouTube (no --http-chunk-size to avoid chunk-2 HTTP 403 cutoffs)
+                            addOption("--concurrent-fragments", if (isYoutube) "1" else if (idx == 0) "2" else "1")
                             addOption("--retries", "2")
                             addOption("--fragment-retries", "2")
                             addOption("--buffer-size", "16k")
@@ -936,6 +975,11 @@ object YoutubeHybridExtractor {
                             }
                             if (attempt.playerClients.isNotBlank()) {
                                 addOption("--extractor-args", "youtube:player_client=${attempt.playerClients}")
+                            }
+                            if (!isYoutube) {
+                                addOption("--user-agent", DESKTOP_UA)
+                                addOption("--referer", videoUrl)
+                                addOption("--add-header", "Accept-Language:es-ES,es;q=0.9,en;q=0.8")
                             }
                             addOption("-f", attempt.formatExpr)
                             if (isAudioOnly && cleanAudioFmt == "mp3") {

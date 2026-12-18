@@ -1,8 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,6 +43,8 @@ import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
@@ -53,7 +60,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -123,6 +132,7 @@ fun HomeScreen(
 ) {
     val kuro = LocalKuroColors.current
     val s = LocalKuroStrings.current
+    var showMoreHome by remember { mutableStateOf(false) }
 
     val summary = remember(mangas, collections) {
         val continueList = ArrayList<MangaItem>(16)
@@ -579,180 +589,48 @@ fun HomeScreen(
             }
         }
 
-        // 2. Main Quick Actions Strip (Clean & uncluttered)
+        // 2. Clean 3-action primary bar (calm, spacious, never truncates on small phones)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                KuroSectionHeader(
-                    title = if (s.isEnglish) "Quick actions" else "Accesos directos principales",
-                    modifier = Modifier.padding(horizontal = 18.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.Add,
-                            label = if (s.isEnglish) "Import" else "Importar archivo",
-                            accent = kuro.accent,
-                            onClick = onOpenImport,
-                            testTag = "home_quick_import"
-                        )
-                    }
-                    if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
-                        item {
-                            HomeQuickActionChip(
-                                icon = Icons.Default.Link,
-                                label = "Manga por URL",
-                                accent = kuro.accent,
-                                onClick = onOpenAutoManga,
-                                testTag = "home_quick_manga_url"
-                            )
-                        }
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.AutoMirrored.Filled.MenuBook,
-                            label = "Novela por URL",
-                            accent = kuro.infoAccent,
-                            onClick = onOpenAutoNovel,
-                            testTag = "home_quick_novel_url"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.Translate,
-                            label = if (s.isEnglish) "Translate" else "Traducir libro",
-                            accent = kuro.success,
-                            onClick = onTranslateExternalBook,
-                            testTag = "home_quick_translate"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.Lock,
-                            label = if (s.isEnglish) "Private Vault" else "Caja fuerte",
-                            accent = kuro.warning,
-                            onClick = { onNavigateTab(NavTab.PRIVATE) },
-                            testTag = "home_quick_private"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.Public,
-                            label = "Navegador Web",
-                            accent = kuro.accentSecondary,
-                            onClick = { onNavigateTab(NavTab.WEB) },
-                            testTag = "home_quick_web"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.CloudDownload,
-                            label = "Descargar multimedia",
-                            accent = kuro.accent,
-                            onClick = onOpenMediaDownloader,
-                            testTag = "home_quick_media_downloader"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.VideoLibrary,
-                            label = "Kuro Music",
-                            accent = kuro.accentSecondary,
-                            onClick = { onNavigateTab(NavTab.MULTIMEDIA) },
-                            testTag = "home_quick_videos"
-                        )
-                    }
-                    item {
-                        HomeQuickActionChip(
-                            icon = Icons.Default.AutoAwesome,
-                            label = s.tabAiGenerator,
-                            accent = kuro.accentSecondary,
-                            onClick = { onNavigateTab(NavTab.AI_GENERATOR) },
-                            testTag = "home_quick_ai_generator"
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Library Overview & Statistics
-        item {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(horizontal = 18.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
             ) {
-                KuroSectionHeader(
-                    title = if (s.isEnglish) "Library overview" else "Resumen de biblioteca",
-                    actionLabel = if (s.isEnglish) "Open all" else "Ver todo",
-                    onAction = { onSelectShelfAndOpenLibrary("all") }
+                HomePrimaryActionTile(
+                    icon = Icons.Default.Add,
+                    label = if (s.isEnglish) "Import" else "Importar",
+                    accent = kuro.accent,
+                    onClick = onOpenImport,
+                    testTag = "home_quick_import",
+                    modifier = Modifier.weight(1f)
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    KuroStatMetricTile(
-                        label = if (s.isEnglish) "Total" else "Total",
-                        value = mangas.size.toString(),
-                        accent = kuro.accent,
-                        onClick = { onSelectShelfAndOpenLibrary("all") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    KuroStatMetricTile(
-                        label = if (s.isEnglish) "Books" else "Libros",
-                        value = booksCount.toString(),
-                        accent = kuro.infoAccent,
-                        onClick = { onSelectShelfAndOpenLibrary("books") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    KuroStatMetricTile(
-                        label = "Manga",
-                        value = comicsCount.toString(),
-                        accent = kuro.accentSecondary,
-                        onClick = { onSelectShelfAndOpenLibrary("manga") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    KuroStatMetricTile(
-                        label = if (s.isEnglish) "Done" else "Leídos",
-                        value = completedCount.toString(),
-                        accent = kuro.success,
-                        onClick = { onNavigateTab(NavTab.HISTORY) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    KuroActionTile(
-                        icon = Icons.Default.CollectionsBookmark,
-                        title = s.tabSeries,
-                        subtitle = if (s.isEnglish) "Volumes" else "Sagas y tomos",
-                        accent = kuro.accent,
-                        onClick = { onNavigateTab(NavTab.SERIES) },
-                        modifier = Modifier.weight(1f).testTag("home_nav_series")
-                    )
-                    KuroActionTile(
-                        icon = Icons.Default.FolderSpecial,
-                        title = s.tabCollections,
-                        subtitle = "${collections.size} estanterías",
-                        accent = kuro.accentSecondary,
-                        onClick = { onNavigateTab(NavTab.COLLECTIONS) },
-                        modifier = Modifier.weight(1f).testTag("home_nav_collections")
-                    )
-                }
+                HomePrimaryActionTile(
+                    icon = Icons.Default.CloudDownload,
+                    label = if (s.isEnglish) "Download" else "Descargar",
+                    accent = kuro.infoAccent,
+                    onClick = onOpenMediaDownloader,
+                    testTag = "home_quick_media_downloader",
+                    modifier = Modifier.weight(1f)
+                )
+                HomePrimaryActionTile(
+                    icon = Icons.Default.Public,
+                    label = if (s.isEnglish) "Browser" else "Web",
+                    accent = kuro.accentSecondary,
+                    onClick = { onNavigateTab(NavTab.WEB) },
+                    testTag = "home_quick_web",
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
-        // 4. Recently Added Shelf
+        // 3. Recently Added Shelf (keeps Home warm & visual without clutter)
         if (recentlyAdded.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     KuroSectionHeader(
-                        title = if (s.isEnglish) "Recently added" else "Añadidos recientemente",
-                        actionLabel = if (s.isEnglish) "Library" else "Biblioteca",
+                        title = if (s.isEnglish) "Recently added" else "Recientes",
+                        actionLabel = if (s.isEnglish) "Library" else "Ver biblioteca",
                         onAction = { onSelectShelfAndOpenLibrary("all") },
                         modifier = Modifier.padding(horizontal = 18.dp)
                     )
@@ -773,92 +651,285 @@ fun HomeScreen(
             }
         }
 
-        // 5. Favorites Shelf
-        if (favorites.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    KuroSectionHeader(
-                        title = if (s.isEnglish) "Favorites" else "Favoritos",
-                        actionLabel = if (s.isEnglish) "Collection" else "Colección",
-                        onAction = {
-                            onOpenCollection("favorites")
-                            onNavigateTab(NavTab.COLLECTIONS)
-                        },
-                        modifier = Modifier.padding(horizontal = 18.dp)
-                    )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 18.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        // 4. Collapsible "Más herramientas y resumen" (keeps 100% of features 1 tap away)
+        item {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.padding(horizontal = 18.dp)
+            ) {
+                Surface(
+                    color = kuro.bgCard,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showMoreHome = !showMoreHome }
+                        .testTag("home_toggle_more")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
-                        items(favorites, key = { "fav_${it.id}" }) { manga ->
-                            HomeShelfCoverTile(
-                                manga = manga,
-                                isIncomplete = manga.id in incompleteMangaIds,
-                                onOpenDetails = { onOpenDetails(manga) },
-                                onRead = { onRead(manga) }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (s.isEnglish) "More tools & overview" else "Más herramientas y resumen",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = kuro.textPrimary
+                            )
+                            Text(
+                                text = if (s.isEnglish) {
+                                    "${mangas.size} items · $completedCount done · ${collections.size} shelves"
+                                } else {
+                                    "${mangas.size} títulos · $completedCount leídos · ${collections.size} estanterías"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = kuro.textSecondary
                             )
                         }
+                        Icon(
+                            imageVector = if (showMoreHome) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = kuro.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
-            }
-        }
 
-        // 6. Collections / Estanterías
-        if (collections.isNotEmpty()) {
-            item {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 18.dp)
+                AnimatedVisibility(
+                    visible = showMoreHome,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
                 ) {
-                    KuroSectionHeader(
-                        title = if (s.isEnglish) "Collections" else "Estanterías personalizadas",
-                        actionLabel = if (s.isEnglish) "Manage" else "Gestionar",
-                        onAction = { onNavigateTab(NavTab.COLLECTIONS) }
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(collections, key = { it.id }) { col ->
-                            val tint = parseHexColor(col.color, kuro.accent)
-                            val count = collectionCounts[col.id] ?: 0
-                            Surface(
-                                color = kuro.bgCard,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 50.dp)
-                                    .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        onOpenCollection(col.id)
+                    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                        // All extra shortcuts preserved
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            KuroSectionHeader(
+                                title = if (s.isEnglish) "Tools & sections" else "Herramientas y accesos"
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (KuroFeatureFlags.ENABLE_AUTO_MANGA_URL) {
+                                    HomeQuickActionChip(
+                                        icon = Icons.Default.Link,
+                                        label = "Manga por URL",
+                                        accent = kuro.accent,
+                                        onClick = onOpenAutoManga,
+                                        testTag = "home_quick_manga_url"
+                                    )
+                                }
+                                HomeQuickActionChip(
+                                    icon = Icons.AutoMirrored.Filled.MenuBook,
+                                    label = "Novela por URL",
+                                    accent = kuro.infoAccent,
+                                    onClick = onOpenAutoNovel,
+                                    testTag = "home_quick_novel_url"
+                                )
+                                HomeQuickActionChip(
+                                    icon = Icons.Default.Translate,
+                                    label = if (s.isEnglish) "Translate" else "Traducir libro",
+                                    accent = kuro.success,
+                                    onClick = onTranslateExternalBook,
+                                    testTag = "home_quick_translate"
+                                )
+                                HomeQuickActionChip(
+                                    icon = Icons.Default.Lock,
+                                    label = if (s.isEnglish) "Private Vault" else "Caja fuerte",
+                                    accent = kuro.warning,
+                                    onClick = { onNavigateTab(NavTab.PRIVATE) },
+                                    testTag = "home_quick_private"
+                                )
+                                HomeQuickActionChip(
+                                    icon = Icons.Default.VideoLibrary,
+                                    label = "Kuro Music",
+                                    accent = kuro.accentSecondary,
+                                    onClick = { onNavigateTab(NavTab.MULTIMEDIA) },
+                                    testTag = "home_quick_videos"
+                                )
+                                HomeQuickActionChip(
+                                    icon = Icons.Default.AutoAwesome,
+                                    label = s.tabAiGenerator,
+                                    accent = kuro.accentSecondary,
+                                    onClick = { onNavigateTab(NavTab.AI_GENERATOR) },
+                                    testTag = "home_quick_ai_generator"
+                                )
+                            }
+                        }
+
+                        // Secondary in-progress readings
+                        if (continueReading.size > 1) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                KuroSectionHeader(
+                                    title = if (s.isEnglish) "Also reading" else "Otras lecturas en curso",
+                                    actionLabel = if (s.isEnglish) "History" else "Historial",
+                                    onAction = { onNavigateTab(NavTab.HISTORY) }
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(continueReading.drop(1), key = { it.id }) { item ->
+                                        HomeCompactProgressCard(
+                                            manga = item,
+                                            isIncomplete = item.id in incompleteMangaIds,
+                                            onClick = { onRead(item) },
+                                            onLongPressDetails = { onOpenDetails(item) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Library Overview & Statistics
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            KuroSectionHeader(
+                                title = if (s.isEnglish) "Library overview" else "Resumen de biblioteca",
+                                actionLabel = if (s.isEnglish) "Open all" else "Ver todo",
+                                onAction = { onSelectShelfAndOpenLibrary("all") }
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                KuroStatMetricTile(
+                                    label = "Total",
+                                    value = mangas.size.toString(),
+                                    accent = kuro.accent,
+                                    onClick = { onSelectShelfAndOpenLibrary("all") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                KuroStatMetricTile(
+                                    label = if (s.isEnglish) "Books" else "Libros",
+                                    value = booksCount.toString(),
+                                    accent = kuro.infoAccent,
+                                    onClick = { onSelectShelfAndOpenLibrary("books") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                KuroStatMetricTile(
+                                    label = "Manga",
+                                    value = comicsCount.toString(),
+                                    accent = kuro.accentSecondary,
+                                    onClick = { onSelectShelfAndOpenLibrary("manga") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                KuroStatMetricTile(
+                                    label = if (s.isEnglish) "Done" else "Leídos",
+                                    value = completedCount.toString(),
+                                    accent = kuro.success,
+                                    onClick = { onNavigateTab(NavTab.HISTORY) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                KuroActionTile(
+                                    icon = Icons.Default.CollectionsBookmark,
+                                    title = s.tabSeries,
+                                    subtitle = if (s.isEnglish) "Volumes" else "Sagas y tomos",
+                                    accent = kuro.accent,
+                                    onClick = { onNavigateTab(NavTab.SERIES) },
+                                    modifier = Modifier.weight(1f).testTag("home_nav_series")
+                                )
+                                KuroActionTile(
+                                    icon = Icons.Default.FolderSpecial,
+                                    title = s.tabCollections,
+                                    subtitle = "${collections.size} estanterías",
+                                    accent = kuro.accentSecondary,
+                                    onClick = { onNavigateTab(NavTab.COLLECTIONS) },
+                                    modifier = Modifier.weight(1f).testTag("home_nav_collections")
+                                )
+                            }
+                        }
+
+                        // Favorites Shelf
+                        if (favorites.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                KuroSectionHeader(
+                                    title = if (s.isEnglish) "Favorites" else "Favoritos",
+                                    actionLabel = if (s.isEnglish) "Collection" else "Colección",
+                                    onAction = {
+                                        onOpenCollection("favorites")
                                         onNavigateTab(NavTab.COLLECTIONS)
                                     }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(tint)
-                                    )
-                                    Text(
-                                        text = col.name,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = kuro.textPrimary,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                    Text(
-                                        text = "$count",
-                                        fontFamily = KuroMonoFont,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tint,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    items(favorites, key = { "fav_${it.id}" }) { manga ->
+                                        HomeShelfCoverTile(
+                                            manga = manga,
+                                            isIncomplete = manga.id in incompleteMangaIds,
+                                            onOpenDetails = { onOpenDetails(manga) },
+                                            onRead = { onRead(manga) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Collections / Estanterías
+                        if (collections.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                KuroSectionHeader(
+                                    title = if (s.isEnglish) "Collections" else "Estanterías personalizadas",
+                                    actionLabel = if (s.isEnglish) "Manage" else "Gestionar",
+                                    onAction = { onNavigateTab(NavTab.COLLECTIONS) }
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(collections, key = { it.id }) { col ->
+                                        val tint = parseHexColor(col.color, kuro.accent)
+                                        val count = collectionCounts[col.id] ?: 0
+                                        Surface(
+                                            color = kuro.bgCard,
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 50.dp)
+                                                .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable {
+                                                    onOpenCollection(col.id)
+                                                    onNavigateTab(NavTab.COLLECTIONS)
+                                                }
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(9.dp)
+                                                        .clip(CircleShape)
+                                                        .background(tint)
+                                                )
+                                                Text(
+                                                    text = col.name,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = kuro.textPrimary,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Text(
+                                                    text = "$count",
+                                                    fontFamily = KuroMonoFont,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tint,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -937,18 +1008,67 @@ private fun HomeCompactProgressCard(
 }
 
 @Composable
+private fun HomePrimaryActionTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val kuro = LocalKuroColors.current
+    Surface(
+        color = kuro.bgCard,
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .heightIn(min = 78.dp)
+            .border(1.dp, kuro.border, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.16f))
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(19.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = kuro.textPrimary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
 private fun HomeQuickActionChip(
     icon: ImageVector,
     label: String,
     accent: Color,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     val kuro = LocalKuroColors.current
     Surface(
         color = kuro.bgCard,
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier
+        modifier = modifier
             .heightIn(min = 50.dp)
             .border(1.dp, kuro.border, RoundedCornerShape(14.dp))
             .clip(RoundedCornerShape(14.dp))
@@ -957,8 +1077,8 @@ private fun HomeQuickActionChip(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -975,7 +1095,8 @@ private fun HomeQuickActionChip(
                 fontWeight = FontWeight.SemiBold,
                 color = kuro.textPrimary,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

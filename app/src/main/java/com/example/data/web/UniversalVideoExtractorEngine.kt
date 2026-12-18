@@ -447,10 +447,11 @@ object UniversalVideoExtractorEngine {
 
         val strategies = buildList {
             if (isYoutube) {
-                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "android_vr,tv"))
-                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = true, extraYoutubeClients = "tv,web_safari,android_vr"))
+                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "tv,web_safari,mweb"))
+                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = false, extraYoutubeClients = "web_embedded,mweb,tv"))
+                add(ResolveStrategy(useCookies = false, refreshBinaryFirst = true, extraYoutubeClients = null))
                 if (cookies.isNotBlank()) {
-                    add(ResolveStrategy(useCookies = true, refreshBinaryFirst = false, extraYoutubeClients = "tv_simply,web_safari,mweb"))
+                    add(ResolveStrategy(useCookies = true, refreshBinaryFirst = false, extraYoutubeClients = "tv_simply,web_safari,web"))
                 }
             } else if (isInstagram) {
                 add(ResolveStrategy(useCookies = cookies.isNotBlank(), refreshBinaryFirst = false))
